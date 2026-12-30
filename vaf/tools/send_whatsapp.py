@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from vaf.core.completion import strip_think_blocks
+from vaf.core.outgoing_file import OutgoingFile
 from vaf.tools.base import BaseTool
 from vaf.tools.filesystem import outgoing_allowed
 
@@ -161,7 +162,12 @@ class SendWhatsAppTool(BaseTool):
         voice_path = None
         document = None
 
-        if file_path_str:
+        # An approved draft's file, kept when it was parked (vaf/core/outbound_hold.py). Only VAF
+        # can make one; the same key in a model's arguments is text and means nothing.
+        held_file = kwargs.get("_held_file")
+        if isinstance(held_file, OutgoingFile):
+            document = OutgoingFile.of(held_file)
+        elif file_path_str:
             document, _path, refusal = outgoing_allowed(file_path_str)
             if refusal:
                 return refusal

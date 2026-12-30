@@ -250,15 +250,17 @@ def test_the_cli_prints_and_decides(monkeypatch, tmp_path):
     # "[bold]" or "[/red]", and Rich would style the table on the first and raise on the
     # second. MUTATION: drop the `escape()` calls and this invoke exits non-zero (MarkupError)
     # or the literal brackets vanish from the output.
+    note = tmp_path / "[red]note.ogg"
+    note.write_bytes(b"OggS")
     third = park_messenger_call("send_whatsapp", {"to_phone": "+49[/red]170", "message": "see [bold]this[/bold] and [/red]",
-                                                  "file_path": "/home/user/out/[red]note.ogg"},
-                                username="alice", user_scope_id="scope-1")
+                                                  "file_path": str(note)},
+                                username="alice", user_scope_id="scope-1", user_role="admin")
     shown = runner.invoke(cmd.app, ["list"])
     assert shown.exit_code == 0, shown.output
     assert "[bold]this[/bold]" in shown.output and "[/red]" in shown.output
     assert store.held_send(third, "alice", "scope-1")["state"] == "held"
     # The file that would leave with it is on the row by name, escaped like everything else.
-    assert "files:" in shown.output and "[red]note.ogg" in shown.output and "/home/user" not in shown.output
+    assert "files:" in shown.output and "[red]note.ogg" in shown.output and tmp_path.name not in shown.output
 
 
 def test_the_cli_edits_through_the_same_function(monkeypatch, tmp_path):

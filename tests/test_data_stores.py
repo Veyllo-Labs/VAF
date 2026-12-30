@@ -78,6 +78,8 @@ def test_the_rows_are_well_formed():
     ("app", "users/alice/soul.md", ds.DATA),
     ("app", "config.json.pre-keyring.bak", ds.NEVER),
     ("projects", "ab12cd34/web_chat-1/notes.md", ds.DATA),
+    ("data", "held_files/0123456789abcdef.bin", ds.DATA),
+    ("data", "scopes/ab12cd34/held_files/0123456789abcdef.bin", ds.DATA),
 ])
 def test_the_most_specific_row_decides(root, rel, kind):
     """A nested row wins over its parent: the security log inside `logs`, the WhatsApp login
@@ -256,13 +258,17 @@ def test_the_sealed_globs_stay_inside_their_store():
     "main/sessions/web_chat-1/working_memory.json",
     "main/conversations/room-a.p-0123456789/user_intent.md",
     "main/folders/_0123456789abcdef0123456789abcdef01234567/user_intent.md",
+    "data:held_files/0123456789abcdef.bin",
+    "data:scopes/ab12cd34/held_files/0123456789abcdef.bin",
+    "data:users/alice/held_files/0123456789abcdef.bin",
 ])
 def test_the_key_probe_finds_ciphertext_in_every_sealed_store(fake_roots, rel):
     """Before minting a file-store key, data_files asks whether ciphertext already exists. Its
     own list knew four folders; a machine whose only ciphertext was an archived chat, a room or
     a word list looked like a fresh install. MUTATION: give the probe its old list back - red."""
     from vaf.core import data_files
-    path = fake_roots["vaf"] / rel
+    root, _, rel = rel.rpartition(":")
+    path = fake_roots[root or "vaf"] / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data_files.FILE_MAGIC + b"\0" * 32)
     assert data_files._encrypted_files_exist()
@@ -316,7 +322,7 @@ def test_the_at_rest_doc_names_every_sealed_store():
     drop the rooms row from the doc - red."""
     doc = (ROOT / "docs" / "security" / "ENCRYPTION_AT_REST.md").read_text(encoding="utf-8")
     table = doc.split("\n## What is encrypted", 1)[1].split("\n## ", 1)[0]
-    roots = {"vaf": "~/.vaf"}
+    roots = {"vaf": "~/.vaf", "data": "<data_dir>"}
     missing = [f"{roots[s.root]}/{s.pattern}" for s in ds.STORES
                if s.sealed and f"{roots[s.root]}/{s.pattern}" not in table]
     assert not missing, "sealed stores the doc's table does not name: " + ", ".join(missing)

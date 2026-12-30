@@ -541,9 +541,14 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   queue, and is closed after its attempt. The Veyllo App gets the bytes of one read. WhatsApp's
   Node process reads by path and gets a private copy, in a folder only this user can open,
   which goes when the send has its result; one whose result never came goes after an hour, at
-  the next document or start of the bridge. A file that changed
+  the next document or start of the bridge. A WhatsApp message that waits for the person's
+  decision keeps an encrypted copy of its file beside the account's message store, judged with
+  the caller's scope and role when the draft is written, and the decision sends that copy;
+  without one nothing is sent. The copy goes with the decision, and with the account when it is
+  deleted. A file that changed
   while it was being opened is refused and nothing is sent; an automation then delivers its text
-  without the file. Guarded by `tests/test_sent_file_is_the_checked_file.py`.
+  without the file. Guarded by `tests/test_sent_file_is_the_checked_file.py` and
+  `tests/test_draft_keeps_its_file.py`.
 - **The read tools are jailed too, and their allowed roots are WIDER.** `read_file`,
   `list_files`, `tree`, `find_files` and `folder_size` were the unjailed half of the file
   surface: a tenant who could not write outside their own tree could still read any path the

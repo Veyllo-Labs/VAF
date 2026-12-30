@@ -19,10 +19,17 @@ question about it (`owner_asked_ts`). It is keyed on (username, channel, chat_id
 messages' primary key predates the channel column. `chat_overview` is the one grouped read
 every conversation list is built from (the inbox, the channel windows, the agent's tool), and
 every writer announces `inbox_changed` so an open window refetches instead of polling.
+
+`held_sends` is the calls waiting for the person (vaf/core/outbound_hold.py). The file of such a
+call is kept beside the database, `held_files/<random>.bin`, written through the encrypted seam
+(vaf/core/data_files.py), for as long as the call may still be sent (`_FILE_STATES`).
 """
+import hashlib
 import logging
+import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -34,6 +41,14 @@ logger = logging.getLogger("vaf.core.channel_message_store")
 _DB_NAME = "channel_messages.db"
 _OLD_DB_NAME = "whatsapp_messages.db"   # legacy file name, migrated on first init
 _DEFAULT_RETENTION_DAYS = 90
+
+_HELD_FILES = "held_files"
+#: The most the files of one account's waiting calls may take together.
+HELD_FILES_LIMIT = 500 * 1024 * 1024
+#: A copy is written before its row, so one without a row may be a call still being parked.
+_HELD_FILE_GRACE_S = 300.0
+#: The states a parked call can still be sent from, now or after this attempt.
+_FILE_STATES = ("held", "sending", "failed")
 
 __all__ = [
     "init_store", "append_message", "search_messages",
@@ -200,10 +215,12 @@ def init_store(username: Optional[str] = None, user_scope_id: Optional[str] = No
         # What happened to a draft besides its state: the person changed its words before
         # sending (`edited`), a newer draft to the same person took its place (`replaced_by`,
         # a draft ref such as `call:13`), and what the send answered (`result`, so a second
-        # Send of a draft that left answers that instead of sending again). Added
-        # idempotently for stores that predate them.
+        # Send of a draft that left answers that instead of sending again). `file_ref` names
+        # the kept copy of the call's file, `file_name` what the receiver sees, `file_sha256`
+        # what was kept. Added idempotently for stores that predate them.
         for _col in ("edited INTEGER NOT NULL DEFAULT 0", "replaced_by TEXT NOT NULL DEFAULT ''",
-                     "result TEXT NOT NULL DEFAULT ''"):
+                     "result TEXT NOT NULL DEFAULT ''", "file_ref TEXT NOT NULL DEFAULT ''",
+                     "file_name TEXT NOT NULL DEFAULT ''", "file_sha256 TEXT NOT NULL DEFAULT ''"):
             try:
                 conn.execute(f"ALTER TABLE held_sends ADD COLUMN {_col}")
             except sqlite3.OperationalError:
@@ -428,28 +445,140 @@ def chat_marks(username: str, user_scope_id: Optional[str] = None,
         conn.close()
 
 
+def _held_files_dir(username: Optional[str], user_scope_id: Optional[str]) -> Path:
+    return _db_path(username, user_scope_id).parent / _HELD_FILES
+
+
+def _held_file_path(ref: Any, username: Optional[str],
+                    user_scope_id: Optional[str]) -> Optional[Path]:
+    """Where the copy a row names lies, or None for a name that is not one `park_held_send`
+    gives: a row never leads out of the account's own folder."""
+    if not re.fullmatch(r"[0-9a-f]{32}\.bin", str(ref or "")):
+        return None
+    return _held_files_dir(username, user_scope_id) / str(ref)
+
+
+class HeldFilesFull(Exception):
+    """The files of the account's waiting calls would take more than `HELD_FILES_LIMIT`."""
+
+
+def _kept_refs(conn: Any) -> set:
+    """The copies named by a call that may still be sent. Rows of every name in this database
+    count: they share the folder."""
+    return {row[0] for row in conn.execute(
+        "SELECT file_ref FROM held_sends WHERE file_ref != '' "
+        f"AND state IN ({','.join('?' for _ in _FILE_STATES)})", _FILE_STATES)}
+
+
+def _size_of(path: Optional[Path]) -> int:
+    try:
+        return path.stat().st_size if path else 0
+    except OSError:                                  # gone: it takes no room
+        return 0
+
+
+def held_file(row: Dict[str, Any], username: str,
+              user_scope_id: Optional[str] = None) -> Optional[bytes]:
+    """The bytes kept with a parked call (`held_send`), or None: none were kept, or they are
+    gone, unreadable or not the ones that were kept."""
+    path = _held_file_path(row.get("file_ref"), username, user_scope_id)
+    if path is None:
+        return None
+    from vaf.core import data_files
+    try:
+        data = data_files.read_bytes(path)
+    except Exception as e:
+        logger.warning("The file kept with a waiting send could not be read: %s", e)
+        return None
+    return data if hashlib.sha256(data).hexdigest() == row.get("file_sha256") else None
+
+
+def _remove_held_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:                             # the next sweep takes it
+        logger.warning("A file kept with a send was not removed: %s", e)
+
+
+def _sweep_held_files(username: str, user_scope_id: Optional[str], now: float) -> None:
+    """Remove the copies no call that may still be sent names, and the temporary files of a
+    write that was cut off (`secure_store.atomic_write_bytes`)."""
+    folder = _held_files_dir(username, user_scope_id)
+    copies = [*folder.glob("*.bin"), *folder.glob(".tmp-*.part")]
+    if not copies:
+        return
+    conn = _get_conn(username, user_scope_id)
+    try:
+        kept = _kept_refs(conn)
+    finally:
+        conn.close()
+    for path in copies:
+        try:
+            if path.name not in kept and path.stat().st_mtime < now - _HELD_FILE_GRACE_S:
+                _remove_held_file(path)
+        except OSError:                              # gone since it was listed
+            continue
+
+
+def forget_held_files(user_scope_id: str) -> None:
+    """Remove every file kept with this account's waiting calls, for an account that is
+    deleted. Every file is tried; ``OSError`` when one stays."""
+    failed: Optional[OSError] = None
+    for path in _held_files_dir(None, user_scope_id).glob("*"):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            failed = failed or e
+    if failed:
+        raise failed
+
+
 def park_held_send(username: str, channel: str, tool: str, args_json: str, *,
                    user_scope_id: Optional[str] = None, chat_id: str = "", recipient: str = "",
-                   preview: str = "", session_id: str = "") -> int:
+                   preview: str = "", session_id: str = "", file_name: str = "",
+                   file_data: Optional[bytes] = None) -> int:
     """Park an outward call for the person's word and return its id.
 
     The CALL is parked, not a message: nothing is written to `channel_messages`, so a send
     nobody has agreed to cannot open the channel's reply window, and nothing is on the wire
     until the person approves. `args_json` is the call as it would have been dispatched;
-    `preview` is what the person reads before deciding."""
+    `preview` is what the person reads before deciding. ``file_data`` is the call's file, kept
+    under ``file_name`` and sent on approval; when it cannot be kept this raises (`HeldFilesFull`
+    for the limit), and neither a row nor a copy stays."""
     init_store(username, user_scope_id)
-    conn = _get_conn(username, user_scope_id)
+    copy, sha256 = None, ""
     try:
-        cur = conn.execute(
-            "INSERT INTO held_sends (username, channel, chat_id, recipient, tool, args, preview, "
-            "session_id, created_ts, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held')",
-            ((username or "").strip() or "", channel or "", chat_id or "", recipient or "",
-             tool or "", args_json or "{}", preview or "", session_id or "", time.time()),
-        )
-        conn.commit()
-        entry_id = int(cur.lastrowid)
-    finally:
-        conn.close()
+        if file_data is not None:
+            from vaf.core import data_files
+            copy = _held_files_dir(username, user_scope_id) / f"{uuid.uuid4().hex}.bin"
+            sha256 = hashlib.sha256(file_data).hexdigest()
+            data_files.write_bytes_atomic(copy, file_data)
+        conn = _get_conn(username, user_scope_id)
+        try:
+            if copy:
+                # The write lock of the account's database, before the others are counted: two
+                # calls parked at once, in two processes too, each see the other's file.
+                conn.execute("BEGIN IMMEDIATE")
+                others = sum(_size_of(_held_file_path(ref, username, user_scope_id))
+                             for ref in _kept_refs(conn))
+                if others + _size_of(copy) > HELD_FILES_LIMIT:
+                    raise HeldFilesFull()
+            cur = conn.execute(
+                "INSERT INTO held_sends (username, channel, chat_id, recipient, tool, args, preview, "
+                "session_id, created_ts, state, file_ref, file_name, file_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?)",
+                ((username or "").strip() or "", channel or "", chat_id or "", recipient or "",
+                 tool or "", args_json or "{}", preview or "", session_id or "", time.time(),
+                 copy.name if copy else "", file_name or "", sha256),
+            )
+            conn.commit()
+            entry_id = int(cur.lastrowid)
+        finally:
+            conn.close()
+    except BaseException:
+        if copy:
+            _remove_held_file(copy)
+        raise
     _announce_changed(username, user_scope_id)
     return entry_id
 
@@ -542,7 +671,8 @@ def settle_held_send(entry_id: int, username: str, state: str,
     states, because a draft the person may act on is either waiting or one whose last attempt
     failed, and both are theirs to send or drop. `replaced` is the one more: a newer draft to
     the same person took its place, and `replaced_by` names it. `result` keeps what the send
-    answered (None leaves it as it was)."""
+    answered (None leaves it as it was). The call's kept file goes with the last state it could
+    be sent from."""
     init_store(username, user_scope_id)
     expected = (expect,) if isinstance(expect, str) else tuple(expect or ())
     expected = tuple(e for e in expected if e) or ("held",)
@@ -555,10 +685,16 @@ def settle_held_send(entry_id: int, username: str, state: str,
             (state, time.time(), error or "", replaced_by or "", result, int(entry_id),
              (username or "").strip() or "", *expected),
         )
-        conn.commit()
         changed = cur.rowcount == 1
+        # Before the commit: once the state is saved, nothing may fail that hides it.
+        copy = conn.execute("SELECT file_ref FROM held_sends WHERE id = ?", (int(entry_id),)).fetchone()
+        conn.commit()
     finally:
         conn.close()
+    if changed and state not in _FILE_STATES:
+        path = _held_file_path(copy[0], username, user_scope_id)
+        if path:
+            _remove_held_file(path)
     if changed:
         _announce_changed(username, user_scope_id)
     return changed
@@ -575,11 +711,13 @@ def reclaim_stranded_held_sends(username: str, user_scope_id: Optional[str] = No
     claim nobody can make, and it is one click from being sent a second time; `ambiguous` is
     listed with its reason and can only be dropped, so the person checks the conversation and
     decides. Same answer as the mail outbox for an interrupted send, which parks the op and
-    never retries it (`MailStore.reclaim_stale_ops`)."""
+    never retries it (`MailStore.reclaim_stale_ops`). Kept files that belong to no call any
+    more are removed here too (`_sweep_held_files`)."""
     if not store_exists(username, user_scope_id):
         return 0
     init_store(username, user_scope_id)
-    cutoff = (now if now is not None else time.time()) - max(1.0, float(lease_seconds))
+    now = time.time() if now is None else now
+    cutoff = now - max(1.0, float(lease_seconds))
     conn = _get_conn(username, user_scope_id)
     try:
         cur = conn.execute(
@@ -593,6 +731,7 @@ def reclaim_stranded_held_sends(username: str, user_scope_id: Optional[str] = No
         changed = int(cur.rowcount or 0)
     finally:
         conn.close()
+    _sweep_held_files(username, user_scope_id, now)
     if changed:
         _announce_changed(username, user_scope_id)
     return changed
@@ -728,7 +867,8 @@ def scrub_values(env: Dict[str, str], *, username: Optional[str] = None,
                  user_scope_id: Optional[str] = None) -> int:
     """Replace forgotten credentials ({NAME: value}) in this account's stored messages and held
     sends with `[NAME]` (vaf/core/forget_secrets.py). Rows are rewritten, never removed, and the
-    write-ahead log is folded back so the old page does not linger in it. Returns rows changed."""
+    write-ahead log is folded back so the old page does not linger in it. What a waiting send's
+    file holds stays as it is, like the person's own file. Returns rows changed."""
     from vaf.core.forget_secrets import forms, scrub_text, usable
     env = usable(env)
     if not env or not store_exists(username, user_scope_id):
@@ -740,7 +880,7 @@ def scrub_values(env: Dict[str, str], *, username: Optional[str] = None,
     changed = 0
     try:
         for table, cols in (("channel_messages", ("body",)),
-                            ("held_sends", ("args", "preview", "result"))):
+                            ("held_sends", ("args", "preview", "result", "file_name"))):
             for form in {f for value in env.values() for f in forms(value)}:
                 for col in cols:
                     rows = conn.execute(

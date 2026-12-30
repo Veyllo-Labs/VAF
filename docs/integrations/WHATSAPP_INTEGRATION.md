@@ -201,7 +201,17 @@ ten minutes leaves it waiting in the web UI; one decision wins on both surfaces,
 [VEYLLO_APP.md](VEYLLO_APP.md#the-apps-agent-can-ask-your-agent)). The park
 stores the CALL, never an outbound message row, because a message row is a message that left, for a message
 nobody has agreed to send, and the approval runs the tool again with the approving person's
-identity so the file jail and the bridge path stay the tool's own. What the send answered decides
+identity so the recipient check and the bridge path stay the tool's own. A document waits with its
+call: it is judged and opened under the rules for the tool's `file_path` when the draft is written,
+and an encrypted copy is kept beside the account's message store (`held_files/`), so what leaves is
+the file as it was then, whatever became of the original. Editing changes the words, never the
+file. The copy goes when the draft is sent, discarded, replaced or ambiguous, and stays after a
+refusal, so a second Send has it. A document over 100 MiB, one the account may not read, one that
+cannot be kept and one that would take the account's waiting files over 500 MiB together
+(`channel_message_store.HELD_FILES_LIMIT`) make no draft: nothing is sent, and the agent is told
+why. A draft whose copy is missing or damaged is not sent and says that it has to be asked for
+again. A Send that fails before the tool runs leaves the draft waiting as it was, with its file.
+What the send answered decides
 what becomes of the draft, read from the tool's own declaration (`SendWhatsAppTool.delivery_markers`,
 the send entry's words in `whatsapp_send.SENT_TEXTS` / `SEND_UNCONFIRMED`): sent uses it up; a
 refusal leaves it waiting with the reason, sendable again; no delivery confirmation in time - or an

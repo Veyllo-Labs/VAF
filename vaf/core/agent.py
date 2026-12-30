@@ -15354,13 +15354,22 @@ class Agent:
                     refusal = outbound_hold.park_refusal(name, tool_args)
                     if refusal:
                         return refusal
-                    entry_id = outbound_hold.park_messenger_call(
-                        name, dict(tool_args),
-                        username=getattr(self, "_current_username", None) or "",
-                        user_scope_id=getattr(self, "_current_user_scope_id", None),
-                        session_id=str(getattr(self, "current_session_id", "") or ""),
-                    )
-                    return outbound_hold.held_result(name, tool_args, entry_id=entry_id)
+                    try:
+                        entry_id = outbound_hold.park_messenger_call(
+                            name, dict(tool_args),
+                            username=getattr(self, "_current_username", None) or "",
+                            user_scope_id=getattr(self, "_current_user_scope_id", None),
+                            session_id=str(getattr(self, "current_session_id", "") or ""),
+                            user_role=getattr(self, "_current_user_role", None),
+                        )
+                    except outbound_hold.HoldRefused as refused:
+                        return str(refused)
+                    # The draft is saved: from here on the answer names it, whatever fails.
+                    try:
+                        return outbound_hold.held_result(name, tool_args, entry_id=entry_id)
+                    except Exception:
+                        return (f"{outbound_hold.HELD_PREFIX} Draft call:{int(entry_id)} waits for "
+                                "the user to send, edit or discard it.")
         except Exception as _hold_exc:
             # In a turn another agent asked for, fail CLOSED: there the hold is the only thing
             # between a passed-on text and a stranger's inbox (vaf/core/agent_origin.py), so a
@@ -15370,8 +15379,16 @@ class Agent:
                 from vaf.core.agent_origin import APP_AGENT_HOLD_FAILED
                 append_domain_log("backend", f"[OUTBOUND_HOLD] refused, park failed: {_hold_exc}")
                 return APP_AGENT_HOLD_FAILED.format(name=name, error=type(_hold_exc).__name__)
-            # Fail OPEN: a guard that parks messages must never swallow one. But it says so
-            # out loud, on the two surfaces that do not depend on the debug-log switch: a
+            # The same for a call with a file: a file the person was to decide about never
+            # leaves without that decision.
+            if _reaches_a_third_party_or_unknown(name, tool_args):
+                from vaf.core.outbound_hold import file_named_by
+                if file_named_by(tool_args):
+                    append_domain_log("backend", f"[OUTBOUND_HOLD] refused, park failed: {_hold_exc}")
+                    return (f"'{name}' did NOT run: the draft could not be prepared "
+                            f"({type(_hold_exc).__name__}). Nothing was sent or parked.")
+            # Fail OPEN for a text: a guard that parks messages must never swallow one. But it
+            # says so out loud, on the two surfaces that do not depend on the debug-log switch: a
             # silent skip is how a hold that does not hold looks exactly like a hold that
             # does. Measured: the first live test sent because of an exception here, and the
             # only trace was in a log file the switch had turned off.

@@ -62,6 +62,10 @@ relay instance without its secret: `vaf doctor` reports it. The files kept for a
 that was away (`~/.vaf/app_link_spool`, runtime data) are not in the backup: after a restore
 those messages reach the app as their text with the `[File: <name>]` line.
 
+**A WhatsApp message that waits for your decision** is in the backup with its file and can be sent
+after a restore. One that was written or decided while the backup ran may be in it without the
+file: it is then not sent and has to be asked for again.
+
 **Named boundary:** the working memory (`~/.vaf/main`: the agent's goal, plan, tasks and
 notes per chat) is scratch state, runtime data like the queue, and is not backed up.
 

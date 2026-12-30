@@ -472,6 +472,51 @@ def test_a_restore_puts_back_exactly_the_backup_and_keeps_this_machines_key(targ
     assert result.files >= 5
 
 
+@pytest.mark.parametrize("scope", ["ab12cd34-0000-4000-8000-000000000001", "the machine owner's"])
+@pytest.mark.parametrize("copy_in_backup", [True, False])
+def test_a_waiting_message_comes_back_with_its_file(target, monkeypatch, copy_in_backup, scope):
+    """Without the copy it is not sent and says so. MUTATION: make the ``held_files`` row
+    RUNTIME - red for the machine owner."""
+    from types import SimpleNamespace
+
+    from sent_files import sent_file
+
+    from vaf.core import channel_message_store as store
+    from vaf.core import data_files, outbound_hold
+    from vaf.core.platform import Platform
+    from vaf.tools.send_whatsapp import SendWhatsAppTool
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: target["roots"]["data"]))
+    monkeypatch.setattr(store, "_local_admin_scope_id", lambda: "the machine owner's")
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda *_a, **_k: None)
+    data_keyring.reset_ring()                    # the keyring the restore opens again
+    monkeypatch.setattr(data_files, "_key_cache", None)
+    who = {"username": "alice", "user_scope_id": scope}
+    path = target["roots"]["projects"] / "f.txt"
+    path.write_text("as written")
+    entry_id = outbound_hold.park_messenger_call(
+        "send_whatsapp", {"to_phone": "+491700000042", "message": "m", "file_path": str(path)},
+        user_role="admin", **who)
+    folder = store._held_files_dir("alice", scope)
+    if not copy_in_backup:
+        next(folder.iterdir()).unlink()
+    made = backup.create_backup(target["out"], include_volumes=False)
+    outbound_hold.discard_draft("call", entry_id, **who)
+    (folder / "later.bin").write_bytes(b"written after the backup")
+
+    backup.restore_backup(made.path, pre_restore=False)
+
+    assert not (folder / "later.bin").exists()
+    calls = []
+    tool = SimpleNamespace(delivery_markers=SendWhatsAppTool.delivery_markers,
+                           run=lambda **k: calls.append(sent_file(k["_held_file"]))
+                           or "Document sent via WhatsApp.")
+    result = outbound_hold.send_draft("call", entry_id, wake=False, tools={"send_whatsapp": tool}, **who)
+    if copy_in_backup:
+        assert result["ok"] and calls == [("f.txt", b"as written")]
+    else:
+        assert calls == [] and result["error"] == outbound_hold.FILE_NOT_AVAILABLE
+
+
 @pytest.mark.parametrize("root", ["app", "vaf"])
 def test_a_restore_neither_clears_nor_replaces_the_key_and_lock_files_of_the_app_folder(
         target, tmp_path, root):

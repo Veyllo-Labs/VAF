@@ -46,6 +46,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   larger one it says so.
 - Documents sent over WhatsApp can have up to 100 MiB. A larger one is refused, and the agent is
   told to send a smaller file or a link.
+- A WhatsApp message that waits for your decision keeps its attachment: what you send is the file as
+  it was when the draft was written. If the file cannot be kept, there is no draft and the agent is
+  told why; the files of all your waiting drafts may take 500 MiB together. A draft with an
+  attachment that was already waiting when you installed this version has to be asked for again: it
+  says so when you press Send, and nothing is sent.
 
 ### Fixed
 

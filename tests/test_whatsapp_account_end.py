@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -239,6 +240,42 @@ def test_deleting_removes_the_login_and_the_caches(accounts):
                   wa._connection_status, wa._contact_sync_last):
         assert "bob" not in cache
     assert folder.parent.is_dir(), "the rest of the account folder is not this feature's"
+
+
+def test_deleting_removes_the_files_of_waiting_messages(accounts, monkeypatch):
+    """Only the deleted account's. MUTATION: skip `_forget_held_files` in the route - red."""
+    from vaf.core import channel_message_store as store
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda *_a, **_k: None)
+    dana = str(accounts.user("dana").user_scope_id)
+    for name, scope in (("bob", accounts.bob_scope), ("dana", dana)):
+        store.park_held_send(name, "whatsapp", "send_whatsapp", "{}", user_scope_id=scope,
+                             file_name="f.txt", file_data=b"text")
+    assert _delete(accounts, accounts.bob_id) == {"message": "User deleted successfully"}
+    assert list(store._held_files_dir(None, accounts.bob_scope).glob("*")) == []
+    assert len(list(store._held_files_dir(None, dana).glob("*"))) == 1
+
+
+def test_every_waiting_file_is_tried_and_the_failure_said_once(accounts, monkeypatch, caplog):
+    """MUTATION: stop at the first file that stays - red."""
+    from vaf.core import channel_message_store as store
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda *_a, **_k: None)
+    for _ in range(3):
+        store.park_held_send("bob", "whatsapp", "send_whatsapp", "{}", file_name="f.txt",
+                             user_scope_id=accounts.bob_scope, file_data=b"text")
+    folder, tried = store._held_files_dir(None, accounts.bob_scope), []
+    real = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.parent == folder:
+            tried.append(path)
+            if len(tried) <= 2:
+                raise PermissionError(13, "in use")
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    caplog.set_level(logging.WARNING)
+    assert _delete(accounts, accounts.bob_id) == {"message": "User deleted successfully"}
+    assert len(set(tried)) == 3 and len(list(folder.glob("*"))) == 2
+    assert sum("waiting files were not removed" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_login_still_in_use_is_kept(accounts, caplog):

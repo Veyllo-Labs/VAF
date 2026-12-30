@@ -172,10 +172,10 @@ def held_store(monkeypatch):
     store._reset_announce_state()
 
 
-def _park_whatsapp(message="Ich komme später.", **extra):
+def _park_whatsapp(message="Ich komme später.", role="user", **extra):
     entry = outbound_hold.park_messenger_call(
         "send_whatsapp", {"to_phone": "+491700000001", "message": message, **extra},
-        username="alice", user_scope_id=SCOPE_A, session_id=_chat())
+        username="alice", user_scope_id=SCOPE_A, session_id=_chat(), user_role=role)
     return outbound_hold.draft_ref("call", entry)
 
 
@@ -439,6 +439,26 @@ def test_ok_sends_the_draft_once(app_link_home, held_store):
     assert _state(ref) == "sent"
     # The claim is the card's: the same task once more runs nothing.
     assert confirmations.run_confirmed(agent, task) is None and len(sender.calls) == 1
+
+
+def test_ok_sends_the_file_the_draft_was_written_with(app_link_home, held_store, tmp_path):
+    """The card names the file and a Yes sends the copy kept with the draft. MUTATION: hand on
+    ``file_path`` instead of the copy in `approve_call` - red."""
+    from sent_files import sent_file
+    path = tmp_path / "Angebot.pdf"
+    path.write_bytes(b"as written")
+    client, _pipe, row = link(SCOPE_A)
+    ref = _park_whatsapp(role="admin", file_path=str(path))
+    _ask_parked(client, row, draft_ref=ref)
+    card = _card(client)
+    assert "Angebot.pdf" in json.dumps(card, ensure_ascii=False)
+    path.write_bytes(b"changed since")
+    client.send({"t": "confirm_answer", "id": card["id"], "ok": True})
+    agent, sender = _Runner(), _FakeSend()
+    agent.tools = {"send_whatsapp": sender}
+    confirmations.run_confirmed(agent, _confirm_task(card["id"]))
+    assert _state(ref) == "sent"
+    assert [sent_file(call["_held_file"]) for call in sender.calls] == [("Angebot.pdf", b"as written")]
 
 
 # ── the user's Yes, through the real runner ───────────────────────────────────────────────

@@ -462,6 +462,17 @@ async def _forget_whatsapp_login(username: str, scope: str) -> None:
         logger.warning(f"The deleted account's WhatsApp login was not removed: {describe_error(e)}")
 
 
+async def _forget_held_files(scope: str) -> None:
+    """The files kept with a deleted account's waiting messages go with it. Never raises, the
+    deletion stands either way."""
+    try:
+        import asyncio
+        from vaf.core.channel_message_store import forget_held_files
+        await asyncio.to_thread(forget_held_files, scope)
+    except Exception as e:
+        logger.warning(f"The deleted account's waiting files were not removed: {describe_error(e)}")
+
+
 @router.put("/{user_id}")
 async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = Depends(require_admin)):
     """Update a user's details (admin only)."""
@@ -736,6 +747,7 @@ async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admi
             # end now, not when the token expires.
             await _apply_access_change(scope, revoke=True)
             await _forget_whatsapp_login(username, scope)
+            await _forget_held_files(scope)
 
             return {"message": "User deleted successfully"}
 

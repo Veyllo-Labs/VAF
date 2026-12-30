@@ -317,7 +317,9 @@ Between the assigned identity and the dispatch sits the chat lane's own stage
 that sees the final arguments, the identity AND the chat source, and a string it returns
 becomes the tool result without the tool running. That is where a send the person ordered in
 the web chat is turned into a draft: a mail is built and parked by its own tool, a WhatsApp
-message to an explicit number is parked as a call and re-dispatched when the person says so.
+message to an explicit number is parked as a call, with a copy of its file, and re-dispatched when
+the person says so. A call whose file cannot be kept is answered with the reason, and nothing is
+sent or parked (`outbound_hold.HoldRefused`).
 Only that surface holds, because the workflow engine and the automations dispatch through the
 same funnel with nobody watching.
 

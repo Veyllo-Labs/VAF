@@ -24,7 +24,11 @@ send lane already lives, because the two lanes are genuinely different artifacts
   voice message is synthesized into a temporary file that is unlinked after the send, and the
   recipient is resolved at send time. So the CALL is parked (tool plus arguments) and
   re-dispatched through the same tool on approval, which keeps one send path per channel and
-  keeps the tool's own file jail and identity handling.
+  keeps the tool's own file jail and identity handling. What CAN be frozen is the call's file:
+  it is judged, opened and copied when the call is parked, with the caller's identity
+  (`_file_to_keep`), and the approval sends that copy, whatever became of the original
+  (vaf/core/channel_message_store.py keeps it, sealed, as long as the call may still be sent).
+  A call whose file cannot be kept is neither parked nor sent (`HoldRefused`).
 
 WHO IS HELD, measured rather than assumed. Only a call that can reach somebody other than the
 person themselves is worth a click:
@@ -114,6 +118,7 @@ can also ASK: the `list_drafts` tool reads this ledger (`chat_drafts`, `draft_ro
 """
 from __future__ import annotations
 
+import io
 import json
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -142,6 +147,9 @@ HOLD_SOURCES = ("web",)
 MAIL_HOLD_TOOLS = ("send_mail", "reply_mail", "forward_mail")
 # Every tool this module can park, and so every tool whose `agent_request = "hold"` holds.
 THIRD_PARTY_SEND_TOOLS = MAIL_HOLD_TOOLS + ("send_whatsapp",)
+#: The parked-call tools that send the kept copy they are handed (`_held_file`). A call of any
+#: other with a ``file_path`` is refused: it would send what lies at the path by then.
+KEPT_FILE_TOOLS = ("send_whatsapp",)
 
 CONFIG_KEY = "outward_send_hold"
 
@@ -359,9 +367,48 @@ def park_refusal(tool_name: str, args: Optional[Dict[str, Any]] = None) -> Optio
             "or parked. Call it again with the number in E.164 form, for example +491761234567.")
 
 
+class HoldRefused(Exception):
+    """A call that is neither parked nor sent; the text is the tool's answer."""
+
+    def __init__(self, tool_name: str, reason: str):
+        super().__init__(f"'{tool_name}' did NOT run: {reason.rstrip(' .')}. "
+                         "Nothing was sent or parked.")
+
+
+#: What a Send answers when the draft names a file and VAF holds no copy of it.
+FILE_NOT_AVAILABLE = ("The file of this draft is no longer available. "
+                      "Ask the agent for the draft again.")
+
+
+def file_named_by(args: Any) -> str:
+    """The path of the file a parkable call would send, "" for none (`send_whatsapp`)."""
+    return str((args or {}).get("file_path") or "").strip() if isinstance(args, dict) else ""
+
+
+def _file_to_keep(tool_name: str, path: str, user_scope_id: Optional[str],
+                  user_role: Optional[str]) -> Tuple[str, bytes]:
+    """Name and bytes of a call's file, judged and opened as the tool would for this caller."""
+    from vaf.core.office_package import read_at_most
+    from vaf.core.outgoing_file import OutgoingFile
+    from vaf.core.whatsapp_send import DOCUMENT_LIMIT, document_refusal
+    from vaf.tools.filesystem import outgoing_allowed, user_jail
+    with user_jail(user_scope_id, user_role, mode="write"):      # the tool's `file_access`
+        file, _path, refusal = outgoing_allowed(path)
+    if refusal:
+        raise HoldRefused(tool_name, refusal)
+    if not file:
+        raise HoldRefused(tool_name, f"File not found or not a file: {path}")
+    with file:
+        data = read_at_most(file.from_start(), DOCUMENT_LIMIT)
+    refusal = document_refusal(OutgoingFile(io.BytesIO(data), file.name))
+    if refusal:
+        raise HoldRefused(tool_name, refusal)
+    return file.name, data
+
+
 def park_messenger_call(tool_name: str, args: Dict[str, Any], *,
                         username: str, user_scope_id: Optional[str],
-                        session_id: str = "") -> int:
+                        session_id: str = "", user_role: Optional[str] = None) -> int:
     """Park a messenger call and return its id. Identity is the caller's own.
 
     The NAME is resolved here, once, the way the dispatcher resolves it for every tool call
@@ -371,19 +418,48 @@ def park_messenger_call(tool_name: str, args: Dict[str, Any], *,
     username, and parking such a row under "" would put it where nothing looks for it - not
     sent, not listed, not discardable, which is the one outcome this module exists to prevent.
     `allow_lookup` is on because a park happens once per held message, not once per dispatch,
-    so the round trip that resolves a tenant's real account name is affordable exactly here."""
+    so the round trip that resolves a tenant's real account name is affordable exactly here.
+
+    A call that names a file is parked together with a copy of it, read with the caller's
+    ``user_scope_id`` and ``user_role``. Whatever goes wrong with such a call raises
+    `HoldRefused`: the caller answers with its text and sends nothing."""
+    path = file_named_by(args)
+    try:
+        return _park(tool_name, args, path, username, user_scope_id, session_id, user_role)
+    except HoldRefused:
+        raise
+    except Exception as exc:
+        if not path:
+            raise
+        from vaf.core.path_jail import describe_error
+        raise HoldRefused(tool_name, f"the draft could not be saved: {describe_error(exc)}") from exc
+
+
+def _park(tool_name: str, args: Dict[str, Any], path: str, username: str,
+          user_scope_id: Optional[str], session_id: str, user_role: Optional[str]) -> int:
     from vaf.core import channel_message_store as store
     from vaf.core.config import resolve_caller_username
 
     username = resolve_caller_username(username, user_scope_id, allow_lookup=True)
+    name, data = "", None
+    if path:
+        if (tool_name or "").strip() not in KEPT_FILE_TOOLS:
+            raise HoldRefused(tool_name, "a draft of this tool cannot keep a file")
+        name, data = _file_to_keep(tool_name, path, user_scope_id, user_role)
     p = preview_of(tool_name, args)
     channel = "whatsapp" if (tool_name or "").strip() == "send_whatsapp" else (tool_name or "")
-    return store.park_held_send(
-        username, channel, tool_name,
-        json.dumps(storable_args(args), ensure_ascii=False),
-        user_scope_id=user_scope_id, chat_id="", recipient=p["recipient"],
-        preview=p["body"], session_id=session_id or "",
-    )
+    try:
+        return store.park_held_send(
+            username, channel, tool_name,
+            json.dumps(storable_args(args), ensure_ascii=False),
+            user_scope_id=user_scope_id, chat_id="", recipient=p["recipient"],
+            preview=p["body"], session_id=session_id or "", file_name=name, file_data=data,
+        )
+    except store.HeldFilesFull:
+        raise HoldRefused(tool_name, (
+            f"the files of the drafts waiting for the user would take more than "
+            f"{store.HELD_FILES_LIMIT // 1024 // 1024} MiB together. The user can send or discard "
+            "one of them")) from None
 
 
 def _epoch(value: Any) -> float:
@@ -406,15 +482,16 @@ def _epoch(value: Any) -> float:
             return 0.0
 
 
-def _call_attachments(args_json: Any) -> List[str]:
-    """The file a parked messenger call would send, by name, for the row. `send_whatsapp`
-    carries it as `file_path`; the row shows the name and never the path, which is the
-    caller's own directory and not the reader's business."""
+def _call_attachments(row: Dict[str, Any]) -> List[str]:
+    """The file a parked messenger call would send, by name, for the row: the name of the kept
+    copy, or of the path in a call without one. Never the path, which is the caller's own
+    directory and not the reader's business."""
+    if row.get("file_name"):
+        return [str(row["file_name"])]
     try:
-        args = json.loads(str(args_json or "{}"))
+        path = file_named_by(json.loads(str(row.get("args") or "{}")))
     except Exception:
         return []
-    path = str((args or {}).get("file_path") or "").strip() if isinstance(args, dict) else ""
     if not path:
         return []
     import os
@@ -427,7 +504,7 @@ def _call_row(r: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "kind": kind, "id": eid, "ref": draft_ref(kind, eid), "channel": r.get("channel") or "",
         "tool": r.get("tool") or "", "recipient": r.get("recipient") or "",
-        "cc": "", "bcc": "", "attachments": _call_attachments(r.get("args")),
+        "cc": "", "bcc": "", "attachments": _call_attachments(r),
         "subject": "", "preview": r.get("preview") or "",
         "created_ts": float(r.get("created_ts") or 0.0),
         "decided_ts": float(r.get("decided_ts") or 0.0),
@@ -745,7 +822,10 @@ def approve_call(entry_id: int, *, username: str, user_scope_id: Optional[str],
     person's behalf. They see it with the reason and drop it, or ask the agent again.
 
     The call runs BOUNDED (`run_tool_bounded`, the tool's own budget), so an approval cannot
-    hang the request that made it. What the tool answered is kept with the row: a second
+    hang the request that made it. A call with a file sends the copy that was kept when it was
+    parked, never what lies at the path now; without that copy nothing is sent and the draft
+    says so (`FILE_NOT_AVAILABLE`). What fails between the claim and the tool leaves the draft
+    as it was before the Send. What the tool answered is kept with the row: a second
     Send of a draft that already left - another tab, a retried request - answers that, and
     sends nothing.
     """
@@ -769,15 +849,40 @@ def approve_call(entry_id: int, *, username: str, user_scope_id: Optional[str],
     tool = (tools or {}).get(tool_name) or resolve_tool(tool_name)
     if tool is None:
         return {"ok": False, "result": f"Tool '{tool_name}' is not available."}
-    try:
-        args = json.loads(str(row.get("args") or "{}"))
-    except Exception:
-        args = {}
-    if not isinstance(args, dict):
-        args = {}
-    args.update({"user_scope_id": user_scope_id, "username": username, "user_role": user_role})
     if not store.settle_held_send(entry_id, username, "sending", user_scope_id, expect=was):
         return {"ok": False, "result": "This draft is not waiting any more."}
+    waiting = row
+    try:
+        # Read again now that no edit can change it (`revise_held_send` refuses a claimed row): an
+        # edit that was accepted since the first read is what goes out.
+        row = store.held_send(entry_id, username, user_scope_id)
+        if not row:
+            return {"ok": False, "result": "This draft is not waiting any more."}
+        try:
+            args = json.loads(str(row.get("args") or "{}"))
+        except Exception:
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        args.update({"user_scope_id": user_scope_id, "username": username, "user_role": user_role})
+        if file_named_by(args) or row.get("file_ref"):
+            from vaf.core.outgoing_file import OutgoingFile
+            data = store.held_file(row, username, user_scope_id)
+            if data is None:
+                store.settle_held_send(entry_id, username, "failed", user_scope_id,
+                                       error=FILE_NOT_AVAILABLE, expect="sending")
+                return {"ok": False, "result": FILE_NOT_AVAILABLE, "state": "failed"}
+            args["_held_file"] = OutgoingFile(io.BytesIO(data), row["file_name"])
+    except BaseException as exc:
+        # The tool has not run, so nothing left: the draft waits as it did, with its file.
+        store.settle_held_send(entry_id, username, was, user_scope_id,
+                               error=str(waiting.get("error") or ""), expect="sending")
+        if not isinstance(exc, Exception):
+            raise
+        from vaf.core.path_jail import describe_error
+        return {"ok": False, "state": was, "result": (
+            f"The draft could not be prepared for sending: {describe_error(exc)}. "
+            "Nothing was sent, it can be sent again.")}
     try:
         from vaf.core.tool_dispatch import run_tool_bounded
         result = str(run_tool_bounded(tool, args, tool_name=tool_name))

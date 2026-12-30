@@ -353,7 +353,7 @@ def test_the_parked_arguments_survive_verbatim(scratch):
 
 # ---- the two lanes in one listing ---------------------------------------------
 
-def test_a_held_mail_and_a_parked_call_sort_into_one_listing(scratch, monkeypatch):
+def test_a_held_mail_and_a_parked_call_sort_into_one_listing(scratch, monkeypatch, tmp_path):
     """MUTATION: read the mail draft's `created_at` as a float.
 
     The two halves stamp different clocks: a parked call writes `time.time()`, the mail outbox
@@ -376,9 +376,11 @@ def test_a_held_mail_and_a_parked_call_sort_into_one_listing(scratch, monkeypatc
     import vaf.mail.service as svc_mod
     monkeypatch.setattr(svc_mod, "MailService", _Svc)
 
+    note = tmp_path / "voice note.ogg"
+    note.write_bytes(b"OggS")
     outbound_hold.park_messenger_call("send_whatsapp", {"to_phone": "+1", "message": "later",
-                                                        "file_path": "/home/user/out/voice note.ogg"},
-                                      username=USER, user_scope_id=SCOPE)
+                                                        "file_path": str(note)},
+                                      username=USER, user_scope_id=SCOPE, user_role="admin")
     rows = outbound_hold.pending(USER, SCOPE)
     kinds = {r["kind"] for r in rows}
     assert kinds == {"call", "mail"}, rows

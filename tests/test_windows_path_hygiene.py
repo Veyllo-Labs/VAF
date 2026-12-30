@@ -3190,6 +3190,17 @@ def test_no_test_searches_an_oserror_for_its_raw_filename():
         + "\n  ".join(hits))
 
 
+def test_no_test_writes_quotes_around_the_filename_of_an_oserror():
+    """The same text written out in full, as a template or an f-string. MUTATION: `'{path}'` for
+    `{path!r}` in tests/test_checked_file_is_opened.py - red."""
+    quoted = re.compile(r"""Errno \d+\][^'"\n]*: '\{[^}!]*\}'""")
+    assert quoted.search("[Errno 13] Permission denied: '{path}'")
+    assert not quoted.search("[Errno 13] Permission denied: {path!r}")
+    hits = [f"{rel}:{source.count(chr(10), 0, m.start()) + 1}"
+            for rel, _, source in _test_trees(mention=r"Errno \d") for m in quoted.finditer(source)]
+    assert hits == [], "str(OSError) holds repr(filename): write {path!r}: " + ", ".join(hits)
+
+
 
 # 28 -- a POSIX path added as text to a temporary folder's str()
 

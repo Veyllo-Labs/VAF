@@ -314,6 +314,8 @@ def test_a_home_that_resolves_to_a_share_takes_writes(chat, monkeypatch, route, 
     MUTATION: judge the real path whatever its spelling - red."""
     if path_jail._DIR_FD:
         pytest.skip("the branch of a host with drive letters")
+    if os.name == "nt":
+        pytest.skip("only POSIX finds the same folder under a second leading slash")
     folder, _target = chat()
     home, real = str(folder.parents[3]), os.path.realpath
 
@@ -333,7 +335,7 @@ def test_a_typed_share_is_no_workspace(chat, monkeypatch):
     real = os.path.realpath
     monkeypatch.setattr(os.path, "realpath", lambda p, **k: asked.append(str(p)) or real(p, **k))
     _answer(ws.get_session_workspace(_request_as("admin"), sessionId="chat1", subpath=""))
-    assert not [p for p in asked if p.startswith("//")]
+    assert not [p for p in asked if p.replace("\\", "/").startswith("//")]
 
 
 # ── the resolvers answer the real path ──────────────────────────────────────

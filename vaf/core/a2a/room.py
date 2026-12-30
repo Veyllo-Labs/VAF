@@ -2413,11 +2413,18 @@ class Room:
             from vaf.core.session import folder_where_it_lies
             place = self._workspace_place()
             real = place and folder_where_it_lies(place)
-            if real and os.path.lexists(place):
+            if real:
                 remove_below(real.parent, real.name, keep_going=True)
         except Exception:
             pass
-        self.files_left = str(place) if place and os.path.lexists(place) else ""
+        # Only a missing folder is gone: one that may not be looked at can still be there.
+        self.files_left = str(place or "")
+        try:
+            os.lstat(self.files_left)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            self.files_left = ""
+        except OSError:
+            pass
         return self.store.destroy()
 
     def _workspace_place(self) -> Optional[Path]:

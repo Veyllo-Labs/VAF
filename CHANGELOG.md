@@ -25,12 +25,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - An account's own folder and a room's shared folder below `VAF_Projects` count only where they
   really lie: a link in the place of such a folder gives access to nothing. This affects you only
-  if you keep the folder of a single account or room on another disk through a link. Move
+  if you keep the folder of a single account, chat or room on another disk through a link. Move
   `VAF_Projects` or the whole Documents folder instead; those may be links. Administrators still
-  reach their files, but the workspace window and the list of all workspaces change nothing behind
-  such a link, and a room whose folder is behind one has no shared folder for them either.
-- In the workspace window, the list of all workspaces and a room's shared folder, files are
-  listed, opened, changed and deleted only in the folder that was checked. Deleting a link to
+  reach their files, but the workspace window and the list of all workspaces refuse uploads, new
+  folders, new names and deletions behind such a link, and a room whose folder is behind one has
+  no shared folder for them either.
+- The workspace window, the list of all workspaces and a room's shared folder check a folder once
+  and keep to that one when they list, open, upload and delete files. Deleting a link to
   something in the same workspace removes the link and leaves what it leads to.
 - Deleting a room now says so when its shared folder could not be removed completely, for example
   because the folder is a link. An interface of your own can read the new error code

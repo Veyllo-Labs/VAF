@@ -458,7 +458,7 @@ def test_the_answers_about_what_is_no_file(accounts):
 
 
 @pytest.mark.parametrize("kind, read_file, librarian", [
-    ("txt", "Error: could not read {path}: [Errno 13] Permission denied: '{path}'",
+    ("txt", "Error: could not read {path}: [Errno 13] Permission denied: {path!r}",
      "[LIBRARIAN_ERROR type=permission_denied]\nPath: {path}\n"),
     ("docx", "Error reading Word document: Permission denied",
      "[ERROR] Failed to read Word document: Permission denied"),
@@ -479,7 +479,7 @@ def test_the_answers_about_a_file_that_cannot_be_read(accounts, monkeypatch, kin
         raise PermissionError(13, "Permission denied", str(target))
 
     monkeypatch.setattr(path_jail, "open_for_read", refused)
-    assert _read_file(path) == read_file.format(path=path)
+    assert _read_file(path) == read_file.format(path=str(path))
     assert _librarian(path).startswith(librarian.format(path=path))
 
 

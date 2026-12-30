@@ -366,6 +366,36 @@ def test_a_deleted_room_leaves_only_what_cannot_be_removed(home, tmp_path):
         os.chmod(folder / "held", 0o700)
 
 
+@pytest.mark.parametrize("refusal, named", [(PermissionError(13, "Permission denied"), True),
+                                             (OSError(5, "Input/output error"), True),
+                                             (NotADirectoryError(20, "Not a directory"), False),
+                                             (FileNotFoundError(2, "No such file"), False)])
+def test_only_a_missing_folder_counts_as_gone(home, tmp_path, monkeypatch, refusal, named):
+    """A folder that may not be looked at can still be there: its removal is tried and it is
+    named. MUTATION: ask `os.path.lexists` before the removal, or for the name - red."""
+    room, host = _own_room(tmp_path)
+    folder, real, tried = _projects(home) / "ab12cd34" / "room-1", os.lstat, []
+
+    def lstat(path, **kwargs):
+        if os.fspath(path) == str(folder):
+            raise refusal
+        return real(path, **kwargs)
+    monkeypatch.setattr("vaf.core.path_jail.remove_below", lambda *a, **_k: tried.append(a))
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert room.delete(host) is True
+    monkeypatch.setattr(os, "lstat", real)
+    assert tried == [(folder.resolve().parent, "room-1")]
+    assert room.files_left == (str(folder) if named else "")
+
+
+def test_a_room_whose_folder_was_never_made_leaves_nothing(home, tmp_path):
+    """MUTATION: name the folder whatever the look at it said - red."""
+    room, host = _own_room(tmp_path)
+    (_projects(home) / "ab12cd34").rename(home / "before")
+    assert room.delete(host) is True and room.files_left == ""
+    assert not (_projects(home) / "ab12cd34").exists()
+
+
 @pytest.mark.parametrize("name", ["get_user_projects_root", "folder_where_it_lies"])
 def test_a_room_is_deleted_when_its_folder_cannot_be_asked(home, tmp_path, monkeypatch, name):
     """MUTATION: ask for the folder outside the `try` in `Room.delete` - red."""

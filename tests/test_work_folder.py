@@ -460,6 +460,23 @@ def test_a_path_is_judged_as_in_a_process_started_there(folders):
     assert fuzz_paths(*folders, draws=1500, seed=788) == []
 
 
+def test_a_path_with_a_null_byte_is_invalid(folders):
+    """For a read and a write, with and without a declared folder, wherever the byte stands: a part
+    that `..` takes back again counts as well. MUTATION: drop the question in `is_safe_path` -
+    red."""
+    from vaf.tools.filesystem import is_safe_path
+    rng = random.Random(946)
+    paths = ["x\0y", "/C:/~/x\0y", "a\0/../b", "\0"]
+    paths += [path for path in (draw(rng) for _ in range(1000))
+              if "\0" in path and not vaf.is_remote_path(path)]
+    assert len(paths) > 50
+    for declared in (None, folders[0]):
+        with vaf.work_folder(declared) if declared else nullcontext():
+            for path in paths:
+                for read in (True, False):
+                    assert is_safe_path(path, read_only=read) == (False, "Invalid path"), (path, read)
+
+
 def test_a_path_reads_the_same_under_windows_rules(monkeypatch):
     """Where `./C:\\x` is `C:\\x`, with and without a declared folder; run on every system.
     MUTATION: join the path as it is written - red."""

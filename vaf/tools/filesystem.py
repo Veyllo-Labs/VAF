@@ -687,6 +687,10 @@ def is_safe_path(path, *, read_only=False):
         return False, PATH_TOO_LONG_REFUSAL
     if is_remote_path(str(path or "")):
         return False, REMOTE_PATH_REFUSAL
+    # Asked of the text: no file system opens a path with a null byte in it, and what the checks
+    # below make of one depends on the system and the Python version.
+    if "\0" in str(path or ""):
+        return False, "Invalid path"
     try:
         # First resolve folder aliases
         resolved = _resolve_folder_alias(path)

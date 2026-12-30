@@ -11,6 +11,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **`vaf.open_for_write` saves below `Documents/VAF_Projects` only in ordinary folders.** Affected:
+  an application built on VAF that calls it without `expect_folder` or `dir_fd` for a file in a
+  project or chat folder that is a link, or behind a link that leads out of a chat's folder. It
+  raises `vaf.WriteRefused` there. Pass the real path of your folder instead.
+
 ### Changed
 
 - Documents, reports, workbooks, pictures and downloads that VAF saves into a chat's folder need an
@@ -22,8 +29,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The same holds for links you set up yourself below `VAF_Projects`: a project folder that is a link,
   and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
   or automation output any more, for administrators too. To save where such a link leads, name that
-  folder by its own path. If you build on VAF: `vaf.open_for_write` without `expect_folder` or
-  `dir_fd` refuses these with `vaf.WriteRefused`; pass the real path of your folder instead.
+  folder by its own path.
 
 ### Fixed
 

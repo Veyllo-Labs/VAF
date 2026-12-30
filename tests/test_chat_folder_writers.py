@@ -449,6 +449,17 @@ def test_the_refusal_names_the_link_and_what_to_do(chat):
         f.write("mine")
 
 
+def test_an_account_folder_in_capitals_is_an_account_folder(chat):
+    """Its chat's folder is judged too, also where it leads to another chat of the same account.
+    MUTATION: only small letters in the pattern of `own_folder_for_write` - red."""
+    account = chat.docs / "VAF_Projects" / "EF56AB78"
+    (account / "chat2").mkdir(parents=True)
+    _link(account / "chat1", account / "chat2")
+    with pytest.raises(path_jail.WriteRefused):
+        path_jail.open_for_write(account / "chat1" / "a.txt", "w")
+    assert list((account / "chat2").iterdir()) == []
+
+
 @pytest.mark.parametrize("below", ["VAF_Projects/ab12cd34/a\0b", "a\0b"])
 def test_a_nul_character_is_refused(chat, below):
     """MUTATION: no question for it in `open_for_write` - red."""

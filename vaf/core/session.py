@@ -2840,7 +2840,7 @@ def own_folder_for_write(folder) -> Optional[str]:
                 "folder, or name the folder it leads to by its own path") from None
     own = parts[:1]
     lies = ordinary(*own)
-    if own and re.fullmatch(r"[0-9a-f]{8}", os.path.basename(lies)):
+    if own and re.fullmatch(r"[0-9a-fA-F]{8}", os.path.basename(lies)):
         own = parts[:2]
         lies = ordinary(*own)
     if parts == own:

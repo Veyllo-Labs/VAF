@@ -561,13 +561,15 @@ chat's next reply.
 far, its text and its tool cards, and the rest follows below; a reply that has written nothing yet
 shows as running too, and esc stops it. A turn of a timer or a messenger has no question on record.
 Messages that wait behind the reply come after what it has done so far, with a line that says they are
-answered later. The service sends all this as one `live_replay` behind the chat, and the terminal
-draws each part of it only when it is not on the screen yet. Of a long reply it draws the newest 40
-steps and says how many it left out, and it says so when a part is missing because the service's
-record holds 64 KB of a text. The views of a sub-agent and of a workflow, which the replay can also
-hold, have no place in the terminal. Named boundary: a turn nobody asked for in this chat (a
-timer's, a messenger's, a sub-agent's summary) shows as running with its first word or step, because
-before that the service does not tell it from work that ends without a word.
+answered later. When a stop, from here or elsewhere, drops one of them, the terminal says that once
+too ("Which turn is whose" below). The service sends all this as one `live_replay` behind the chat,
+and the terminal draws each part of it only when it is not on the screen yet. Of a long reply it
+draws the newest 40 steps and says how many it left out, and it says so when a part is missing
+because the service's record holds 64 KB of a text. The views of a sub-agent and of a workflow,
+which the replay can also hold, have no place in the terminal. Named boundary: a turn nobody asked
+for in this chat (a timer's, a messenger's, a sub-agent's summary) shows as running with its first
+word or step, because before that the service does not tell it from work that ends without a word
+(a stopped sub-agent's result is taken in without a summary).
 
 **Jobs of the service.** While the service sets up vLLM or migrates the memory database
 (`maintenance_progress`), the terminal shows one notice at the start and one at the end, also when
@@ -683,14 +685,14 @@ reaches the service after the stop was handled, so the service keeps it and it s
 The stopped round's last text (with the stop notice) and its turn end still arrive in the same
 bubble; only what the round adds is shown, so nothing appears twice. "Stopped." is said then,
 below the closed bubble, with "Your messages sent after it were dropped too." when messages of
-this terminal waiting behind the stopped turn went with it and "Its sub-agents keep running."
-when a sub-agent runs (no scope is sent, as with the web Stop). Until then the chat counts as
-stopping: a second press sends nothing (`/interrupt` says "Already stopping the reply." when
-no reply is open), since a second stop would drop a message sent after the first. Opening
-another chat ends what the bar showed for the one left: it shows the chat now on screen. esc
-keeps every meaning it already has: it closes the completion menu, a modal screen and the
-focused sessions panel, and clears a text selection, and none of those presses stops the
-reply.
+this terminal waiting behind the stopped turn went with it, or "Waiting messages were dropped too;
+send them again if needed." when a browser's message that the screen calls waiting did, and "Its
+sub-agents keep running." when a sub-agent runs (no scope is sent, as with the web Stop). Until
+then the chat counts as stopping: a second press sends nothing (`/interrupt` says "Already stopping
+the reply." when no reply is open), since a second stop would drop a message sent after the first.
+Opening another chat ends what the bar showed for the one left: it shows the chat now on screen.
+esc keeps every meaning it already has: it closes the completion menu, a modal screen and the
+focused sessions panel, and clears a text selection, and none of those presses stops the reply.
 
 The app with its own agent (`vaf run --local`, or `vaf run` when no service runs) stops a reply with
 the same keys and says the same (`AgentBridge.stop_turn`). There the terminal calls the engine's
@@ -728,11 +730,13 @@ the service sends for every turn that leaves its queue, also one that was droppe
 or that left without an answer. The end of a browser's turn or of a sub-agent's summary ends
 none of this terminal's messages. When a Stop pressed elsewhere drops a waiting message, the
 bar goes back to "ready" without an esc and the terminal says once "Waiting messages were
-dropped by a stop elsewhere; send them again if needed.", below the closed bubble. The service
-stores a message only with its answer, so a dropped one is gone from the chat once it is
-opened again. The state of a turn is
-read from the frames' types and ids and from what the terminal sent itself, never from the
-reply's text, so a reply that quotes a stop notice changes nothing.
+dropped by a stop elsewhere; send them again if needed.", below the closed bubble. The same is said
+when it drops a browser's message that the screen calls waiting. When such a message is gone after
+a lost connection, the terminal says "The messages waiting in this chat will not be answered any
+more; send them again if needed.". The service stores a message only with its answer, so a dropped
+one is gone from the chat once it is opened again. The state of a turn is read from the frames'
+types and ids and from what the terminal sent itself, never from the reply's text, so a reply that
+quotes a stop notice changes nothing.
 
 **When the connection ends.** A restart, an update, a lost connection and a laptop that slept look
 alike: the terminal connects again by itself, at once, then every second, after a minute every five

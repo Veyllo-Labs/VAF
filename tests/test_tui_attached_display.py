@@ -616,6 +616,123 @@ def test_a_running_reply_stands_below_its_own_question(boot, opened, live, order
     assert bridge._running_seen[CHAT] == "t-1"
 
 
+def _waiting(service, count=2):
+    """A browser's reply runs, and `count` of its messages wait."""
+    _runs_elsewhere(service, [_text("One", turn="t-1")], turn="t-1")
+    service.turns[CHAT] = [f"t-{n}" for n in range(1, count + 2)]
+
+
+_STOPPED_TOO = "Stopped. Waiting messages were dropped too; send them again if needed."
+_ELSEWHERE = "Waiting messages were dropped by a stop elsewhere; send them again if needed."
+_GONE = ("The messages waiting in this chat will not be answered any more; send them again if "
+         "needed.")
+
+
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("stop, said", [
+    ("here", [_STOPPED_TOO]), ("elsewhere", [_ELSEWHERE]), ("elsewhere, then here", [_STOPPED_TOO]),
+    ("here, with one of its own", [_STOPPED_TOO]),
+    ("elsewhere, with one of its own", [_ELSEWHERE]), ("late", [_ELSEWHERE]), ("none", [])])
+@pytest.mark.parametrize("again", [False, True])
+def test_a_waiting_message_that_a_stop_drops_is_said_once(link, stop, said, count, again):  # noqa: F811
+    """The screen said it would be answered. MEASURED BEFORE: "Stopped." or nothing. `late`: the
+    reply had ended, so each drop finds a closed bubble. MUTATION: do not look at the announced
+    turns; say it for one that starts; say it per message; two notes with a stop from here - red."""
+    _waiting(link.service, count)
+    bridge, events = link.opened()
+    if again:
+        link.lose(running=True)
+        assert link.again()
+    service = link.service
+    _read_all(bridge, service)
+    assert link.notes()[0].startswith("Waiting: ")
+    events.calls.clear()
+    if "own" in stop:
+        bridge.submit_turn("mine")
+        _read_all(bridge, service)
+        events.calls.clear()
+    if stop == "late":
+        service.push(_end("One", turn="t-1"))
+        service.left(CHAT, "t-1")
+    if stop.startswith("here"):
+        bridge.stop_turn(from_key=True)
+    elif stop == "none":
+        for turn in service.turns[CHAT][1:]:
+            service.left(CHAT, turn)
+    else:
+        service.drop_waiting(CHAT)
+    if stop.endswith("then here"):
+        _read_all(bridge, service)
+        bridge.stop_turn(from_key=True)
+    if stop != "late":
+        _read_all(bridge, service)
+        assert link.notes() == []               # nothing inside the open reply
+        service.push(_end("One", turn="t-1"))
+        service.left(CHAT, "t-1")
+    _read_all(bridge, service)
+    assert link.notes() == said
+    assert not bridge.turn_running and events.of("presence")[-1] == ("idle", "")
+
+
+@pytest.mark.parametrize("own_first", [False, True])
+def test_one_stop_that_drops_both_kinds_is_said_once(link, own_first):  # noqa: F811
+    """Each drop finds a closed bubble. MUTATION: count each kind for itself - red, one of the two
+    orders each."""
+    _waiting(link.service, 1)
+    bridge, events = link.opened()
+    bridge.submit_turn("mine")
+    link.service.push(_end("One", turn="t-1"))
+    link.service.left(CHAT, "t-1")
+    _read_all(bridge, link.service)
+    events.calls.clear()
+    turns = link.service.turns[CHAT][1:]
+    for turn in reversed(turns) if own_first else turns:
+        link.service.left(CHAT, turn, dropped=True)
+    _read_all(bridge, link.service)
+    assert link.notes() == [_ELSEWHERE] and not bridge.busy
+
+
+@pytest.mark.parametrize("while_away, said", [
+    ("dropped", [_GONE]), ("restarted", [_GONE]), ("started", []), ("answered", [])])
+def test_a_waiting_message_that_is_gone_after_a_reconnect_is_said(link, while_away, said):  # noqa: F811
+    """MUTATION: do not look at the announced turns; take a started or an answered one for gone -
+    red."""
+    _waiting(link.service, 1)
+    bridge, events = link.opened()
+    _read_all(bridge, link.service)
+    events.calls.clear()
+    if while_away == "dropped":
+        link.service.turns[CHAT] = ["t-1"]
+    elif while_away in ("started", "answered"):
+        link.service.store(CHAT, "One", turn="t-1", asked="asked in the browser")
+        link.service.live[CHAT] = []
+    if while_away == "answered":
+        link.service.store(CHAT, "Two", turn="t-2", asked="a message")
+    after = link.lose(running=while_away != "restarted")
+    assert link.again()
+    _read_all(bridge, after)
+    assert [n for n in link.notes() if "waiting" in n.lower()] == said
+
+
+def test_a_waiting_message_dropped_while_the_service_showed_another_chat(boot):  # noqa: F811
+    """Its end is told to nobody here; the chat asked for again lacks it. MUTATION: do not compare
+    the announced turns with that answer - red."""
+    _waiting(boot.service)
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    _read_all(bridge, boot.service)
+    events.calls.clear()
+    boot.service.chats[OTHER] = []
+    boot.service.subscribed = OTHER
+    boot.service.turns[CHAT] = ["t-1"]
+    boot.service.push(boot.service.history(OTHER))
+    assert _until(lambda: boot.service.sent_types().count("load_session") == 2)
+    _read_all(bridge, boot.service)
+    boot.service.push(_end("One", turn="t-1"))
+    _read_all(bridge, boot.service)
+    assert [n for (n,) in events.of("system_note")] == [_ELSEWHERE]
+
+
 def test_questions_are_not_lost_with_the_replay(link):  # noqa: F811
     """The connection ends between a chat and its replay, or the person writes before it came.
     MUTATION: drop either look - red."""
@@ -653,7 +770,9 @@ def test_a_cut_reply_that_ended_is_not_taken_for_whole(boot, then, streamed):  #
         boot.service.left(CHAT, turn)
     _read_all(bridge, boot.service)
     assert "".join(_said(events)) == _LONG + (" that goes on." if then == "live end" else "")
-    assert events.of("system_note") == ([] if then == "live end" else [(sb.CUT_NOTE,)])
+    assert events.of("system_note") == ([] if then == "live end" else [(
+        "This reply was too long to be shown whole here. Open another chat and then this one again "
+        "to read all of it.",)])
     assert not bridge.turn_running and len(events.of("agent_message_done")) == 1
 
 
@@ -706,6 +825,91 @@ def test_a_reply_taken_back_while_away_is_replaced_below(link):  # noqa: F811
     after.push(_text("After all"))
     _read_all(bridge, after)
     assert _said(events) == ["Before", "After", " all"]
+
+
+@pytest.mark.parametrize("live, said", [
+    (["The answer is 4", "The answer is 43"], ["The answer is 42", "The answer is 43"]),
+    (["The answer is 42."], ["The answer is 42", "."]),
+    (["The answer is "], ["The answer is 42"])])
+@pytest.mark.parametrize("record", [["The answer is "], []])
+def test_a_shorter_text_in_the_record_may_be_a_new_beginning(link, live, said, record):  # noqa: F811
+    """The record has less of a round than the screen, or none, without the mark of a cut: a retry began it
+    anew, or its last frame only left something out, which draws nothing here as it does live.
+    MEASURED BEFORE: nothing of the retry came. MUTATION: do not remember it; draw it at once - red."""
+    bridge, events = link.opened()
+    link.service.push(_text("The answer is 42"))
+    assert _until(lambda: _said(events) == ["The answer is 42"])
+    _runs_elsewhere(link.service, [_text(t) for t in record])
+    after = link.lose(running=True)
+    assert link.again()
+    for text in live:
+        after.push(_text(text))
+    after.push(_end(live[-1]))
+    _read_all(bridge, after)
+    assert _said(events) == said and len(events.of("turn_finished")) == 1
+
+
+def test_an_end_once_more_leaves_the_next_turn_running(boot):  # noqa: F811
+    """The replay ended the first turn, and the next question is up. MEASURED BEFORE: "ready", and
+    esc sent nothing. MUTATION: let that end clear what runs - red."""
+    _waiting(boot.service, 1)
+    boot.service.live[CHAT] = [_text("One", turn="t-1"), _end("One", turn="t-1")]
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.push(_end("One", turn="t-1"))
+    _read_all(bridge, boot.service)
+    assert bridge.turn_running and events.of("presence")[-1] == ("thinking", "")
+    boot.service.push(_end("Two", turn="t-2"))
+    _read_all(bridge, boot.service)
+    assert not bridge.turn_running and _said(events) == ["One", "Two"]
+
+
+@pytest.mark.parametrize("then", ["live end", "left"])
+@pytest.mark.parametrize("rounds, missing", [(["A"], True), (["A long ", "text and more"], False)])
+def test_a_cut_end_below_an_open_reply(boot, then, rounds, missing):  # noqa: F811
+    """The end was cut and the rounds before it hold less, or all of it. MUTATION: do not remember
+    it; say it although the rounds have all - red."""
+    _runs_elsewhere(boot.service, [*(_text(t, n) for n, t in enumerate(rounds)),
+                                   _end(_LONG + sb.CUT_MARK)])
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    if then == "live end":
+        boot.service.push(_end(_LONG + " and more"))
+    boot.service.left(CHAT, "t-run")
+    _read_all(bridge, boot.service)
+    assert events.of("system_note") == ([(sb.CUT_NOTE,)] if missing and then == "left" else [])
+    assert "".join(_said(events)) == ("A" if missing and then == "left" else _LONG + " and more")
+    assert len(events.of("turn_finished")) == 1
+
+
+@pytest.mark.parametrize("seen, over", [("nothing", True), ("nothing", False), ("its tool", True),
+                                        ("its tool", False), ("all", True)])
+@pytest.mark.parametrize("silent", [True, False])
+def test_what_a_turn_does_after_its_end_while_away(link, seen, over, silent):  # noqa: F811
+    """The runner's correction pass works on under the same turn; its text has no round, and the
+    record keeps one end, the last. MEASURED BEFORE: none of it was drawn. MUTATION: leave out all of
+    a turn whose end is on the screen; draw all of it again; leave its end out - red."""
+    bridge, events = link.opened()
+    first = [_text("I look"), _tool("start"), _tool("end"), _text("It runs.", 2)]
+    more = [_tool("start", call="c9"), _tool("end", call="c9"),
+            *([] if silent else [_text("Now it does.", None)])]
+    ended, end = _end("I lookIt runs."), _end("" if silent else "Now it does.")
+    for frame in (*first, ended, *{"nothing": [], "its tool": more[:1], "all": [*more, end]}[seen]):
+        link.service.push(frame)
+    _read_all(bridge, link.service)
+    _runs_elsewhere(link.service, [*first, *more, end] if over else [*first, ended, *more])
+    after = link.lose(running=True)
+    assert link.again()
+    if not over:
+        _read_all(bridge, after)
+        assert bridge.turn_running
+    if seen != "all":
+        after.push(end)
+    after.left(CHAT, "t-run")
+    _read_all(bridge, after)
+    assert _said(events) == ["I look", "It runs."] + ([] if silent else ["Now it does."])
+    assert len(events.of("tool_start")) == len(events.of("tool_end")) == 2
+    assert len(events.of("turn_finished")) == 2 and not bridge.turn_running
 
 
 def test_a_turn_that_goes_on_after_its_replayed_end(boot):  # noqa: F811
@@ -839,13 +1043,110 @@ def _fuzz_once(bridge, events, rnd):
     bridge.command_refusal("undo"), bridge.turn_running
 
 
+def _record(frames, cut):
+    """What the live record has of these frames: the newest text of a round in its first place, none
+    of a round taken back, one end, the last, whose text may be cut."""
+    kept = {}
+    for n, frame in enumerate(frames):
+        kind = frame["type"]
+        if kind == "clear_last_assistant":
+            kept.pop(("text", frame["round"]), None)
+        elif kind == "agent_message_update":
+            kept[("text", frame["round"])] = frame
+        elif kind == "message_complete":
+            kept.pop("end", None)
+            text = frame["content"]
+            kept["end"] = dict(frame, content=text[:cut] + sb.CUT_MARK) if cut and cut < len(text) else frame
+        else:
+            kept[n] = frame
+    return list(kept.values())
+
+
+def _fuzz_turn(bridge, events, rnd):
+    """A random turn, of which the terminal saw a part live, then a replay, then the rest live: every
+    text and tool is drawn, once, and the bar and the notes are true at its end."""
+    bridge._forget_turn()
+    bridge._drawn.clear(), bridge._over.clear(), bridge._running_seen.clear()
+    bridge._ended = (None, set(), {})
+    bridge.session.messages.clear()
+    frames, texts, tools, rounds = [], [], 0, rnd.randrange(1, 4)
+    retry, corrected = rnd.random() < 0.3, rnd.random() < 0.4
+    short = not corrected and not retry and rnd.random() < 0.4      # the last text comes whole with the end
+    for number in range(1, rounds + 1):
+        text = "".join(rnd.choice("abc") for _ in range(rnd.randrange(3, 12)))
+        if retry and number == rounds:
+            frames += [_text(text, number),
+                       {"type": "clear_last_assistant", "sessionId": CHAT, "round": number}]
+            again = text[:rnd.randrange(1, len(text))]
+            old, text = text, again + "".join(rnd.choice("abc") for _ in range(rnd.randrange(0, 9)))
+            frames.append(_text(again, number))
+        else:
+            frames.append(_text(text[:rnd.randrange(1, len(text))], number))
+        if not (short and number == rounds):
+            frames.append(_text(text, number))
+        texts.append(text)
+        if rnd.random() < 0.5 and number < rounds:
+            tools += 1
+            frames += [_tool("start", call=f"c{tools}"), _tool("end", call=f"c{tools}")]
+    frames.append(_end("".join(texts)))
+    first_end = len(frames)
+    if corrected:
+        tools += 1
+        frames += [_tool("start", call=f"c{tools}"), _tool("end", call=f"c{tools}")]
+        said = rnd.choice(("", "xyz", "zz"))
+        frames += [_text(said[:1], None), _text(said, None)] if said else []
+        frames.append(_end(said))
+        texts.append(said)
+    seen = rnd.randrange(len(frames) + 1)
+    there = rnd.randrange(min(seen, len(frames) - 1), len(frames)) + 1
+    cut = rnd.choice((0, 0, 2, 5))
+    waits = rnd.random() < 0.5
+    record, before = _record(frames[:there], cut), len(events.calls)
+    for frame in frames[:seen]:
+        bridge._on_frame(frame)
+    bridge._held = [{"role": "user", "content": "next", "turnId": "t-next"}] if waits else []
+    bridge._on_frame({"type": "live_replay", "sessionId": CHAT, "events": record})
+    ended = frames[there - 1]["type"] == "message_complete"
+    lost_end = ended and there == len(frames) and rnd.random() < 0.3
+    if ended and not lost_end and seen < there:
+        bridge._on_frame(frames[there - 1])                 # the end, once more
+    # A cut end is live the first one, after which the next turn's own frames show it.
+    if there == len(frames) and not lost_end and not record[-1]["content"].endswith(sb.CUT_MARK):
+        assert bridge.turn_running == waits
+    for frame in frames[there:]:
+        bridge._on_frame(frame)
+    bridge._on_frame({"type": "turn_left_queue", "sessionId": CHAT, "turnId": "t-run"})
+    calls = events.calls[before:]
+    drawn = "".join(c[1] for c in calls if c[0] == "agent_chunk")
+    missing = lost_end and cut and drawn != "".join(texts)
+    if retry:
+        assert old.startswith(texts[rounds - 1]) or texts[rounds - 1] in drawn
+        assert corrected is False or drawn.endswith(texts[-1])
+    elif missing:
+        assert short and "".join(texts).startswith(drawn)
+    else:
+        assert drawn == "".join(texts), (drawn, texts)
+    # Known to be missing only when the cut end still has more than the screen.
+    assert (("system_note", sb.CUT_NOTE) in calls) == bool(missing and not retry and cut >= len(drawn))
+    for kind in ("tool_start", "tool_end"):
+        assert sum(c[0] == kind for c in calls) == tools
+    # The record keeps the last end only, and a cut one closes nothing: the turn went on below it.
+    one = there == len(frames) or (there > first_end and any(
+        str(e.get("content")).endswith(sb.CUT_MARK) for e in record))
+    ends = 1 if not corrected or (seen < first_end and one) else 2
+    assert sum(c[0] == "turn_finished" for c in calls) == ends
+    bridge._running_seen.clear()
+
+
 def test_random_frames(boot):  # noqa: F811
-    """300 seeded frames through one bridge. MUTATION: take `appRoom` for a dict; the turn of an
-    event for a string; `done` for a number - red."""
+    """300 seeded frames and 300 seeded turns through one bridge. MUTATION: take `appRoom` for a
+    dict; the turn of an event for a string; `done` for a number; any of the four looks above (a
+    shorter text, an end once more, a cut end, a turn that goes on) - red."""
     bridge, events = boot.run(CHAT)
     rnd = random.Random(7900)
     for _ in range(300):
         _fuzz_once(bridge, events, rnd)
+        _fuzz_turn(bridge, events, rnd)
         bridge._stops.clear()
     boot.service.push({"type": "agent_message_append", "sessionId": CHAT, "content": "still here"})
     _start(bridge)

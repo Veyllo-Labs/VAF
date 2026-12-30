@@ -77,18 +77,23 @@ as one `live_replay` behind the chat's `history_update`: the frames of the runni
 go through the handlers of live frames (`_on_replay`), so the live rest goes on in the same bubble.
 Nothing is drawn twice: a tool step has a key of its own (`_new_step`), a round is fed only by what
 it adds, and a turn whose stored answer is in the transcript, or whose end is on the screen
-(`_drawn`), is left out. The service sends the end of a turn live even when the replay had it; any
+(`_drawn`), is left out, but for what it did after that end (`_after_the_end`). The service sends
+the end of a turn live even when the replay had it; any
 other frame that comes behind a replay was recorded after it, so it is news. The record keeps a
 round's newest text and no retraction: a round this terminal has with another text was taken back
-while it was away, and its replacement starts below.
+while it was away, and its replacement starts below. With less text there, or none, that shows only
+when the next frame differs (`_begun_anew`).
 - The questions no answer is stored for are the last messages of the `history_update`. They wait for
   the replay (`_held`), so each part of it stands below its own; the ones still waiting for their
   turn come last, with a line that says so.
 - A turn that has written nothing yet is known by `isActive` with its question, or by `live`
   (`_mark_running`). Both name work whose end the service tells (`turn_left_queue`, or the
-  `message_complete` of VAF's own words). Named boundary: with neither, `isActive` can also be the
-  summary of a sub-agent about to begin, whose end nobody tells when there is nothing to say, so
-  such a turn, a timer's or a messenger's too, shows with its first word or step.
+  `message_complete` of VAF's own words). Named boundary: with neither, `isActive` can also be
+  the runner taking in a sub-agent's result (vaf/core/headless_runner.py holds the chat for it,
+  `try_claim_session`). A summary that begins ends with a `message_complete`, a failed one too, but
+  none begins when every result is a sub-agent the person stopped, or when the chat's account has
+  no access any more (`TurnRefused`): then the chat is let go without a frame. So such a turn, a
+  timer's or a messenger's too, shows with its first word or step.
 - Only the newest steps are drawn (REPLAY_CAP), and a line says how many are not.
 - The record cuts a text at 64 KB. The live frames go on from there; when none does, a line says that
   a part is missing (`_cut`).
@@ -100,7 +105,9 @@ ends with the first frame that ends ITS turn: `message_complete`, or `turn_left_
 the service's queue sends for every turn that leaves it, on every way out, a dropped one
 (`dropped`) included. The end of another turn (a browser's, the summary after a sub-agent,
 which names none) ends none of them. A message that a stop from elsewhere dropped is said once
-per burst (`DROPPED_ELSEWHERE_NOTE`), below the closed bubble. The service sends a chat's
+per burst (`DROPPED_ELSEWHERE_NOTE`), below the closed bubble. So is a browser's message that the
+screen calls waiting (`_asked_later`); one that is gone after a reconnect is said then
+(`WAITING_GONE_NOTE`). The service sends a chat's
 `turn_left_queue` only to a connection that shows the chat, so a chat opened again is matched
 with its `history_update`: with no turn of it active nothing is waited for, else a message
 whose turn is not among its messages has left. Named boundary: the service keeps the last 20
@@ -127,7 +134,7 @@ The service answers `generation_stopped`, an acknowledgement and not the turn's 
 runner sees the flag later, and the stopped turn's own frames (the round's text with the stop
 notice, then `message_complete`) still arrive and end its bubble. A stop is over once it is
 acknowledged, every message that had not ended when it was pressed has ended, and no turn of
-the chat is seen running. "Stopped." is said then, below the closed bubble, with a clause when
+the chat is seen running. "Stopped." is said then, below the closed bubble, with one clause when
 messages waiting behind the stopped turn were dropped with it. Until then the chat counts as
 stopping, so a second press sends nothing: a second stop would drop a message sent after the
 first. A message sent after the press reaches the service after the stop was handled, so the
@@ -341,7 +348,8 @@ CHAT_CHANGED_NOTE = "Another chat opened before your message went out."
 # Stopping a turn (module docstring, STOPPING A TURN). NOTHING_RUNNING_NOTE, ALREADY_STOPPING_NOTE
 # and the STOPPED_ notes are the in-process lane's too (agent_bridge.py).
 NOTHING_RUNNING_NOTE = "Nothing is running in this chat."
-CUT_NOTE = ("This reply was too long to be shown whole here. Open the chat again to read all of it.")
+CUT_NOTE = ("This reply was too long to be shown whole here. Open another chat and then "
+            "this one again to read all of it.")
 OLDER_STEPS_NOTE = "1 earlier step of this reply is not shown."
 OLDER_STEPS_MANY_NOTE = "{n} earlier steps of this reply are not shown."
 ASKED_LATER_NOTE = "Waiting: this message is answered after the current reply."
@@ -350,9 +358,12 @@ ALREADY_STOPPING_NOTE = "Already stopping the reply."
 STOP_CHAT_CHANGED_NOTE = "Another chat opened before the stop went out; nothing was stopped."
 STOPPED_NOTE = "Stopped."
 STOPPED_DROPPED_NOTE = " Your messages sent after it were dropped too."
+STOPPED_WAITING_NOTE = " Waiting messages were dropped too; send them again if needed."
 STOPPED_KEPT_NOTE = " Its sub-agents keep running."
 DROPPED_ELSEWHERE_NOTE = ("Waiting messages were dropped by a stop elsewhere; send them again if "
                           "needed.")
+WAITING_GONE_NOTE = ("The messages waiting in this chat will not be answered any more; send them "
+                     "again if needed.")
 
 # How long the boot waits for the service to open the chosen chat, in seconds.
 OPEN_TIMEOUT_S = 10.0
@@ -587,15 +598,15 @@ class _Stop:
     """One stop of a chat, from the press until it is over (module docstring, STOPPING A TURN).
     `ask`: its request (`_asks`), which tells its acknowledgement from an earlier stop's;
     `waits`: this terminal's messages that had not ended at the press; `with_another`: more
-    than one turn went with it; `dropped`: one of them never ran; `acked` and `kept`: what the
-    service answered."""
-    __slots__ = ("ask", "waits", "with_another", "dropped", "acked", "kept")
+    than one turn went with it; `dropped`: one of them never ran; `others`: one did not that
+    the screen calls waiting; `acked` and `kept`: what the service answered."""
+    __slots__ = ("ask", "waits", "with_another", "dropped", "others", "acked", "kept")
 
     def __init__(self, ask, waits, with_another: bool) -> None:
         self.ask = ask
         self.waits = set(waits)
         self.with_another = with_another
-        self.dropped = self.acked = self.kept = False
+        self.dropped = self.others = self.acked = self.kept = False
 
 
 def _turn_of(frame) -> Optional[str]:
@@ -690,6 +701,13 @@ class ServiceBridge(LocalCommands):
         # whose text the live record had cut.
         self._held: List[Dict[str, Any]] = []
         self._cut: set = set()
+        # The rounds on the screen that the live record had with less text: a retry may have begun
+        # them anew. And what was drawn of the turn that ended last (turn, tools, texts): the
+        # runner's correction pass can go on in it.
+        self._begun_anew: set = set()
+        self._ended: Tuple[Optional[str], set, Dict[Any, str]] = (None, set(), {})
+        # The turns the screen says are answered later (`ASKED_LATER_NOTE`), until each has left.
+        self._asked_later: set = set()
         # How many ends of a turn that names no id were told, per chat (`_runs_unseen`).
         self._unnamed_ends: Dict[str, int] = {}
         # While the avatar shows that a turn worked: the timer that ends it.
@@ -1120,6 +1138,9 @@ class ServiceBridge(LocalCommands):
                                     + (part_done if seen in mine.values() else ""))
         if reply_cut and seen not in mine.values():
             self.events.system_note(REPLY_CUT_OFF_NOTE + part_done)
+        if not gone and self._asked_later - asked - answered - {seen, *mine.values()}:
+            self.events.system_note(WAITING_GONE_NOTE)
+        self._asked_later &= asked - answered
         self._say_elsewhere(same)
         if others and not redraw and not gone:
             self._draw_transcript(self._opened, others, False)
@@ -1283,6 +1304,7 @@ class ServiceBridge(LocalCommands):
             return
         self._forget_turn()
         self._drawn.clear()
+        self._asked_later.clear()
         if previous.id != sid:
             self.events.context(0, 0)           # the figures on screen are the other chat's
         if previous.id and previous.id != sid:
@@ -1376,6 +1398,9 @@ class ServiceBridge(LocalCommands):
                     _remember(self._guessed, client, sid)
         for client, _turn in gone:
             self._end_message(sid, client)
+        if self._asked_later - here:
+            self._waiting_dropped(sid)
+        self._asked_later &= here
 
     @staticmethod
     def _open_questions(frame) -> List[Dict[str, Any]]:
@@ -1424,7 +1449,9 @@ class ServiceBridge(LocalCommands):
         self._draw_messages(now)
         if turn is None:
             runs = _turn_of(now[0]) if runs is _NOTHING else runs
-            waiting = sum(_turn_of(m) != runs for m in now)
+            later = [_turn_of(m) for m in now if _turn_of(m) != runs]
+            self._asked_later.update(later)
+            waiting = len(later)
             if waiting:
                 self.events.system_note(ASKED_LATER_NOTE if waiting == 1
                                         else ASKED_LATER_MANY_NOTE.format(n=waiting))
@@ -1623,10 +1650,23 @@ class ServiceBridge(LocalCommands):
             elif dropped and client not in self._drop_told.get(sid, ()):
                 self._drop_told[sid] = {client, *mine}
                 self._drop_due.add(sid)
+                self._asked_later.clear()
         with self._state_lock:
             self._asks[:] = [a for a in self._asks
                              if not (a["kind"] == "chat" and a["client_id"] == client)]
         return True
+
+    def _waiting_dropped(self, sid: str) -> None:
+        """A message of another client that the screen calls waiting never runs: said with the stop
+        from here if there is one, else like this terminal's own, once per burst."""
+        with self._lock:
+            stop = self._stops.get(sid)
+            if stop is not None:
+                stop.others = True
+                return
+            self._drop_told[sid] = set(self._unfinished.get(sid) or {})
+            self._drop_due.add(sid)
+            self._asked_later.clear()
 
     def _message_refused(self, entry: Dict[str, Any]) -> None:
         """The service did not take this message (its request in `_asks`): it never runs, so no
@@ -1717,6 +1757,10 @@ class ServiceBridge(LocalCommands):
         sid, turn = str(self.session.id), _turn_of(frame)
         dropped = frame.get("dropped") is True
         ended = self._end_turn(sid, turn, dropped=dropped, left=True)
+        waited = turn in self._asked_later
+        self._asked_later.discard(turn)
+        if waited and dropped and not ended:
+            self._waiting_dropped(sid)
         with self._lock:
             seen = self._running_seen.get(sid)
             # Also a bubble still open with no turn seen running: a turn state (`idle`) ended
@@ -1730,7 +1774,7 @@ class ServiceBridge(LocalCommands):
                 self._running_seen.pop(sid, None)
         if closes:
             self._close_turn("")
-        if closes or ended:
+        if closes or ended or waited:
             self._settle_stop(sid)
             self._show_presence()
 
@@ -1812,8 +1856,13 @@ class ServiceBridge(LocalCommands):
         if frame.get("role", "assistant") != "assistant":
             return
         self._seen_running(frame)
-        if self._feed.update(_round_of(frame), frame.get("content")) and not self._replaying:
-            self._cut.discard(_round_of(frame))
+        key, text = _round_of(frame), frame.get("content")
+        if key in self._begun_anew and isinstance(text, str) and not self._feed.fed(key).startswith(text):
+            self._begun_anew.discard(key)
+            if not text.startswith(self._feed.fed(key)):
+                self._feed.clear(key)
+        if self._feed.update(key, text) and not self._replaying:
+            self._cut.discard(key)
 
     def _on_message_append(self, frame) -> None:
         text = str(frame.get("content") or "")
@@ -1832,8 +1881,12 @@ class ServiceBridge(LocalCommands):
         self._feed.seal()
 
     def _on_turn_end(self, frame) -> None:
-        self._seen_running(frame, False)
         sid, turn, content = str(self.session.id), _turn_of(frame), str(frame.get("content") or "")
+        with self._lock:
+            next_runs = (not self._replaying and turn in self._drawn
+                         and self._running_seen.get(sid) not in (None, turn))
+        if not next_runs:                   # else an end once more, and the next turn runs already
+            self._seen_running(frame, False)
         with self._lock:
             stopped = sid in self._stops
         # A turn that failed ends without a text.
@@ -1843,6 +1896,10 @@ class ServiceBridge(LocalCommands):
         # pass ends it a second time).
         again = (not self._replaying and self._drawn.get(turn) and not self._feed.any_bubble
                  and not self._tools_ran)
+        if turn is not None:
+            tools, texts = self._ended[1:] if self._ended[0] == turn else (set(), {})
+            self._ended = (turn, tools | {step[1] for step in self._steps},
+                           {**texts, **self._feed._fed})
         if not again:
             self._close_turn(content)
         if turn is not None:
@@ -1863,7 +1920,16 @@ class ServiceBridge(LocalCommands):
         events = [event for event in (events if isinstance(events, list) else ())
                   if isinstance(event, dict) and event.get("type") in _REPLAYED
                   and str(event.get("sessionId") or sid) == sid
-                  and (_turn_of(event) is None or _turn_of(event) not in stored.union(self._drawn))]
+                  and (_turn_of(event) is None or _turn_of(event) not in stored)]
+        # A round the record lacks was taken back, and its retry has written nothing yet.
+        self._begun_anew |= set(self._feed._fed) - {_round_of(event) for event in events
+                                                    if event["type"] == "agent_message_update"}
+        news = {_turn_of(event) for event in events if self._after_the_end(event)}
+        last = {_turn_of(event): event for event in events}     # an end before them is the first one
+        events = [event for event in events
+                  if _turn_of(event) not in self._drawn or self._after_the_end(event)
+                  or (event["type"] == "message_complete" and _turn_of(event) in news
+                      and last[_turn_of(event)] is event)]
         older = _older_steps(events)
         said = False
         self._replaying = True
@@ -1894,6 +1960,19 @@ class ServiceBridge(LocalCommands):
         if self.turn_running:
             self._show_presence()
 
+    def _after_the_end(self, event) -> bool:
+        """Whether this event of a replay is a step that the turn that ended last did after its end:
+        a tool or a round that was not on the screen then. The correction's text has no round."""
+        turn, tools, texts = self._ended
+        step = _step_of(event)
+        if turn is None or _turn_of(event) != turn or step is None:
+            return False
+        if step[0] == "tool":
+            return isinstance(event.get("toolId"), str) and event["toolId"] not in tools
+        text = event.get("content")
+        return step[2] not in texts or (step[2] is None and isinstance(text, str)
+                                        and not texts[None].startswith(text))
+
     def _draw_event(self, event) -> None:
         """One event of a replay, through the handler of its live frame. A text the record had cut
         is drawn without the mark, so that the live rest goes on from it."""
@@ -1906,6 +1985,8 @@ class ServiceBridge(LocalCommands):
             shown = self._feed.fed(key)
             if not content.startswith(shown) and not shown.startswith(content):
                 self._feed.clear(key)       # taken back while this terminal was away
+            elif not cut and len(content) < len(shown):
+                self._begun_anew.add(key)   # the next text that differs shows whether it was
             if cut and len(shown) <= len(content):
                 self._cut.add(key)
         elif event["type"] == "message_complete" and cut:
@@ -1914,7 +1995,8 @@ class ServiceBridge(LocalCommands):
             self._seen_running(event)
             if not self._feed.any_bubble:
                 self._feed.update(_FINAL_KEY, content)
-                self._cut.add(_FINAL_KEY)
+            if len(split_reasoning(content)[0]) >= len(self._feed.reply_shown):
+                self._cut.add(_FINAL_KEY)       # else the rounds on the screen have more
             if _turn_of(event) is not None:
                 return
             event = dict(event, content="")         # VAF's own words: no other frame ends them
@@ -1977,6 +2059,7 @@ class ServiceBridge(LocalCommands):
         self._tool_starts.clear()
         self._steps.clear()
         self._cut.clear()
+        self._begun_anew.clear()
         self._tools_ran = self._tool_stopped = False
         self._streaming = False
         self._carried = None
@@ -2006,8 +2089,8 @@ class ServiceBridge(LocalCommands):
 
     def _settle_stop(self, sid: str) -> None:
         """Say what a stop of the chat on screen left to say, once nothing of it is live: the
-        stop from here that is over, then a message a stop from elsewhere dropped. Both only
-        below a closed bubble."""
+        stop from here that is over, and a message a stop from elsewhere dropped. Both in one note
+        and only below a closed bubble."""
         with self._lock:
             live = sid in self._running_seen or self._feed.any_bubble
             stop = self._stops.get(sid)
@@ -2020,9 +2103,10 @@ class ServiceBridge(LocalCommands):
         if over:
             self.events.system_note(
                 STOPPED_NOTE
-                + (STOPPED_DROPPED_NOTE if stop.dropped and stop.with_another else "")
+                + (STOPPED_WAITING_NOTE if stop.others or due
+                   else STOPPED_DROPPED_NOTE if stop.dropped and stop.with_another else "")
                 + (STOPPED_KEPT_NOTE if stop.kept else ""))
-        if due:
+        elif due:
             self.events.system_note(DROPPED_ELSEWHERE_NOTE)
 
     def _stop_ended(self, sid: str) -> None:

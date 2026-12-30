@@ -2198,8 +2198,7 @@ class Agent:
         two workers the later one sees the file the earlier one holds.
 
         An agent that stays on another file than the one a reply is running on takes THAT file
-        for this turn, with the setting it came from, so the next turn looks at the newest
-        setting again. Its own file would be loaded under the reply."""
+        for this turn. Its own file would be loaded under the reply."""
         try:
             named = self._changed_local_model(config)
             with _LOCAL_FILE_LOCK:
@@ -2209,8 +2208,11 @@ class Agent:
                                  if a.model_path != self.model_path
                                  and os.path.isfile(a.model_path)), None)
                     if used is not None:
+                        # Taken from no setting (one that equals none), so the next turn looks
+                        # at the config again. The other agent's setting would not do: after a
+                        # self-healed download it names another file than the one that runs.
                         self._take_local_file((used.repo_id, used.filename, used.model_path),
-                                              used._resolved_model_setting)
+                                              object())
                 self._holds_local_file = True       # before another worker can look
         finally:
             self._holds_local_file = True           # also when the step above raised

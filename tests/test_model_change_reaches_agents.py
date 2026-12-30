@@ -276,6 +276,25 @@ def test_a_worker_already_on_the_chosen_file_takes_the_file_in_use_too(server, t
     assert chosen.filename == NEW
 
 
+def test_a_borrowed_file_is_given_back_when_its_agent_runs_another_than_it_chose(server, tmp_path):
+    """The agent beside it loaded a replacement for the chosen file, which is there again now.
+    MUTATION: record the other agent's setting with the borrowed file - the replacement stays,
+    red."""
+    replacement = tmp_path / "models" / "replacement.gguf"
+    replacement.write_bytes(b"GGUF")
+    agent = _agent(tmp_path)
+    _save(model=NEW)
+    replaced = _agent(tmp_path)
+    replaced.filename, replaced.model_path = replacement.name, str(replacement)
+    replaced._chat_step_depth = 1
+    agent._begin_local_turn(Config.load())
+    assert agent.filename == replacement.name
+    agent._end_local_turn()
+    replaced._chat_step_depth = 0
+    agent._begin_local_turn(Config.load())
+    assert agent.filename == NEW
+
+
 def test_a_file_that_is_still_missing_is_not_in_use(server, tmp_path):
     """The agent beside it has yet to download its file, the server holds OLD. MUTATION: take
     the other agent's file without looking at the disk - red."""

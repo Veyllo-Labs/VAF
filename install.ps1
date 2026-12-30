@@ -342,14 +342,27 @@ $useUv = $false
 # Python is as unusable as a too-old one (no prebuilt wheels yet -> pip source builds fail,
 # e.g. pyaudio's portaudio.h on 3.14). An out-of-range find falls through to the uv path,
 # which provisions a supported interpreter.
+# A computer with an ARM processor (12 in Win32_Processor.Architecture) needs a Python for x64,
+# which Windows runs there: several of VAF's packages have no file for a Python built for ARM.
+$armProcessor = $false
+try { $armProcessor = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Architecture -eq 12 } catch { }
+function Test-ArmPython {
+    param($python)
+    if (-not $armProcessor) { return $false }
+    try { return "$(& $python -c 'import sysconfig; print(sysconfig.get_platform())')" -match 'win-arm64' } catch { return $false }
+}
+
 $unsupportedPython = $null
+$armPython = $null
 foreach ($cmd in @("python3", "python")) {
     try {
         $versionOutput = & $cmd --version 2>&1
         if ($versionOutput -match "Python (\d+\.\d+\.\d+)") {
             $version = [version]$Matches[1]
             $majorMinor = [version]("$($version.Major).$($version.Minor)")
-            if ($majorMinor -ge $MIN_PYTHON_VERSION -and $majorMinor -le $MAX_PYTHON_VERSION) {
+            if (Test-ArmPython $cmd) {
+                $armPython = $version
+            } elseif ($majorMinor -ge $MIN_PYTHON_VERSION -and $majorMinor -le $MAX_PYTHON_VERSION) {
                 $pythonCmd = $cmd
                 $pythonVersion = $version
                 break
@@ -359,7 +372,10 @@ foreach ($cmd in @("python3", "python")) {
         }
     } catch { }
 }
-if ($unsupportedPython -and -not $pythonCmd) {
+if ($armPython -and -not $pythonCmd) {
+    Write-Warn "Python $armPython found, but it is built for ARM, and VAF needs a Python for x64 (it runs on this computer too)."
+    Write-Info "Provisioning one via uv instead."
+} elseif ($unsupportedPython -and -not $pythonCmd) {
     Write-Warn "Python $unsupportedPython found, but VAF supports $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION (the CI-tested range)."
     Write-Info "Out-of-range interpreters are not covered by CI or prebuilt wheels - provisioning a supported Python via uv instead."
 }
@@ -773,6 +789,9 @@ if ($venvVersion) {
     if ($venvMajorMinor -lt $MIN_PYTHON_VERSION -or $venvMajorMinor -gt $MAX_PYTHON_VERSION) {
         Write-Warn "Existing venv uses Python $venvVersion (supported: $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION) - recreating it..."
         Remove-Item -Recurse -Force $venvPath
+    } elseif (Test-ArmPython (Join-Path $venvPath "Scripts\python.exe")) {
+        Write-Warn "Existing venv uses a Python built for ARM, VAF needs one for x64 - recreating it..."
+        Remove-Item -Recurse -Force $venvPath
     }
 }
 
@@ -783,13 +802,15 @@ if ($useUv) {
     if (Test-Path $venvPath) {
         Write-Success "Virtual environment already exists"
     } else {
-        & uv venv $venvPath --python 3.12
+        # On x64 uv's own choice; on ARM uv would take a Python built for ARM.
+        $uvPython = if ($armProcessor) { "cpython-3.12-windows-x86_64-none" } else { "3.12" }
+        & uv venv $venvPath --python $uvPython
         Assert-Venv $LASTEXITCODE "uv venv (download CPython 3.12 + create venv)"
         & uv pip install --python (Join-Path $venvPath "Scripts\python.exe") --require-hashes -r (Join-Path $PROJECT_ROOT ".github\requirements\pip.lock")
         if ($LASTEXITCODE -ne 0) {
             # Without pip the next run would take this venv for a finished one.
             Remove-Item -Recurse -Force $venvPath
-            Write-Err "pip could not be installed into the virtual environment (above). Run the installer again."
+            Write-Err "pip could not be installed into the virtual environment (above). Run the installer again with the same options."
             exit 1
         }
         Write-Success "Virtual environment created (uv, Python 3.12)"
@@ -866,12 +887,21 @@ if ($pipExit -ne 0) {
     Write-Host "`b] Package installation FAILED (${pipTime}s)" -ForegroundColor Red
     $pipLines | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
     Write-Host ""
-    Write-Err "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run install.bat again."
+    Write-Err "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run install.bat again with the same options."
     exit 1
 }
 Write-Host "`b] Packages installed (${pipTime}s)" -ForegroundColor Green
-# The last line is the script's own sentence; it names what this system has no files for.
-$pipLines | Select-Object -Last 1 | ForEach-Object { Write-Info "$_" }
+# The last line is the script's own sentence; it names what this system has no files for. Before
+# it stand the packages the person added that do not fit VAF's versions, when there are any.
+$conflictsAt = -1
+for ($i = 0; $i -lt @($pipLines).Count; $i++) {
+    if ("$(@($pipLines)[$i])" -match '^Other packages in this environment do not fit') { $conflictsAt = $i; break }
+}
+if ($conflictsAt -ge 0) {
+    @($pipLines) | Select-Object -Skip $conflictsAt | ForEach-Object { Write-Info "$_" }
+} else {
+    $pipLines | Select-Object -Last 1 | ForEach-Object { Write-Info "$_" }
+}
 
 # The profile decides which services start below and whether models are ever downloaded,
 # so it is written before the stack comes up. Empty keeps what is set.
@@ -880,7 +910,7 @@ $pipLines | Select-Object -Last 1 | ForEach-Object { Write-Info "$_" }
 if ($InferenceProfile) {
     & python -m vaf.main profile $InferenceProfile --no-stack
     if ($LASTEXITCODE -ne 0) {
-        Write-Err "Could not write the profile '$InferenceProfile'. Fix the error above and run the installer again."
+        Write-Err "Could not write the profile '$InferenceProfile'. Fix the error above and run the installer again with the same options."
         exit 1
     }
 }
@@ -962,7 +992,7 @@ if ($nodeInstalled) {
         } elseif ($npmChecksum) {
             # The same sentence as scripts\install_lock.py prints.
             Write-Err "A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it at https://github.com/Veyllo-Labs/VAF/issues."
-            Write-Err "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run install.bat again."
+            Write-Err "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run install.bat again with the same options."
             exit 1
         } else {
             Write-Warn "Web UI dependency install returned exit $npmExit (${npmTime}s) - skipping the build; the UI may rebuild on first launch."

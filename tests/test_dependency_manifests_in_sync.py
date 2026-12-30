@@ -286,21 +286,29 @@ def test_the_bootstrap_installs_the_locked_set_of_this_installation(
     assert options == ["--set", expected, "--no-project"]
 
 
-def test_the_command_to_type_is_one_the_shell_runs(monkeypatch):
-    """PowerShell takes a line that starts with a quoted path for a text. The tray's hint names the
-    same command. MUTATION: drop the call operator, or put it before a path without a space - red."""
+def test_the_command_to_type_is_one_the_shell_runs(monkeypatch, capsys):
+    """PowerShell takes a line that starts with a quoted path for a text, and a note behind a command
+    is part of what is copied. The tray's hint names the same command. MUTATION: drop the call
+    operator, or put it before a path without a space; put the note on the command's line - red."""
     import shlex
 
     import vaf.main as vaf_main
 
     command = vaf_main._install_command("/a folder/VAF", "desktop")
+    monkeypatch.setattr(vaf_main, "os", type("posix", (), {"name": "posix"}))
     assert shlex.split(vaf_main._by_hand(command)) == command
+    vaf_main._print_by_hand("  By hand:", command)
+    assert capsys.readouterr().out.splitlines() == ["  By hand:", "    " + vaf_main._by_hand(command)]
     monkeypatch.setattr(vaf_main, "os", type("nt", (), {"name": "nt"}))
     spaced, plain = r"C:\Program Files\VAF\python.exe", r"C:\VAF\python.exe"
-    assert vaf_main._by_hand([spaced, "-I", "x"]).startswith(f'& "{spaced}" -I x   (PowerShell')
     assert vaf_main._by_hand([plain, "-I", "x"]) == f"{plain} -I x"
+    vaf_main._print_by_hand("  By hand:", [spaced, "-I", "x"])
+    label, typed, note = capsys.readouterr().out.splitlines()
+    assert typed.strip() == f'& "{spaced}" -I x' and "cmd.exe" in note
+    vaf_main._print_by_hand("  By hand:", [plain, "-I", "x"])
+    assert len(capsys.readouterr().out.splitlines()) == 2
     source = (ROOT / "vaf" / "main.py").read_text(encoding="utf-8")
-    assert "source checkout:  {_by_hand(" in source and "pip install -r requirements" not in source
+    assert '_print_by_hand("  source checkout:"' in source and "pip install -r requirements" not in source
 
 
 def test_the_recommended_extra_comes_with_both_locks_everywhere():

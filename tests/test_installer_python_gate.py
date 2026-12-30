@@ -415,6 +415,36 @@ def test_install_sh_passes_an_in_range_python_without_the_filter_over_for_uv(tmp
 
 
 @_needs_bash
+@pytest.mark.parametrize("name", ["install.sh", "scripts/setup_mac.sh"])
+@pytest.mark.parametrize("system, release, highest", [
+    ("Darwin", "21.6.0", "3.12"), ("Darwin", "22.1.0", "3.13"), ("Linux", "21.0.1", "3.13")])
+def test_macos_12_gets_a_python_its_packages_have_files_for(tmp_path, name, system, release, highest):
+    """The scripts' own lines with a `uname` that names the system. It is the limit the lock
+    checker leaves out. MUTATION: drop the block, or ask only for the system or the release - red."""
+    src = (ROOT / name).read_text(encoding="utf-8")
+    start = src.index('MIN_PYTHON_VERSION="')
+    limit = src[start:src.index("\nfi\n", start) + 4]
+    fake = f'uname() {{ case "$1" in -s) echo {system};; -r) echo {release};; esac; }}'
+    done = subprocess.run(["bash", "-c", "\n".join(["set -e", fake, limit, 'echo "$MAX_PYTHON_VERSION"'])],
+                          capture_output=True, text=True, timeout=60, env=_clean_env())
+    assert done.stdout.split() == [highest], done.stdout + done.stderr
+
+
+def test_install_ps1_takes_no_python_built_for_arm():
+    """Several locked packages have no file for Windows on ARM, where a Python for x64 runs too: such
+    a Python is passed over, its venv replaced, and uv asked for the other one. Read in the script,
+    nothing here runs it. MUTATION: drop one of the three; ask uv for it on x64 as well - red."""
+    ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    pick = ps1[ps1.index('foreach ($cmd in @("python3", "python")) {'):ps1.index("# Prefer uv:")]
+    assert pick.index("if (Test-ArmPython $cmd) {") < pick.index("$pythonCmd = $cmd")
+    gate = ps1[ps1.index("$venvVersion = Get-VenvPythonVersion"):ps1.index("if ($useUv) {\n    # uv creates")]
+    assert "Remove-Item -Recurse -Force $venvPath" in gate[gate.index("Test-ArmPython"):]
+    assert '$uvPython = if ($armProcessor) { "cpython-3.12-windows-x86_64-none" } else { "3.12" }' in ps1
+    assert "& uv venv $venvPath --python $uvPython" in ps1
+    assert "if (-not $armProcessor) { return $false }" in ps1
+
+
+@_needs_bash
 def test_install_sh_recreates_a_venv_without_the_filter(tmp_path):
     """The existing-venv check run as it is, in a folder holding a venv whose interpreter has
     the filter (kept) or lacks it (removed, with the reason). MUTATION: drop the call from the

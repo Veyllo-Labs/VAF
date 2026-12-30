@@ -27,12 +27,19 @@ Installing with pip instead of the installer (`pip install --pre "vaf[server]"`)
 |---|---|
 | Linux, x86_64 | C library glibc 2.28 or newer (RHEL, Rocky and Alma 8, Debian 10, Ubuntu 20.04). The desktop window needs glibc 2.34 (RHEL 9, Ubuntu 22.04, Debian 12) |
 | Linux, ARM64 | glibc 2.28 or newer. The desktop window needs glibc 2.39 (Ubuntu 24.04, Debian 13) |
-| macOS, Apple Silicon and Intel | macOS 12 or newer |
+| macOS, Apple Silicon and Intel | macOS 12 or newer, on macOS 12 with Python 3.10 to 3.12 |
 | Windows | Windows 10 and 11 with a Python for x64, also on a computer with an ARM processor |
 
-Python 3.10 to 3.13, on macOS 12 only 3.10 to 3.12. The installer takes a Python of this machine
-in that range, or brings 3.12. `ldd --version` shows the glibc version. Where only the desktop
-window is missing, VAF opens in the browser. A Linux with musl instead of glibc (Alpine) is not
+Python 3.10 to 3.13. The oldest versions in the table are the oldest ones that all of VAF's Python
+packages have files for. They say nothing about the rest of the installation, such as Docker and
+Node.js, whose makers set their own limits.
+
+The installer takes a Python of this machine in the range, or brings 3.12. On macOS 12 it passes
+over 3.13. On Windows with an ARM processor it passes over a Python built for ARM and brings one
+for x64; the whole installation has not been tested on such a computer yet.
+
+`ldd --version` shows the glibc version. Where only the desktop window is missing, VAF opens in the
+browser, about half a minute after its start. A Linux with musl instead of glibc (Alpine) is not
 supported.
 
 **Two rules that apply on every operating system:**
@@ -339,7 +346,8 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 > - **"The packages for the desktop window ... are left out"** - on a Linux that is too old for
 >   the window, VAF opens in the browser. On a newer one, a package mirror is the likely reason.
 > - **"pip reported no error, but the locked version of ... is not in this Python"** - a setting
->   of pip sends the packages elsewhere. `venv/bin/python -m pip config list` shows the settings.
+>   of pip sends the packages elsewhere. `venv/bin/python -m pip config list` (Windows:
+>   `.\venv\Scripts\python.exe -m pip config list`) shows the settings.
 > - **Start over:** packages that are already installed in the right version are kept and not
 >   checked again. To download and check everything, stop VAF, delete the `venv` folder and run
 >   the installer. Settings, chats and memory are kept elsewhere.

@@ -1132,6 +1132,21 @@ def test_without_pywebview_the_icon_stays(started, monkeypatch):
     assert started.modes == [instance.MODE_TRAY]
 
 
+def test_without_pywebview_the_browser_opens(started, monkeypatch):
+    """What install.sh promises where the window's packages are left out: the page opens in the
+    browser, about half a minute after the start. MUTATION: open nothing without a window, or wait
+    much longer for one - red."""
+    started.gui.fails = ImportError("webview")
+    waits, opened = [], threading.Event()
+    monkeypatch.setattr(desktop_window, "wait_for_window", lambda t: waits.append(t))
+    monkeypatch.setattr("webbrowser.open", lambda url: (started.gui.browsers.append(url), opened.set()))
+    ended = _then_quit(started, lambda: opened.wait(_LONG))
+    started.tray.run_app()
+    ended.join(_LONG)
+    assert started.gui.browsers == ["http://127.0.0.1:1"]
+    assert waits == [30]
+
+
 def test_a_window_whose_loop_ended_is_forgotten(monkeypatch):
     """show() and wait_for_window() count on the window that is there. MUTATION: keep it after
     its loop ended or failed - red."""

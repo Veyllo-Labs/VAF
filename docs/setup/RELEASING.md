@@ -152,7 +152,9 @@ update. The check belongs to the version that is installed when the update start
    run the checker on both locks, and let CI test the result. Look whether each line of
    `constraint-dependencies` in `requirements-lock.toml` is still needed: it holds a package at an
    older release for some Macs, also when a newer one is out, and no `--upgrade-package` moves it.
-   Delete the line, compile again and run the checker; put it back when that reports a problem.
+   Delete the line, run both compile commands, the first with `--upgrade-package <that package>`
+   (without it the old release stays in the lock), and run the checker on both locks. When that
+   reports a problem, put the line back and compile both again.
    The daily "VAF CI (newest
    dependencies)" run (`.github/workflows/ci-latest-deps.yml`) shows what such a refresh will
    bring, and it tests what somebody who installs VAF with pip gets: its last run should be

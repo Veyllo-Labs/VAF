@@ -22,6 +22,11 @@ brew install portaudio git ffmpeg || echo "⚠️  Brew finished with warnings."
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIN_PYTHON_VERSION="3.10"
 MAX_PYTHON_VERSION="3.13"
+# macOS 12 (Darwin 21): one of VAF's packages has no file for Python 3.13 there
+# (_NOT_SUPPORTED in scripts/check_requirements_lock.py), so 3.13 is passed over like a newer one.
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -r | cut -d. -f1)" = "21" ]; then
+    MAX_PYTHON_VERSION="3.12"
+fi
 
 # Exit 0 when interpreter "$1" runs and its major.minor lies within the supported range.
 # The interpreter compares its own version_info, so no version text is parsed here.

@@ -381,14 +381,16 @@ def test_a_folder_without_locks_says_so(clean, tmp_path):
 # The steps, with pip replaced
 
 
-def _steps(monkeypatch, tmp_path, *options, codes=()):
+def _steps(monkeypatch, tmp_path, *options, codes=(), checks=None):
     module = _module()
     monkeypatch.setattr(module, "not_installed", lambda lock: None)
     calls = []
+    checks = [] if checks is None else checks
     codes = iter(codes)
 
-    def run_pip(args, pip, env=None):
+    def run_pip(args, pip, env=None, check=False):
         calls.append((pip, args, env))
+        checks.append(check)
         if "--target" in args:
             (Path(args[args.index("--target") + 1]) / "pip").mkdir(parents=True)
         out = module.PipOutput()
@@ -421,9 +423,11 @@ def test_the_steps_their_order_and_their_flags(monkeypatch, tmp_path):
 
 
 def test_check_uses_the_locked_tools_and_the_given_cache(monkeypatch, tmp_path):
-    """MUTATION: check with the venv's own pip; keep --no-cache-dir beside --cache-dir - red."""
-    code, calls = _steps(monkeypatch, tmp_path, "--check", "--cache-dir", str(tmp_path / "c"))
-    assert code == 0 and len(calls) == 2
+    """MUTATION: check with the venv's own pip; keep --no-cache-dir beside --cache-dir; leave the
+    word that it is a check out of one of the two steps - red."""
+    checks = []
+    code, calls = _steps(monkeypatch, tmp_path, "--check", "--cache-dir", str(tmp_path / "c"), checks=checks)
+    assert code == 0 and len(calls) == 2 and checks == [True, True]
     (_, tools, _), (pip, lock, env) = calls
     target = tools[tools.index("--target") + 1]
     assert pip == [str(Path(target) / "pip")] and env["PYTHONPATH"] == target
@@ -480,8 +484,9 @@ def test_what_a_failure_means():
 
 def test_a_long_download_shows_what_is_loaded(monkeypatch, capsys):
     """pip's own lines about files of a megabyte and more, and one line for the writing at the
-    end, each while pip is still running. MUTATION: print them after pip has ended; print every
-    small file - red."""
+    end, each while pip is still running. A check writes nothing into the environment and does not
+    say so. MUTATION: print them after pip has ended; print every small file; print the writing in
+    a check - red."""
     module = _module()
     told = []
     monkeypatch.setattr(module, "say", lambda text: told.append((text, time.monotonic())))
@@ -495,6 +500,9 @@ def test_a_long_download_shows_what_is_loaded(monkeypatch, capsys):
     assert [text for text, _ in told] == ["    Downloading big-1.0-py3-none-any.whl (170.1 MB)",
                                           "    Writing the packages..."]
     assert told[1][1] - told[0][1] > 0.5
+    told.clear()
+    assert module.run_pip([], ["-c", program], check=True).status == 0
+    assert [text for text, _ in told] == ["    Downloading big-1.0-py3-none-any.whl (170.1 MB)"]
 
 
 def test_a_locked_version_counts_as_installed_only_when_it_is(monkeypatch):
@@ -515,6 +523,22 @@ def test_a_locked_version_counts_as_installed_only_when_it_is(monkeypatch):
         assert module.not_installed(good.replace("\n", ending)) is None
         assert module.not_installed((good + "uvicorn==2.0" + pin).replace("\n", ending)) == "uvicorn"
         assert module.not_installed((good + "absent==1.0" + pin).replace("\n", ending)) == "absent"
+
+
+@pytest.mark.parametrize("installed, locked, same", [
+    ("2.0.0-beta", "2.0.0b0", True), ("1.0.0", "1.0", True), ("v1.2", "1.2", True), ("1.0+cpu", "1.0", True),
+    ("1.0+cpu", "1.0+cpu", True), ("1.0", "1.0+cpu", False), ("1.0+cu1", "1.0+cpu", False),
+    ("1.0.1", "1.0", False), ("1.0.post1", "1.0", False), ("1.0.dev1", "1.0", False), ("1.0b1", "1.0b2", False),
+    ("1!1.0", "1.0", False), ("not a version", "1.0", False), (None, "1.0", False)])
+def test_another_spelling_of_the_locked_version_is_that_version(monkeypatch, installed, locked, same):
+    """A package may write its own version another way than the index, and a local build adds a label;
+    another release is still reported. MUTATION: compare the texts; drop the label of the locked
+    version as well; compare only the first numbers - red."""
+    module = _module()
+    found = type("Found", (), {"metadata": {"Name": "one"}, "version": installed})
+    monkeypatch.setattr(module.importlib.metadata, "distributions", lambda: [found])
+    lock = f"one=={locked} \\\n    --hash=sha256:{'a' * 64}\n"
+    assert module.not_installed(lock) == (None if same else "one")
 
 
 def test_any_output_is_classified_and_only_success_is_success():
@@ -584,12 +608,13 @@ def test_the_setuptools_block_is_the_locks_own(name):
 
 
 def test_the_script_is_ascii_and_needs_only_the_standard_library():
-    """It runs before anything is installed, on a Windows console too, and is started with -I."""
+    """It runs before anything is installed, on a Windows console too, and is started with -I. pip
+    is there by then, and its rules for comparing versions with it."""
     text = SCRIPT.read_bytes().decode("ascii")
     names = {n.name.split(".")[0] for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Import)
              for n in node.names}
     names |= {node.module.split(".")[0] for node in ast.walk(ast.parse(text)) if isinstance(node, ast.ImportFrom)}
-    assert names <= set(sys.stdlib_module_names), names
+    assert names <= {*sys.stdlib_module_names, "pip"}, names
 
 
 # ---------------------------------------------------------------------------------------------
@@ -788,7 +813,7 @@ def test_install_sh_repeats_at_the_end_that_the_window_is_missing(tmp_path, syst
                             f'python3() {{ [ "$2" = "import PySide6" ] && return {code}; }}',
                             SH[start:SH.index("\nfi\n", start) + 4], "echo DONE"]), tmp_path)
     assert done.returncode == 0 and "DONE" in done.stdout, done.stderr
-    assert ("VAF opens in the browser" in done.stdout and "vaf stop" in done.stdout) is says
+    assert ("VAF opens in the browser, about half a minute after its start" in done.stdout and "vaf stop" in done.stdout) is says
     assert SH.index("INSTALLATION COMPLETE!") < start
 
 
@@ -802,6 +827,25 @@ def test_install_ps1_stops_on_a_failure_and_says_that_vaf_is_not_installed():
     web = web[:web.index("} else {")]
     assert web.rstrip().endswith("exit 1") and "VAF is not completely installed yet" in web
     assert "& npm ci --no-fund --no-audit" in PS1
+
+
+def test_install_ps1_shows_the_packages_that_do_not_fit():
+    """install.ps1 shows pip's step only at its end, so it has to find the script's own words.
+    MUTATION: reword the sentence in one of the two; show only the last line - red."""
+    anchor = re.search(r"-match '\^(Other packages[^']*)'", PS1).group(1)
+    assert f'"{anchor}' in SCRIPT.read_text(encoding="utf-8")
+    shown = PS1[PS1.index("if ($conflictsAt -ge 0) {"):]
+    assert "Select-Object -Skip $conflictsAt" in shown[:shown.index("} else {")]
+
+
+def test_every_try_again_says_with_the_same_options():
+    """A person who chose a profile or the server set gets another installation without the options.
+    MUTATION: drop the words from one of the messages - red."""
+    said = [line for text in (SH, PS1) for line in text.splitlines()
+            if re.search(r"(?i)\b(run|then run) (the installer|\./install\.sh|install\.bat) again", line)
+            and re.search(r"print_error|Write-Err", line)]
+    assert len(said) == 8, said
+    assert [line for line in said if "again with the same options" not in line] == []
 
 
 @pytest.mark.parametrize("name", ["install.ps1", "scripts/setup_win.ps1"])

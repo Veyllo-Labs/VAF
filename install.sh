@@ -26,6 +26,11 @@ MIN_PYTHON_VERSION="3.10"
 # for key packages (pip then tries source builds and fails), so the installer
 # provisions a supported interpreter via uv instead.
 MAX_PYTHON_VERSION="3.13"
+# macOS 12 (Darwin 21): one of VAF's packages has no file for Python 3.13 there
+# (_NOT_SUPPORTED in scripts/check_requirements_lock.py), so 3.13 is passed over like a newer one.
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -r | cut -d. -f1)" = "21" ]; then
+    MAX_PYTHON_VERSION="3.12"
+fi
 # What the web UI build (Next.js) and the WhatsApp bridge (vaf/whatsapp_node/package.json) need.
 MIN_NODE_VERSION="20"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -863,7 +868,7 @@ elif [[ "$USE_UV" == "true" ]]; then
     if ! uv pip install --python venv/bin/python --require-hashes -r .github/requirements/pip.lock; then
         # Without pip the next run would take this venv for a finished one.
         rm -rf venv
-        print_error "pip could not be installed into the virtual environment (above). Run the installer again."
+        print_error "pip could not be installed into the virtual environment (above). Run the installer again with the same options."
         exit 1
     fi
     print_success "Virtual environment created (uv, Python 3.12)"
@@ -909,7 +914,7 @@ export VAF_SKIP_POSTINSTALL=1
 # pip, the packages of this VAF version and VAF itself, every download checked against the
 # lock. A missing package stops here: VAF would start and fail later, somewhere else.
 if ! "$PROJECT_ROOT/venv/bin/python3" -I "$PROJECT_ROOT/scripts/install_lock.py" --set "$(python_package_set "$INSTALL_MODE")"; then
-    print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again."
+    print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again with the same options."
     exit 1
 fi
 
@@ -921,7 +926,7 @@ print_success "Python dependencies installed"
 # start by the old one, the speech containers and their 7.5 GB image included.
 if [[ -n "$INSTALL_PROFILE" ]]; then
     if ! "$PROJECT_ROOT/venv/bin/python3" -m vaf.main profile "$INSTALL_PROFILE" --no-stack; then
-        print_error "Could not write the profile '$INSTALL_PROFILE'. Fix the error above and run the installer again."
+        print_error "Could not write the profile '$INSTALL_PROFILE'. Fix the error above and run the installer again with the same options."
         exit 1
     fi
 fi
@@ -944,7 +949,7 @@ if [[ "$NODE_INSTALLED" == "true" ]]; then
             else
                 print_error "The Web UI packages could not be installed. The lines above say why."
             fi
-            print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again."
+            print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again with the same options."
             rm -f "$NPM_LOG"
             exit 1
         fi
@@ -1443,7 +1448,7 @@ if [[ "$OS_TYPE" == "linux" ]] && [[ "$INSTALL_MODE" != "server" ]] && ! python3
     echo -e "  ${CYAN}Without a desktop window:${NC}"
     echo -e "    - The packages for the window, the tray icon and the terminal microphone are not"
     echo -e "      installed (the step \"Installing Python Dependencies\" above says why)."
-    echo -e "    - VAF opens in the browser shortly after its start."
+    echo -e "    - VAF opens in the browser, about half a minute after its start."
     echo -e "    - Stop it with: ${CYAN}vaf stop${NC}"
     echo ""
 fi

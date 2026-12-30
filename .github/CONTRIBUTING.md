@@ -21,7 +21,8 @@ For anything beyond a small fix, please open an issue first to discuss the chang
     source venv/bin/activate
     python -I scripts/install_lock.py          # the locked packages and the `vaf` command
     ```
-    `python` has to be 3.10 to 3.13. On Windows the venv is activated with
+    `python` has to be 3.10 to 3.13, on macOS 12 3.10 to 3.12 (see
+    [Supported systems](../docs/setup/INSTALLATION_GUIDE.md#supported-systems-and-python-versions)). On Windows the venv is activated with
     `venv\Scripts\Activate.ps1` (PowerShell) or `venv\Scripts\activate.bat` (cmd.exe). Activate
     it in every new terminal, so that `pytest` and `vaf` below are the ones of this venv. The script
     installs what the installers install (see [Dependencies and the lock](#dependencies-and-the-lock)).

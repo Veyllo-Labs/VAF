@@ -56,7 +56,15 @@ def _by_hand(command: list) -> str:
     if os.name != "nt":
         return shlex.join(command)
     line = subprocess.list2cmdline(command)
-    return f"& {line}   (PowerShell; in cmd.exe without the &)" if line.startswith('"') else line
+    return f"& {line}" if line.startswith('"') else line
+
+
+def _print_by_hand(label: str, command: list) -> None:
+    """The command stands alone on its line, so that a copied line runs."""
+    line = _by_hand(command)
+    print(f"{label}\n    {line}")
+    if line.startswith("& "):
+        print("    (This is for PowerShell. In cmd.exe, leave out the & at the start.)")
 
 
 def bootstrap():
@@ -156,7 +164,6 @@ def bootstrap():
     except Exception:
         pass
     install_cmd = _install_command(base_dir, package_set)
-    by_hand = _by_hand(install_cmd)
     
     print(f"\n{'='*60}")
     print("  VAF - Dependency Check")
@@ -186,7 +193,7 @@ def bootstrap():
         _interactive = False
     if not _interactive:
         print("  Non-interactive environment - skipping auto-install.")
-        print(f"  To install manually: {by_hand}")
+        _print_by_hand("  To install manually:", install_cmd)
         return
     try:
         response = input("  Auto-install via pip? [Y/n]: ").strip().lower()
@@ -201,14 +208,13 @@ def bootstrap():
             subprocess.check_call(install_cmd, cwd=neutral_folder())
             importlib.invalidate_caches()
         except subprocess.CalledProcessError:
-            print(f"\n  To try again: {by_hand}")
+            _print_by_hand("\n  To try again:", install_cmd)
             sys.exit(1)
         except Exception as e:
             print(f"  Install failed: {e}")
             sys.exit(1)
     else:
-        print("\n  To install them yourself:")
-        print(f"    {by_hand}")
+        _print_by_hand("\n  To install them yourself:", install_cmd)
         sys.exit(1)
 
     # Check for Piper TTS if enabled
@@ -783,7 +789,7 @@ def tray_command(
         print("The tray/desktop app needs VAF's full dependency set:")
         print('  pip install:      pip install "vaf[all]"')
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        print(f"  source checkout:  {_by_hand(_install_command(base_dir, 'desktop'))}")
+        _print_by_hand("  source checkout:", _install_command(base_dir, "desktop"))
     except Exception as e:
         import traceback
         _log_tray_error("Tray exception", f"{e}\n{traceback.format_exc()}")

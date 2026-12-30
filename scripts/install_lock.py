@@ -93,6 +93,8 @@ _ELSEWHERE = ("pip reported no error, but the locked version of {package} is not
 
 _SIZE = "about 0.5 GB for a new installation, on a slow connection this takes long"
 
+_WRITING = "Writing the packages..."
+
 _TAIL = 40  # lines of pip's output shown on a failure
 _LINE_MAX = 2000  # characters kept of one of them
 
@@ -159,11 +161,12 @@ def progress(line: str) -> str | None:
     line = line.strip()
     if line.startswith("Downloading ") and line.endswith(("MB)", "GB)")):
         return line[:_LINE_MAX]
-    return "Writing the packages..." if line.startswith("Installing collected packages:") else None
+    return _WRITING if line.startswith("Installing collected packages:") else None
 
 
-def run_pip(args: list, pip: list, env: dict | None = None) -> PipOutput:
-    """Run pip (``pip`` is how it is started) and return its output, with ``status`` set."""
+def run_pip(args: list, pip: list, env: dict | None = None, check: bool = False) -> PipOutput:
+    """Run pip (``pip`` is how it is started) and return its output, with ``status`` set. For a
+    ``check`` only the downloads are shown: what pip writes then is a temporary folder."""
     out = PipOutput()
     # -I: neither the folder VAF is started from nor PYTHONPATH decides which pip runs.
     proc = subprocess.Popen([sys.executable, "-I", *pip, *args], stdin=subprocess.DEVNULL,
@@ -172,7 +175,7 @@ def run_pip(args: list, pip: list, env: dict | None = None) -> PipOutput:
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace")
             out.feed(line)
-            if text := progress(line):
+            if (text := progress(line)) and not (check and text == _WRITING):
                 say("    " + text)
     out.status = out.code(proc.returncode)
     return out
@@ -211,11 +214,26 @@ def not_installed(lock: str) -> str | None:
 
     Only entries without a marker are read: they apply to every system, so nothing here has to
     decide whether one belongs to this machine. Every version found counts, because an interrupted
-    pip can leave the metadata of an old one beside the new."""
+    pip can leave the metadata of an old one beside the new. A package may spell its version
+    another way than the index, and a local build adds a label (``1.0+cpu``): both are the locked
+    release."""
+    # The version rules are PEP 440's, and pip carries their implementation.
+    from pip._vendor.packaging.version import InvalidVersion, Version
+
+    def release(text, public=False):
+        try:
+            version = Version(text)
+            return Version(version.public) if public else version
+        except (InvalidVersion, TypeError):  # no version at all in broken metadata
+            return text
+
     importlib.invalidate_caches()
-    have = {(_canonical(d.metadata["Name"] or ""), d.version) for d in importlib.metadata.distributions()}
+    have = set()
+    for d in importlib.metadata.distributions():
+        name = _canonical(d.metadata["Name"] or "")
+        have |= {(name, release(d.version)), (name, release(d.version, public=True))}
     for m in re.finditer(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)[ \t]*\\?\r?$", lock, re.M):
-        if (_canonical(m.group(1)), m.group(2)) not in have:
+        if (_canonical(m.group(1)), release(m.group(2))) not in have:
             return m.group(1)
     return None
 
@@ -259,7 +277,7 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
                  ("Installing setuptools", [*hashed, "--no-deps", "-r", str(setuptools)])]
     for title, args in steps:
         say(title + "...")
-        out = run_pip(args, pip)
+        out = run_pip(args, pip, check=options.check)
         if out.status != OK:
             return _finish(out)
     # Before the large download: a pip that puts setuptools elsewhere does so with the rest.
@@ -279,14 +297,14 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
     else:
         say(f"Downloading, checking and installing the packages ({_SIZE})...")
     hashed.append("--no-build-isolation")
-    out = run_pip([*hashed, "-r", str(lock)], pip, env)
+    out = run_pip([*hashed, "-r", str(lock)], pip, env, options.check)
     left_out = None  # the desktop package that was not found
     if out.status == NO_FILE and options.set == "desktop":
         headless = root / LOCKS["headless"]
         if headless.is_file() and _canonical(out.package) not in locked_names(_text(headless)):
             left_out, lock = out.package, headless
             say(f"{left_out} was not found for this system. Taking the packages without the desktop window...")
-            out = run_pip([*hashed, "-r", str(headless)], pip, env)
+            out = run_pip([*hashed, "-r", str(headless)], pip, env, options.check)
     if out.status != OK:
         return _finish(out)
     if not options.check and (missing := not_installed(_text(lock))):

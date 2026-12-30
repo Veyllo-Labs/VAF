@@ -168,6 +168,33 @@ def test_get_says_how_many_replies_run(client, monkeypatch):
     assert seen == [0, 1, 2, 1, 1]
 
 
+def test_sub_agents_on_the_local_model_are_counted(client, monkeypatch, tmp_path):
+    """They run in processes of their own, and the main chat may be on an API. Not the ones on an
+    API, nor a workflow run inside a reply, which has no process of its own and is that reply; nor
+    one that is over. MUTATION: leave the sub-agents out; count every running task - red."""
+    import weakref
+
+    from vaf.core import agent as agent_mod
+    from vaf.core import subagent_ipc
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "_LIVE_AGENTS", weakref.WeakSet())
+    ipc = subagent_ipc.SubAgentIPC()
+    monkeypatch.setattr(subagent_ipc, "get_ipc", lambda: ipc)
+
+    def count():
+        return client.get("/api/system/local-engine").json()["running_replies"]
+    before, tasks = count(), []
+    for provider in ("local", "openai", None, "local"):
+        tasks.append(ipc.create_task("coding_agent", "private words", "web_chat-a",
+                                     provider=provider))
+        ipc.mark_task_running(tasks[-1])
+    assert (before, count()) == (0, 2)
+    for task in tasks:
+        ipc.complete_task(task, "done")
+    assert count() == 0
+
+
 def test_the_job_names_its_log(client, monkeypatch):
     """A client with folders of its own cannot know the server's. MUTATION: drop the field - red."""
     monkeypatch.setattr(sr, "_start_job", lambda *a, **k: None)

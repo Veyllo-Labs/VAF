@@ -582,9 +582,9 @@ only through `local_engine.apply`.
 **The routes** (admin-only): `GET /api/system/local-engine[?model=owner/name]` is
 `local_engine.state()` plus the job (its `log` is the server's own path of pip's output) and
 `running_replies`, how many replies the local model writes now, of every chat and account and with
-automations and thinking runs, each agent in a turn once (`agent.local_replies_running`). It is a
-number, so an interface can ask before a switch cuts them off. Sub-agents and terminals with an
-agent of their own are other processes and not in it. `POST /api/system/local-engine
+automations, thinking runs and the sub-agents started on the local provider, each once
+(`agent.local_replies_running`). It is a number, so an interface can ask before a switch cuts them
+off. A terminal with an agent of its own is not in it. `POST /api/system/local-engine
 {engine, model?, install?, gpu_share?}` (`gpu_share` 0 = automatic, 0.30 to 0.95 by hand, vLLM only; any other value is
 `bad_share`) refuses a wrong request with 400 and its code (`validate`), then runs `apply` as a job (202,
 GET follows `job`), because pip plus a model download outlasts any proxy; `DELETE

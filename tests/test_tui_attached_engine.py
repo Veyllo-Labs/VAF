@@ -443,6 +443,24 @@ def test_other_replies_are_asked_about(attached_app, route, what, running, quest
     assert (said[-1] == "Nothing was switched.") is (not changed())
 
 
+def test_an_api_main_chat_does_not_hide_other_replies(attached_app, route):  # noqa: F811
+    """The service counts what runs on the local model, a sub-agent with a provider of its own
+    among them, and an engine switch cuts it off whatever this chat runs on. MUTATION: ask with a
+    local main provider only - red."""
+    app = attached_app.app
+    Config.set("provider", "openai")
+    route.state = _state(running_replies=1)
+
+    async def drive(pilot):
+        await pilot.pause()
+        app._model_chosen(("local", "", False, "vllm"))
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._question == ASK_ONE and route.posts == []
+        await press(pilot, "n")
+    _run(app, drive)
+    assert route.posts == [] and Config.get("provider") == "openai"
+
+
 def test_enter_still_means_yes_elsewhere(attached_app):  # noqa: F811
     """MUTATION: make no the answer of Enter for every question - red."""
     app, answers = attached_app.app, []

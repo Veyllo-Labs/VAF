@@ -301,7 +301,7 @@ async def get_local_engine(model: Optional[str] = None,
     machine's verdict, the vLLM install, its model, parsers and server) and the switch job
     (``job``). ``model`` previews another repo's parsers and download state. What `vaf engine`
     prints. ``running_replies``: how many replies of every chat and account the local model writes
-    now in this process, automations and thinking runs included and sub-agents' processes not
+    now, automations, thinking runs and sub-agents included
     (``agent.local_replies_running``), a number and nothing else, so an interface can ask before
     a switch cuts them off.
     Admin only: the engine is the installation's."""
@@ -309,7 +309,7 @@ async def get_local_engine(model: Optional[str] = None,
     from vaf.core.agent import local_replies_running
     state = await run_in_threadpool(local_engine.state, model)
     state["job"] = dict(_engine_state)
-    state["running_replies"] = local_replies_running()
+    state["running_replies"] = await run_in_threadpool(local_replies_running)
     return state
 
 

@@ -22,8 +22,9 @@ class _FakeIpc:
         self.running = []
         self.cancelled = []
 
-    def create_task(self, agent_type, task_description, session_id=None):
+    def create_task(self, agent_type, task_description, session_id=None, provider=None):
         self.created.append((agent_type, task_description, session_id))
+        self.provider = provider
         return "tid12345"
 
     def store_task_payload(self, task_id, payload):
@@ -55,6 +56,34 @@ def rig(monkeypatch):
     monkeypatch.setattr("vaf.core.platform.Platform.is_windows",
                         staticmethod(lambda: False))
     return ipc, opened
+
+
+@pytest.mark.parametrize("env, lane, run, own, main, expected", [
+    ("caller", "local", "run", "own", "main", "caller"),
+    (None, "local", "run", "own", "main", "local"),
+    (None, None, "local", "own", "main", "local"),
+    (None, None, None, "local", "main", "local"),
+    (None, None, None, None, "local", "local"),
+    (None, None, None, None, "openai", "openai")])
+def test_the_record_names_the_childs_provider(rig, monkeypatch, env, lane, run, own, main,
+                                              expected):
+    """A switch of the local engine cuts off the children that run on it, whatever the main chat
+    runs on. The order is that of the child's environment. MUTATION: the main provider for every
+    child - red."""
+    from vaf.core.config import Config
+    from vaf.core.subagent_ipc import BackgroundRun
+    ipc, _opened = rig
+    monkeypatch.setattr("vaf.core.config.subagent_provider_override", lambda: lane)
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_background_run",
+                        lambda: BackgroundRun("thinking", provider=run) if run else None)
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, key, default=None: main if key == "provider" else default))
+    if own:
+        monkeypatch.setenv("VAF_PROVIDER", own)
+    else:
+        monkeypatch.delenv("VAF_PROVIDER", raising=False)
+    spawn_subagent("coding_agent", "x", extra_env={"VAF_PROVIDER": env} if env else None)
+    assert ipc.provider == expected
 
 
 def test_spawn_builds_task_env_argv_and_marker(rig):

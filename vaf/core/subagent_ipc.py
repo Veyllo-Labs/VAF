@@ -198,6 +198,9 @@ class SubAgentTask:
     progress_total: Optional[int] = None
     # The fan-out this task belongs to (`fanout_scope`): its result waits for its siblings'.
     fanout_id: Optional[str] = None
+    # The provider the child process was started with ("local" for the one local server, which a
+    # switch of the engine stops). None: no process of its own, or a record of an older version.
+    provider: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -450,7 +453,8 @@ class SubAgentIPC:
     # MAIN AGENT METHODS
     # ═══════════════════════════════════════════════════════════════════════════
     
-    def create_task(self, agent_type: str, task_description: str, session_id: str = None) -> str:
+    def create_task(self, agent_type: str, task_description: str, session_id: str = None,
+                    provider: Optional[str] = None) -> str:
         """
         Create a new sub-agent task and return its ID.
         Called by main agent before spawning sub-agent.
@@ -463,6 +467,7 @@ class SubAgentIPC:
             task_description: Description of the task
             session_id: Optional session ID to associate with this task.
                        If not provided, uses the global current session ID.
+            provider: What the child process runs on; None without one (`SubAgentTask`).
         
         Returns:
             task_id: Unique identifier for tracking this task
@@ -481,6 +486,7 @@ class SubAgentIPC:
             session_id=effective_session_id,
             room_id=get_current_room_id(),
             fanout_id=current_fanout(),
+            provider=provider,
         )
 
         # Add to pending tasks

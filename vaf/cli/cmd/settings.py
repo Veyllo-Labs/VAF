@@ -394,7 +394,7 @@ def select_model_menu():
         return
 
     current = Config.get("model")
-    current_name = current.split("/")[-1] if "/" in current else current
+    current_name = str(current or "").replace("\\", "/").split("/")[-1]
     if not current_name.endswith(".gguf"): current_name += ".gguf"
 
     choices = []

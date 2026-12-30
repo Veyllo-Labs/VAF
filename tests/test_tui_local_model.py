@@ -13,6 +13,7 @@ the new weights block while they load, and a running turn refuses the swap.
 With a cloud provider only the config moves (the classic contract): the pick
 names the file the local provider serves NEXT time.
 """
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -183,6 +184,32 @@ def test_the_submenu_marks_the_active_file():
     marked = [label for k, a, label in rows if a == "b.gguf"]
     unmarked = [label for k, a, label in rows if a == "a.gguf"]
     assert "▍" in marked[0] and "▍" not in unmarked[0]
+
+
+@pytest.mark.parametrize("stored", ["C:\\models\\b.gguf", "/srv/models/b.gguf", "owner/repo/b"])
+def test_the_active_file_of_a_path_is_marked(stored):
+    """The start takes a path of either system for the file's name. MUTATION: split at "/" only -
+    red."""
+    s, _ = _screen(SimpleNamespace(list_local_models=lambda: ["a.gguf", "b.gguf"]), stored)
+    assert [a for _, a, label in s._menu_rows("local_model") if "▍" in label] == ["b.gguf"]
+
+
+def test_the_classic_menu_marks_the_file_of_a_windows_path(monkeypatch):
+    """The menu of `vaf settings`. MUTATION: split at "/" only - red."""
+    from vaf.cli.cmd import settings
+    from vaf.core.config import Config
+    offered = []
+    values = {"model": "C:\\models\\b.gguf", "provider": "local"}
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None:
+                                                   values.get(key, default)))
+    monkeypatch.setattr(settings, "os", SimpleNamespace(
+        listdir=lambda _dir: ["a.gguf", "b.gguf"],
+        path=SimpleNamespace(join=os.path.join, dirname=os.path.dirname, abspath=os.path.abspath,
+                             exists=lambda _path: True)))
+    monkeypatch.setattr(settings.inquirer, "prompt",
+                        lambda questions: offered.extend(questions[0].choices))
+    settings.select_model_menu()
+    assert offered == ["a.gguf", "b.gguf (Active)", "Cancel"]
 
 
 def test_an_empty_models_dir_is_an_honest_note():

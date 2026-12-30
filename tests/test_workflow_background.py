@@ -33,7 +33,7 @@ class _FakeIpc:
         self.created, self.payloads, self.running, self.cancelled = [], {}, [], []
         self.completed, self.failed = [], []
 
-    def create_task(self, agent_type, task_description, session_id=None):
+    def create_task(self, agent_type, task_description, session_id=None, provider=None):
         self.created.append((agent_type, task_description, session_id))
         return f"tid{len(self.created)}"
 

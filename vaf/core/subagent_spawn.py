@@ -45,6 +45,7 @@ Contract points:
 from __future__ import annotations
 
 import contextvars
+import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -171,6 +172,18 @@ def _drop(ipc, task_id: str) -> None:
         _log(f"[SPAWN] task {task_id} could not be taken out of the queue: {type(exc).__name__}")
 
 
+def _child_provider(override: Optional[str], extra_env: Optional[Mapping[str, str]]) -> str:
+    """The provider the child's agent starts with, as its environment will say it: the caller's,
+    the sub-agents' own, the background run's (`Platform.open_new_terminal` adds it), this
+    process's, else the main one."""
+    from vaf.core.config import Config
+    from vaf.core.subagent_ipc import get_current_background_run
+    run = get_current_background_run()
+    return str((extra_env or {}).get("VAF_PROVIDER") or override or getattr(run, "provider", None)
+               or os.environ.get("VAF_PROVIDER") or Config.get("provider", "local")
+               or "local").strip().lower()
+
+
 def spawn_subagent(
     agent_type: str,
     task: str,
@@ -219,10 +232,12 @@ def spawn_subagent(
     from vaf.core.subagent_ipc import get_current_session_id, get_ipc
 
     ipc = get_ipc()
+    provider = subagent_provider_override()
     # A text that cannot be written (a lone surrogate, a full disk) can fail at the record
     # already. Both mean the same to the caller: nothing starts.
     try:
-        task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id)
+        task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id,
+                                  provider=_child_provider(provider, extra_env))
     except Exception:
         UI.warning(_NOT_SAVED)
         return None
@@ -273,7 +288,6 @@ def spawn_subagent(
             sub_env["VAF_CONVERSATION_ID"] = str(_conversation)
     except Exception:
         pass
-    provider = subagent_provider_override()
     if provider:
         sub_env["VAF_PROVIDER"] = provider
     if extra_env:

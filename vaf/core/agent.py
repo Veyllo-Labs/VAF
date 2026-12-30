@@ -1629,13 +1629,17 @@ def _others_replying_locally(agent) -> list:
 
 
 def local_replies_running() -> int:
-    """How many replies of this process the one local server answers now: what a switch of the
-    engine or its model cuts off. Every agent in a turn counts once, whoever started the turn, so
-    a scheduled automation and a thinking run count like a chat's reply.
+    """How many replies the one local server answers now: what a switch of the engine cuts off.
+    Every agent of this process in a turn counts once, whoever started the turn, so a scheduled
+    automation and a thinking run count like a chat's reply. So does every running sub-agent that
+    was started on the local provider in a process of its own (`SubAgentTask.provider`).
 
-    Named boundary: another process's work is not seen, a sub-agent's or a terminal's with an
-    agent of its own; neither is a call to the model outside a turn."""
-    return len(_others_replying_locally(None))
+    Named boundary: a terminal with an agent of its own is not seen, nor a browser agent's
+    separate model, nor a call to the model outside a turn. A sub-agent that crashed counts until
+    its missing heartbeat is noticed."""
+    from vaf.core.subagent_ipc import get_ipc
+    children = [task for task in get_ipc().get_active_tasks() if task.provider == "local"]
+    return len(_others_replying_locally(None)) + len(children)
 
 
 def refresh_local_identity_all() -> int:

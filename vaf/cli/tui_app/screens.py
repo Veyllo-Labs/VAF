@@ -999,8 +999,8 @@ class SettingsScreen(ModalScreen[None]):
 
     def _active_gguf(self) -> str:
         """The file name of the `model` setting, which may hold a bare name, a `repo/file.gguf`
-        ref or a name without the extension."""
-        name = str(self._cfg("model", "") or "").split("/")[-1]
+        ref, a path of either system or a name without the extension."""
+        name = str(self._cfg("model", "") or "").replace("\\", "/").split("/")[-1]
         return name if not name or name.endswith(".gguf") else name + ".gguf"
 
     def _load_engine_state(self) -> None:

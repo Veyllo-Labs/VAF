@@ -50,8 +50,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `context_restore`; `context_status` has three new fields, `intent_goal`, `files_touched` and
   `errors` (wire contract `30b9047d3dba`).
 - For interfaces built on VAF: `GET /api/system/local-engine` has a new field `running_replies`, the
-  number of replies the local model is writing now, automations included. Its `job` names the
-  installer's log file in `log`.
+  number of replies the local model is writing now, automations and sub-agents included. Its
+  `job` names the installer's log file in `log`.
 
 ### Changed
 

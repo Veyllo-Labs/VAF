@@ -210,9 +210,8 @@ A switch cuts off every reply the local model is writing. One this terminal know
 for a provider switch; for the others (`running_replies` of the route, a number) the screens ask
 first (`screens.switch_engine`), in the one question that also names a download, and only a yes gets
 here. A service without that field is switched as a browser does it.
-Named boundaries: work in another process is in no count, so neither a sub-agent nor a terminal with
-an agent of its own; a reply that starts between the question and the switch is cut off; and a
-browser does not ask yet.
+Named boundaries: a terminal with an agent of its own is in no count; a reply that starts between the
+question and the switch is cut off; and a browser does not ask yet.
 
 WHEN THE CONNECTION ENDS (a restart, an update, a lost connection: they look alike), the reader
 thread connects again by itself (`_connect_again`): at once, then every second, after a minute

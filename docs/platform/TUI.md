@@ -632,18 +632,20 @@ with the next message.
 
 Both switches apply to everyone who uses this VAF, which a line above the rows says, and they cut
 off every reply the local model is writing. One in a chat this terminal follows refuses the switch,
-as for a provider. For any other, of whatever chat or account, automations and thinking runs
-included, the service tells only how many there are (`running_replies`), and the terminal asks: "2
-replies are being written with the local model. They will be cut off. Switch anyway?". Only `y`
-switches; Enter answers no here. A service from before that number is switched without the question.
+as for a provider. For any other, of whatever chat or account, automations, thinking runs and
+sub-agents on the local model included (also when the main chat runs on an API), the service tells
+only how many there are (`running_replies`), and the terminal asks: "2 replies are being written
+with the local model. They will be cut off. Switch anyway?". Only `y` switches; Enter answers no
+here. A service from before that number is switched without the question.
 
-Named boundaries of that question: work in another process is not counted, so neither a sub-agent
-nor a terminal with an agent of its own; a reply that starts between the question and the switch is
-cut off; and the browser does not ask. When an installation took so long that a reply is being
-written in this terminal at its end, the engine is switched and the provider stays; pick the engine
-again. With the local network off, every program on this machine counts as the local admin for this
-route, as for all others. With it on, a valid sign-in of a user account is refused, and a program on
-this machine without a valid sign-in still counts as the owner ("Localhost Bypass" in
+Named boundaries of that question: a terminal with an agent of its own is not counted, nor is a
+browser agent's separate model; a sub-agent that crashed counts until its missing heartbeat is
+noticed; a reply that starts between the question and the switch is cut off; and the browser does
+not ask. When an installation took so long that a reply is being written in this terminal at its
+end, the engine is switched and the provider stays; pick the engine again. With the local network
+off, every program on this machine counts as the local admin for this route, as for all others. With
+it on, a valid sign-in of a user account is refused, and a program on this machine without a valid
+sign-in still counts as the owner ("Localhost Bypass" in
 [NETWORK_FEATURES.md](../setup/NETWORK_FEATURES.md)).
 
 **One question before a switch,** in both kinds of terminal: what has to be downloaded first, with

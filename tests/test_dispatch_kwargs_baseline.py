@@ -102,7 +102,8 @@ KWARGS_BASELINE = {
     "delete_mail":               ("chat", ["user_scope_id", "username"]),
     "delete_skill":              ("chat", ["user_scope_id", "username"]),
     "document_agent":            ("chat", []),
-    "document_editor":           ("chat", ["user_scope_id"]),
+    # user_role with the jail question it asks before it says whether a path exists.
+    "document_editor":           ("chat", ["user_role", "user_scope_id"]),
     # user_role joined 2026-07-31 with the file_access declaration (see below).
     "document_viewer":           ("chat", ["user_role", "user_scope_id"]),
     # +user_role/+user_scope_id 2026-07-31: the first CONSUMER of the file_access

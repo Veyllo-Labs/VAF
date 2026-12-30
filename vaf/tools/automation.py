@@ -232,7 +232,7 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
             },
             "output_path": {
                 "type": "string",
-                "description": "Where to save results (e.g., 'Documents', 'Desktop', 'Downloads'). Default: 'Documents' if not specified."
+                "description": "Where to save results (e.g., 'Documents', 'Desktop', 'Downloads'). Default: 'Documents' if not specified. For an account without administrator rights these names mean its own folder, and a path outside its own data is refused."
             },
             "parameters": {
                 "type": "object",
@@ -350,6 +350,12 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
             output_path = extracted_params.get("output_path") or "Documents"
         else:
             output_path = None  # chat-only
+
+        # The runner's own answer, asked before anything is stored.
+        from vaf.core.automation import output_path_refusal, workflow_output_folder
+        refusal = output_path_refusal(output_path, kwargs.get("user_scope_id"))
+        if refusal:
+            return refusal
         
         # Generate a better name from prompt if name is generic (language-independent)
         # Check if name is generic: untitled, just digits, time format (HH:MM), or very short.
@@ -583,7 +589,7 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
                 workflow_steps = self._generate_workflow_with_llm(
                     task_description=prompt,
                     format=format_type,
-                    output_path=output_path
+                    output_path=workflow_output_folder(output_path, kwargs.get("user_scope_id"))
                 )
             else:
                 workflow_steps = []
@@ -1170,7 +1176,7 @@ When changing **time**, the new time must be at least 10 minutes apart from all 
             },
             "output_path": {
                 "type": "string",
-                "description": "New output path (optional)"
+                "description": "New output path (optional). For an account without administrator rights it must lie in its own data."
             },
             "parameters": {
                 "type": "object",
@@ -1248,6 +1254,11 @@ When changing **time**, the new time must be at least 10 minutes apart from all 
             if "day" in kwargs and kwargs["day"] is not None:
                 update_params["day"] = kwargs["day"]
             if "output_path" in kwargs and kwargs["output_path"]:
+                # Judged for the account the task runs as, before anything is stored.
+                from vaf.core.automation import output_path_refusal
+                refusal = output_path_refusal(kwargs["output_path"], task.user_scope_id)
+                if refusal:
+                    return refusal
                 update_params["output_path"] = kwargs["output_path"]
             if "parameters" in kwargs and kwargs["parameters"]:
                 update_params["parameters"] = kwargs["parameters"]
@@ -1266,10 +1277,13 @@ When changing **time**, the new time must be at least 10 minutes apart from all 
                 elif "txt" in prompt_lower or "text" in prompt_lower:
                     format_type = "txt"
                 
+                from vaf.core.automation import workflow_output_folder
                 workflow_steps = self._generate_workflow_with_llm(
                     task_description=update_params["prompt"],
                     format=format_type,
-                    output_path=update_params.get("output_path", task.output_path or "Documents")
+                    output_path=workflow_output_folder(
+                        update_params.get("output_path", task.output_path or "Documents"),
+                        task.user_scope_id)
                 )
                 update_params["workflow_steps"] = workflow_steps
             

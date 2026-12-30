@@ -226,14 +226,16 @@ NO_FILE_ACCESS = {
                  "written into the message; nothing is opened",
     "create_agent_workflow": "keep_files only exempts files of the run's own folder from its "
                              "clean-up; output is the name of a step's result",
-    "document_editor": "opens nothing: it announces the path to the interface, and the file route "
-                       "that serves it asks the caller's jail",
+    "document_editor": "opens nothing: it asks the caller's jail (jail_allows) before it says whether "
+                       "the path exists, and the file route that serves the file asks it again",
     "repair_report": "min_words_target is a number of words",
     "research_agent": "min_words_target is a number of words",
-    # Written after the tool returned, where a declaration here does not reach. Counted in
-    # UNGUARDED of the sibling guard.
-    "create_automation": "the runner writes the result file later (vaf/core/automation.py)",
-    "update_automation": "edits the value create_automation stored, for the same runner",
+    # Written after the tool returned, where a declaration here does not reach: the runner
+    # (vaf/core/automation.py) asks the jail of the task's account for every write and every
+    # file it sends. See test_automation_report_stays_in_the_account.py.
+    "create_automation": "opens nothing: it asks the runner's own question about the path "
+                         "(output_path_refusal, over jail_allows) before it stores it",
+    "update_automation": "the same question, for the account the stored task runs as",
 }
 
 

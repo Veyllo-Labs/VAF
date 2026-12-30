@@ -3,8 +3,9 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Which roots the web file routes serve from and save into, and which they must never.
 
-This endpoint is the only access decision behind two tools that make none of their own:
-`document_editor` hands it a path, and the Web UI fetches through it. That is a deliberate
+This endpoint is the only decision about what is served behind `document_editor`: the tool
+hands it a path, and the Web UI fetches through it. (The tool itself asks the caller's jail only
+before it says whether the path exists.) That is a deliberate
 design - a tool that never reads a file should not carry a second answer to "may this be
 read", and the viewer next door was a bug precisely because it had two answers and honoured
 neither. But it means the safety of those tools lives HERE, in a file nobody editing them
@@ -123,8 +124,8 @@ def test_the_allowlist_is_exactly_these_four_roots():
 
 @pytest.mark.parametrize("forbidden", FORBIDDEN_ROOTS)
 def test_the_home_directory_is_not_a_root(forbidden):
-    """THE entry that must never appear. `document_editor` passes an arbitrary path without
-    checking it, on the grounds that this endpoint refuses anything outside the four roots.
+    """THE entry that must never appear. `document_editor` passes a machine owner's path
+    without checking it, on the grounds that this endpoint refuses anything outside the four roots.
     Add the home directory and that reasoning silently stops holding - the tool would happily
     hand over `~/.ssh/id_rsa` and the endpoint would serve it."""
     assert forbidden not in _allowlist_source(), (
@@ -157,11 +158,11 @@ def test_a_non_admin_account_is_held_to_its_jail_on_top_of_the_roots():
     assert body.index("is_file()") > jail, "existence is checked before the caller is refused"
 
 
-def test_the_two_path_passing_tools_still_carry_no_check_of_their_own():
+def test_the_path_passing_tool_asks_the_same_jail_and_no_second_rule():
     """The other half of the arrangement, stated so it cannot drift silently in either
-    direction. `document_editor` deliberately has no check because this endpoint has one; if
-    someone adds one there, this test should be updated deliberately rather than left as a
-    stale justification in a comment."""
+    direction. What is served is decided here. `document_editor` asks the jail this endpoint
+    asks, once and before it looks at the disk, so its answer does not tell whether a path
+    outside the caller's data exists; it carries no rule of its own beside that."""
     import vaf.tools.document_viewer as dv
 
     src = Path(inspect.getfile(dv)).read_bytes().decode()
@@ -171,6 +172,8 @@ def test_the_two_path_passing_tools_still_carry_no_check_of_their_own():
     # test report a missing comment that was there.
     nxt = editor.find("\nclass ", 1)
     editor = editor[:nxt] if nxt != -1 else editor
+    assert editor.count("jail_allows(") == 1
+    assert editor.index("jail_allows(path") < editor.index("path.exists()")
     assert "is_safe_path" not in editor, (
         "document_editor gained its own check - good, but then the comment pointing at "
         "/api/file is now a second answer to the same question; reconcile them"

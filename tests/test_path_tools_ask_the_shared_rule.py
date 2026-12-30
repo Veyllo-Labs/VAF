@@ -43,16 +43,15 @@ WHAT THIS FILE CAN SEE, measured rather than asserted. It reads tool classes und
   DECISIONS      1 of 4. Where containment is actually decided is mostly NOT in reach:
                    `is_safe_path`        vaf/tools/filesystem.py          <- seen
                    `contained_path`      vaf/core/thinking_workspace.py   <- not seen
-                   automation runner     vaf/core/automation.py           <- not seen (half: no
-                                                                             account's jail)
+                   automation runner     vaf/core/automation.py           <- not seen
                    `/api/file` allowlist vaf/harness/web_server.py           <- not seen
 
 That asymmetry cuts BOTH ways, and it is why `CONTAINED_ELSEWHERE` exists as its own set. The
-guard cannot see a hole that opens after the path leaves a tool - `create_automation` hands a
-model-written `output_path` to a runner that `mkdir`s it without asking whose it is - and it cannot
-see a containment that lives outside either, which is why the two thinking-workspace tools look
-unguarded here while `contained_path` demonstrably contains them. Both entries had to be decided by
-measuring the receiving end, not by reading this file.
+guard cannot see what happens after the path leaves a tool - `create_automation` hands a
+model-written `output_path` to a runner that opens it later - and it cannot see a containment that
+lives outside either, which is why the two thinking-workspace tools look unguarded here while
+`contained_path` demonstrably contains them. All of these had to be decided by measuring the
+receiving end, not by reading this file.
 
 HOW IT WORKS. Every tool class declaring a path-shaped parameter must reach `is_safe_path`,
 either in its own module or through a resolver it imports (`send_discord` and `send_to_user`
@@ -95,24 +94,20 @@ NOT_A_LOCAL_PATH = {
 
 # Tools that take a local path and never reach a containment decision. Every entry is a known
 # GAP with a reason, not a permission. THIS SET MAY ONLY SHRINK.
-UNGUARDED = {
-    "create_automation":
-        "MEASURED 2026-07-30, and worse than 'hands it on': the tool itself never opens the "
-        "path, but the runner does - vaf/core/automation.py does expanduser() and then "
-        "mkdir(parents=True) on it. The value is model-written ('e.g. Documents, Desktop'). The "
-        "output file itself is opened with open_for_write, so it lands neither in VAF's state, "
-        "nor in the folder set as VAF's web interface, nor in the home directory's "
-        "configuration, nor behind a link; the account's own jail is not asked.",
-    "update_automation":
-        "Same path, same runner, same missing jail - it edits the value that "
-        "create_automation stored, so both feed one write site.",
-}
+UNGUARDED = {}
 
 # Tools that do NOT ask `is_safe_path` and are nevertheless contained, by a different mechanism
 # that was MEASURED rather than assumed. Separate from UNGUARDED on purpose: a list that mixes
 # "known hole" with "safe by another route" makes its own count meaningless, and the count is
 # the only thing that turns this lane from a search space into a finite set.
 CONTAINED_ELSEWHERE = {
+    "create_automation":
+        "opens nothing itself: the runner in vaf/core/automation.py writes the report later. "
+        "Both ask `jail_allows` for the account of the task, the tool before it stores the path "
+        "(output_path_refusal) and the runner before it makes a folder, writes or sends a file. "
+        "Held by test_automation_report_stays_in_the_account.py on the real runner.",
+    "update_automation":
+        "same question, asked for the account the stored task runs as, and the same runner.",
     "document_writer":
         "contained by TWO mechanisms, neither of them is_safe_path, and both are needed. "
         "Its `filename` is a NAME, so a path-shaped value is refused outright (an absolute "
@@ -382,6 +377,8 @@ def test_the_shape_of_the_lane_is_still_what_was_measured():
     Re-measured 2026-08-02: 32 declare, 9 not local, 23 local - 18 ask (send_whatsapp moved
     from its own resolver copy to the shared one, i.e. to the delegation branch) and 5 are
     listed (2 UNGUARDED + 3 CONTAINED_ELSEWHERE).
+    Since then the two UNGUARDED ones moved to CONTAINED_ELSEWHERE: their runner asks the
+    account's jail.
     """
     all_params = _tool_classes()
     local = list(_local_path_tools())

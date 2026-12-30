@@ -279,7 +279,9 @@ FILE_TOOLS_WITH_BOTH_KEYS = (
 # container, the role goes into the record a background run's report turn is bound from.
 # Its code runs in that container and reaches no host file, so it is not a jailed file tool,
 # and counting it in would make the paragraph below claim a jail that does not exist.
-BOTH_KEYS_WITHOUT_A_FILE_JAIL = ("python_sandbox",)
+# document_editor opens nothing: it asks `jail_allows` with both keys before it says whether a
+# path exists, and installs no jail.
+BOTH_KEYS_WITHOUT_A_FILE_JAIL = ("document_editor", "python_sandbox")
 
 
 def test_the_file_tools_among_the_thirteen_carry_both_jail_keys():

@@ -196,7 +196,7 @@ NEWLY_IDENTIFIED = {
     "create_skill": ('user_scope_id', 'username'),
     "delete_automation": ('user_role', 'user_scope_id'),
     "delete_skill": ('user_scope_id', 'username'),
-    "document_editor": ('user_scope_id',),
+    "document_editor": ('user_role', 'user_scope_id'),
     # +user_role 2026-07-31 (file_access declaration). In the workflow lane this
     # means a second admin running these two as a step is no longer jailed - the
     # same direction the other file gates already took.

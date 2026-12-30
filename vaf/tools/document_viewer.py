@@ -207,7 +207,7 @@ class DocumentEditorTool(BaseTool):
     """
 
 
-    identity_kwargs = ("user_scope_id",)
+    identity_kwargs = ("user_role", "user_scope_id")
     name = "document_editor"
     category    = "documents"
     permission_level = "read"
@@ -228,13 +228,14 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
         "required": ["path"],
     }
 
-    # NO access check here, and that is deliberate rather than an oversight. This tool
-    # never reads the file - it hands a path to the Web UI, which fetches it through
-    # `GET /api/file`, and THAT is where the decision is made: four allowed roots
-    # (documents, downloads, the data dir, the VAF output dir) with a 403 otherwise, plus a
-    # `VAF_Projects/<uid8>` ownership check on top. Adding a second answer here is exactly
-    # what was just removed from the viewer next door, where two checks and one honoured
-    # refusal was the bug.
+    # NO access check here that decides what is served, and that is deliberate rather than an
+    # oversight. This tool never reads the file - it hands a path to the Web UI, which fetches
+    # it through `GET /api/file`, and THAT is where the decision is made: four allowed roots
+    # (documents, downloads, the data dir, the VAF output dir) with a 403 otherwise, plus the
+    # caller's own file jail (`jail_allows`) on top.
+    #
+    # The one thing this tool tells by itself is whether the path exists. So it asks the same
+    # `jail_allows` first and answers alike for a file that is there and one that is not.
     #
     # What that means for anyone editing the endpoint: this tool's safety lives in
     # `vaf/harness/web_server.py`, in a file nobody would connect to it. Widening that
@@ -246,6 +247,10 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
             return "Error: path is required."
 
         path = _path_from_string(path_str)
+        from vaf.tools.filesystem import jail_allows
+        if not jail_allows(path, user_scope_id=kwargs.get("user_scope_id"),
+                           user_role=kwargs.get("user_role"), mode="read"):
+            return "Error: this path is outside your own data, so it was not opened."
         if not path.exists():
             return f"Error: File not found: {path}"
         if not path.is_file():

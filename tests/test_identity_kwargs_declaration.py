@@ -66,7 +66,7 @@ IDENTITY_BASELINE = {
     "delete_contact": ["user_scope_id", "username"],
     "delete_mail": ["user_scope_id", "username"],
     "delete_skill": ["user_scope_id", "username"],
-    "document_editor": ["user_scope_id"],
+    "document_editor": ["user_role", "user_scope_id"],
     # Both gained user_role on 2026-07-31: `file_access` refuses to be declared
     # without the identity that resolves it, and the role is what recognises a
     # SECOND admin - who was jailed here while every other file gate freed them.

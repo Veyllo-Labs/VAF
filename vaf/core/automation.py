@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Any, Callable, Tuple
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from enum import Enum
 from vaf.core.identity_binding import bind_identity, resolve_scope_identity
 from vaf.core.channels import ALL_SEND_TOOLS
@@ -548,6 +548,189 @@ def _file_delivered_via_send_step(step_results) -> bool:
     return any(
         _DOCUMENT_SUCCESS_PREFIX in s.lower() for s in _iter_send_step_successes(step_results)
     )
+
+
+# ── where a report goes, and which file may be sent ──────────────────────────
+#
+# The runner works after every tool returned, so no tool's jail is around it: it asks the
+# account's rule (`vaf.tools.filesystem.jail_allows`) itself, for the folder it writes and for
+# the file it attaches. Every way a task gets its `output_path` or its result ends here: the
+# agent's tools, the CLI, the web and thinking lanes, a restored task and one stored earlier.
+#
+# NAMED BOUNDARY, the role: a stored task carries a scope and no role, so only the machine
+# owner's scope (or none) is an administrator here. A second administrator is held to their
+# own folder, as inside the run's own workflow steps (docs/security/USER_ISOLATION.md).
+
+#: The folder names a task may give instead of a path.
+_FOLDER_ALIASES = ("desktop", "documents", "downloads", "pictures", "videos", "music")
+
+
+def _is_owners_task(user_scope_id) -> bool:
+    """Whether a run of this scope has the machine owner's reach. No scope is the owner's; a
+    blank one is a damaged value and nobody's."""
+    from vaf.tools.filesystem import compute_user_jail
+    return bool(compute_user_jail(user_scope_id).get("is_admin"))
+
+
+def _folder_alias(output_path: str) -> Tuple[Optional[str], str, bool]:
+    """``(alias, rest, below_home)``: the folder alias ``output_path`` starts with and what
+    follows it. Written as a bare word (``Documents``, ``./Documents``) or below a home folder:
+    ``~``, ``$HOME``, ``%USERPROFILE%``, this one's full path, or one a model made up
+    (``/home/user``, ``C:\\Users\\User``, or none at all as in ``/Desktop``).
+    ``(None, "", False)`` when the text only contains such a word."""
+    import re
+    text = re.sub(r"^(?:\./+)+", "", output_path.replace("\\", "/"))
+    home = re.escape(str(Path.home()).replace("\\", "/").rstrip("/"))
+    prefix = re.match(rf"(?:~|\$HOME|\$\{{HOME\}}|%USERPROFILE%|{home}|/home/[^/]+"
+                      r"|(?:[a-z]:)?/users/[^/]+)?/+(?=[^/])", text, re.IGNORECASE)
+    if prefix:
+        text = text[prefix.end():]
+    first, _, rest = text.partition("/")
+    alias = first.lower()
+    if alias not in _FOLDER_ALIASES:
+        return None, "", False
+    return alias, rest.strip("/"), bool(prefix)
+
+
+def _reachable_path(path, user_scope_id, mode: str) -> Optional[str]:
+    """The real path of ``path`` when the account may reach it in ``mode``, else None. Judged
+    twice: as given, before anything is looked up, and as it resolves, because the caller goes
+    on with the resolved path."""
+    from vaf.tools.filesystem import jail_allows
+    if not str(user_scope_id or "").strip():
+        return None
+    if not jail_allows(path, user_scope_id=user_scope_id, mode=mode):
+        return None
+    try:
+        real = os.path.realpath(os.path.expanduser(str(path)))
+    except (OSError, ValueError):
+        return None
+    return real if jail_allows(real, user_scope_id=user_scope_id, mode=mode) else None
+
+
+def _own_report_folder(user_scope_id, alias: Optional[str] = None) -> Optional[Path]:
+    """The account's own folder for reports: ``Documents`` in its project root, or the
+    ``Downloads`` that already takes its other downloads. None when the scope names no folder
+    directly below ``VAF_Projects``."""
+    from vaf.core.platform import Platform
+    from vaf.core.session import get_user_projects_root
+    root = get_user_projects_root(user_scope_id) if str(user_scope_id or "").strip() else None
+    projects = os.path.abspath(Platform.documents_dir() / "VAF_Projects")
+    if root is None or os.path.dirname(os.path.abspath(root)) != projects:
+        return None
+    return root / ("Downloads" if alias == "downloads" else "Documents")
+
+
+def _account_report_folder(output_path, user_scope_id) -> Tuple[Optional[Path], bool]:
+    """``(folder, as_asked)`` for the report of an account that is not the machine owner's: the
+    folder the task names when the account may write there, else its own. A folder alias means
+    the account's own folder, never the machine owner's of that name, and counts as asked."""
+    text = str(output_path or "").strip()
+    alias, rest, below_home = _folder_alias(text)
+    # Below the home folder a subpath names one particular folder there: judged as a path.
+    if alias and not (below_home and rest):
+        return _own_report_folder(user_scope_id, alias), True
+    named = _reachable_path(text, user_scope_id, "write") if text else None
+    if named and _own_report_folder(user_scope_id) is not None:
+        return Path(named), True
+    return _own_report_folder(user_scope_id), False
+
+
+def output_path_refusal(output_path, user_scope_id) -> str:
+    """Why a task of this account may not name ``output_path``, or "" when it may: what a tool
+    asks before it stores one. It is the runner's own question, so a path that is taken here is
+    the one the report is saved in."""
+    if not str(output_path or "").strip() or _is_owners_task(user_scope_id):
+        return ""
+    folder, as_asked = _account_report_folder(output_path, user_scope_id)
+    if as_asked and folder is not None:
+        return ""
+    own = _own_report_folder(user_scope_id)
+    return (f"Error: output_path '{output_path}' is outside this account's own data, so nothing "
+            "was stored. Leave output_path out, use 'Documents'"
+            + (f", or name a folder inside {own.parent}." if own else "."))
+
+
+def workflow_output_folder(output_path, user_scope_id):
+    """``output_path`` as a workflow step has to spell it. Its ``write_file`` reads an alias as
+    the machine owner's folder, so an account gets the full path of its own."""
+    if not output_path or _is_owners_task(user_scope_id):
+        return output_path
+    folder, _ = _account_report_folder(output_path, user_scope_id)
+    # With "/" on every system: the text lands in a JSON example the model copies from.
+    return folder.as_posix() if folder is not None else output_path
+
+
+#: Steps whose ``path`` or ``file_path`` is a file of this computer that an account's folder
+#: name can stand for. Other tools use the same words for a repository or a container.
+_FILE_STEP_TOOLS = _SEND_STEP_TOOLS | {"write_file", "edit_file", "read_file"}
+
+
+def _account_step_args(tool: str, args: Dict[str, Any], user_scope_id, date_str: str) -> Dict[str, Any]:
+    """A stored step's arguments with a leading folder name read as the account's own folder,
+    the same in the step that writes a file and the one that sends it. The machine owner's
+    steps, and every other path, are returned as they are; the tool's own jail judges the
+    result either way."""
+    if tool not in _FILE_STEP_TOOLS or _is_owners_task(user_scope_id):
+        return args
+    mapped = dict(args)
+    for key in ("path", "file_path"):
+        text = str(args.get(key) or "").strip()
+        alias, rest, below_home = _folder_alias(text)
+        own = _own_report_folder(user_scope_id, alias) if alias else None
+        if own is None or not rest or (below_home and "/" in rest):
+            continue
+        rest = rest.replace("{{date}}", date_str).replace("{date}", date_str)
+        mapped[key] = f"{own.as_posix()}/{rest}"
+    return mapped
+
+
+def _save_account_report(output_path, filename: str, content: str,
+                         user_scope_id) -> Tuple[Optional[str], str]:
+    """Save the report of an account that is not the machine owner's: ``(path, note)``. The
+    folder the task names when the account may write there, else the account's own, and the note
+    says where it went instead. No path when even that folder is refused (a link in its place):
+    the note then says so, and the report goes out as text.
+
+    Only `chat_folder_for_write` makes a folder here: it refuses a link at every level, and
+    `open_for_write` compares the folder it opens with that answer, because the account can
+    replace folders in its own tree."""
+    from vaf.core.path_jail import PathEscape, WriteRefused, open_for_write
+    from vaf.core.session import chat_folder_for_write
+    named, as_asked = _account_report_folder(output_path, user_scope_id)
+    own = _own_report_folder(user_scope_id)
+    folders = [f for f in (named, own, own.parent if own else None) if f is not None]
+    failed: Optional[Exception] = None
+    for index, folder in enumerate(folders):
+        try:
+            real = chat_folder_for_write(folder)
+            target = os.path.join(real, filename)
+            with open_for_write(target, "w", encoding="utf-8", expect_folder=real) as sink:
+                sink.write(content)
+        except (PathEscape, OSError) as e:
+            failed = e
+            continue
+        if as_asked and index == 0:
+            return target, ""
+        return target, ("Der gewählte Ordner gehört nicht zu deinen Dateien oder lässt sich nicht "
+                        f"benutzen. Der Bericht liegt in deinem eigenen Ordner: {target}")
+    if failed is not None and not isinstance(failed, (PathEscape, WriteRefused)):
+        raise failed                    # a full disk is a failed run, not a refused folder
+    return None, ("Der Bericht ist nicht als Datei gespeichert, weil dein eigener Ordner nicht "
+                  "benutzbar ist. Hier ist er als Text.")
+
+
+def _sendable_file(path, user_scope_id) -> Optional[str]:
+    """``path`` when it is a file the task's account may read, else None: the one question for
+    every file a run names or attaches. A workflow's last result is text a step returned, and
+    that text can be any file's path. For an account the answer is the resolved path, the entry
+    that was judged and is sent."""
+    text = str(path or "").strip()
+    if not text:
+        return None
+    if not _is_owners_task(user_scope_id):
+        text = _reachable_path(text, user_scope_id, "read") or ""
+    return text if text and os.path.isfile(text) else None
 
 
 def _push_result_to_web_ui(
@@ -1326,7 +1509,8 @@ def review_findings(tasks: List["AutomationTask"], now: Optional[datetime] = Non
 
         # NO "dead output path" finding. It was here and does not survive contact with what
         # run_task actually does: it resolves folder aliases ("Desktop", "downloads") against the
-        # home directory, and it CREATES a missing output directory before writing. So a plain
+        # home directory or the account's own folder, and it CREATES a missing output directory
+        # before writing. So a plain
         # `Path(output_path).exists()` check flags a relative alias that works perfectly, and an
         # absolute path that the next run would simply create. The one case that is a real problem -
         # a path VAF cannot create, e.g. on a drive that is no longer mounted - makes the run FAIL,
@@ -2711,6 +2895,8 @@ vaf automation delete <id>   # Delete task
                         # Replace both single and double braces
                         path_str = path_str.replace("{{date}}", date_str).replace("{date}", date_str)
                         step_args["path"] = path_str
+                    step_args = _account_step_args(
+                        step_def["tool"], step_args, task.user_scope_id, date_str)
                     
                     steps.append(WorkflowStep(
                         tool=step_def["tool"],
@@ -2814,9 +3000,8 @@ vaf automation delete <id>   # Delete task
                     # a saved file when it actually IS one, otherwise the Web UI printed tool
                     # chatter like "Gespeichert: Message sent to the user via Telegram." (live
                     # 2026-07-13).
-                    saved_path = str(workflow_result.final_output or "").strip()
-                    saved_output_path = (saved_path if (saved_path and os.path.isfile(saved_path))
-                                         else None)
+                    saved_output_path = _sendable_file(workflow_result.final_output,
+                                                       task.user_scope_id)
                     short_summary = (
                         f"✅ **{task.name}** ist fertig!\n\n"
                         + (f"{saved_output_path}\n\n" if saved_output_path else "")
@@ -3049,13 +3234,13 @@ vaf automation delete <id>   # Delete task
                 result = outcome.text
                 # Resolve path properly (handle "Desktop", "Documents", etc.)
                 output_path_str = str(task.output_path).strip()
-                output_path = Path(output_path_str).expanduser()
+                owners_task = _is_owners_task(task.user_scope_id)
+                output_path = Path(output_path_str).expanduser() if owners_task else None
                 
                 # If path doesn't exist and looks like a folder alias, try to resolve it
-                if not output_path.exists():
+                if owners_task and not output_path.exists():
                     from vaf.core.platform import Platform
                     home = Path.home()
-                    output_lower = output_path_str.lower()
                     
                     # Common folder aliases (cross-platform)
                     folder_aliases = {
@@ -3084,12 +3269,10 @@ vaf automation delete <id>   # Delete task
                                 if path.exists():
                                     folder_aliases[key] = path
                     
-                    # Check if output_path_str matches any alias
-                    for alias, alias_path in folder_aliases.items():
-                        if alias in output_lower or output_path_str.lower() == alias:
-                            if alias_path.exists():
-                                output_path = alias_path
-                                break
+                    # An alias with a subpath that does not exist is saved in the alias folder.
+                    alias_path = folder_aliases.get(_folder_alias(output_path_str)[0])
+                    if alias_path is not None and alias_path.exists():
+                        output_path = alias_path
                 
                 # Create filename with date. Use a sanitized, length-bounded stem — task.name can be the
                 # whole prompt, which produced "[Errno 36] File name too long".
@@ -3161,30 +3344,38 @@ vaf automation delete <id>   # Delete task
                     filename = f"{_stem}_{date_str}.txt"
                     content = result
                 
-                output_file = output_path / filename
-                # Ensure parent directory exists (don't try to create Desktop itself)
-                if not output_path.exists():
-                    try:
-                        output_path.mkdir(parents=True, exist_ok=True)
-                    except PermissionError:
-                        # Desktop might have permission issues on Windows, try Documents as fallback
-                        from vaf.core.platform import Platform
-                        if Platform.is_windows():
-                            fallback = Path.home() / "Documents"
-                            if fallback.exists():
-                                output_path = fallback
-                                output_file = output_path / filename
-                                UI.warning(f"Could not write to Desktop, using Documents instead: {output_file}")
-                
-                # The agent chooses the folder (create_automation), so the write is judged like
-                # its file tools' are: not VAF's own state, not the folder set as VAF's web
-                # interface, not the home directory's configuration, never through a link.
-                from vaf.core.path_jail import open_for_write
-                with open_for_write(output_file, "w", encoding="utf-8") as sink:
-                    sink.write(content)
-                saved_output_path = str(output_file)
+                # An account's report stays in its own data. The machine owner's folder is the
+                # agent's choice (create_automation), so the write is judged like its file
+                # tools' are: not VAF's own state, not the folder set as VAF's web interface,
+                # not the home directory's configuration, never through a link.
+                if owners_task:
+                    output_file = output_path / filename
+                    # Ensure parent directory exists (don't try to create Desktop itself)
+                    if not output_path.exists():
+                        try:
+                            output_path.mkdir(parents=True, exist_ok=True)
+                        except PermissionError:
+                            # Desktop might have permission issues on Windows, try Documents as fallback
+                            from vaf.core.platform import Platform
+                            if Platform.is_windows():
+                                fallback = Path.home() / "Documents"
+                                if fallback.exists():
+                                    output_path = fallback
+                                    output_file = output_path / filename
+                                    UI.warning(f"Could not write to Desktop, using Documents instead: {output_file}")
+                    from vaf.core.path_jail import open_for_write
+                    with open_for_write(output_file, "w", encoding="utf-8") as sink:
+                        sink.write(content)
+                    saved_output_path = str(output_file)
+                else:
+                    saved_output_path, note = _save_account_report(
+                        task.output_path, filename, content, task.user_scope_id)
+                    if note:
+                        # First, because the delivery cuts a long text at its end.
+                        outcome = replace(outcome, text=f"{note}\n\n{outcome.text}")
 
-                UI.success(f"Output saved: {output_file}")
+                if saved_output_path:
+                    UI.success(f"Output saved: {saved_output_path}")
             
             # Update task (local completion date persists across restarts), only for a run that
             # counts as done: a failed or timed-out run stamped here read "Done (today)", was
@@ -3300,9 +3491,10 @@ vaf automation delete <id>   # Delete task
             # produced file is still delivered attachment-only - it is written post-run, so the
             # in-run send cannot have carried it (live 2026-08-21: the report file never
             # reached the messenger).
+            # Asked again here: the run's shutdown and the callback above lie between.
             _push_result_to_web_ui(
                 task, outcome.wire_status, outcome.text or "Completed",
-                output_file=saved_output_path,
+                output_file=_sendable_file(saved_output_path, task.user_scope_id),
                 deliver_messenger=not delivered_in_run,
                 file_delivered_in_run=file_delivered_in_run,
             )

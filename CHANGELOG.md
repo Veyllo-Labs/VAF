@@ -45,6 +45,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Moving and renaming files keeps to the same limits as reading and writing them: an account
   without administrator rights moves files only within its own folder and the shared folders of
   its rooms.
+- An automation keeps to the files of its account. The report of any account but the machine
+  owner's is saved in `Documents` in that account's own folder, or in the folder of its own that
+  the task names, and only files the account may read are attached. A report that would have gone
+  elsewhere is saved in the account's own folder, and the result says where. For the machine
+  owner the folders stay the same, with one difference: a missing folder whose name only contains
+  a word like `documents` is now made as named.
 
 ## [0.1.0a39] - 2026-12-29
 

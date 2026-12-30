@@ -183,6 +183,7 @@ def test_a_user_is_refused_with_nothing_changed(lab, case):
     src, dst = REFUSED[case](lab)
     before = lab.tree()
     out = _move(src, dst)
+    assert out.startswith(("Source Error:", "Dest Error:")), out
     assert "outside your own data" in out, out
     assert lab.tree() == before
 

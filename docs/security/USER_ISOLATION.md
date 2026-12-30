@@ -481,6 +481,21 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   its own. `tests/test_file_access_declaration.py` goes over every tool in `vaf/tools` and
   refuses one with a path parameter, or with an `is_safe_path` call of its own, that neither
   declares the mode nor stands in its list with another boundary.
+- **An automation's report and attachment stay in the account's data.** The runner writes and
+  sends after every tool returned, so no tool's jail is around it. It asks `jail_allows` for the
+  task's account itself (`vaf/core/automation.py`): before it makes a folder or writes the
+  report, and before it names or attaches a file (`_sendable_file`, asked again right before
+  the sending). The default and the folder names mean the account's own folder
+  (`VAF_Projects/<uid8>/Documents`), a stored path outside the account's data ends there as
+  well, and `create_automation` and `update_automation` refuse such a path before they store
+  it. The role: a stored task holds a scope and no role, so only the machine owner's scope, or
+  none, has the machine owner's folders; an administrator other than the machine owner is held
+  to their own, the known limit above. A folder name at the start of a workflow step's file path
+  means the account's own folder as well (`_account_step_args`); the step's tool judges the
+  path. Guarded by `tests/test_automation_report_stays_in_the_account.py`.
+- **`document_editor` does not tell what lies outside.** It opens nothing; `/api/file` decides
+  what is served. It asks the same jail before it looks at the disk, so a path outside the
+  account's data gets one answer, whether there is a file or not.
 - **A tool that walks a folder judges every entry, not the folder alone.** `walk_allowed`
   (`vaf/tools/filesystem.py`, on the facade as `vaf.walk_allowed`; the mechanics are
   `JudgedWalk` in `vaf/core/path_jail.py`) asks for each file and folder below the start what a

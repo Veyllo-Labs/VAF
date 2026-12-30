@@ -93,6 +93,13 @@ def _headless_command() -> str:
         "-o requirements.lock", "-o requirements-headless.lock")
 
 
+_SMALL = {"requirements-tray": "uv pip compile requirements-tray.in -c requirements.lock --universal "
+                               "--generate-hashes --python-version {} -o requirements-tray.lock",
+          "docker/tts-multilang/requirements": "uv pip compile docker/tts-multilang/requirements.in --universal "
+                                               "--generate-hashes --python-version 3.11 "
+                                               "-o docker/tts-multilang/requirements.lock"}
+
+
 def _runs(job: dict) -> str:
     return "\n".join(step.get("run", "") for step in job.get("steps", []))
 
@@ -192,7 +199,9 @@ def test_the_systems_users_run_are_checked():
     assert len(check.USER_TARGETS) == len(pairs) == 12 * 4 - 2
     assert not {("macos-12-x86_64", (3, 13)), ("macos-12-arm64", (3, 13))} & pairs
     assert {t.python for t in check.USER_TARGETS} == {t.python for t in check.matrix_targets()}
-    assert "matrix_targets() + USER_TARGETS" in inspect.getsource(check.main)
+    assert "lock_scope(lock)" in inspect.getsource(check.main)
+    everything = check.matrix_targets() + check.USER_TARGETS
+    assert check.lock_scope(LOCK) == check.lock_scope(HEADLESS_LOCK) == (everything, check.BUILT_FROM_SOURCE)
     server = {e.name for e in check.parse_lock(HEADLESS_LOCK.read_bytes().decode("utf-8"))}
     for machine, packages in check.WITHOUT_A_FILE.items():
         assert machine in {t.runner for t in check.USER_TARGETS} and not packages & server
@@ -537,13 +546,49 @@ def test_the_tool_locks_are_generated_and_checked_like_the_main_lock():
         assert wanted <= pinned, (name, pinned)
         assert (TOOLS / f"{name}.in").is_file()
     assert ('OUT_OF_SYNC="$(git status --porcelain -- requirements.lock requirements-headless.lock '
-            '.github/requirements/)"') in lock_sync
+            'requirements-tray.lock docker/tts-multilang/requirements.lock .github/requirements/)"') in lock_sync
     assert "git diff --exit-code" not in lock_sync
     assert 'diff -u "$TOOL_LOCKS/$TOOL.lock" "$LOCK_TMP/$TOOL_LOCKS/$TOOL.lock"' in stage
     assert "diff -ru" not in stage
     # One pip version: the bootstrap's.
     pip = {e.version for e in check.parse_lock((TOOLS / "pip.lock").read_bytes().decode("utf-8"))}
     assert len(pip) == 1
+
+
+def test_the_locks_of_the_tray_icon_and_the_speech_container():
+    """Generated, compared and checked like the main lock, which the tray icon's takes its shared
+    packages from; each checked for the machines it goes to, with only the named releases built
+    there. MUTATION: drop one from lock-sync or stage 5; change a version or a hash; check the tray
+    icon's for Windows; leave out one of the container's two architectures - red."""
+    check = _checker()
+    lock_sync = _runs(_wf("ci.yml")["jobs"]["lock-sync"])
+    gate = _gate()
+    stage = gate[gate.index("=== 5/9"):gate.index("=== 6/9")]
+    assert f'SMALL_LOCKS="{" ".join(_SMALL)}"' in stage
+    assert 'diff -u "$SMALL.lock" "$LOCK_TMP/$SMALL.lock"' in stage
+    assert 'check_requirements_lock.py --requirements "$SMALL.in" "$SMALL.lock"' in stage
+    status = lock_sync[lock_sync.index('OUT_OF_SYNC="$('):].splitlines()[0]
+    for stem, command in _SMALL.items():
+        command = command.format(_oldest_ci_python())
+        assert (ROOT / f"{stem}.lock").read_text(encoding="utf-8").splitlines()[1] == "#    " + command
+        assert command in lock_sync and '/uv" ' + command[len("uv "):] in stage
+        assert f"check_requirements_lock.py --requirements {stem}.in {stem}.lock" in lock_sync
+        assert f"{stem}.lock" in status
+        entries = check.parse_lock((ROOT / f"{stem}.lock").read_bytes().decode("utf-8"))
+        targets, built = check.lock_scope(ROOT / f"{stem}.lock")
+        assert built <= {e.name for e in entries}
+        for target in targets:
+            have = {e.name: e.version for e in entries if e.applies(target.env())}
+            for req in check.top_level(ROOT / f"{stem}.in"):
+                assert req.specifier.contains(have[canonicalize_name(req.name)]), (target.label, req)
+        if stem == "requirements-tray":
+            assert {t.env()["sys_platform"] for t in targets} == {"linux"} and len(targets) == 28
+            main = {(e.name, e.version): e.hashes for e in check.parse_lock(LOCK.read_bytes().decode("utf-8"))}
+            names = {name for name, _ in main}
+            shared = [e for e in entries if e.name in names]
+            assert shared and all(main.get((e.name, e.version)) == e.hashes for e in shared)
+        else:
+            assert {(t.env()["platform_machine"], t.python) for t in targets} == {("x86_64", (3, 11)), ("aarch64", (3, 11))}
 
 
 def test_no_lane_restores_a_pip_cache():

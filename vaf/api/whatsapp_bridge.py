@@ -118,7 +118,7 @@ _lifecycle_lock = threading.RLock()
 NOT_STARTABLE = ("WhatsApp is not linked or not switched on for your account. "
                  "Link it and turn it on in Settings, Connections.")
 BRIDGE_STOPPING = "WhatsApp is stopping; try again in a few seconds."
-START_FAILED = ("Failed to start WhatsApp. Ensure Node.js is installed and npm install was run "
+START_FAILED = ("Failed to start WhatsApp. Ensure Node.js is installed and npm ci --omit=dev was run "
                 "in vaf/whatsapp_node.")
 # The reason behind the last START_FAILED of the whole bridge when VAF knows it (an old Node.js,
 # packages that do not install), else "". An admin is told it in place of the general text.
@@ -708,6 +708,9 @@ def _npm_failure(returncode: int, output: str) -> str:
     if returncode == 0:
         return "npm finished, but Baileys is not among the installed packages"
     match = _NPM_CODE_RE.search(output or "")
+    if match and match.group(1) == "EINTEGRITY":
+        return ("a package did not match the checksum recorded for this VAF version (EINTEGRITY), so it was not "
+                "installed; often a proxy, a package mirror or a virus scanner changed the download")
     code = f" ({match.group(1)})" if match else ""
     return (f"npm exited with code {returncode}{code}; its output is in the WhatsApp log "
             "(whatsapp_qr_<date>.log)")
@@ -732,8 +735,9 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
 
     The whole lock is compared (node_runtime.lock_drift), not Baileys alone: a patched
     package further down the tree is the usual security bump. In sync costs no npm call.
-    Otherwise `npm ci` (exactly the lockfile; `npm install` as the fallback for a lockfile npm
-    refuses) runs in a fresh `.deps-staging-*/` (owner-only on POSIX), and the result replaces
+    Otherwise `npm ci` (exactly the lockfile, each package checked against its checksum there;
+    never `npm install`, which resolves anew) runs in a fresh `.deps-staging-*/`
+    (owner-only on POSIX), and the result replaces
     node_modules only once Baileys is in it: a failed `npm ci` empties the node_modules it runs
     in, so an install in place that fails offline would stop a bridge that works. A tree that
     still has Baileys stays in use, and the call succeeds with a message that says what
@@ -786,7 +790,7 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                 return _kept("read-only", digest, (
                     f"{behind}; {node_dir} is not writable, so Baileys {have} stays in use. "
                     f"Run `npm ci --omit=dev` in {node_dir} with VAF stopped."))
-            return False, f"{unusable}{node_dir} is not writable; run `npm install` there with the right permissions."
+            return False, f"{unusable}{node_dir} is not writable; run `npm ci --omit=dev` there with the right permissions."
         if usable and digest and digest == _failed_reinstall_lock:
             return _kept("failed-before", digest, (
                 f"{behind}; the reinstall for this lockfile already failed, so Baileys {have} "
@@ -816,28 +820,21 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                             "env": node_runtime.child_env(npm, min_major=BRIDGE_NODE_MAJOR)}
             if sys.platform == "win32":
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            use_ci = (staging / "package-lock.json").is_file()
-            cmds = [[npm, "ci", "--omit=dev", "--no-audit", "--no-fund"]] if use_ci else []
-            cmds.append([npm, "install", "--omit=dev", "--no-audit", "--no-fund"])
-            for cmd in cmds:
-                try:
-                    r = subprocess.run(cmd, **kwargs)
-                except subprocess.TimeoutExpired as e:
-                    # str(e) quotes the command line, npm's path included.
-                    last_err, detail = f"npm did not finish within {timeout:g} seconds", str(e)
-                    continue
-                except FileNotFoundError as e:
-                    last_err, detail = f"npm was not found; install Node.js {BRIDGE_NODE_MAJOR} or newer with npm", str(e)
-                    continue
-                except OSError as e:
-                    last_err, detail = f"npm could not be run: {describe_error(e, log=False)}", str(e)
-                    continue
+            try:
+                r = subprocess.run([npm, "ci", "--omit=dev", "--no-audit", "--no-fund"], **kwargs)
+            except subprocess.TimeoutExpired as e:
+                # str(e) quotes the command line, npm's path included.
+                last_err, detail = f"npm did not finish within {timeout:g} seconds", str(e)
+            except FileNotFoundError as e:
+                last_err, detail = f"npm was not found; install Node.js {BRIDGE_NODE_MAJOR} or newer with npm", str(e)
+            except OSError as e:
+                last_err, detail = f"npm could not be run: {describe_error(e, log=False)}", str(e)
+            else:
                 installed = _installed_baileys_version(staging) if r.returncode == 0 else ""
-                if installed:
-                    break
-                output = r.stderr or r.stdout or ""
-                last_err = _npm_failure(r.returncode, output)
-                detail = output.strip()[-600:] or f"exit {r.returncode}"
+                if not installed:
+                    output = r.stderr or r.stdout or ""
+                    last_err = _npm_failure(r.returncode, output)
+                    detail = output.strip()[-600:] or f"exit {r.returncode}"
         if installed:
             swap_err = _swap_in(node_dir, staging)
             if swap_err:
@@ -865,7 +862,7 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                           f"`npm ci --omit=dev` in {node_dir} with VAF stopped.")
         return False, (f"{unusable}WhatsApp bridge dependency install failed: {last_err}. "
                        "Check the network connection, then start WhatsApp again. If that does not help, "
-                       f"run `npm install` in {node_dir} by hand.")
+                       f"run `npm ci --omit=dev` in {node_dir} by hand.")
 
 
 def _jid_to_e164(jid: str) -> str:

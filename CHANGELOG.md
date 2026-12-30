@@ -64,9 +64,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   while VAF keeps running; if something is missing or does not match, nothing is changed, and the
   Update and Repair window says why. If an update fails later, the packages of the version before
   come back with it, or VAF names the commands that bring them back. On a Linux without files for
-  the desktop window the installer installs the rest, and VAF opens in the browser. On macOS 12 and
-  on Windows with an ARM processor it passes over a Python that some packages have no files for, and
-  brings one that fits.
+  the desktop window the installer installs the rest, and VAF opens in the browser, or keeps the
+  older window that is already installed. On macOS 12 and on Windows with an ARM processor it passes
+  over a Python that some packages have no files for, and brings one that fits.
+- The packages of the WhatsApp bridge, of the speech container and of the tray icon on Linux come
+  from such lists as well. The speech container is built anew once.
 - For applications built on VAF: an object passed as `on_token` can carry `clear(keep="")`.
   `Agent.run` calls it when the agent takes a reply back and before the text that follows a tool
   call, so a transcript you store starts again from the answers given so far. Only a `clear` with

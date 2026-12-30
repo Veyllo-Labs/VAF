@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Install the locked packages into the Python that runs this script, every file hash-checked.
 
-    venv/bin/python -I scripts/install_lock.py [--set desktop|headless] [--root DIR] [--check]
+    venv/bin/python -I scripts/install_lock.py [--set desktop|headless|tray] [--root DIR] [--check]
                                                [--cache-dir DIR] [--force] [--no-project]
                                                [--project DIR]
 
@@ -19,7 +19,15 @@ console on a legacy code page.
 The sets: ``desktop`` is requirements.lock, ``headless`` is requirements-headless.lock, what a
 server needs. When no file of a desktop package is found for this system (the Qt window on an
 older Linux), the headless set is installed instead and the last line says so: VAF then opens in
-the browser. Both sets are locked.
+the browser. Where an older version of the window is installed already, it stays and still opens
+(measured with PySide6 6.8 beside the other packages of the lock), and the last line says that.
+
+``tray`` (requirements-tray.lock) is PyGObject for the tray icon on Linux, a step of its own after
+the desktop set. It has no wheel, so it is built here against the headers of the system: the build
+tools first, then pycairo, which PyGObject's build looks for, then PyGObject, each by hash and
+without pip's isolation. Where a header is missing the build fails (PyGObject's own settings forbid
+it to clone the library instead). The icon is optional, so install.sh goes on after a failure,
+except after a wrong checksum. `vaf update` does not run this step: an installed PyGObject depends on no locked version.
 
 The steps, in order:
   1. pip, by hash (.github/requirements/pip.lock): the tool that checks every other hash must not
@@ -70,7 +78,8 @@ import tempfile
 from collections import deque
 from pathlib import Path
 
-LOCKS = {"desktop": "requirements.lock", "headless": "requirements-headless.lock"}
+LOCKS = {"desktop": "requirements.lock", "headless": "requirements-headless.lock",
+         "tray": "requirements-tray.lock"}
 PIP_LOCK = Path(".github") / "requirements" / "pip.lock"
 
 OK, FAILED, MISMATCH, NO_FILE, NO_DOWNLOAD = 0, 1, 3, 4, 5
@@ -92,6 +101,14 @@ SENTENCES = {
 _NO_DESKTOP = ("The packages for the desktop window, the tray icon and the terminal microphone are "
                "left out, because {package} was not found for this system. VAF opens in the browser. "
                "If you use a package mirror, try again without it.")
+_OLDER_DESKTOP = ("The desktop window, the tray icon and the terminal microphone keep the versions that are "
+                  "installed, because {package} was not found for this system in the version VAF needs. "
+                  "If you use a package mirror, try again without it.")
+_TRAY_DONE = "The packages for the tray icon are installed."
+_NO_TRAY = "The packages for the tray icon could not be installed. The lines above say why."
+_WINDOW = ("webview", "qtpy", "PySide6")  # what the desktop window needs, by module
+# The order PyGObject has to be built in; everything else in its lock is a build tool.
+_TRAY_BUILDS = ("pycairo", "pygobject")
 _ELSEWHERE = ("pip reported no error, but the locked version of {package} is not in this Python. "
               "Often a setting of pip sends the packages elsewhere: look for dry-run, target, prefix, "
               "root and python in pip's configuration file and in the variables that start with PIP_.")
@@ -187,19 +204,24 @@ def run_pip(args: list, pip: list, env: dict | None = None, check: bool = False)
     return out
 
 
+def lock_entries(lock: str, wanted) -> str:
+    """The entries of ``lock`` whose package name ``wanted`` accepts, as a requirements file."""
+    kept, keep = [], False
+    for line in lock.splitlines():
+        if line[:1] not in ("", " "):
+            entry = _ENTRY.match(line)
+            keep = entry is not None and wanted(_canonical(entry.group(1)))
+        if keep:
+            kept.append(line)
+    return "".join(line + "\n" for line in kept)
+
+
 def setuptools_block(lock: str) -> str:
     """The lock's setuptools entry, as a requirements file of its own."""
-    block = []
-    for line in lock.splitlines():
-        if line.startswith("setuptools=="):
-            block.append(line)
-        elif block and line[:1] not in ("", " "):
-            break
-        elif block:
-            block.append(line)
+    block = lock_entries(lock, "setuptools".__eq__)
     if not block:
         raise ValueError("the lock pins no setuptools; an sdist build would fetch one unpinned")
-    return "\n".join(block) + "\n"
+    return block
 
 
 def _text(path: Path) -> str:
@@ -210,9 +232,11 @@ def _canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+_ENTRY = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==", re.M)
+
+
 def locked_names(lock: str) -> set:
-    return {_canonical(m.group(1)) for m in re.finditer(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==",
-                                                       lock, re.M)}
+    return {_canonical(m.group(1)) for m in _ENTRY.finditer(lock)}
 
 
 def not_installed(lock: str) -> str | None:
@@ -251,6 +275,39 @@ def _finish(out: PipOutput) -> int:
     return out.status
 
 
+def _pip_args(options: argparse.Namespace) -> list:
+    args = ["install", "--disable-pip-version-check", "--no-input", "--progress-bar", "off",
+            "--require-hashes"]
+    return args + (["--cache-dir", str(options.cache_dir.resolve())] if options.cache_dir else ["--no-cache-dir"])
+
+
+def install_tray(options: argparse.Namespace, lock: Path, scratch: Path) -> int:
+    """The tray icon's packages, built from source in the order they need each other."""
+    text = _text(lock)
+    args = [*_pip_args(options), "--no-deps", "--no-build-isolation"]
+    if options.force:
+        args.append("--force-reinstall")
+    # The build starts meson and ninja by name, and they lie beside this Python.
+    env = {**os.environ, "PATH": os.pathsep.join([os.path.dirname(sys.executable), os.environ.get("PATH", "")])}
+    say("Building the packages for the tray icon...")
+    steps = [lambda name: name not in _TRAY_BUILDS, *(name.__eq__ for name in _TRAY_BUILDS)]
+    for number, wanted in enumerate(steps):
+        entries = scratch / f"tray-{number}.txt"
+        entries.write_text(lock_entries(text, wanted), encoding="utf-8")
+        out = run_pip([*args, "-r", str(entries)], ["-m", "pip"], env)
+        if out.status == FAILED:
+            for line in out.tail:
+                say("    " + line)
+            say(_NO_TRAY)
+        if out.status != OK:
+            return FAILED if out.status == FAILED else _finish(out)
+    if missing := not_installed(text):
+        say(_ELSEWHERE.format(package=missing))
+        return FAILED
+    say(_TRAY_DONE)
+    return OK
+
+
 def install(options: argparse.Namespace, scratch: Path) -> int:
     root = options.root.resolve()
     pip_lock, lock = root / PIP_LOCK, root / LOCKS[options.set]
@@ -261,6 +318,8 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
     if importlib.util.find_spec("pip") is None:
         say(f"The Python environment {sys.prefix} has no pip. Delete that folder and run the installer again.")
         return FAILED
+    if options.set == "tray":
+        return install_tray(options, lock, scratch)
     setuptools = scratch / "setuptools.txt"
     try:
         setuptools.write_text(setuptools_block(_text(lock)), encoding="utf-8")
@@ -268,9 +327,7 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
         say(f"{lock}: {e}. Nothing was installed.")
         return FAILED
 
-    hashed = ["install", "--disable-pip-version-check", "--no-input", "--progress-bar", "off",
-              "--require-hashes"]
-    hashed += ["--cache-dir", str(options.cache_dir.resolve())] if options.cache_dir else ["--no-cache-dir"]
+    hashed = _pip_args(options)
     pip, env = ["-m", "pip"], None
     if options.check:
         tools = scratch / "tools"
@@ -335,14 +392,18 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
     else:
         done = ("Every package that is not installed yet is available and matches its checksum. "
                 "Installed ones were not checked again. Nothing was changed.")
-    say(f"{done} {_NO_DESKTOP.format(package=left_out)}" if left_out else done)
+    if left_out:
+        importlib.invalidate_caches()
+        older = all(importlib.util.find_spec(name) for name in _WINDOW)
+        done += " " + (_OLDER_DESKTOP if older else _NO_DESKTOP).format(package=left_out)
+    say(done)
     return OK
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Install VAF's locked packages into this Python.")
     parser.add_argument("--set", choices=sorted(LOCKS), default="desktop",
-                        help="desktop (default), or headless for a server")
+                        help="desktop (default), headless for a server, or tray for the tray icon on Linux")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
                         help="the VAF folder whose locks are installed (default: this one)")
     parser.add_argument("--check", action="store_true",
@@ -352,6 +413,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-project", action="store_true", help="leave VAF itself out")
     parser.add_argument("--project", type=Path, help="the VAF folder that is installed (default: --root)")
     options = parser.parse_args(argv)
+    if options.check and options.set == "tray":
+        parser.error("--check does not work with --set tray")
     try:
         with tempfile.TemporaryDirectory(prefix="vaf-install-") as scratch:
             return install(options, Path(scratch))

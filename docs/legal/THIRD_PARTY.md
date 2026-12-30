@@ -134,6 +134,14 @@ Source: `pyproject.toml` `[project.optional-dependencies]` and `requirements.txt
 | **PySide6 (linux)** | >=6.7.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (used under **LGPL-3.0**) |
 | qtpy (linux) | >=2.0.0 | MIT (well-known; not installed in this venv) |
 
+On a Linux desktop the installer also builds these two for the tray icon, from
+`requirements-tray.lock` (exact versions, every file hashed; not part of the extra):
+
+- PyGObject (>=3.50, <3.52), LGPL-2.1-or-later, https://pygobject.gnome.org
+- pycairo, LGPL-2.1-only OR MPL-1.1, https://pycairo.readthedocs.io
+- the build tools they need, from the same lock, not used at runtime: meson and ninja
+  (Apache-2.0), meson-python and pyproject-metadata (MIT)
+
 Note: the `desktop` extra intentionally uses **PySide6 (LGPL-3.0)**, not PyQt6
 (GPL-3.0); `requirements.lock` matches this (no `pyqt6*`).
 
@@ -352,6 +360,7 @@ weights carry their own license independent of the code that loads them.
 | Silero VAD (`silero_vad.onnx`) | downloaded at first use into `models/speaker/` from the k2-fsa/sherpa-onnx release `asr-models`; pinned by SHA-256 in `vaf/core/speech_assets_pin.json` | MIT | Silero Team - https://github.com/snakers4/silero-vad |
 | 3D-Speaker ERes2Net speaker model (`3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx`) | downloaded at first use into `models/speaker/` from the k2-fsa/sherpa-onnx release `speaker-recongition-models`; pinned by SHA-256 in `vaf/core/speech_assets_pin.json` | Apache-2.0 | Alibaba DAMO Academy, 3D-Speaker - https://github.com/modelscope/3D-Speaker (the licence as stated for `iic/speech_eres2net_sv_en_voxceleb_16k` on ModelScope; trained on VoxCeleb, CC BY 4.0) |
 | Smart Turn v3 model weights (`smart-turn-v3.2-cpu.onnx`, ~8 MB int8) | downloaded at first use into `models/speaker/` when `voice_semantic_endpoint_enabled` is on (default off); loader `vaf/core/voice_vad.py`; pinned to a commit and by SHA-256 in `vaf/core/speech_assets_pin.json` | BSD-2-Clause | Pipecat AI - https://huggingface.co/pipecat-ai/smart-turn-v3 (semantic voice turn-end; Whisper-Tiny encoder + linear head) |
+| Speech container (`vaf-tts-multilang`) | built LOCALLY from `docker/tts-multilang/Dockerfile`; never published as a prebuilt image. Its Python packages come from `docker/tts-multilang/requirements.lock`, every file hashed | piper-tts: GPL-3.0-or-later, run as a service of its own; flask, werkzeug, jinja2, click, markupsafe, itsdangerous, numpy, protobuf, idna: BSD-3-Clause; flask-cors, onnxruntime, langdetect, urllib3, six, blinker, pathvalidate, charset-normalizer: MIT; requests, flatbuffers: Apache-2.0; packaging: Apache-2.0 OR BSD-2-Clause; certifi: MPL-2.0; the Debian packages of the base image under their own licences | https://github.com/OHF-Voice/piper1-gpl and the projects on PyPI |
 | Sandbox environment image (`vaf-sandbox-env`) | built LOCALLY from `vaf/assets/sandbox/Dockerfile` by `vaf/core/environment_image.py`; never published as a prebuilt image | aggregate of the components below and the Debian packages of the base image, each under its own licence | Veyllo GmbH (the Dockerfile, AGPL-3.0-or-later) |
 | Node.js 24 (in that image) | official release tarball, version-pinned with a sha256 per architecture | MIT (bundled third-party components under their own permissive licences, listed in its `LICENSE`) | OpenJS Foundation and Node.js contributors - https://nodejs.org |
 | tinyproxy (in that image; runs the registries proxy) | Debian package | GPL-2.0-or-later | Copyright tinyproxy contributors - https://tinyproxy.github.io |

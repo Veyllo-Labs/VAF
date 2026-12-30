@@ -28,28 +28,28 @@ ffmpeg`.
 ```bash
 sudo zypper install portaudio-devel alsa-devel python3-devel gcc git nodejs-default npm-default docker docker-compose
 # Desktop only: tray icon (Gtk/AppIndicator) and pywebview's GTK fallback (WebKitGTK):
-sudo zypper install typelib-1_0-WebKit2-4_1 libwebkit2gtk-4_1-0
+sudo zypper install typelib-1_0-WebKit2-4_1 libwebkit2gtk-4_1-0 gobject-introspection-devel cairo-devel
 ```
 
 **Fedora (dnf):**
 ```bash
 sudo dnf install portaudio-devel alsa-devel python3-devel gcc git nodejs npm docker docker-compose
 # Desktop only: tray icon (Gtk/AppIndicator) and pywebview's GTK fallback (WebKitGTK):
-sudo dnf install python3-gobject3 webkit2gtk4.1
+sudo dnf install python3-gobject3 webkit2gtk4.1 gobject-introspection-devel cairo-devel
 ```
 
 **Ubuntu / Debian (apt):**
 ```bash
 sudo apt-get install portaudio19-dev python3-dev python3-venv build-essential git nodejs npm ffmpeg
 # Desktop only: tray icon (Gtk/AppIndicator) and pywebview's GTK fallback (WebKitGTK):
-sudo apt-get install python3-gi gir1.2-webkit2-4.1   # Ubuntu 22.04: gir1.2-webkit2-4.0
+sudo apt-get install python3-gi gir1.2-webkit2-4.1 libgirepository1.0-dev libcairo2-dev   # Ubuntu 22.04: gir1.2-webkit2-4.0
 ```
 
 **Arch:**
 ```bash
 sudo pacman -S portaudio python git nodejs npm docker docker-compose base-devel
 # Desktop only: tray icon (Gtk/AppIndicator) and pywebview's GTK fallback (WebKitGTK):
-sudo pacman -S python-gobject webkit2gtk
+sudo pacman -S python-gobject webkit2gtk gobject-introspection cairo
 ```
 
 > **Note:** The app window on Linux is Qt (PySide6), not GTK ([LINUX.md](../platform/LINUX.md#runtime-stack-on-linux)), so these GTK packages decide the tray icon, not the window. If they are missing, the tray icon may not appear; the window is unaffected.
@@ -90,6 +90,8 @@ source venv/bin/activate
 # Python packages and VAF itself, exactly the versions of this VAF release, every file
 # checked against its checksum (add --set headless on a server)
 python -I scripts/install_lock.py
+# The tray icon (desktop only): built here, needs the gobject-introspection and cairo headers
+python -I scripts/install_lock.py --set tray
 
 # Web UI
 cd web && npm ci && cd ..

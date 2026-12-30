@@ -39,7 +39,7 @@ over 3.13. On Windows with an ARM processor it passes over a Python built for AR
 for x64; the whole installation has not been tested on such a computer yet.
 
 `ldd --version` shows the glibc version. Where only the desktop window is missing, VAF opens in the
-browser, about half a minute after its start. A Linux with musl instead of glibc (Alpine) is not
+browser, about half a minute after its start; an older window that is already installed stays. A Linux with musl instead of glibc (Alpine) is not
 supported.
 
 **Two rules that apply on every operating system:**
@@ -331,9 +331,12 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 > that comes with VAF. A package in another version is moved to that one, packages you added
 > yourself stay. `vaf update` downloads and checks the packages of the new version while VAF keeps
 > running; if one cannot be loaded or does not match, VAF is not stopped and nothing is changed.
-> The step can be run alone, too:
+> On a Linux desktop the packages for the tray icon come after them, from a list of their own: they
+> are built on your computer from checked sources, and when that fails the installer goes on without
+> the tray icon. The step can be run alone, too:
 > `venv/bin/python -I scripts/install_lock.py` (Windows:
-> `.\venv\Scripts\python.exe -I scripts\install_lock.py`, server: add `--set headless`).
+> `.\venv\Scripts\python.exe -I scripts\install_lock.py`, server: add `--set headless`),
+> and with `--set tray` for the tray icon.
 >
 > - **"A package did not match the checksum recorded for this VAF version"** - the file that
 >   arrived is not the one VAF was tested with, so it was not installed. Often a proxy, a
@@ -347,6 +350,12 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 >   [report it](https://github.com/Veyllo-Labs/VAF/issues).
 > - **"The packages for the desktop window ... are left out"** - on a Linux that is too old for
 >   the window, VAF opens in the browser. On a newer one, a package mirror is the likely reason.
+> - **"The desktop window, the tray icon and the terminal microphone keep the versions that are
+>   installed"** - the same, on a computer where an earlier version of VAF brought an older window. It
+>   still opens.
+> - **"The packages for the tray icon could not be installed"** - often the headers of
+>   gobject-introspection or cairo are missing; the lines before it name what was not found. See the
+>   package list in [LINUX_SETUP.md](LINUX_SETUP.md).
 > - **"pip reported no error, but the locked version of ... is not in this Python"** - a setting
 >   of pip sends the packages elsewhere. `venv/bin/python -m pip config list` (Windows:
 >   `.\venv\Scripts\python.exe -m pip config list`) shows the settings.

@@ -706,6 +706,10 @@ cd docker/tts-multilang
 docker build -t vaf-tts-multilang:latest .
 ```
 
+Its Python packages come from `docker/tts-multilang/requirements.lock`, every file checked against
+its hash. To change one, edit `requirements.in` beside it and regenerate the lock with the command
+in its header.
+
 The container includes:
 - Piper TTS with ONNX runtime
 - Pre-downloaded voice models (DE, EN, FR)

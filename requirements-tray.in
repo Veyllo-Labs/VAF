@@ -1,0 +1,11 @@
+# PyGObject for the tray icon on a Linux desktop: input of requirements-tray.lock, which install.sh
+# installs with `scripts/install_lock.py --set tray` after requirements.lock. Regenerate the lock
+# after requirements.lock, with the command in its header.
+#
+# Below 3.52: 3.52 and later need girepository-2.0, which Ubuntu 24.04 and older systems do not ship.
+PyGObject>=3.50,<3.52
+# PyGObject and pycairo have no wheel for Linux. These build them, installed first and by hash, so
+# that pip fetches no build tool of its own choice.
+meson-python
+meson
+ninja

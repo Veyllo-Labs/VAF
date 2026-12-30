@@ -17,13 +17,13 @@ RUN apt-get -o Acquire::Check-Date=false update && apt-get install -y --no-insta
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
-RUN pip install --no-cache-dir \
-    flask \
-    flask-cors \
-    piper-tts \
-    requests \
-    langdetect
+# The Python packages, in exactly the versions of requirements.lock (made from requirements.in),
+# every file checked against its hash. langdetect has no wheel and is built here:
+# --no-build-isolation takes the setuptools this image brings, where pip would otherwise fetch
+# one that no lock names.
+COPY requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-build-isolation \
+    -r /tmp/requirements.lock
 
 WORKDIR /app
 

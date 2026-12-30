@@ -52,7 +52,8 @@ it, and no runner here tests it. A Python for x64 runs on such a machine and is 
 The lock defaults to requirements.lock and its input to requirements.txt; the server's lock
 (``--requirements requirements-headless.txt requirements-headless.lock``) and the small locks of
 the CI tools are checked with their own input (``--requirements .github/requirements/pip.in
-.github/requirements/pip.lock``). The hash check runs both ways: every file PyPI publishes for
+.github/requirements/pip.lock``). The lock of the tray icon and the one of the speech container are
+checked for the machines they go to only (``lock_scope``). The hash check runs both ways: every file PyPI publishes for
 a pinned release must be in the lock, and every hash in the lock must be one of them.
 """
 from __future__ import annotations
@@ -269,6 +270,12 @@ _QT = frozenset({"pyside6", "pyside6-addons", "pyside6-essentials", "shiboken6"}
 # locked setuptools and no other build tool. Any other release without a wheel for a target (one
 # that needs a Rust or C++ toolchain there) is a problem, not a note.
 BUILT_FROM_SOURCE = frozenset({"proxy-tools"})
+# The locks that go to fewer machines, with what is built from source there: PyGObject for the tray
+# icon of a Linux desktop (install_lock.py --set tray brings its build tools), and the speech
+# container, a Debian image with Python 3.11 on both architectures (its Dockerfile takes the
+# image's setuptools).
+TRAY_LOCK = "requirements-tray.lock"
+SPEECH_LOCK = "docker/tts-multilang/requirements.lock"
 WITHOUT_A_FILE = {"linux-glibc-2.28-x86_64": _QT, "linux-glibc-2.28-aarch64": _QT,
                   "linux-glibc-2.36-aarch64": _QT}
 # The two macOS versions pip can see on macos-latest. macOS 26 reports itself as 16.0 to a
@@ -349,6 +356,21 @@ class Target:
 
 USER_TARGETS = [Target(machine, python) for machine in _USER_MACHINES for python in _USER_PYTHONS
                 if (machine, python) not in _NOT_SUPPORTED]
+
+
+def lock_scope(lock: Path) -> tuple:
+    """(targets, releases that may be built from source) of a lock."""
+    try:
+        name = lock.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        name = ""
+    if name == TRAY_LOCK:
+        return ([t for t in matrix_targets() + USER_TARGETS if t.env()["sys_platform"] == "linux"],
+                frozenset({"pycairo", "pygobject"}))
+    if name == SPEECH_LOCK:
+        return ([Target(machine, (3, 11)) for machine in ("linux-glibc-2.35-x86_64", "linux-glibc-2.36-aarch64")],
+                frozenset({"langdetect"}))
+    return matrix_targets() + USER_TARGETS, BUILT_FROM_SOURCE
 
 
 def matrix_targets(workflows=WORKFLOWS) -> list:
@@ -563,7 +585,8 @@ def _applies(req: Requirement, env: dict, extra: str = "") -> bool:
     return req.marker is None or req.marker.evaluate({**env, "extra": extra})
 
 
-def check(entries: list, requirements: list, targets: list, source, workers: int = 6):
+def check(entries: list, requirements: list, targets: list, source, workers: int = 6,
+          built=None):
     """(problems, notes) of the lock for every target. ``source`` provides files, hashes,
     requires_dist and sdist_requires (PyPI, or a test's stand-in)."""
     problems: set = set()
@@ -587,6 +610,7 @@ def check(entries: list, requirements: list, targets: list, source, workers: int
             problems.add(f"{e} (line {e.line}): {len(foreign)} hash(es) in the lock that PyPI does "
                          f"not publish for this release ({foreign[0][:12]}...)")
 
+    built = BUILT_FROM_SOURCE if built is None else built
     plans = []  # (target, {name: entry}, {name: [the file each view picks, in view order]})
     wanted_files = {}
     for target in targets:
@@ -617,7 +641,7 @@ def check(entries: list, requirements: list, targets: list, source, workers: int
             picked[name] = [f for f, _ in results]
             for f in {f["filename"]: f for f in picked[name]}.values():
                 if _is_sdist(f["filename"]):
-                    if name not in BUILT_FROM_SOURCE:
+                    if name not in built:
                         problems.add(f"[{target.label}] {e}: no wheel, and BUILT_FROM_SOURCE does "
                                      "not name it")
                     if target.label not in sdist_targets[str(e)]:
@@ -804,8 +828,8 @@ def main(argv=None) -> int:
     if "--drift" in flags:
         return _drift_main(lock, "--report" in flags)
     entries = parse_lock(lock.read_bytes().decode("utf-8"))
-    targets = matrix_targets() + USER_TARGETS
-    problems, notes = check(entries, top_level(requirements), targets, PyPI())
+    targets, built = lock_scope(lock)
+    problems, notes = check(entries, top_level(requirements), targets, PyPI(), built=built)
     for line in notes:
         print(f"note: {line}")
     for line in problems:

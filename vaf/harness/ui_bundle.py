@@ -703,9 +703,8 @@ def _run_build() -> None:
 
 
 def _build_web_out() -> None:
-    """``npm ci`` when ``node_modules`` is missing (``npm install`` only without a lockfile),
-    then ``npm run build``. ci, not install: install rewrites package-lock.json, and a dirty
-    lockfile stops every later ``vaf update`` at its dirty-tree check, so a failed ci is the
+    """``npm ci`` when ``node_modules`` is missing, then ``npm run build``. ci, not install:
+    install resolves anew and rewrites package-lock.json, and a dirty lockfile stops every later ``vaf update`` at its dirty-tree check, so a failed ci is the
     build's failure and is never retried with install. The output lands in the dated web
     build log; a failure leaves its tail in the server log."""
     from vaf.core import node_runtime
@@ -741,9 +740,7 @@ def _build_web_out() -> None:
     try:
         if not (folder / "node_modules").is_dir():
             logger.info("Installing the web interface's packages")
-            locked = (folder / "package-lock.json").is_file()
-            step = ["ci"] if locked else ["install"]
-            result = _run(step)
+            result = _run(["ci"])
             if result.returncode != 0:
                 # npm leaves a half-installed node_modules behind, and the next start would
                 # take it for installed and build against it: it goes, so that start installs
@@ -760,9 +757,9 @@ def _build_web_out() -> None:
                             "start VAF again, which installs the packages anew.")
                     logger.error("The half-installed %s could not be removed", modules)
                 tail = _tail(result)
-                logger.error("npm %s failed (exit %s)%s", step[0], result.returncode,
+                logger.error("npm ci failed (exit %s)%s", result.returncode,
                              f":\n{tail}" if tail else "")
-                _finish("failed", f"npm {step[0]} ended with exit code {result.returncode}",
+                _finish("failed", f"npm ci ended with exit code {result.returncode}",
                         hint, log_path)
                 return
         logger.info("Building the web interface (npm run build)")

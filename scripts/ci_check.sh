@@ -189,12 +189,18 @@ echo "=== 5/9  Lock file freshness ==="
 REQ_FILES="requirements.txt requirements-headless.txt"
 LOCK_CONFIG="requirements-lock.toml"
 PACKAGE_LOCKS="requirements.lock requirements-headless.lock"
+# Two more .in/.lock pairs: PyGObject for the tray icon (made with -c requirements.lock) and the
+# speech container.
+SMALL_LOCKS="requirements-tray docker/tts-multilang/requirements"
 TOOL_LOCKS=".github/requirements"
 TOOL_NAMES="pip uv publish"
 if git rev-parse --verify -q origin/main >/dev/null; then
     # shellcheck disable=SC2086  # separate path arguments
     REQ_CHANGED=$(git diff --name-only origin/main...HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS; git diff --name-only HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS)
     LOCK_CHANGED=$(git diff --name-only origin/main...HEAD -- $PACKAGE_LOCKS; git diff --name-only HEAD -- $PACKAGE_LOCKS)
+    for SMALL in $SMALL_LOCKS; do
+        LOCK_CHANGED="$LOCK_CHANGED$(git diff --name-only origin/main...HEAD -- "$SMALL.in" "$SMALL.lock"; git diff --name-only HEAD -- "$SMALL.in" "$SMALL.lock")"
+    done
     if [ -z "$REQ_CHANGED" ] && [ -z "$LOCK_CHANGED" ]; then
         echo "    OK (no lock and no input of one changed)"
     else
@@ -205,6 +211,10 @@ if git rev-parse --verify -q origin/main >/dev/null; then
         for TOOL in $TOOL_NAMES; do
             cp "$TOOL_LOCKS/$TOOL.in" "$TOOL_LOCKS/$TOOL.lock" "$LOCK_TMP/$TOOL_LOCKS/"
         done
+        for SMALL in $SMALL_LOCKS; do
+            mkdir -p "$LOCK_TMP/$(dirname "$SMALL")"
+            cp "$SMALL.in" "$SMALL.lock" "$LOCK_TMP/$(dirname "$SMALL")/"
+        done
         echo "    regenerating the locks like the lock-sync job (pip and uv from $TOOL_LOCKS)"
         if ! { "$BASE_PY" -m venv "$LOCK_TMP/venv" \
                && PIP_CACHE_DIR="$GATE_PIP_CACHE" "$LOCK_TMP/venv/bin/python" -m pip install -q --require-hashes --force-reinstall -r "$TOOL_LOCKS/pip.lock" \
@@ -212,6 +222,8 @@ if git rev-parse --verify -q origin/main >/dev/null; then
                && (cd "$LOCK_TMP" \
                    && "$LOCK_TMP/venv/bin/uv" pip compile requirements.txt --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile requirements-headless.txt -c requirements.lock --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements-headless.lock \
+                   && "$LOCK_TMP/venv/bin/uv" pip compile requirements-tray.in -c requirements.lock --universal --generate-hashes --python-version 3.10 -o requirements-tray.lock \
+                   && "$LOCK_TMP/venv/bin/uv" pip compile docker/tts-multilang/requirements.in --universal --generate-hashes --python-version 3.11 -o docker/tts-multilang/requirements.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile .github/requirements/pip.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/pip.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile .github/requirements/uv.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/uv.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile .github/requirements/publish.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/publish.lock); } \
@@ -225,6 +237,9 @@ if git rev-parse --verify -q origin/main >/dev/null; then
                && diff -u requirements-headless.lock "$LOCK_TMP/requirements-headless.lock" \
                && (for TOOL in $TOOL_NAMES; do
                        diff -u "$TOOL_LOCKS/$TOOL.lock" "$LOCK_TMP/$TOOL_LOCKS/$TOOL.lock" || exit 1
+                   done
+                   for SMALL in $SMALL_LOCKS; do
+                       diff -u "$SMALL.lock" "$LOCK_TMP/$SMALL.lock" || exit 1
                    done); } >"$LOCK_TMP/lock.diff"; then
             echo "ERROR: a lock is out of sync with its input:" >&2
             head -40 "$LOCK_TMP/lock.diff" >&2
@@ -245,6 +260,12 @@ if git rev-parse --verify -q origin/main >/dev/null; then
             echo "ERROR: requirements-headless.lock does not install on every supported system (above)." >&2
             exit 1
         fi
+        for SMALL in $SMALL_LOCKS; do
+            if ! python scripts/check_requirements_lock.py --requirements "$SMALL.in" "$SMALL.lock"; then
+                echo "ERROR: $SMALL.lock does not check out (above)." >&2
+                exit 1
+            fi
+        done
         for TOOL in $TOOL_NAMES; do
             if ! python scripts/check_requirements_lock.py --requirements "$TOOL_LOCKS/$TOOL.in" "$TOOL_LOCKS/$TOOL.lock"; then
                 echo "ERROR: $TOOL_LOCKS/$TOOL.lock does not check out (above)." >&2

@@ -575,9 +575,8 @@ elif [[ "$OS_TYPE" == "linux" ]]; then
             ;;
     esac
 
-    # (PyGObject is installed into the venv AFTER it is created  see the venv step.
-    #  It used to run here, but the venv does not exist yet on a first install, so the
-    #  guard silently skipped it and the GTK desktop window never worked.)
+    # (PyGObject is built after the Python packages: it goes into the venv, which does not
+    #  exist yet here on a first install.)
 fi
 
 print_success "System dependencies installed"
@@ -881,20 +880,6 @@ fi
 source venv/bin/activate
 print_info "Python: $(python3 --version)"
 
-# PyGObject into the venv (Linux desktop window / pywebview GTK backend). Needs the
-# gobject-introspection + cairo dev headers from the system-deps step. Done AFTER the venv
-# exists  fixes the old ordering bug where it ran before venv creation and was silently skipped.
-# A server has no tray icon and installs neither the headers nor PyGObject.
-if [[ "$OS_TYPE" == "linux" ]] && [[ "$INSTALL_MODE" != "server" ]]; then
-    # PyGObject powers the AppIndicator TRAY ICON on Linux; the window itself uses Qt/QtWebEngine, so
-    # this is non-fatal. Pin < 3.52 because 3.52+ needs girepository-2.0, which Ubuntu 24.04 and older
-    # distros do not ship (they have libgirepository-1.0-dev). Best-effort with a fallback to latest.
-    print_info "Installing PyGObject into venv (tray icon)..."
-    pip install "PyGObject<3.52" 2>/dev/null \
-        || pip install PyGObject 2>/dev/null \
-        || print_warning "PyGObject not installed - tray icon may be missing (the app window still works via Qt)."
-fi
-
 # ============================================================================
 # 7. PYTHON DEPENDENCIES
 # ============================================================================
@@ -919,6 +904,20 @@ if ! "$PROJECT_ROOT/venv/bin/python3" -I "$PROJECT_ROOT/scripts/install_lock.py"
 fi
 
 print_success "Python dependencies installed"
+
+# The tray icon on a Linux desktop: PyGObject, built from locked sources against the headers of
+# the system-packages step. Optional, the window itself uses Qt. A wrong checksum (3) still ends
+# the installation, like everywhere else. A server has no tray icon and skips it.
+if [[ "$OS_TYPE" == "linux" ]] && [[ "$INSTALL_MODE" != "server" ]]; then
+    TRAY_EXIT=0
+    "$PROJECT_ROOT/venv/bin/python3" -I "$PROJECT_ROOT/scripts/install_lock.py" --set tray || TRAY_EXIT=$?
+    if [[ "$TRAY_EXIT" == "3" ]]; then
+        print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again with the same options."
+        exit 1
+    elif [[ "$TRAY_EXIT" != "0" ]]; then
+        print_warning "The tray icon may be missing. Everything else of VAF works without it."
+    fi
+fi
 
 # The profile decides which services start below and whether models are ever downloaded,
 # so it is written before the stack comes up. No flag and no prompt keeps what is set.

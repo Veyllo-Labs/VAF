@@ -287,12 +287,11 @@ def _guard_of(prefix: str) -> str:
 @pytest.mark.parametrize("prefix", [
     "$INSTALL_CMD gir1.2-webkit2-4.1",
     "$INSTALL_CMD webkit2gtk4.1",
-    'pip install "PyGObject<3.52"',
     'verify_module "speech_recognition"',
 ])
 def test_desktop_only_steps_run_outside_server_mode_only(prefix):
-    """The WebKitGTK chains, the PyGObject build and the speech_recognition check run on a
-    desktop only. MUTATION: remove one of the guards - red."""
+    """The WebKitGTK chains and the speech_recognition check run on a desktop only (the PyGObject
+    build: tests/test_install_lock.py). MUTATION: remove one of the guards - red."""
     guard = _guard_of(prefix)
     assert guard.startswith("if ") and '[[ "$INSTALL_MODE" != "server" ]]' in guard, guard
 

@@ -396,7 +396,7 @@ def bridge(tmp_path, monkeypatch):
     return SimpleNamespace(make=make, logged=logged)
 
 
-def _npm(monkeypatch, *, rc: int = 0, writes: dict | None = None):
+def _npm(monkeypatch, *, rc: int = 0, writes: dict | None = None, code: str = "ENOTFOUND"):
     """A fake npm that installs the lockfile into its cwd's node_modules, or, failing, empties it
     the way the measured `npm ci` does. Returns the (cmd, cwd) of every call."""
     monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/usr/bin/npm" if name == "npm" else None)
@@ -410,7 +410,7 @@ def _npm(monkeypatch, *, rc: int = 0, writes: dict | None = None):
         else:
             shutil.rmtree(cwd / "node_modules", ignore_errors=True)
         return SimpleNamespace(returncode=rc, stdout="",
-                               stderr="" if rc == 0 else "npm error code ENOTFOUND\nnpm error registry\n")
+                               stderr="" if rc == 0 else f"npm error code {code}\nnpm error registry\n")
 
     monkeypatch.setattr(wa.subprocess, "run", run)
     return calls
@@ -461,17 +461,27 @@ def test_bridge_deps_are_installed_from_the_lockfile_when_missing_or_behind(brid
     assert _leftovers(node_dir) == []
 
 
-def test_bridge_deps_fall_back_to_npm_install_and_report_a_failure_honestly(bridge, monkeypatch):
+def test_bridge_deps_never_resolve_anew_and_report_a_failure_honestly(bridge, monkeypatch):
+    """MUTATION: `npm install` as a second try - red."""
     node_dir = bridge.make(None)
     calls = _npm(monkeypatch, rc=1)
     ok, msg = wa.ensure_bridge_deps()
-    assert not ok and "ENOTFOUND" in msg and "npm install" in msg
-    assert [c[0][1] for c in calls] == ["ci", "install"]
+    assert not ok and "ENOTFOUND" in msg and "`npm ci --omit=dev`" in msg and "npm install" not in msg
+    assert [c[0] for c in calls] == [_NPM_CI]
     assert _leftovers(node_dir) == []
 
 
+def test_a_bridge_package_with_another_checksum_is_named(bridge, monkeypatch):
+    """MUTATION: only npm's code for it - red."""
+    node_dir = bridge.make(_BEHIND)
+    calls = _npm(monkeypatch, rc=1, code="EINTEGRITY")
+    ok, msg = wa.ensure_bridge_deps()
+    assert ok and "did not match the checksum" in msg and "stay in use" in msg
+    assert len(calls) == 1 and _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
+
+
 def test_failed_reinstall_keeps_the_installed_tree(bridge, monkeypatch):
-    """Both npm commands fail and empty the node_modules they ran in.
+    """npm fails and empties the node_modules it ran in.
     MUTATION: run npm with cwd=node_dir (in place) - the fake empties it, Baileys gone, red."""
     node_dir = bridge.make(_BEHIND)
     _npm(monkeypatch, rc=1)
@@ -489,15 +499,15 @@ def test_failed_reinstall_is_not_retried_for_the_same_lock(bridge, monkeypatch):
     node_dir = bridge.make(_BEHIND)
     calls = _npm(monkeypatch, rc=1)
     wa.ensure_bridge_deps()
-    assert len(calls) == 2
+    assert len(calls) == 1
     ok, msg = wa.ensure_bridge_deps()
     assert ok and "already failed" in msg and msg.isascii()
-    assert len(calls) == 2
+    assert len(calls) == 1
     # A changed lockfile is a new attempt.
     (node_dir / "package-lock.json").write_text(json.dumps(
         {"lockfileVersion": 3, "packages": {"": {"name": "x"}, **_LOCK}}, indent=2), encoding="utf-8")
     wa.ensure_bridge_deps()
-    assert len(calls) == 4
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("which", ["aside", "into-place"])
@@ -674,7 +684,7 @@ def test_npm_that_finishes_without_baileys_says_so(bridge, monkeypatch):
     ok, msg = wa.ensure_bridge_deps()
     assert not ok and "install failed: npm finished, but Baileys is not among the installed packages." in msg
     # Without a network an install by hand fails as well, so that is not the first advice.
-    assert msg.index("Check the network connection, then start WhatsApp again.") < msg.index("`npm install`")
+    assert msg.index("Check the network connection, then start WhatsApp again.") < msg.index("`npm ci --omit=dev`")
 
 
 def test_npm_that_cannot_be_started_is_told_by_its_reason(bridge, monkeypatch):
@@ -814,11 +824,11 @@ def test_a_tree_of_another_major_is_never_kept(bridge, monkeypatch, case):
     assert msg.isascii() and {"running": "restart VAF", "no-npm": "npm not found", "not-writable": "is not writable",
                               "install-fails": "ENOTFOUND"}[case] in msg
     assert any("6.7.24 is installed" in line for line in bridge.logged)
-    assert len(calls) == (2 if case == "install-fails" else 0)
+    assert len(calls) == (1 if case == "install-fails" else 0)
     assert _disk(node_dir, "node_modules/@whiskeysockets/baileys") == "6.7.24"
     if case == "install-fails":
         # No working bridge is spared by waiting: the next start tries again, and says the same.
-        assert wa.ensure_bridge_deps() == (False, msg) and len(calls) == 4
+        assert wa.ensure_bridge_deps() == (False, msg) and len(calls) == 2
 
 
 def test_a_tree_of_another_major_is_replaced(bridge, monkeypatch):

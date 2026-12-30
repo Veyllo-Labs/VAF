@@ -170,6 +170,12 @@ own there (pipx on the Windows runner), which the suite would run beside and the
 would report. `check_requirements_lock.py --drift` refuses a Python that is not such an
 isolated venv, so run it by hand inside one as well (`scripts/ci_check.sh` already does).
 
+Two more locks have their input beside them and the command in their header: `requirements-tray.lock`
+(PyGObject for the tray icon on Linux and the tools that build it; made with `-c requirements.lock`,
+so regenerate it after that one) and `docker/tts-multilang/requirements.lock` (the speech
+container). `lock-sync` and `ci_check.sh` regenerate and check them too, each for the machines it
+goes to (`lock_scope` in the checker).
+
 The CI tools have small locks of their own in `.github/requirements/`: `pip.lock` (installed
 first everywhere), `uv.lock` (regenerating the locks) and `publish.lock` (building and
 checking the release artefacts). Each is generated from the `.in` file next to it with the

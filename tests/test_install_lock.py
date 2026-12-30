@@ -11,6 +11,7 @@ import ast
 import base64
 import hashlib
 import importlib.util
+import io
 import os
 import random
 import re
@@ -19,6 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import time
 import zipfile
 from pathlib import Path
@@ -88,6 +90,11 @@ class World:
         self.publish("foreign-window", "1.0", {"foreign_window.py": ""}, tag="py3-none-solaris_5_11_sparc")
         self.publish("added-by-hand", "1.0", {}, metadata="Metadata-Version: 2.1\nName: added-by-hand\n"
                                                           "Version: 1.0\nRequires-Dist: alpha-pkg<1.0\n")
+        # The tray icon's: a build tool started by name, and two releases without a wheel.
+        self.publish("tray-tool", "1.0", {"tray_tool.py": "def main(): pass\n", "tray_tool-1.0.dist-info/entry_points.txt":
+                                          "[console_scripts]\ntray-tool = tray_tool:main\n"})
+        self.publish_source("pycairo", "cairo_demo", "assert shutil.which('tray-tool'), 'no tray-tool'")
+        self.publish_source("pygobject", "gi_demo", "import cairo_demo")
         self.root.mkdir()
         (self.root / ".github" / "requirements").mkdir(parents=True)
         self.lock(".github/requirements/pip.lock", ("pip", self.pip_version))
@@ -118,8 +125,35 @@ class World:
         folder.mkdir(parents=True, exist_ok=True)
         wheel = _write_wheel(folder, name, version, files, **how)
         self.hashes[name, version] = hashlib.sha256(wheel.read_bytes()).hexdigest()
-        links = "".join(f'<a href="{p.name}">{p.name}</a>\n' for p in sorted(folder.glob("*.whl")))
+        links = "".join(f'<a href="{p.name}">{p.name}</a>\n' for p in sorted(folder.glob("*-*")))
         (folder / "index.html").write_text(f"<!DOCTYPE html><html><body>{links}</body></html>", encoding="utf-8")
+
+    def publish_source(self, name: str, module: str, needs: str) -> None:
+        """A release with only an sdist, whose build runs ``needs`` first."""
+        base, info = f"{name}-1.0", f"{name}-1.0.dist-info"
+        files = {
+            "PKG-INFO": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
+            "pyproject.toml": '[build-system]\nrequires = ["not-in-the-lock"]\nbuild-backend = "backend"\n'
+                              'backend-path = ["."]\n',
+            "backend.py": f"import pathlib, shutil, zipfile\n{needs}\n"
+                          "def build_wheel(folder, config_settings=None, metadata_directory=None):\n"
+                          f"    with zipfile.ZipFile(pathlib.Path(folder) / '{name}-1.0-py3-none-any.whl', 'w') as z:\n"
+                          f"        z.writestr('{module}.py', '')\n"
+                          f"        z.writestr('{info}/METADATA', 'Metadata-Version: 2.1\\nName: {name}\\nVersion: 1.0\\n')\n"
+                          f"        z.writestr('{info}/WHEEL', 'Wheel-Version: 1.0\\nGenerator: t\\n'\n"
+                          "                   'Root-Is-Purelib: true\\nTag: py3-none-any\\n')\n"
+                          f"        z.writestr('{info}/RECORD', '')\n"
+                          f"    return '{name}-1.0-py3-none-any.whl'\n"}
+        folder = self.index / name
+        folder.mkdir(parents=True)
+        with tarfile.open(folder / f"{base}.tar.gz", "w:gz") as tar:
+            for rel, text in files.items():
+                member = tarfile.TarInfo(f"{base}/{rel}")
+                member.size = len(text.encode())
+                tar.addfile(member, io.BytesIO(text.encode()))
+        self.hashes[name, "1.0"] = hashlib.sha256((folder / f"{base}.tar.gz").read_bytes()).hexdigest()
+        (folder / "index.html").write_text(f'<!DOCTYPE html><html><body><a href="{base}.tar.gz">{base}.tar.gz</a>'
+                                           "</body></html>", encoding="utf-8")
 
     def lock(self, name: str, *pins, wrong=()) -> None:
         """Write a lock of (package, version) pins; a package in ``wrong`` gets a foreign hash."""
@@ -154,7 +188,8 @@ def world(tmp_path_factory):
 @pytest.fixture
 def clean(world):
     """The venv as it was made, with pip and nothing the tests install."""
-    gone = [n for n in ("alpha-pkg", "qt-window", "vaf-demo", "added-by-hand") if n in world.installed()]
+    gone = [n for n in ("alpha-pkg", "qt-window", "vaf-demo", "added-by-hand", "tray-tool", "pycairo",
+                        "pygobject") if n in world.installed()]
     if gone:
         subprocess.run([str(world.python), "-I", "-m", "pip", "uninstall", "-y", *gone], check=True,
                        capture_output=True, timeout=120)
@@ -296,6 +331,72 @@ def test_a_system_without_the_desktop_packages_gets_the_server_set(clean, option
     assert "VAF opens in the browser" in _last(done) and missing[0] in _last(done)
     assert ("alpha-pkg" in clean.installed()) is (not options)
     assert missing[0] not in clean.installed()
+
+
+@pytest.mark.parametrize("modules, says", [
+    (("webview", "qtpy", "PySide6"), "keep the versions that are installed"),
+    (("webview", "qtpy"), "VAF opens in the browser")])
+@pytest.mark.parametrize("options", [(), ("--check",)])
+def test_an_older_window_that_stays_is_not_called_missing(clean, options, modules, says):
+    """The server's set removes nothing: a window an earlier version installed still opens. With a
+    part of it missing there is none. MUTATION: say it by the set alone; ask for one of the three
+    modules only - red."""
+    clean.locks(("qt-window", "2.0"))
+    stay = [clean.site / f"{name}.py" for name in modules]
+    try:
+        for path in stay:
+            path.write_text("", encoding="utf-8")
+        done = clean.install(*options)
+    finally:
+        for path in stay:
+            path.unlink(missing_ok=True)
+    assert done.returncode == 0 and says in _last(done) and "qt-window" in _last(done), done.stdout
+
+
+_TRAY = (("pycairo", "1.0"), ("pygobject", "1.0"), ("tray-tool", "1.0"))
+
+
+def test_the_tray_icons_packages_are_built_in_their_order_from_the_lock(clean):
+    """The tools, then pycairo, then PyGObject: the first build starts a tool by name, the second
+    imports the package before it, and the build tools their sources ask for are not looked up.
+    MUTATION: one step for all; swap the two; leave PATH as it is; drop --no-build-isolation - red."""
+    clean.lock("requirements-tray.lock", *_TRAY)
+    done = clean.install("--set", "tray")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {"pycairo", "pygobject", "tray-tool"} <= set(clean.installed()) and "vaf-demo" not in clean.installed()
+    assert _last(done) == "The packages for the tray icon are installed."
+    assert clean.install("--set", "tray").returncode == 0
+
+
+@pytest.mark.parametrize("wrong", ["tray-tool", "pycairo", "pygobject"])
+def test_a_tray_package_with_another_checksum_is_not_built(clean, wrong):
+    """MUTATION: give the failed build's code for it - red."""
+    clean.lock("requirements-tray.lock", *_TRAY, wrong=(wrong,))
+    done = clean.install("--set", "tray")
+    assert done.returncode == 3 and "did not match the checksum" in _last(done), done.stdout
+    assert wrong not in clean.installed()
+
+
+def test_a_tray_package_without_a_checksum_is_refused(clean):
+    """pip checks hashes by itself once a file names one, and each step has a file of its own.
+    MUTATION: drop --require-hashes - red."""
+    clean.lock("requirements-tray.lock", *_TRAY)
+    lock = clean.root / "requirements-tray.lock"
+    text = lock.read_text(encoding="utf-8")
+    lock.write_text(re.sub(r"(pygobject==1.0) \\\n +--hash=\S+", r"\1", text), encoding="utf-8")
+    assert lock.read_text(encoding="utf-8") != text
+    assert clean.install("--set", "tray").returncode == 1
+    assert "pygobject" not in clean.installed()
+
+
+def test_a_tray_package_that_does_not_build_says_so(clean):
+    """A missing header ends the build. MUTATION: the sentence for all of VAF's packages - red."""
+    clean.lock("requirements-tray.lock", *_TRAY[:2])
+    done = clean.install("--set", "tray")
+    assert done.returncode == 1 and "no tray-tool" in done.stdout, done.stdout
+    assert _last(done) == "The packages for the tray icon could not be installed. The lines above say why."
+    refused = clean.install("--set", "tray", "--check")
+    assert refused.returncode == 2 and "--check does not work" in refused.stderr
 
 
 @pytest.mark.parametrize("setting", ["dry-run", "target", "prefix", "root"])
@@ -635,11 +736,9 @@ _POWERSHELL = ("install.ps1", "scripts/setup_win.ps1", "packaging/install/bootst
 # Lists of arguments in VAF's Python code that install packages, by file, with the reason each is
 # not scripts/install_lock.py. An entry without a match fails, so the list cannot outlive its code.
 _OTHER_LANES = {
-    "vaf/api/whatsapp_bridge.py": "the bridge's own npm packages, from its own lockfile",
     "vaf/cli/cmd/info.py": "llama-cpp-python for the graphics card, on the person's own command",
     "vaf/core/agent.py": "llama-cpp-python for the graphics card, when the pinned engine failed",
     "vaf/core/vllm_server.py": "the vLLM environment, from its own locks",
-    "vaf/harness/ui_bundle.py": "npm install only for a web folder without a lockfile",
     "vaf/tools/sandbox_test_runner.py": "pytest inside the sandbox container",
     "scripts/install_lock.py": "the script itself",
 }
@@ -679,21 +778,13 @@ def _powershell_problems(text: str) -> list:
     return problems
 
 
-# PyGObject is built from source for the tray icon and optional.
-_OPTIONAL = ("pip install PyGObject<3.52", "pip install PyGObject")
-
-
 def test_every_installer_command_goes_through_the_lock():
     """No installer or setup script resolves a range, fetches the newest pip or lets npm resolve
     again. MUTATION: `pip install -r requirements.txt`, `pip install -e .`, `pip install --upgrade
     pip`, `npm install` or `uv venv --seed` back into any of them - red."""
     problems = {}
     for name in _SETUP_SCRIPTS:
-        found = _shell_problems((ROOT / name).read_text(encoding="utf-8"))
-        if name == "install.sh":
-            assert set(_OPTIONAL) <= set(found), "the tray icon's step has changed: update _OPTIONAL"
-            found = [c for c in found if c not in _OPTIONAL]
-        problems[name] = found
+        problems[name] = _shell_problems((ROOT / name).read_text(encoding="utf-8"))
     for name in _POWERSHELL:
         problems[name] = _powershell_problems((ROOT / name).read_text(encoding="utf-8"))
     assert not any(problems.values()), problems
@@ -701,7 +792,8 @@ def test_every_installer_command_goes_through_the_lock():
         calls = re.findall(r"python3?(?:\.exe)?\"?\s+-I\s+\S*scripts[/\\]install_lock\.py",
                            "\n".join(line for line in (ROOT / name).read_text(encoding="utf-8").splitlines()
                                      if not line.strip().startswith(("#", "Write-"))))
-        assert len(calls) == 1, (name, calls)
+        # install.sh has a second one, for the tray icon.
+        assert len(calls) == (2 if name == "install.sh" else 1), (name, calls)
 
 
 @pytest.mark.parametrize("command", [
@@ -710,6 +802,31 @@ def test_every_installer_command_goes_through_the_lock():
     "if ! pip install -r requirements.txt; then"])
 def test_the_scan_sees_each_way_past_the_lock(command):
     assert _shell_problems(command + "\n") and (command.startswith("if") or _powershell_problems("& " + command))
+
+
+# Images built on a person's machine, with the reason a package in one is not from a lock.
+_IMAGES = {"vaf/assets/sandbox/Dockerfile": ["pytest==9.1.1"]}  # an isolated environment for the agent's commands
+
+
+def test_images_install_packages_from_a_lock():
+    """MUTATION: a package by name back into the speech container; drop --require-hashes or
+    --no-build-isolation there (langdetect has no wheel, so pip would fetch a build tool) - red."""
+    found = {}
+    for path in [*(ROOT / "docker").rglob("*Dockerfile*"), *(ROOT / "vaf").rglob("*Dockerfile*")]:
+        name = path.relative_to(ROOT).as_posix()
+        for line in re.sub(r"\\\r?\n", " ", path.read_text(encoding="utf-8")).splitlines():
+            if line.startswith("#") or not re.search(r"\b(pip3?|npm|uv)\s+(install|i)\b", line):
+                continue
+            words = line.split()
+            args = words[words.index("install") + 1:]
+            if name == "docker/tts-multilang/Dockerfile":
+                assert {"--require-hashes", "--no-build-isolation", "--no-cache-dir"} <= set(args)
+            packages = [a for a in args if not a.startswith("-") and a != "/tmp/requirements.lock"]
+            if packages or "--require-hashes" not in args:
+                found[name] = packages
+    assert found == _IMAGES
+    speech = (ROOT / "docker" / "tts-multilang" / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY requirements.lock /tmp/requirements.lock\n" in speech and "FROM python:3.11-" in speech
 
 
 def test_python_code_installs_packages_only_in_named_places():
@@ -794,6 +911,33 @@ def test_install_sh_stops_when_the_packages_are_not_installed(tmp_path, mode, pa
 
 
 @_needs_bash
+@pytest.mark.parametrize("system, mode, code, runs, ends, warns", [
+    ("linux", "desktop", 0, True, 0, False), ("linux", "desktop", 1, True, 0, True),
+    ("linux", "desktop", 5, True, 0, True), ("linux", "desktop", 3, True, 1, False),
+    ("linux", "server", 1, False, 0, False), ("macos", "desktop", 1, False, 0, False)])
+def test_install_sh_builds_the_tray_icon_and_stops_on_a_wrong_checksum(tmp_path, system, mode, code, runs, ends, warns):
+    """The installer's own block. The icon is optional, a file that is not the recorded one is not.
+    MUTATION: a warning for every failure; stop at every failure; run it on a server - red."""
+    start = SH.index("# The tray icon on a Linux desktop")
+    python = tmp_path / "venv" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/args"\nexit {code}\n', encoding="utf-8")
+    python.chmod(0o755)
+    done = _bash("\n".join(["set -e", f'PROJECT_ROOT="$PWD" OS_TYPE={system} INSTALL_MODE={mode}', _SAY,
+                            'print_warning() { echo "WARN $1"; }', SH[start:SH.index("\nfi\n", start) + 4],
+                            "echo DONE"]), tmp_path)
+    assert done.returncode == ends and ("DONE" in done.stdout) is (ends == 0), done.stdout + done.stderr
+    assert ("WARN The tray icon may be missing" in done.stdout) is warns
+    assert ("VAF is not completely installed yet" in done.stdout) is (ends != 0)
+    args = tmp_path / "args"
+    assert args.exists() is runs
+    if runs:
+        assert args.read_text(encoding="utf-8").splitlines() == [
+            "-I", f"{tmp_path}/scripts/install_lock.py", "--set", "tray"]
+    assert start > SH.index("# pip, the packages of this VAF version and VAF itself")
+
+
+@_needs_bash
 @pytest.mark.parametrize("code", [0, 1])
 def test_install_sh_gives_a_uv_venv_the_locked_pip(tmp_path, code):
     """uv makes the venv without pip and installs it by hash; without it the half-made venv goes.
@@ -853,7 +997,7 @@ def test_every_try_again_says_with_the_same_options():
     said = [line for text in (SH, PS1) for line in text.splitlines()
             if re.search(r"(?i)\b(run|then run) (the installer|\./install\.sh|install\.bat) again", line)
             and re.search(r"print_error|Write-Err", line)]
-    assert len(said) == 8, said
+    assert len(said) == 9, said
     assert [line for line in said if "again with the same options" not in line] == []
 
 

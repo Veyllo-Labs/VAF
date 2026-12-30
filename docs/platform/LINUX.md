@@ -17,8 +17,11 @@ duplicate the install steps.
   whose `tarfile` has no data filter (3.10 before 3.10.12, 3.11 before 3.11.4;
   Debian 12 and Raspberry Pi OS bookworm ship 3.11.2), because VAF unpacks the
   local engine and Piper only through that filter, and provisions Python 3.12 via
-  uv instead; an existing `venv/` built on such a Python is recreated. `PyGObject` is pinned to `<3.52` in the venv because 3.52+
-  needs `girepository-2.0`, which older distros (e.g. Ubuntu 24.04) do not ship.
+  uv instead; an existing `venv/` built on such a Python is recreated. `PyGObject` stays below 3.52 in the venv because 3.52+
+  needs `girepository-2.0`, which older distros (e.g. Ubuntu 24.04) do not ship. It has no wheel
+  for Linux: `scripts/install_lock.py --set tray` builds it and pycairo from the sources
+  `requirements-tray.lock` names, with build tools from the same lock, every file checked against
+  its checksum. `vaf update` leaves it as it is.
 - **Desktop window / web-view backend.** The native window is **pywebview on the
   Qt / QtWebEngine (Chromium) backend** - it is a Qt window, **not** GTK.
   `requirements.txt` pins `PySide6>=6.7.0` and `qtpy>=2.0.0` for

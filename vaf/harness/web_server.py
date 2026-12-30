@@ -11361,6 +11361,48 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "subagentsKept": subagents_kept,
                         })
 
+                elif type == "restore_context":
+                    # The agent reads this chat again from the store, which keeps every message
+                    # while the agent's own history is shortened. Nothing stored changes.
+                    from vaf.core.session import note_transcript_changed
+                    from vaf.core.task_queue import TaskQueue, enqueue_system_command
+                    session_id = cmd.get("sessionId") or manager.get_session_for_connection(websocket)
+                    if not session_id:
+                        continue
+                    # The strict gate: a chat that does not exist has nothing to restore.
+                    _ok_restore, _stored = _ws_session_owner_ok(websocket, session_id)
+                    if not _ok_restore:
+                        log("API", f"Access denied: restore_context {session_id} not owned by caller")
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
+                        continue
+                    _refused = ""
+                    if TaskQueue().is_busy_for_session(str(session_id)):
+                        # A running turn holds an index into the history it started with.
+                        _refused = "busy"
+                    elif _stored is None:
+                        # An administrator passes the gate without a look at the file. A chat that
+                        # cannot be read would leave the agent with an empty one.
+                        try:
+                            session_mgr.load(str(session_id), restore_state=False, repoint=False)
+                        except Exception as e:
+                            append_domain_log("webui", f"restore_context {session_id} failed: {_why(e)}")
+                            _refused = "error"
+                    if _refused:
+                        await websocket.send_json({"type": "context_restore", "sessionId": session_id,
+                                                   "status": "refused", "reason": _refused})
+                        continue
+                    # The note is what restores: the next load of this chat rebuilds, a message
+                    # that overtakes the command included. The command only makes that load come
+                    # now, with its figures, so one that cannot be queued costs nothing else.
+                    note_transcript_changed(str(session_id))
+                    try:
+                        enqueue_system_command(f"LOAD_SESSION:{session_id}",
+                                               user_scope_id=manager.get_connection_user(websocket))
+                    except Exception as e:
+                        append_domain_log("webui", f"LOAD_SESSION:{session_id} not queued: {_why(e)}")
+                    await websocket.send_json({"type": "context_restore", "sessionId": session_id,
+                                               "status": "queued"})
+
                 elif type == "regenerate_last_reply":
                     # Ask the newest exchange again. The person judged the answer
                     # unwanted and said so with a click; the transcript rewinds to

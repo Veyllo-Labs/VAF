@@ -503,20 +503,13 @@ _IMPLEMENTED = {
     "farewell", "history", "list_local_models", "list_sessions", "listen_voice", "load_session", "new_session", "on_console_event",
     "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
     "repair_stack",
-    "request_session_list", "request_transcript_replay", "save_service_setting", "session",
-    "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
+    "request_session_list", "request_transcript_replay", "restore_context", "save_service_setting",
+    "session", "show_context", "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
 }
-_CONTEXT = ("Not from this terminal yet. The browser shows it: open this chat there and click "
-            "the tokens line at the message box.")
-_RESTORE = ("Not from this terminal yet. The service keeps every message of this chat, but once "
-            "the context was shortened, the agent goes on with the shortened one.")
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
 # The member, a call of it, and the sentence it answers.
-_UNPORTED = {
-    "restore_context": ((), _RESTORE),
-    "show_context": ((), _CONTEXT), "stop_speech": ((), _HALT),
-}
-_REFUSED_WORDS = {"context": _CONTEXT, "restore": _RESTORE, "halt": _HALT}
+_UNPORTED = {"stop_speech": ((), _HALT)}
+_REFUSED_WORDS = {"halt": _HALT}
 
 
 def _members_the_app_calls():
@@ -538,7 +531,7 @@ def test_every_member_the_app_calls_is_classified():
 
 @pytest.mark.parametrize("member", sorted(_UNPORTED))
 def test_unported_members_answer_their_sentence(boot, member):
-    """MUTATION: let one member raise, or do nothing silently; swap two sentences - red."""
+    """MUTATION: let one member raise, or do nothing silently - red."""
     bridge, events = boot.run(CHAT)
     sent_before = list(boot.service.sent)
     args, sentence = _UNPORTED[member]
@@ -681,7 +674,7 @@ def test_unavailable_commands_answer_before_any_question(attached_app):
     """Every command attached cannot do says its own sentence first: no confirmation question
     that promises an action, no picker, no "queued" line, nothing sent. The commands that ask
     first are classified: each is refused or works attached (`undo` is refused only while a
-    reply runs: test_tui_local_commands; `model` too: test_tui_attached_switch). MUTATION: swap two sentences; refuse `repair` - red."""
+    reply runs: test_tui_local_commands; `model` too: test_tui_attached_switch). MUTATION: say nothing for `halt`; refuse `repair` - red."""
     from vaf.cli.commands import COMMANDS, parse
     from vaf.cli.tui_app.screens import ConfirmScreen
     from vaf.cli.tui_app.service_bridge import ServiceBridge

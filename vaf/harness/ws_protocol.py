@@ -189,7 +189,7 @@ missing. And a reference without ``[]`` is "an object or null" for each
 of its 8 fields, although 5 of them (``coder_state.git``, ``room_transcript.room``,
 ``room_invitation.invitation``, ``room_view.appRoom``, ``room_view.invited``) never hold null: the
 key itself may be missing in all of these, so a reader needs its guard either way. The frames whose
-``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
+``reason`` is already a token (``context_restore``, ``learn_denied``, ``regenerate_refused``,
 ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
 ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry no
 ``code``, because a second name for the same answer would add nothing a client can decide on; the
@@ -242,7 +242,8 @@ CLIENT_TYPES = frozenset({
     "invite_account", "kick_peer", "learn_document_cancel", "learn_document_start",
     "load_session", "new_session", "open_app_room", "open_room", "process_audio",
     "regenerate_last_reply", "reject_thinking_workspace_handoff", "remove_trusted_source",
-    "rename_room", "rename_session", "revoke_room_invite", "room_invitation_text",
+    "rename_room", "rename_session", "restore_context", "revoke_room_invite",
+    "room_invitation_text",
     "room_invite_agent", "room_invite_candidates", "room_react", "room_say",
     "room_task_history", "room_typing", "save_config", "set_room_agent_mode",
     "set_sidebar_documents", "speak", "speaker_confirm_reply", "speaker_enroll_abort",
@@ -266,7 +267,8 @@ SERVER_OWN_TYPES = frozenset({
     "attachment_index_error", "attachment_indexed", "attachment_indexing", "auth_state",
     "automation_notes_list", "automation_todos_list", "automations_list",
     "autosuggest_result", "chat_queued", "chat_wait", "config_saved", "config_update",
-    "contact_reply_result", "create_automation_note_result", "create_automation_result",
+    "contact_reply_result", "context_restore", "create_automation_note_result",
+    "create_automation_result",
     "create_automation_todo_result", "custom_tool_created", "custom_tool_deleted",
     "custom_tool_error", "custom_tool_permissions_updated", "custom_tool_source",
     "custom_tool_updated", "custom_tool_users", "delete_automation_note_result",

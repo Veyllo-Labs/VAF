@@ -486,10 +486,10 @@ def test_an_own_reply_refuses_the_switch(attached_app, route, what, when):  # no
         else:
             route.before = lambda: bridge.busy or bridge.submit_turn("a question")
         _pick(app, what)
-        assert await _settle(pilot, lambda: sb.REPLY_TOAST.format(what="switch") in said)
+        assert await _settle(pilot, lambda: sb.REPLY_PLAIN_NOTE.format(what="switch") in said)
         await pilot.pause()
     _run(app, drive)
-    assert "esc" not in sb.REPLY_TOAST and not any("see the chat" in s for s in said)
+    assert "esc" not in sb.REPLY_PLAIN_NOTE and not any("see the chat" in s for s in said)
     assert route.posts == [] and _saves(attached_app.service) == []
     assert bool(route.asked) is (when == "meanwhile")
 
@@ -500,7 +500,7 @@ def test_a_setting_that_waits_for_a_reply_names_no_key(boot, route):  # noqa: F8
     _start(bridge)
     bridge.submit_turn("a question")
     bridge.save_service_setting("n_ctx", 4096)
-    assert events.of("setting_saved")[-1][-1] == sb.REPLY_TOAST.format(what="change it")
+    assert events.of("setting_saved")[-1][-1] == sb.REPLY_PLAIN_NOTE.format(what="change it")
 
 
 # ── a pick that was replaced ────────────────────────────────────────────────────────
@@ -1027,7 +1027,7 @@ def test_a_running_switch_is_a_toast_in_settings(attached_app, route):  # noqa: 
         screen._activate([r[1] for r in screen._rows].index("vllm"))
         assert screen._stack == ["main", "engine"]
     _run(app, drive)
-    assert said == [sb.REPLY_TOAST.format(what="switch")] and route.posts == []
+    assert said == [sb.REPLY_PLAIN_NOTE.format(what="switch")] and route.posts == []
 
 
 @pytest.mark.parametrize("state", [

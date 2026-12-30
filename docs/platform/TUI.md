@@ -557,6 +557,23 @@ stop pressed elsewhere, so the ring also follows such a reply when the stop hit 
 bar is empty until the service sends that chat's own (`context_status`), at the latest with the
 chat's next reply.
 
+`/context` draws the same figures as a line in the chat, with the messages, the files touched, the
+errors and the goal the agent noted. They are always those of the chat on screen; before the first
+ones it says "No figures for this chat yet. They come once the agent has read it." A service from before it sent the
+goal and the counts gets the line without them.
+
+**`/restore`** gives the agent the whole stored chat of the chat on screen again, after its context was
+shortened or, in a terminal that runs its own agent, after `/clear`. It says "The agent has the whole
+stored chat again. What does not fit its context is shortened again." Nothing in the stored chat
+changes, and it reads this chat only. A chat keeps what you typed, not the text of the files you
+named with `@`, so that text does not come back; the chat of a terminal that runs its own agent holds
+no tool results either (the service stores them). Attached, the goal and the summary come from the
+stored chat too. While a reply is being written it is refused when attached; a
+terminal that runs its own agent does it after the reply. With a service that does not know the
+request it says "The running VAF service is too old for this. Restart VAF.", and with one that does
+not answer within ten seconds, or a connection lost meanwhile, "The VAF service did not answer. Try
+`restore` again."
+
 **A chat whose reply is being written.** Opening it shows the question and what the agent has done so
 far, its text and its tool cards, and the rest follows below; a reply that has written nothing yet
 shows as running too, and esc stops it. A turn of a timer or a messenger has no question on record.
@@ -835,15 +852,8 @@ shows when the chat is opened again. A chat whose file is there but cannot be lo
 readable again later, so the terminal goes on trying; one that is gone (`not_found`) is replaced by a
 new chat. An update that keeps the version number is not noticed.
 
-**Named boundaries** (later parts of this lane): three commands do not run here yet. Each
-answers its own sentence before anything else, a picker or a confirmation question included
-(`ServiceBridge.command_refusal`):
-
-| Command | What it says |
-|---|---|
-| `context` | Not from this terminal yet. The browser shows it: open this chat there and click the tokens line at the message box. |
-| `restore` | Not from this terminal yet. The service keeps every message of this chat, but once the context was shortened, the agent goes on with the shortened one. |
-| `halt` | Nothing speaks in this terminal while it is attached to the VAF service. |
+**Named boundaries:** `halt` has nothing to stop here and says so before anything else ("Nothing
+speaks in this terminal while it is attached to the VAF service.", `ServiceBridge.command_refusal`).
 
 `repair` does not see a backup or a
 repair started in the browser: the lock that keeps two container jobs apart is per process
@@ -866,8 +876,6 @@ of it in the terminal:
 
 | Not while attached | Instead |
 |---|---|
-| `/context` | in the browser, the tokens line at the message box |
-| `/restore` | none for this chat; the service keeps every message of it |
 | Work in the terminal's folder in a turn VAF starts itself (a timer, a sub-agent's summary) | send a message |
 | Spoken interim lines while the agent thinks (off by default) | `vaf run --local` |
 

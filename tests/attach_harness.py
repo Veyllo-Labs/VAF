@@ -11,9 +11,11 @@ waiting messages with their turns, and whether any is left; or an `error`: `acce
 `failed`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
 became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
 dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`), `get_models` with
-`models_list` (`models`). A refusal names the client type it answers (`command`), as the
+`models_list` (`models`), `restore_context` with `context_restore` (`busy` while a turn of the chat
+runs or waits). A refusal names the client type it answers (`command`), as the
 server does; `legacy=True` plays a service started before that field, before `chat_queued` and
-before the `turn_left_queue` frame: it sends none of the three, and no `live` with a chat. A test pushes any other frame
+before the `turn_left_queue` frame: it sends none of the three, no `live` with a chat, and does not know
+`restore_context` (`unknown_type`). A test pushes any other frame
 with `push`, which names a turn frame's turn as the server does (`turnId`): the chat's oldest
 waiting message, which counts as running from then on, else a turn of a browser's.
 `subscribed` is the chat the connection gets the frames of: a load that is answered, a new chat
@@ -330,6 +332,18 @@ class FakeService:
         elif kind == "get_tools":
             self.push({"type": "tools_list", "tools": list(self.tools),
                        **({"error": self.tools_error} if self.tools_error else {})})
+        elif kind == "restore_context":
+            sid = fields.get("sessionId")
+            if self.legacy:
+                self.push({"type": "error", "code": "unknown_type",
+                           "message": "This server does not know that message type."})
+            elif sid in self.denied or sid not in self.chats:
+                self.push(self.denied_frame(kind))
+            else:
+                busy = bool(self.turns.get(sid) or sid in self.running)
+                self.push({"type": "context_restore", "sessionId": sid,
+                           **({"status": "refused", "reason": "busy"} if busy
+                              else {"status": "queued"})})
         elif kind == "get_models":
             self.push({"type": "models_list", "models": list(self.models)})
         elif kind == "get_maintenance_status":

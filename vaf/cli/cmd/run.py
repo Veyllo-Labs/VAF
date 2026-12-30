@@ -1911,7 +1911,7 @@ listen, l       - Start voice input (STT)
 halt, stop      - Stop speech output (TTS)
 undo            - Undo last code change
 context         - Show context status
-restore         - Restore full context
+restore         - Have the agent read the whole stored chat again
 
 **Note:** Commands work without / when typed alone.
          "exit" = "/exit", but "I want to exit" -> sent to AI
@@ -2040,9 +2040,11 @@ Tab             - Autocomplete
                     continue
                 
                 elif cmd == "restore":
-                    # Restore full context from archive
+                    from vaf.cli.tui_app.local_commands import NOT_RESTORED_NOTE, RESTORED_NOTE
                     if agent.restore_context():
-                        tui.success("Full context restored from archive!")
+                        tui.success(RESTORED_NOTE)
+                    else:
+                        tui.warning(NOT_RESTORED_NOTE)
                     continue
                 
                 elif cmd == "context":
@@ -2060,10 +2062,9 @@ Messages: {status['messages']}
 • Intent: {escape_markup(status['intent_goal']) or 'Not set'}
 • Files touched: {status['files_touched']}
 • Errors logged: {status['errors']}
-• Archives available: {status['archives_available']}
 
 **Commands:**
-/restore - Restore full context after compression
+/restore - Have the agent read the whole stored chat again
 /clear   - Clear all context
 """, title="📊 Context Manager", style="info")
                     continue

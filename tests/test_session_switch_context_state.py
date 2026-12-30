@@ -538,8 +538,7 @@ def test_init_chat_starts_a_fresh_conversation_unless_told_to_keep_it(make_agent
     cm = agent.context_manager
     provider = agent.state_registry.get_provider("context")
     limits = (cm.max_tokens, cm.trigger_threshold, cm.recent_memory_size)
-    cm.archive.append("an archived snapshot")
-    archives, created = cm.archive, list(cm.created_archives)
+    created = list(cm.created_archives)
 
     agent.init_chat()
 
@@ -547,7 +546,6 @@ def test_init_chat_starts_a_fresh_conversation_unless_told_to_keep_it(make_agent
         "the reset replaced the manager the state registry serializes"
     assert _empty(cm)
     assert (cm.max_tokens, cm.trigger_threshold, cm.recent_memory_size) == limits
-    assert cm.archive is archives and cm.archive == ["an archived snapshot"]
     assert cm.created_archives == created
     assert [m["role"] for m in agent.history] == ["system"]
     snapshot = agent.state_registry.capture_snapshot().providers["context"]["state"]

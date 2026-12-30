@@ -1135,7 +1135,7 @@ def test_a_stop_and_a_tool_list_are_no_longer_waited_for(link):
     after = link.lose()
     assert link.again()
     assert events.of("presence")[-1] == ("idle", "")
-    assert not bridge._stops and not bridge._asks and bridge._tools_wait is None
+    assert not bridge._stops and not bridge._asks and not bridge._waits
     after.tools = [{"name": "probe", "description": "x"}]
     bridge.show_tools()
     assert "get_tools" in after.sent_types()

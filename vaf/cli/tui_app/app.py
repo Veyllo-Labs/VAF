@@ -436,6 +436,7 @@ class VafApp(App):
        to filling its parent, and centring a full-width box moves nothing. */
     .banner-hint { margin-top: 2; width: auto; max-width: 100%; }
     .system-note { margin: 1 0 0 1; }
+    .context-note { margin: 1 0 0 1; }
     .event-note { margin: 0 0 0 1; }
     .renderable-note { margin: 1 0 0 1; }
     .tool-card {

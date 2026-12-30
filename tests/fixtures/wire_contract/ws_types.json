@@ -169,6 +169,7 @@
   "remove_trusted_source",
   "rename_room",
   "rename_session",
+  "restore_context",
   "revoke_room_invite",
   "room_invitation_text",
   "room_invite_agent",
@@ -1279,6 +1280,7 @@
    "config_update",
    "contact_reply_result",
    "context_checkpoint",
+   "context_restore",
    "context_status",
    "create_automation_note_result",
    "create_automation_result",
@@ -1399,6 +1401,7 @@
   ],
   "sent_without_a_handler": [
    "contact_reply_result",
+   "context_restore",
    "skill_source",
    "speaker_enroll_aborted",
    "state_full",

@@ -33,8 +33,8 @@ import time
 from typing import Optional
 
 from vaf.cli.tui_app.local_commands import (
-    ENGINE_BROKE_NOTE, GGUF_UNDER_VLLM_NOTE, SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands,
-    check_microphone, install_log)
+    ENGINE_BROKE_NOTE, GGUF_UNDER_VLLM_NOTE, NOT_RESTORED_NOTE, RESTORED_NOTE,
+    SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands, check_microphone, install_log)
 from vaf.cli.tui_app.service_bridge import (
     ALREADY_STOPPING_NOTE, NOTHING_RUNNING_NOTE, STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE,
     STOPPED_NOTE)
@@ -728,13 +728,14 @@ class AgentBridge(LocalCommands):
         self._submit(_run)
 
     def restore_context(self) -> None:
-        """`restore`: bring the archived context back after a compression."""
+        """`restore`: the agent reads the stored chat again, after a compression or `clear`.
+        On the lane, so after a reply that is being written."""
         def _run():
             if self.agent.restore_context():
-                self.events.system_note("full context restored from the archive")
+                self.events.system_note(RESTORED_NOTE)
                 self._refresh_context()
             else:
-                self.events.event_note("Restore", "no archive to restore", "warning")
+                self.events.event_note("Restore", NOT_RESTORED_NOTE, "warning")
         self._submit(_run)
 
     def show_context(self) -> None:

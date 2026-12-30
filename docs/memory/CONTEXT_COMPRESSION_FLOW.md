@@ -108,8 +108,7 @@ No real tokenization (e.g. tiktoken) is used, only a character-based estimate.
 ### 4.2 Step 1: Archive
 
 - `_archive_history(history)` is called.
-- **In-memory:** a `ContextSnapshot` (timestamp, history copy, intent, state, token count) is appended to `self.archive`; at most 3 snapshots are kept, the oldest is removed.
-- **On disk:** a JSON file is written under `~/.vaf/context_archive/` (`context_YYYYMMDD_HHMMSS_<hash>.json`) containing the history, intent, state, and token count. The write goes through `data_files.write_json_atomic`, so the file is owner-only (`0600`) and, while `file_encryption_enabled` is on, a `VAFENC1:` container rather than readable JSON. Optional; errors are silently ignored.
+- **On disk:** a JSON file is written under `~/.vaf/context_archive/` (`context_YYYYMMDD_HHMMSS_<hash>.json`) containing the history, intent, state, and token count. The write goes through `data_files.write_json_atomic`, so the file is owner-only (`0600`) and, while `file_encryption_enabled` is on, a `VAFENC1:` container rather than readable JSON. Optional; errors are silently ignored. Nothing reads it back into an agent: the file names no chat.
 - **Retention:** the startup sweep (`vaf/core/at_rest_migration.py`) deletes archives older than `context_archive_max_age_days` (default 14; `0` keeps them forever). `ContextManager.cleanup()` removes only what its own instance wrote and only on a clean shutdown, so it cannot be the retention rule.
 
 ### 4.3 Step 2: Update intent and state from **all** of the history
@@ -161,7 +160,7 @@ Result: significantly fewer messages and a sharply reduced token count, while pr
 
 ### 4.8 Logging
 
-- UI messages such as "Compressing (X/Y tokens, Z%)…", "Compressed: N → M msgs, X → Y tokens", "Preserved K critical tool results", "Full history archived. Use /restore to recover."
+- UI messages such as "Compressing (X/Y tokens, Z%)…", "Compressed: N → M msgs, X → Y tokens", "Preserved K critical tool results", "The chat keeps every message."
 
 ---
 
@@ -188,7 +187,7 @@ Result: significantly fewer messages and a sharply reduced token count, while pr
 |---------------------------|-----------|
 | Check "should it be compressed?" | Every turn in `chat_step()`, when `usage >= trigger_threshold` (dynamic) |
 | `compress(history)`       | Only when `should_compress(history)` is True |
-| Archive (memory + disk)    | Always at the start of `compress()` |
+| Archive (a file)          | Always at the start of `compress()` |
 | Intent/state from the history   | In `compress()`, across all messages |
 | Keep: system + last N + glue + critical tools | In `compress()` |
 | Glue + PROJECT CONTEXT in the system prompt | In the agent only **if** compression happened this turn **and** `new_prompt` was set |
@@ -213,7 +212,8 @@ After the replay it runs `_compress_history_if_needed` - the same structural
 pass as the per-turn check in `chat_step`, with no LLM summarization call. It
 reuses the narrative summary restored from the session's `runtime_state`, so a
 checkpoint or compression made before a restart keeps its effect instead of
-being replayed away. Before this pass existed as a budget-aware lane, a restart
+being replayed away. `Agent.restore_context` (`/restore`) is this same load, forced for the
+chat the agent is on. Before this pass existed as a budget-aware lane, a restart
 silently rebuilt the full history and every later round-trip resent it.
 
 The summary it reuses is only ever the loaded session's own. The loader clears

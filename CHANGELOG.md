@@ -20,6 +20,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **A picture given to `CoreAgent.chat_step` by `path` is read only where `read_file` would read it
   for that account, and up to 25 MB.** Affected: an application built on VAF that hands over paths
   outside the account's folders. Such a picture is left out. Pass its bytes in `data` instead.
+- **`CoreAgent.restore_context` reads the stored chat, and `ContextManager.restore_latest`,
+  `restore_from_file`, `list_archives` and `archive`, and the class
+  `vaf.core.context.ContextSnapshot`, are gone.** Affected: an application built on VAF that uses one
+  of the five, or calls `restore_context` on an agent whose chat it does not store (it returns `False`
+  there and changes nothing). Save the chat first: what was said since the last save is not in the
+  stored chat. Then call `restore_context`, or `load_session_context(session_id, force=True)`. The
+  files in `~/.vaf/context_archive` are still written and stay where they are.
 
 ### Added
 
@@ -33,6 +40,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - In the terminal that is connected to the running VAF you can switch the engine, the local model
   and the GPU memory, as in the browser. It asks first when that would cut off replies in other
   chats. Restart VAF once after the update.
+- `/context` and `/restore` work in the terminal that is connected to the running VAF. `/context` shows
+  how full the context of this chat is, with the messages, the files touched and the goal.
+- `/restore` gives the agent the whole stored chat again after its context was shortened, in every
+  terminal. What does not fit its context is shortened again. The text of files you named with `@`
+  does not come back, and in a terminal that runs its own agent neither do tool results: such a chat
+  does not store them.
+- For interfaces built on VAF: the message `restore_context` asks for the same and is answered with
+  `context_restore`; `context_status` has three new fields, `intent_goal`, `files_touched` and
+  `errors` (wire contract `30b9047d3dba`).
 - For interfaces built on VAF: `GET /api/system/local-engine` has a new field `running_replies`, the
   number of replies the local model is writing now, automations included. Its `job` names the
   installer's log file in `log`.
@@ -90,6 +106,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   when you open its chat, and tells you when VAF starts and finishes setting up vLLM or migrating the
   memory database. There, after `clear` and in a new chat, the context display no longer keeps the
   old chat's value. The command palette (ctrl+p) fits a narrow window.
+- `/restore` brings back only the messages of the chat you are in.
+- A text that ends in a backslash, such as a Windows folder, is shown right in the terminal app.
 
 ### Security
 

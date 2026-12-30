@@ -8255,11 +8255,11 @@ class Agent:
         Features:
         - Intent Context: Tracks user goals
         - State Context: Tracks project state (files, errors)
-        - Full Archive: Complete history saved for restoration
+        - Archive: the history before a compression is kept as a file for a while
         - Smart Compression: Lossy but preserves critical info
         - Narrative Summarization: LLM summarizes old messages (1+1.. -> 5+3..)
         
-        Use /restore to recover full context after compression.
+        The stored chat keeps every message; `restore_context` reads it again.
 
         ``include_tools=False`` counts the history without the tool schemas: for the calls a
         turn makes before its tools are routed (see ``_counted_tool_schemas``).
@@ -8384,7 +8384,7 @@ class Agent:
             new_tokens = cm.estimate_tokens(self.history)
             narrate("System", f"Context compressed: {old_count} -> {new_count} messages "
                               f"(~{new_tokens:,} tokens now). Older turns are summarized; "
-                              "/restore recovers the full history.", "success",
+                              "the chat keeps every message.", "success",
                     session_id=getattr(self, "current_session_id", None))
         except Exception:
             pass
@@ -8510,7 +8510,7 @@ class Agent:
             new_tokens = cm.estimate_tokens(self.history)
             narrate("System", f"Context compressed: {old_count} -> {len(self.history)} messages "
                               f"(~{new_tokens:,} tokens now). Older turns are summarized; "
-                              "/restore recovers the full history.", "success",
+                              "the chat keeps every message.", "success",
                     session_id=getattr(self, "current_session_id", None))
         except Exception:
             pass
@@ -8607,6 +8607,12 @@ class Agent:
                     user_turn_count = sum(1 for m in self.history if m.get("role") == "user")
             except: pass
 
+            # What the context manager noted about this chat; the goal is a line for a person.
+            _cm = getattr(self, "context_manager", None)
+            tracked = _cm.tracked() if _cm is not None else {
+                "intent_goal": "", "files_touched": 0, "errors": 0}
+            tracked["intent_goal"] = str(tracked["intent_goal"] or "")[:200]
+
             # 5. Published for this chat; VAF's web UI sends it only to the tabs subscribed
             # to that session, so the gauge stays correct per tab.
             if _emit_to_web_ui():
@@ -8622,30 +8628,32 @@ class Agent:
                         "tools_tokens": tools_tokens,
                         "user_turn_count": user_turn_count,
                         "compaction_interval": compaction_interval,
-                        "compaction_progress": round((user_turn_count % compaction_interval) / compaction_interval * 100)
+                        "compaction_progress": round((user_turn_count % compaction_interval) / compaction_interval * 100),
+                        **tracked
                     }
                 }, session_id=session_id)
         except Exception as e:
             append_domain_log("backend", f"broadcast_status_error: {e}")
     
     def restore_context(self) -> bool:
-        """Restore full context from archive."""
-        from vaf.core.narration import Narration as UI
-        from vaf.core.context import ContextManager
-        
-        if getattr(self, 'context_manager', None) is None:
-            UI.error("No context manager initialized.")
-            return False
+        """Build the history again from the stored chat this agent is on, which keeps every
+        message while the history is shortened. What does not fit the context is shortened
+        again. The bound identity and the chat's goal, summary and working memory stay; messages
+        not saved to the chat yet are not in it and are lost.
 
-        restored = self.context_manager.restore_latest()
-        if restored:
-            self.history = restored
-            tokens = self.context_manager.estimate_tokens(self.history)
-            UI.event("Context", f"Restored! {len(self.history)} messages, {tokens} tokens", style="success")
-            return True
-        else:
-            UI.error("No archived context found.")
+        False, with nothing changed, when the agent is on no chat, or when that chat is not
+        stored or cannot be read: a load would then start an empty conversation. Not while a
+        turn of this agent runs."""
+        from vaf.core.session import SessionManager
+        session_id = getattr(self, "current_session_id", None)
+        if not session_id:
             return False
+        try:
+            SessionManager().load(session_id, restore_state=False, repoint=False)
+        except Exception:
+            return False
+        self.load_session_context(session_id, force=True, keep_identity=True)
+        return True
     
     def get_context_status(self) -> dict:
         """Get current context status for UI display."""

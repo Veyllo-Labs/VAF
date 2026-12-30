@@ -274,8 +274,12 @@ class AgentMessage(Vertical):
                 pass
 
 
-def _escape(text: str) -> str:
-    return text.replace("[", r"\[")
+def _escape(text) -> str:
+    """`text` as itself inside the app's markup. The markup knows one escape, a backslash before
+    a bracket, so a text that ends in a backslash would take the tag behind it for text: a blank
+    parts them."""
+    shown = str(text).replace("[", r"\[")
+    return shown + " " if shown.endswith("\\") else shown
 
 
 class EventNote(Static):
@@ -291,7 +295,7 @@ class EventNote(Static):
     def __init__(self, type_name: str, message: str, style: str = "info") -> None:
         color = self.STYLES.get(style, "$primary")
         super().__init__(
-            f"[{color}]│[/] [$vaf-muted]{_escape(str(type_name))[:10]:<10}[/] "
+            f"[{color}]│[/] [$vaf-muted]{_escape(str(type_name)[:10]):<10}[/] "
             f"[{color}]{_escape(str(message))}[/]"
         )
         self.add_class("event-note")

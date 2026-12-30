@@ -53,9 +53,7 @@ NAMED BOUNDARIES (part 1 of the attach lane):
 - A turn VAF starts itself (the summary of a sub-agent, a timer) and an answer regenerated in the
   browser do not work in this terminal's folder, only with the chat's own project; the report of
   a background command's end does. A regenerated answer has no `@path` files either.
-- `restore` and `context` act on the service's agent and have no way there from here yet, and
-  `halt` has nothing to stop: each answers its own sentence (`command_refusal`, before any
-  confirmation).
+- `halt` has nothing to stop and says so (`command_refusal`, before any confirmation).
 - `clear` opens a new chat; in process it empties the agent's context and keeps the chat.
 - `undo` acts in the folder this terminal was started in, not in the service's, and waits for
   the end of a reply of any chat this terminal sent one in, which may be writing there. It does
@@ -193,6 +191,14 @@ A switch to `local` loads nothing here: the service does. When that downloads th
 terminal asks first, and the frames of that download, which name no chat, give one line at its
 start and one at its end (`_on_download`).
 
+WHAT THE AGENT HAS OF THE CHAT. `context` shows the figures the service sent last for the chat on
+screen (`context_status`), never another chat's. They come when a worker opens the chat and with
+every reply; before that the terminal says when. `restore` has the service's agent read the stored
+chat again (`restore_context`); a reply being written there, whoever asked for it, refuses it. The
+service answers before the agent has read: a message sent meanwhile is answered from the whole chat
+too. Named boundary: with more than one worker (`parallel_main_workers`) the one that reads the chat
+first has it; another that holds the same chat keeps its shortened one until it changes chats.
+
 THE LOCAL ENGINE, its vLLM model and GPU memory go over the route the web interface uses
 (`/api/system/local-engine`, admin only; `_ask_engine`): the answer to a GET is what the menus
 show, a POST starts the switch as a job of the service, and the terminal follows that job and names
@@ -261,20 +267,22 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from vaf.core import at_files
 from vaf.cli.tui_app.local_commands import (
     ENGINE_BROKE_NOTE, GGUF_UNDER_VLLM_NOTE, REPLAY_CAP, SESSION_MISSING_NOTE, SUCCESS_RING_S,
-    LocalCommands, NothingToExport, check_microphone, emit_optional as _optional, start_folder)
+    RESTORED_NOTE, LocalCommands, NothingToExport, check_microphone, emit_optional as _optional,
+    start_folder)
 
 logger = logging.getLogger(__name__)
 
-# What this terminal does not do while attached, each with the other way or the reason.
-CONTEXT_NOTE = ("Not from this terminal yet. The browser shows it: open this chat there and "
-                "click the tokens line at the message box.")
-RESTORE_NOTE = ("Not from this terminal yet. The service keeps every message of this chat, but "
-                "once the context was shortened, the agent goes on with the shortened one.")
+# What `context` and `restore` say when there is nothing to show or to read, and `halt`.
+NO_FIGURES_NOTE = "No figures for this chat yet. They come once the agent has read it."
+RESTORE_REFUSED_NOTE = "The VAF service could not read this chat, so nothing was changed."
+RESTORE_UNANSWERED_NOTE = "The VAF service did not answer. Try `restore` again."
+TOO_OLD_NOTE = "The running VAF service is too old for this. Restart VAF."
 HALT_NOTE = "Nothing speaks in this terminal while it is attached to the VAF service."
 # Why an `undo`, a switch or a new context limit waits (`_reply_refusal`).
 REPLY_NOTE = "A reply is being written; {what} once it has ended (esc stops it)."
-# The same as a toast over Settings, where esc goes back one menu.
-REPLY_TOAST = "A reply is being written; {what} once it has ended."
+# The same without the hint: as a toast over Settings, where esc goes back one menu, and when the
+# service knows of a reply that this terminal does not, so esc stops nothing here.
+REPLY_PLAIN_NOTE = "A reply is being written; {what} once it has ended."
 REPLY_ELSEWHERE_NOTE = ("A reply is being written in {chat}; {what} once it has ended (esc there "
                         "stops it).")
 # A switch of the provider, the model or a key (module docstring, WHAT THE SERVICE'S AGENTS TAKE
@@ -396,6 +404,7 @@ WAITING_GONE_NOTE = ("The messages waiting in this chat will not be answered any
 OPEN_TIMEOUT_S = 10.0
 # How long `tools` waits for the service's list.
 TOOLS_TIMEOUT_S = 10.0
+RESTORE_TIMEOUT_S = 10.0
 # How long a switch or a setting waits for the service's `config_saved`.
 SAVE_TIMEOUT_S = 10.0
 # The route of the local engine; how often a running switch is asked for, and how long nobody may
@@ -653,11 +662,12 @@ def _remember(kept: "OrderedDict", key, value=None) -> None:
         kept.popitem(last=False)
 
 
-def _says(note: str):
-    """A bridge member this terminal does not have while attached: it says why."""
-    def member(self, *_a, **_k):
-        self.events.system_note(note)
-    return member
+def _count(value: Any) -> int:
+    """A figure of a frame as a number that can be drawn; 0 for anything that is none."""
+    try:
+        return max(0, min(int(value), 10 ** 12)) if isinstance(value, (int, float)) else 0
+    except (OverflowError, ValueError):         # infinite, or not a number
+        return 0
 
 
 class ServiceBridge(LocalCommands):
@@ -744,9 +754,12 @@ class ServiceBridge(LocalCommands):
         self._job: Optional[Dict[str, Any]] = None
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
-        # The open request for the tool list, with its timer. The service also sends a list on
-        # its own, at the connect: only one asked for opens the overlay.
-        self._tools_wait: Optional[Dict[str, Any]] = None
+        # The open request for the tool list and the one of `restore`, each with its timer
+        # (`_wait_for`). The service also sends a tool list on its own, at the connect: only one
+        # asked for opens the overlay.
+        self._waits: Dict[str, Dict[str, Any]] = {}
+        # What `context` shows: the last figures of the chat on screen; empty for none yet.
+        self._figures: Dict[str, Any] = {}
         self._local_lock = threading.Lock()
         # The `save_config` and the `get_models` requests without an answer, in the order they were
         # sent; what to say while a switch runs ("" for none); and the download a switch to
@@ -951,7 +964,8 @@ class ServiceBridge(LocalCommands):
                 seen=self._running_seen.get(sid, _NOTHING),
                 elsewhere={chat: list(turns.values()) for chat, turns in waits.items()},
                 heard=self._heard)
-        self._take_tools_wait()
+        self._take_wait("tools")
+        restoring = self._take_wait("restore")
         with self._save_lock:
             unanswered = [*self._saves, *self._model_lists]
             self._saves, self._model_lists = [], []
@@ -959,6 +973,8 @@ class ServiceBridge(LocalCommands):
             request["done"].set()
         if not self._stopping.is_set():
             self.events.presence("connecting", "")
+            if restoring:
+                self.events.system_note(RESTORE_UNANSWERED_NOTE)
             with self._state_lock:
                 waited = [r for r in self._switches if not r["expired"]]
             for request in waited:
@@ -1142,7 +1158,7 @@ class ServiceBridge(LocalCommands):
         self._drop_deleted()                # the list of this connection came before
         self._streaming = False
         if gone:
-            self.events.context(0, 0)       # another chat: its figures are not known yet
+            self._no_figures()              # another chat: its own are not known yet
         if redraw:
             self._forget_turn()
             self._drawn.clear()
@@ -1249,6 +1265,9 @@ class ServiceBridge(LocalCommands):
         if kind == "tools_list":
             self._on_tools(frame)           # names no chat
             return
+        if kind == "context_restore":
+            self._on_restored(frame)        # for any chat: the person may have left it since
+            return
         if kind in ("config_saved", "models_list"):
             waiting = self._saves if kind == "config_saved" else self._model_lists
             with self._save_lock:
@@ -1334,7 +1353,8 @@ class ServiceBridge(LocalCommands):
         self._drawn.clear()
         self._asked_later.clear()
         if previous.id != sid:
-            self.events.context(0, 0)           # the figures on screen are the other chat's
+            self._no_figures()                  # those on screen are the other chat's
+            self._take_wait("restore")          # asked for the chat left: nothing to say here
         if previous.id and previous.id != sid:
             # Only the chat on screen streams here: a turn seen in the one left is no longer
             # seen, and a stop or a note waiting for its bubble is no longer waited for.
@@ -1537,6 +1557,12 @@ class ServiceBridge(LocalCommands):
         code = frame.get("code")
         command = frame.get("command")
         command = command if isinstance(command, str) and command else None
+        # A service that does not know the type names no command in its answer.
+        if (command == "restore_context" or (command is None and code == "unknown_type")
+                ) and self._take_wait("restore"):
+            self.events.system_note(TOO_OLD_NOTE if code == "unknown_type"
+                                    else RESTORE_REFUSED_NOTE)
+            return
         if code == "access_denied" or command == "load_session":
             self._on_denied(command, frame)
             return
@@ -2203,10 +2229,50 @@ class ServiceBridge(LocalCommands):
         self.events.system_note(GATE_GONE_NOTE)
 
     def _on_context(self, frame) -> None:
-        stats = frame.get("stats") or {}
-        used, total = stats.get("tokens"), stats.get("max_tokens")
-        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total:
-            self.events.context(int(used), int(total))
+        stats = frame.get("stats")
+        if not isinstance(stats, dict):
+            return
+        used, total = _count(stats.get("tokens")), _count(stats.get("max_tokens"))
+        if total:
+            self._figures = stats
+            self.events.context(used, total)
+
+    def _no_figures(self) -> None:
+        self._figures = {}
+        self.events.context(0, 0)
+
+    def show_context(self) -> None:
+        """`context`: the last figures the service sent for the chat on screen."""
+        stats = self._figures
+        if not stats:
+            self.events.system_note(NO_FIGURES_NOTE)
+            return
+        tokens, total = _count(stats.get("tokens")), _count(stats.get("max_tokens"))
+        status: Dict[str, Any] = {"tokens": tokens, "max_tokens": total,
+                                  "usage_percent": tokens / total if total else 0.0}
+        for name, key in (("messages", "message_count"), ("files_touched", "files_touched"),
+                          ("errors", "errors")):
+            if key in stats:
+                status[name] = _count(stats[key])
+        if isinstance(stats.get("intent_goal"), str):
+            status["intent_goal"] = stats["intent_goal"]
+        self.events.context_status(status)
+
+    def restore_context(self) -> None:
+        """`restore`: the service's agent reads the stored chat on screen again."""
+        self._wait_for("restore", RESTORE_TIMEOUT_S, RESTORE_UNANSWERED_NOTE, "restore_context",
+                       sessionId=str(self.session.id))
+
+    def _on_restored(self, frame) -> None:
+        if str(frame.get("sessionId")) != str(self.session.id) or not self._take_wait("restore"):
+            return
+        if frame.get("status") == "queued":
+            self.events.system_note(RESTORED_NOTE)
+        elif frame.get("reason") == "busy":
+            note = REPLY_NOTE if self.turn_running else REPLY_PLAIN_NOTE
+            self.events.system_note(note.format(what="restore"))
+        else:
+            self.events.system_note(RESTORE_REFUSED_NOTE)
 
     def _on_log(self, frame) -> None:
         entry = frame.get("entry")
@@ -2561,39 +2627,44 @@ class ServiceBridge(LocalCommands):
         self.cancel_listen()
 
     def show_tools(self) -> None:
-        """`tools`: the service's tools, asked for and shown when they arrive (`_on_tools`);
-        one request at a time, and one that gets no answer says so."""
+        """`tools`: the service's tools, asked for and shown when they arrive (`_on_tools`)."""
+        self._wait_for("tools", TOOLS_TIMEOUT_S, TOOLS_UNANSWERED_NOTE, "get_tools")
+
+    def _wait_for(self, what: str, limit: float, unanswered: str, kind: str, **fields) -> None:
+        """Send a frame that is answered once: one request of a kind at a time, and one that
+        gets no answer within `limit` seconds says `unanswered`."""
         with self._state_lock:
-            if self._tools_wait is not None:
+            if what in self._waits:
                 return
-            request = self._tools_wait = {"timer": None}
-            waiter = threading.Timer(TOOLS_TIMEOUT_S, self._tools_unanswered, args=(request,))
+            request = self._waits[what] = dict(fields)
+            waiter = threading.Timer(limit, self._unanswered, args=(what, request, unanswered))
             waiter.daemon = True
-            waiter.name = "vaf-attach-tools"
+            waiter.name = f"vaf-attach-{what}"
             request["timer"] = waiter
         waiter.start()
-        if not self._send("get_tools"):
-            self._take_tools_wait()
+        if not self._send(kind, **fields):
+            self._take_wait(what)
 
-    def _take_tools_wait(self, request: Optional[Dict[str, Any]] = None) -> bool:
-        """The open request for the tool list is over (with `request`, only when it is that
-        one); whether it was."""
+    def _take_wait(self, what: str,
+                   request: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        """The open request of this kind is over (with `request`, only when it is that one):
+        the request, or None when none was open."""
         with self._state_lock:
-            wait = self._tools_wait
+            wait = self._waits.get(what)
             if wait is None or (request is not None and wait is not request):
-                return False
-            self._tools_wait = None
+                return None
+            del self._waits[what]
         self._cancel_timer(wait)
-        return True
+        return wait
 
-    def _tools_unanswered(self, request: Dict[str, Any]) -> None:
+    def _unanswered(self, what: str, request: Dict[str, Any], note: str) -> None:
         # Its own request only: a timer that already ran out while the answer was read is not
         # cancelled any more, and another request may be open by now.
-        if self._take_tools_wait(request):
-            self.events.system_note(TOOLS_UNANSWERED_NOTE)
+        if self._take_wait(what, request):
+            self.events.system_note(note)
 
     def _on_tools(self, frame) -> None:
-        if not self._take_tools_wait():
+        if not self._take_wait("tools"):
             return
         rows = []
         if not frame.get("error") and frame.get("tools"):
@@ -2674,7 +2745,7 @@ class ServiceBridge(LocalCommands):
         """No agent here, no sink."""
 
     # ── what this terminal does not do ──────────────────────────────────────────────
-    unavailable_commands = {"context": CONTEXT_NOTE, "restore": RESTORE_NOTE, "halt": HALT_NOTE}
+    unavailable_commands = {"halt": HALT_NOTE}
 
     def command_refusal(self, word: str, *, toast: bool = False) -> str:
         """Why the command `word` cannot run now, or "": asked by the app before anything
@@ -2698,7 +2769,7 @@ class ServiceBridge(LocalCommands):
         if not writing:
             return ""
         if str(self.session.id) in writing:
-            return (REPLY_TOAST if toast else REPLY_NOTE).format(what=what)
+            return (REPLY_PLAIN_NOTE if toast else REPLY_NOTE).format(what=what)
         name = next((r["name"] for r in self._rows if r.get("id") == writing[0]), "")
         return REPLY_ELSEWHERE_NOTE.format(chat=_chat_label(name, writing[0]), what=what)
 
@@ -3049,9 +3120,6 @@ class ServiceBridge(LocalCommands):
             self.events.system_note((MODEL_SET_NOTE if local else MODEL_KEPT_NOTE).format(
                 name=filename))
 
-    show_context = _says(CONTEXT_NOTE)
-    restore_context = _says(RESTORE_NOTE)
-
     def stop_speech(self, *, announce: bool = True) -> None:
         """No speech plays in this process; the quiet stop every submit makes is no
         command."""
@@ -3080,7 +3148,8 @@ class ServiceBridge(LocalCommands):
         """Close the connection and end the token, whatever else fails."""
         self.begin_stopping()
         self._end_ring()
-        self._take_tools_wait()
+        for what in ("tools", "restore"):
+            self._take_wait(what)
         with self._state_lock:
             for request in self._switches:
                 self._cancel_timer(request)

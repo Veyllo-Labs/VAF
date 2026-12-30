@@ -109,6 +109,11 @@ def install_log() -> str:
     return str(get_app_log_dir() / "vllm_install.log")
 
 
+# What `restore` did, in both kinds of terminal and in the prompt interfaces.
+RESTORED_NOTE = ("The agent has the whole stored chat again. What does not fit its context is "
+                 "shortened again.")
+NOT_RESTORED_NOTE = "This chat is not stored or cannot be read, so nothing was changed."
+
 # `--session` named a chat the store does not hold; both kinds of start open a new one.
 SESSION_MISSING_NOTE = "Session {id} not found; this is a new one."
 

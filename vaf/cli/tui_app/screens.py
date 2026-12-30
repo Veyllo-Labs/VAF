@@ -35,10 +35,7 @@ from vaf.cli.themes import THEMES
 from vaf.core.local_engine import LABELS as ENGINE_LABELS
 from vaf.core.tool_dispatch import clip_middle
 from vaf.cli.tui_app.theme_bridge import THEME_ORDER, persist_theme
-
-
-def _esc(text) -> str:
-    return str(text).replace("[", r"\[")
+from vaf.cli.tui_app.widgets import _escape as _esc
 
 
 def first_selectable(rows) -> int:
@@ -651,9 +648,14 @@ class ToolsScreen(ModalScreen[None]):
 class ContextNote(Static):
     """The classic `/context` panel, inline in the transcript.
 
-    Built from the dict `agent.get_context_status()` returns; the classic lane
-    formatted the same fields into a Rich panel.
+    Built from the dict `agent.get_context_status()` returns, or from what the running
+    service sent of the same figures. A figure the dict does not have is left out: a service
+    started before it sent them all. The count of archive files is not shown: they are every
+    chat's.
     """
+
+    _COUNTS = (("messages", "messages"), ("files touched", "files_touched"),
+               ("errors", "errors"))
 
     def __init__(self, status: dict) -> None:
         pct = float(status.get("usage_percent") or 0.0) * 100
@@ -662,10 +664,8 @@ class ContextNote(Static):
         lines = [
             f"[$vaf-muted]context[/]  [bold $text]{tokens:,}/{total:,}[/] "
             f"[$vaf-muted]tokens ({pct:.0f}%)[/]",
-            f"[$vaf-muted]messages[/] {int(status.get('messages') or 0)}"
-            f"   [$vaf-muted]files touched[/] {int(status.get('files_touched') or 0)}"
-            f"   [$vaf-muted]errors[/] {int(status.get('errors') or 0)}"
-            f"   [$vaf-muted]archives[/] {int(status.get('archives_available') or 0)}",
+            "   ".join(f"[$vaf-muted]{name}[/] {int(status[key] or 0)}"
+                       for name, key in self._COUNTS if key in status),
         ]
         goal = status.get("intent_goal")
         if goal:

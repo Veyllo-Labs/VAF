@@ -7,9 +7,8 @@ VAF Context Manager - Cursor-Style Intelligent Context Management
 Features:
 - Intent Context: Tracks what the user wants to achieve
 - State Context: Tracks project state (files, errors, decisions)
-- Full History Archive: Complete history stored for restoration
+- Archive: the history before a compression is kept as a file for a while
 - Smart Summarization: Lossy compression that preserves critical info
-- Restoration: Can restore full context when needed
 
 Inspired by Cursor's context management system.
 """
@@ -374,16 +373,6 @@ class StateContext:
     last_updated: str = ""
 
 
-@dataclass
-class ContextSnapshot:
-    """Complete snapshot for restoration."""
-    timestamp: str
-    history: List[Dict]
-    intent: IntentContext
-    state: StateContext
-    token_count: int
-
-
 class ContextManager:
     """
     Cursor-Style Context Manager for VAF.
@@ -391,7 +380,7 @@ class ContextManager:
     Maintains:
     - Intent Context: What the user wants
     - State Context: Current project state
-    - Full Archive: Complete history for restoration
+    - Archive: the history before each compression, as a file kept for a while
     """
     
     ARCHIVE_DIR = Path.home() / ".vaf" / "context_archive"
@@ -403,8 +392,6 @@ class ContextManager:
         self.intent = IntentContext()
         self.state = StateContext()
 
-        # Archive for restoration
-        self.archive: List[ContextSnapshot] = []
         self.created_archives: List[Path] = []  # Track created files for cleanup
         self.ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -457,11 +444,8 @@ class ContextManager:
         (the same reason `set_max_tokens` exists).
 
         Deliberately kept: `max_tokens`, `trigger_threshold` and `recent_memory_size`
-        (limits of the agent and its model, not of a chat), `archive` (the in-memory
-        snapshots `/restore` reads; they do not record their chat, so which chat they
-        may go back to is a question for `/restore`, not for a switch), and
-        `created_archives` (the files this instance wrote, which `cleanup()` and
-        `forget()` still have to find).
+        (limits of the agent and its model, not of a chat), and `created_archives` (the
+        files this instance wrote, which `cleanup()` and `forget()` still have to find).
         """
         self.intent = IntentContext()
         self.state = StateContext()
@@ -769,7 +753,7 @@ class ContextManager:
     ) -> List[Dict]:
         """
         Cursor-style compression with tool result preservation:
-        1. Archive full history for potential restoration
+        1. Archive the full history as a file
         2. Keep system prompt
         3. Preserve critical tool results (write_file, read_file, set_todos)
         4. Keep recent messages raw
@@ -802,7 +786,7 @@ class ContextManager:
         current_tokens = self.estimate_tokens(history)
         UI.event("Context", f"Compressing ({current_tokens}/{self.max_tokens} tokens, {self.get_usage_percent(history):.0%})...", style="info")
 
-        # 1. Archive full history for restoration
+        # 1. Archive the full history
         self._archive_history(history)
 
         # 2. Update Intent and State from ALL messages
@@ -875,9 +859,9 @@ class ContextManager:
         # OVERFLOW at once; and an input already over the limit could shrink and still leave
         # the next request over it. So the retained extras give way while it does not fit -
         # the kept tool results oldest first, then the summary - down to the system turn, the
-        # turn's request and the recent messages, which are always kept (the full history is archived for
-        # /restore). Under the limit nothing is dropped: a small context that merely grows a
-        # little (88 -> 150) keeps the resume block, which /restore and NEXT_ACTION depend on.
+        # turn's request and the recent messages, which are always kept (the stored chat has every
+        # message). Under the limit nothing is dropped: a small context that merely grows a
+        # little (88 -> 150) keeps the resume block, which NEXT_ACTION depends on.
         dropped_tools = 0
         while new_tokens > self.max_tokens and tools_part:
             tools_part = tools_part[1:]
@@ -900,7 +884,7 @@ class ContextManager:
             UI.event("Context", f"Compressed: {len(history)} → {len(new_history)} msgs, {current_tokens} → {new_tokens} tokens", style="success")
             if tools_part:
                 UI.event("Context", f"Preserved {len(tools_part)} critical tool results", style="dim")
-        UI.event("Context", f"Full history archived. Use /restore to recover.", style="dim")
+        UI.event("Context", "The chat keeps every message.", style="dim")
 
         return new_history
     
@@ -1133,36 +1117,23 @@ class ContextManager:
         )
     
     # ═══════════════════════════════════════════════════════════════════════════
-    # ARCHIVE & RESTORATION
+    # ARCHIVE
     # ═══════════════════════════════════════════════════════════════════════════
     
     def _archive_history(self, history: List[Dict]):
-        """Archive full history for potential restoration."""
-        snapshot = ContextSnapshot(
-            timestamp=datetime.now().isoformat(),
-            history=history.copy(),
-            intent=IntentContext(**{k: v for k, v in self.intent.__dict__.items()}),
-            state=StateContext(**{k: v for k, v in self.state.__dict__.items() if k != 'code_snippets'}),
-            token_count=self.estimate_tokens(history)
-        )
-        
-        # Keep in memory (max 3 snapshots)
-        self.archive.append(snapshot)
-        if len(self.archive) > 3:
-            self.archive.pop(0)
-        
-        # Also save to disk
+        """Keep the history before a compression as a file, for somebody who looks into a chat's
+        course. Nothing reads it back into an agent: it records no chat."""
         archive_file = self.ARCHIVE_DIR / f"context_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(str(datetime.now()).encode()).hexdigest()[:6]}.json"
         try:
             # Richer than the chat file it came from: the FULL history right
             # before compression. Same at-rest treatment as the chat itself.
             from vaf.core import data_files
             data_files.write_json_atomic(archive_file, {
-                "timestamp": snapshot.timestamp,
-                "history": snapshot.history,
+                "timestamp": datetime.now().isoformat(),
+                "history": history,
                 "intent": self.intent.__dict__,
                 "state": {k: v for k, v in self.state.__dict__.items() if k != 'code_snippets'},
-                "token_count": snapshot.token_count
+                "token_count": self.estimate_tokens(history)
             }, indent=2)
             self.created_archives.append(archive_file)
         except Exception:
@@ -1170,17 +1141,12 @@ class ContextManager:
     
     def forget(self, env: Dict[str, str]) -> None:
         """Replace forgotten credentials in what this manager keeps (vaf/core/forget_secrets.py):
-        the intent and state it extracted from the messages, the snapshots it holds, and the
-        archive files it wrote. Archives other processes wrote record no chat and stay."""
+        the intent and state it extracted from the messages, and the archive files it wrote.
+        Archives other processes wrote record no chat and stay."""
         from vaf.core import forget_secrets
         for layer in (self.intent, self.state):
             for key, value in list(vars(layer).items()):
                 setattr(layer, key, forget_secrets.scrub_obj(value, env))
-        for snap in self.archive:
-            forget_secrets.scrub_messages(snap.history, env, drop_replay_cache=True)
-            for layer in (snap.intent, snap.state):
-                for key, value in list(vars(layer).items()):
-                    setattr(layer, key, forget_secrets.scrub_obj(value, env))
         for path in list(self.created_archives):
             forget_secrets.scrub_file(path, env)
 
@@ -1194,69 +1160,18 @@ class ContextManager:
                 pass
         self.created_archives = []
 
-    def restore_latest(self) -> Optional[List[Dict]]:
-        """Restore the most recent archived history."""
-        if self.archive:
-            snapshot = self.archive[-1]
-            return snapshot.history
-        
-        # Try disk archive
-        try:
-            archives = sorted(self.ARCHIVE_DIR.glob("context_*.json"), reverse=True)
-            if archives:
-                from vaf.core import data_files
-                data = data_files.read_json(archives[0], default={}) or {}
-                return data.get("history", [])
-        except Exception:
-            pass
-        
-        return None
-    
-    def list_archives(self) -> List[Dict[str, Any]]:
-        """List available archives for restoration."""
-        archives = []
-        
-        # Memory archives
-        for i, snap in enumerate(self.archive):
-            archives.append({
-                "index": i,
-                "source": "memory",
-                "timestamp": snap.timestamp,
-                "messages": len(snap.history),
-                "tokens": snap.token_count
-            })
-        
-        # Disk archives
-        try:
-            for f in sorted(self.ARCHIVE_DIR.glob("context_*.json"), reverse=True)[:5]:
-                from vaf.core import data_files
-                data = data_files.read_json(f, default={}) or {}
-                archives.append({
-                    "file": f.name,
-                    "source": "disk",
-                    "timestamp": data.get("timestamp", "unknown"),
-                    "messages": len(data.get("history", [])),
-                    "tokens": data.get("token_count", 0)
-                })
-        except Exception:
-            pass
-        
-        return archives
-    
-    def restore_from_file(self, filename: str) -> Optional[List[Dict]]:
-        """Restore history from a specific archive file."""
-        try:
-            filepath = self.ARCHIVE_DIR / filename
-            from vaf.core import data_files
-            data = data_files.read_json(filepath, default={}) or {}
-            return data.get("history", [])
-        except Exception:
-            return None
-    
     # ═══════════════════════════════════════════════════════════════════════════
     # STATUS & INFO
     # ═══════════════════════════════════════════════════════════════════════════
     
+    def tracked(self) -> Dict[str, Any]:
+        """What this manager noted about its chat, as the context read-outs name it."""
+        return {
+            "intent_goal": self.intent.primary_goal,
+            "files_touched": len(self.state.files_created) + len(self.state.files_modified),
+            "errors": len(self.state.errors_encountered),
+        }
+
     def get_status(self, history: List[Dict]) -> Dict[str, Any]:
         """Get current context status."""
         tokens = self.estimate_tokens(history)
@@ -1265,8 +1180,6 @@ class ContextManager:
             "max_tokens": self.max_tokens,
             "usage_percent": tokens / self.max_tokens,
             "messages": len(history),
-            "intent_goal": self.intent.primary_goal,
-            "files_touched": len(self.state.files_created) + len(self.state.files_modified),
-            "errors": len(self.state.errors_encountered),
-            "archives_available": len(self.archive) + len(list(self.ARCHIVE_DIR.glob("context_*.json")))
+            **self.tracked(),
+            "archives_available": len(list(self.ARCHIVE_DIR.glob("context_*.json")))
         }

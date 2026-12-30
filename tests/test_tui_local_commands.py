@@ -876,14 +876,14 @@ def test_an_answered_tool_list_does_not_end_the_next_wait(boot):  # noqa: F811
     boot.service.silent.add("get_tools")
     _start(bridge)
     bridge.show_tools()
-    first = bridge._tools_wait["timer"]
+    first = bridge._waits["tools"]["timer"]
     boot.service.push({"type": "tools_list", "tools": _TOOLS})
     assert _until(lambda: len(events.of("tool_rows")) == 1)
     assert first.finished.is_set()
     bridge.show_tools()
-    second = bridge._tools_wait
+    second = bridge._waits["tools"]
     first.function(*first.args)
-    assert bridge._tools_wait is second is not None
+    assert bridge._waits["tools"] is second
     assert not any("did not answer" in n[0] for n in events.of("system_note"))
     boot.service.push({"type": "tools_list", "tools": _TOOLS})
     assert _until(lambda: len(events.of("tool_rows")) == 2)
@@ -899,7 +899,7 @@ def test_one_tool_list_at_a_time(boot):  # noqa: F811
     bridge.show_tools()
     assert boot.service.sent_types().count("get_tools") == 1
     boot.service.close()
-    assert _until(lambda: bridge._tools_wait is None)
+    assert _until(lambda: "tools" not in bridge._waits)
 
 
 # ── clear ───────────────────────────────────────────────────────────────────────────

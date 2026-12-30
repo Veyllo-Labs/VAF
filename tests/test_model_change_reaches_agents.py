@@ -386,18 +386,53 @@ def test_a_reload_that_found_the_agent_idle_does_not_cross_the_start_of_a_turn(s
     assert seen == [(NEW, "gemma4"), (NEW, "gemma4"), True]
 
 
-def test_a_save_during_a_turn_does_not_touch_the_identity(server, monkeypatch, tmp_path):
-    """Naming the identity again empties it for a moment, in which the running reply would treat
-    a Gemma model as any other. MUTATION: apply it after every reload - red."""
+def test_a_save_during_a_turn_never_empties_the_identity(server, monkeypatch, tmp_path):
+    """Naming the identity again must not show an empty one in between, in which the running
+    reply would treat a Gemma model as any other. MUTATION: reset the fields before the model's
+    name is read - red."""
     _save(model=NEW)
-    agent, applied = _agent(tmp_path), []
-    monkeypatch.setattr(agent, "_apply_local_model_identity", lambda: applied.append(1))
+    agent, between = _agent(tmp_path), []
+    name_of = agent_mod._active_local_model_name
+
+    def look(which):
+        between.append((which.model_mode, which.is_gemma_local, which.model_display_name))
+        return name_of(which)
+    monkeypatch.setattr(agent_mod, "_active_local_model_name", look)
 
     def body(self, user_input, stream_callback=None):
         _save(language="de")
         assert reload_all_api_backends(force=True) == 1
     _as_a_turn(body)(agent, "Hi")
-    assert applied == [] and agent.model_mode == "gemma4"
+    assert between == [("gemma4", True, "Gemma")]
+
+
+@pytest.mark.parametrize("step", ["the next turn", "a settings save"])
+def test_an_engine_switched_by_another_process_is_followed(server, monkeypatch, tmp_path, step):
+    """`vaf engine` in a terminal writes the setting and refreshes the agents of its own process
+    only; the GGUF setting stays. Without a look of its own the running service would go on with
+    Gemma handling for the Qwen that vLLM serves. MUTATION: drop the look at the start of
+    `chat_step`, or the identity from the local branch of `reload_api_backend` - its case red."""
+    _save(model=NEW)
+    agent = _agent(tmp_path)
+    pinned = _agent(tmp_path, config_overrides={"model": NEW})
+    assert agent.model_mode == pinned.model_mode == "gemma4"
+
+    class Reached(Exception):
+        pass
+
+    def reached(*args):
+        raise Reached
+    for which in (agent, pinned):
+        monkeypatch.setattr(which, "_refresh_cross_chat_hints", reached)
+    _save(local_engine="vllm", vllm_model="Qwen/Qwen3-8B-AWQ")
+    if step == "the next turn":
+        for which in (agent, pinned):
+            with pytest.raises(Reached):
+                which.chat_step("Hallo?")
+    else:
+        assert reload_all_api_backends(force=True) == 1
+    assert (agent.model_mode, agent.is_gemma_local, agent.model_display_name) == (None, False, "Qwen")
+    assert pinned.model_mode == "gemma4", "its caller chose the model"
 
 
 @pytest.mark.parametrize("step", ["load_model", "_local_model_in"])

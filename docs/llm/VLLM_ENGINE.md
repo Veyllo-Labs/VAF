@@ -584,7 +584,9 @@ only through `local_engine.apply`.
 `running_replies`, how many replies the local model writes now, of every chat and account and with
 automations, thinking runs and the sub-agents started on the local provider, each once
 (`agent.local_replies_running`). It is a number, so an interface can ask before a switch cuts them
-off, or null when they could not be counted (a damaged sub-agent queue): ask then too. A terminal with an agent of its own is not in it. `POST /api/system/local-engine
+off, or null when they could not be counted (a sub-agent queue that
+cannot be decrypted): ask then too. A queue file that is no JSON, or stays unreadable, reads as
+empty, so its sub-agents are missing from the number; VAF itself always replaces that file as a whole. A terminal with an agent of its own is not in it. `POST /api/system/local-engine
 {engine, model?, install?, gpu_share?}` (`gpu_share` 0 = automatic, 0.30 to 0.95 by hand, vLLM only; any other value is
 `bad_share`) refuses a wrong request with 400 and its code (`validate`), then runs `apply` as a job (202,
 GET follows `job`), because pip plus a model download outlasts any proxy; `DELETE
@@ -622,7 +624,9 @@ earn per-download tokens.
 `uninstall_vllm`, the phases, the status row): the UI shows the catalogue text in the reader's
 language; the English sentence stays for `vaf engine`, `vaf health` and the logs. After a
 switch the live agents of the process recompute their model identity
-(`agent.refresh_local_identity_all`), so the tool-call parser follows the new engine's model.
+(`agent.refresh_local_identity_all`), so the tool-call parser follows the new engine's model. An
+agent of another process (the running service, after `vaf engine` in a terminal) does it at the
+start of its next turn (`Agent.chat_step`).
 
 **The first-run wizard.** On the Veyllo step, above "Skip, I'll run locally", for the `local`
 profile only: the same Engine choice, llama.cpp preselected, vLLM enabled only for a

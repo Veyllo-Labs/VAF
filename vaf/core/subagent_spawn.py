@@ -173,9 +173,8 @@ def _drop(ipc, task_id: str) -> None:
 
 
 def _child_provider(override: Optional[str], extra_env: Optional[Mapping[str, str]]) -> str:
-    """The provider the child's agent starts with, as its environment will say it: the caller's,
-    the sub-agents' own, the background run's (`Platform.open_new_terminal` adds it), this
-    process's, else the main one."""
+    """The provider the child's agent starts with: the caller's, the sub-agents' own, the
+    background run's, this process's, else the main one."""
     from vaf.core.config import Config
     from vaf.core.subagent_ipc import get_current_background_run
     run = get_current_background_run()
@@ -232,12 +231,15 @@ def spawn_subagent(
     from vaf.core.subagent_ipc import get_current_session_id, get_ipc
 
     ipc = get_ipc()
-    provider = subagent_provider_override()
+    override = subagent_provider_override()
     # A text that cannot be written (a lone surrogate, a full disk) can fail at the record
     # already. Both mean the same to the caller: nothing starts.
     try:
+        # Decided once, for the record and the child: a child left to read the setting at its
+        # own start could run on another provider than the record says.
+        provider = _child_provider(override, extra_env)
         task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id,
-                                  provider=_child_provider(provider, extra_env))
+                                  provider=provider)
     except Exception:
         UI.warning(_NOT_SAVED)
         return None
@@ -288,8 +290,7 @@ def spawn_subagent(
             sub_env["VAF_CONVERSATION_ID"] = str(_conversation)
     except Exception:
         pass
-    if provider:
-        sub_env["VAF_PROVIDER"] = provider
+    sub_env["VAF_PROVIDER"] = provider
     if extra_env:
         sub_env.update({str(k): str(v) for k, v in extra_env.items() if v is not None})
 

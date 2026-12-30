@@ -68,11 +68,12 @@ def rig(monkeypatch):
 def test_the_record_names_the_childs_provider(rig, monkeypatch, env, lane, run, own, main,
                                               expected):
     """A switch of the local engine cuts off the children that run on it, whatever the main chat
-    runs on. The order is that of the child's environment. MUTATION: the main provider for every
-    child - red."""
+    runs on. The order is that of the child's environment, which names the same provider, so a
+    setting saved before the child reads it moves neither. MUTATION: the main provider for every
+    child; hand on only a provider that was chosen for the sub-agents - red."""
     from vaf.core.config import Config
     from vaf.core.subagent_ipc import BackgroundRun
-    ipc, _opened = rig
+    ipc, opened = rig
     monkeypatch.setattr("vaf.core.config.subagent_provider_override", lambda: lane)
     monkeypatch.setattr("vaf.core.subagent_ipc.get_current_background_run",
                         lambda: BackgroundRun("thinking", provider=run) if run else None)
@@ -84,6 +85,7 @@ def test_the_record_names_the_childs_provider(rig, monkeypatch, env, lane, run, 
         monkeypatch.delenv("VAF_PROVIDER", raising=False)
     spawn_subagent("coding_agent", "x", extra_env={"VAF_PROVIDER": env} if env else None)
     assert ipc.provider == expected
+    assert opened["env"]["VAF_PROVIDER"] == expected
 
 
 def test_spawn_builds_task_env_argv_and_marker(rig):

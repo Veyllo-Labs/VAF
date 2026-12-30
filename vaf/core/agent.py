@@ -1636,7 +1636,10 @@ def local_replies_running() -> int:
 
     Named boundary: a terminal with an agent of its own is not seen, nor a browser agent's
     separate model, nor a call to the model outside a turn. A sub-agent that crashed counts until
-    its missing heartbeat is noticed."""
+    its missing heartbeat is noticed. A sub-agent queue that cannot be decrypted raises; one that
+    stays unreadable or holds no JSON reads as empty (`SubAgentIPC._read_json`), here as for every
+    other reader, and its sub-agents are then missing. VAF replaces that file as a whole, so only
+    something outside VAF leaves such text in it."""
     from vaf.core.subagent_ipc import get_ipc
     children = [task for task in get_ipc().get_active_tasks() if task.provider == "local"]
     return len(_others_replying_locally(None)) + len(children)
@@ -2142,10 +2145,7 @@ class Agent:
                 # turn and would load the previous model back.
                 self._follow_local_model(fresh)
                 self._tokenizer_instance = None
-                # Only where the API model's name was shown until now: naming the identity
-                # again empties it for a moment, which a running local reply would read.
-                if old_provider != "local":
-                    self._apply_local_model_identity()
+                self._apply_local_model_identity()
 
             return True
 
@@ -2253,27 +2253,26 @@ class Agent:
         on these, so they must follow the weights: computed at construction and
         re-run by both reload methods after a change (a Gemma -> Qwen swap that
         kept `model_mode == "gemma4"` would keep the wrong parser active).
+        Set at the end only: a running reply must not read an empty identity in between.
         """
-        self.model_display_name = "VQ-1"
-        self.is_gemma_local = False
-        self.model_mode = None
+        shown, gemma, mode = "VQ-1", False, None
         # Under the vLLM engine the weights are the configured Hugging Face repo, and the
         # GGUF setting names a model that is not running: the message conversion and the
         # tool-call parser must follow what vLLM serves (a Gemma GGUF setting must not
         # turn on Gemma handling for a Qwen served by vLLM).
         fname = _active_local_model_name(self).rsplit("/", 1)[-1].lower()
         if "gemma" in fname:
-            self.model_display_name = "Gemma"
-            self.is_gemma_local = True
+            shown, gemma = "Gemma", True
             if "gemma-4" in fname or "gemma4" in fname:
-                self.model_mode = "gemma4"
+                mode = "gemma4"
             elif "gemma-3n" in fname or "3n" in fname:
-                self.model_mode = "gemma3n"
-        elif "llama" in fname: self.model_display_name = "Llama"
-        elif "mistral" in fname: self.model_display_name = "Mistral"
-        elif "phi" in fname: self.model_display_name = "Phi"
-        elif "qwen" in fname: self.model_display_name = "Qwen"
-        elif "deepseek" in fname: self.model_display_name = "DeepSeek"
+                mode = "gemma3n"
+        elif "llama" in fname: shown = "Llama"
+        elif "mistral" in fname: shown = "Mistral"
+        elif "phi" in fname: shown = "Phi"
+        elif "qwen" in fname: shown = "Qwen"
+        elif "deepseek" in fname: shown = "DeepSeek"
+        self.model_display_name, self.is_gemma_local, self.model_mode = shown, gemma, mode
 
     def reload_local_model(self) -> bool:
         """Make the RUNNING local agent serve the GGUF named by the live config.
@@ -11304,6 +11303,11 @@ class Agent:
         self._thinking_reply_pending = None
         # Whose turn this is, for the spend ledger the backend writes per call.
         self._set_usage_context()
+        # The engine may have been switched by another process (`vaf engine` in a terminal),
+        # whose refresh reaches its own agents only (`refresh_local_identity_all`).
+        if _uses_the_local_server(self) and not self._keeps_its_local_model():
+            self._apply_local_model_identity()
+            self._tokenizer_instance = None
         # Ask-first invariant: a REAL user message clears the pending-question latch; synthetic
         # background turns (runner drain sets _synthetic_drain_turn) must NOT clear it - that is
         # exactly the window in which new write actions stay blocked until the user answers.

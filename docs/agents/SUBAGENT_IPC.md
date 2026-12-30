@@ -611,8 +611,9 @@ ipc.update_heartbeat(task_id, progress=(2, 5))   # pulse + counts
 
 ### The child's provider on the record
 
-`SubAgentTask.provider` is the provider the child process was started with, in the order of its
-environment (`subagent_spawn._child_provider`). A switch of the local engine stops the one local
+`SubAgentTask.provider` is the provider the child process was started with. `spawn_subagent`
+decides it once (`subagent_spawn._child_provider`) and hands it to the child as `VAF_PROVIDER`, so a
+setting saved before the child is up changes neither. A switch of the local engine stops the one local
 server, so `agent.local_replies_running` counts the running tasks on `local`. It is None for a
 record without a process of its own (`execute_workflow` registers its run inside a reply) and for
 one written before the field.

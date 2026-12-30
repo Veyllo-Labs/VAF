@@ -194,22 +194,26 @@ def test_the_active_file_of_a_path_is_marked(stored):
     assert [a for _, a, label in s._menu_rows("local_model") if "▍" in label] == ["b.gguf"]
 
 
-def test_the_classic_menu_marks_the_file_of_a_windows_path(monkeypatch):
-    """The menu of `vaf settings`. MUTATION: split at "/" only - red."""
+@pytest.mark.parametrize("stored, active", [("C:\\models\\b.gguf", "b.gguf"), (None, None),
+                                            ("", None)])
+def test_the_classic_menu_marks_the_configured_file_only(monkeypatch, stored, active):
+    """The menu of `vaf settings`. MUTATION: split at "/" only; take a part of a name for the
+    file - red."""
     from vaf.cli.cmd import settings
     from vaf.core.config import Config
     offered = []
-    values = {"model": "C:\\models\\b.gguf", "provider": "local"}
+    values = {"model": stored, "provider": "local"}
     monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None:
                                                    values.get(key, default)))
     monkeypatch.setattr(settings, "os", SimpleNamespace(
-        listdir=lambda _dir: ["a.gguf", "b.gguf"],
+        listdir=lambda _dir: ["a.gguf", "b.gguf", "my-b.gguf"],
         path=SimpleNamespace(join=os.path.join, dirname=os.path.dirname, abspath=os.path.abspath,
                              exists=lambda _path: True)))
     monkeypatch.setattr(settings.inquirer, "prompt",
                         lambda questions: offered.extend(questions[0].choices))
     settings.select_model_menu()
-    assert offered == ["a.gguf", "b.gguf (Active)", "Cancel"]
+    assert offered == [f + " (Active)" if f == active else f
+                       for f in ("a.gguf", "b.gguf", "my-b.gguf")] + ["Cancel"]
 
 
 def test_an_empty_models_dir_is_an_honest_note():

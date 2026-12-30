@@ -46,7 +46,13 @@ def _reset():
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
+    """The routes with a sub-agent queue of their own: GET counts its running tasks, and one
+    left by another test would be counted too."""
+    from vaf.core import subagent_ipc
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
+    monkeypatch.setattr(subagent_ipc, "_ipc_instance", None)
     _reset()
     monkeypatch.setattr(container_jobs, "_running", None)
     app = FastAPI()
@@ -168,7 +174,7 @@ def test_get_says_how_many_replies_run(client, monkeypatch):
     assert seen == [0, 1, 2, 1, 1]
 
 
-def test_sub_agents_on_the_local_model_are_counted(client, monkeypatch, tmp_path):
+def test_sub_agents_on_the_local_model_are_counted(client, monkeypatch):
     """They run in processes of their own, and the main chat may be on an API. Not the ones on an
     API, nor a workflow run inside a reply, which has no process of its own and is that reply; nor
     one that is over. MUTATION: leave the sub-agents out; count every running task - red."""
@@ -176,11 +182,8 @@ def test_sub_agents_on_the_local_model_are_counted(client, monkeypatch, tmp_path
 
     from vaf.core import agent as agent_mod
     from vaf.core import subagent_ipc
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(agent_mod, "_LIVE_AGENTS", weakref.WeakSet())
-    ipc = subagent_ipc.SubAgentIPC()
-    monkeypatch.setattr(subagent_ipc, "get_ipc", lambda: ipc)
+    ipc = subagent_ipc.get_ipc()
 
     def count():
         return client.get("/api/system/local-engine").json()["running_replies"]
@@ -196,16 +199,35 @@ def test_sub_agents_on_the_local_model_are_counted(client, monkeypatch, tmp_path
 
 
 def test_a_count_that_fails_hides_no_engine(client, monkeypatch):
-    """A damaged or unreadable sub-agent queue: the engine is still shown, and the number is null and
-    not 0. MUTATION: let the error out; answer 0 - red."""
-    from vaf.core import agent as agent_mod
+    """A sub-agent queue that cannot be decrypted: the engine is still shown, and the number is null
+    and not 0. Text that is no JSON reads as an empty queue instead, here as for every other
+    reader. MUTATION: let the error out; answer 0 - red."""
+    import weakref
 
-    def broken():
-        raise ValueError("damaged queue")
-    monkeypatch.setattr(agent_mod, "local_replies_running", broken)
-    answer = client.get("/api/system/local-engine")
-    assert answer.status_code == 200 and answer.json()["running_replies"] is None
-    assert "job" in answer.json()
+    from vaf.core import agent as agent_mod
+    from vaf.core import data_files, subagent_ipc
+    monkeypatch.setattr(agent_mod, "_LIVE_AGENTS", weakref.WeakSet())
+    monkeypatch.setattr(data_files, "_key_cache", b"k" * 32)
+    queue = subagent_ipc.get_ipc().active_file
+    for content, expected in ((data_files.FILE_MAGIC + b"x" * 40, None), (b"[{", 0)):
+        queue.write_bytes(content)
+        assert data_files.is_encrypted(content) is (expected is None)
+        answer = client.get("/api/system/local-engine")
+        assert answer.status_code == 200 and answer.json()["running_replies"] == expected
+        assert "job" in answer.json()
+
+
+def test_a_log_folder_that_cannot_be_named_leaves_no_claim(client, monkeypatch):
+    """Without the claim's release every update, repair and engine switch would answer 409 until
+    VAF is restarted. MUTATION: name the log after the claim - red."""
+    monkeypatch.setattr(le, "validate", lambda engine, *a: engine)
+
+    def fails():
+        raise OSError("no folder")
+    monkeypatch.setattr(sr, "_install_log", fails)
+    with pytest.raises(OSError, match="no folder"):
+        client.post("/api/system/local-engine", json={"engine": "llama"})
+    assert container_jobs.running() is None and sr._engine_state["running"] is False
 
 
 def test_the_job_names_its_log(client, monkeypatch):

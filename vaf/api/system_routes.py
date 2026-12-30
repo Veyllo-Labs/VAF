@@ -304,7 +304,8 @@ async def get_local_engine(model: Optional[str] = None,
     prints. ``running_replies``: how many replies of every chat and account the local model writes
     now, automations, thinking runs and sub-agents included
     (``agent.local_replies_running``), a number and nothing else, so an interface can ask before
-    a switch cuts them off; null when they could not be counted, never a wrong 0.
+    a switch cuts them off; null when they could not be counted (a sub-agent queue that cannot
+    be decrypted; one that is no JSON counts as empty).
     Admin only: the engine is the installation's."""
     from vaf.core import local_engine
     from vaf.core.agent import local_replies_running
@@ -371,6 +372,7 @@ def set_local_engine(body: _EngineSwitch, _: Dict[str, Any] = Depends(require_ad
         wanted = local_engine.validate(body.engine, body.model, body.gpu_share)
     except local_engine.EngineRefusal as e:
         return _refused(400, e.code, str(e), e.params)
+    log = _install_log()        # before the claim: only a started job gives that back
     _claim_or_409(container_jobs.ENGINE_SWITCH)
     _engine_state.update({
         "running": True,
@@ -378,7 +380,7 @@ def set_local_engine(body: _EngineSwitch, _: Dict[str, Any] = Depends(require_ad
         "finished_at": None,
         "engine": wanted,
         "model": body.model,
-        "log": _install_log(),      # this server's, for a client with other folders
+        "log": log,             # this server's, for a client with other folders
         "phase": None,
         "step": 0,
         "steps": 0,

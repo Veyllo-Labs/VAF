@@ -400,7 +400,7 @@ def select_model_menu():
     choices = []
     for f in files:
         label = f
-        if f == current_name or (current_name in f):
+        if f == current_name:
              label = f"{f} (Active)"
         choices.append(label)
     

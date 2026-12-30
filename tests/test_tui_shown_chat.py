@@ -731,6 +731,8 @@ class _Play:
         self.sent += before.sent
         self.service, self.pick, self.answer = after, None, None
         after.hold, after.on_send = True, self._sent
+        if after._inbox.queue and after._inbox.queue[0]["type"] == "live_replay":
+            self.deliver()              # right behind the chat, and it decides what was lost
         # The oracle is the service's: a message waits there, is stored there, or is lost.
         now, notes = bridge._shown_id, [n for (n,) in self.events.of("system_note")[said:]]
         waits = [after.texts[t] for t in after.turns.get(now, [])]

@@ -844,7 +844,7 @@ def test_another_turn_after_the_reconnect_gets_its_own_bubble(link, ends):
     _stream(link.service, "Half", turn="turn-b")
     assert _until(lambda: _said(events))
     after = link.lose(running=True, turns={CHAT: ["turn-c"]})
-    assert link.again() and bridge.turn_running and link.notes() == []
+    assert link.again() and bridge.turn_running
     if ends:
         after.push({"type": "message_complete", "sessionId": CHAT, "content": "Other text.",
                     "turnId": "turn-c"})

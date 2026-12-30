@@ -584,7 +584,8 @@ answered later. When a stop, from here or elsewhere, drops one of them, the term
 too ("Which turn is whose" below). The service sends all this as one `live_replay` behind the chat,
 and the terminal draws each part of it only when it is not on the screen yet. An answer the
 chat stores shows once, also after a lost connection; named boundary: a message of VAF's own (the
-summary of a sub-agent) can then show twice, or be missing until the chat is opened again. Of a long reply it
+summary of a sub-agent) can then show twice, or be missing until the chat is opened again, and when it
+runs behind a question whose reply was empty, the bar says "thinking" until the next message runs. Of a long reply it
 draws the newest 40 steps and says how many it left out, and it says so when a part is missing
 because the service's record holds 64 KB of a text. The views of a sub-agent and of a workflow,
 which the replay can also hold, have no place in the terminal. Named boundary: a turn nobody asked

@@ -16,6 +16,7 @@ import random
 import time
 from collections import Counter
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -235,6 +236,210 @@ def test_a_reply_the_chat_does_not_keep_stays_on_the_screen(link, same, own, the
     assert not bridge.busy and events.of("presence")[-1] == ("idle", "")
 
 
+def _asks(bridge, service, *texts):
+    """This terminal's messages, each with its turn."""
+    for text in texts:
+        assert bridge.submit_turn(text)
+    assert _until(lambda: len(bridge._unfinished.get(CHAT, {})) == len(texts)
+                  and None not in bridge._unfinished[CHAT].values())
+    _read_all(bridge, service)
+    return list(service.turns[CHAT])
+
+
+@pytest.mark.parametrize("stores", ["the question", "a refusal", "neither"])
+@pytest.mark.parametrize("partly", [True, False])
+def test_an_own_message_that_left_the_queue_does_not_stay_open(link, stores, partly):  # noqa: F811
+    """Two messages of this terminal, the first perhaps partly shown, and nothing runs any more. The
+    service says no word about either on the new connection. A refusal is read as the answer it is.
+    MUTATION: end only the turn seen running; take a refusal for no answer - red."""
+    link.service.chats[CHAT] = []
+    bridge, events = link.opened()
+    turns = _asks(bridge, link.service, "ask 0", "ask 1")
+    if partly:
+        _push(bridge, link.service, _text(ONE[:6], turn=turns[0]))
+    link.service.chats[CHAT] = [] if stores == "neither" else [
+        message for number, turn in enumerate(turns) for message in (
+            *_stored(turn, "", f"ask {number}"),
+            *([{"role": "assistant", "content": f"no model {number}",
+                "timestamp": "2026-12-01T10:00:00"}] if stores == "a refusal" and (
+                    number or not partly) else ()))]
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert not bridge.busy and not bridge.turn_running
+    assert events.of("presence")[-1] == ("idle", "")
+    assert all(n == 1 for n in _questions(events).values()) and len(_questions(events)) == 2
+    refused = ["no model 1"] if partly else ["no model 0", "no model 1"]
+    assert drawn(events) == Counter([ONE[:6]] * partly + refused * (stores == "a refusal"))
+    lost = {True: [sb.CUT_OFF_NOTE] * 2, False: [sb.CUT_OFF_MANY_NOTE.format(n=2)]}
+    assert link.notes() == (lost[partly] if stores == "neither"
+                            else [sb.REPLY_CUT_OFF_NOTE] * partly)
+
+
+def test_an_answered_message_of_this_terminal_comes_below_a_reply_cut_off(link):  # noqa: F811
+    """Its own waiting message was answered meanwhile: the answer comes, the question stands already.
+    MUTATION: ask the questions of the chat alone; draw the question once more - red."""
+    link.service.chats[CHAT] = []
+    bridge, events = link.opened()
+    first, second = _asks(bridge, link.service, "ask 0", "ask 1")
+    _push(bridge, link.service, _text(ONE[:6], turn=first))
+    link.service.chats[CHAT] = _stored(first, "", "ask 0") + _stored(second, TWO, "ask 1")
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([ONE[:6], TWO]) and not bridge.busy
+    assert _questions(events) == Counter(["ask 0", "ask 1"])
+
+
+def test_a_message_not_taken_yet_is_found_with_its_answer(link):  # noqa: F811
+    """The connection ended before the service named its turn: its text finds it, and its answer comes
+    below the reply cut off. MUTATION: look for answers to the questions with a turn alone - red."""
+    _runs(link.service, ["t-1"], [_text(ONE[:6], turn="t-1")])
+    bridge, events = link.opened()
+    link.service.hold = True
+    assert bridge.submit_turn("ask 1")
+    _read_all(bridge, link.service)
+    link.service.chats[CHAT] = _stored("t-1", "") + _stored("t-2", TWO, "ask 1")
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([ONE[:6], TWO]) and not bridge.busy
+    assert _questions(events)["ask 1"] == 1
+
+
+def test_an_empty_reply_before_the_turn_that_runs_is_over(link):  # noqa: F811
+    """Its question is stored alone, and looks like the one behind it, which runs. MUTATION: take both
+    for open until each has an end - red."""
+    link.service.chats[CHAT] = []
+    bridge, _events = link.opened()
+    first, second = _asks(bridge, link.service, "ask 0", "ask 1")
+    link.service.chats[CHAT] = _stored(first, "", "ask 0")
+    after = link.lose(running=True, turns={CHAT: [second]}, live={})
+    assert link.again()
+    _push(bridge, after, _text(TWO, turn=second))
+    assert list(bridge._unfinished[CHAT].values()) == [second]
+    _push(bridge, after, _end(TWO, turn=second))
+    assert not bridge.busy and not bridge.turn_running and link.notes() == []
+
+
+@pytest.mark.parametrize("seen", ["its text", "nothing"])
+def test_a_refusal_shows_once(link, seen):  # noqa: F811
+    """Its text was on the screen and its end was not, or the end comes behind the chat that has it.
+    MUTATION: call it cut off; draw the end that comes late - red."""
+    text = [_text(ONE, turn="t-1")] if seen == "its text" else []
+    _runs(link.service, ["t-1"], text)
+    bridge, events = link.opened()
+    _read_all(bridge, link.service)
+    link.service.chats[CHAT] = [*_stored("t-1", ""), {
+        "role": "assistant", "content": ONE, "timestamp": "2026-12-01T10:00:00"}]
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _push(bridge, after, _end(ONE, turn="t-1"))
+    assert drawn(events) == Counter([ONE]) and link.notes() == [] and not bridge.turn_running
+
+
+def test_words_said_live_answer_no_question(link):  # noqa: F811
+    """VAF's own words came while a question waited, and it was answered while the terminal was away.
+    MUTATION: take the words for its refusal - red."""
+    _runs(link.service, ["t-1"], [])
+    bridge, events = link.opened()
+    _push(bridge, link.service, _own(NOTICE), _end(NOTICE, turn=None))
+    link.service.chats[CHAT] = _stored("t-1", ONE)
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert drawn(events)[ONE] == 1
+
+
+def test_an_own_message_that_vanished_is_over_while_words_run(link):  # noqa: F811
+    """The chat has nothing of it, and what runs there is VAF's own. MUTATION: wait for the next turn's
+    frame; let the bar rest while the words run - red."""
+    link.service.chats[CHAT] = _stored("t-0", TWO)
+    bridge, _events = link.opened()
+    turn, = _asks(bridge, link.service, "ask 0")
+    _push(bridge, link.service, _text(ONE, turn=turn))
+    after = link.lose(running=True, turns={}, live={}, history=lambda sid: {
+        "type": "history_update", "sessionId": CHAT, "isActive": True, "live": True,
+        "messages": _stored("t-0", TWO)})
+    assert link.again()
+    _read_all(bridge, after)
+    assert not bridge.busy and bridge.turn_running and link.notes() == [sb.CUT_OFF_NOTE]
+
+
+def test_a_reply_cut_off_before_a_question_that_waits_is_noted(link):  # noqa: F811
+    """The chat has nothing of it, another question waits, and its leave comes late. MUTATION: leave it
+    to the next turn's first frame - red."""
+    _runs(link.service, ["t-1", "t-2"], [_text(ONE[:6], turn="t-1")])
+    bridge, events = link.opened()
+    _read_all(bridge, link.service)
+    after = link.lose(running=True, turns={CHAT: ["t-2"]}, live={})
+    assert link.again()
+    after.left(CHAT, "t-1")
+    _push(bridge, after, _text(TWO, turn="t-2"), _end(TWO, turn="t-2"))
+    after.left(CHAT, "t-2")
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([ONE[:6], TWO]) and not bridge.turn_running
+    assert link.notes()[-1] == sb.REPLY_CUT_OFF_NOTE
+
+
+def test_stored_words_before_an_empty_reply_are_not_called_cut_off(link):  # noqa: F811
+    """VAF's own words were on the screen without their end while a question waited; the chat has both,
+    and the question got an empty reply. MUTATION: take the words for the question's reply - red."""
+    _runs(link.service, ["t-1"], [])
+    bridge, events = link.opened()
+    _push(bridge, link.service, _own(NOTICE))
+    link.service.chats[CHAT] = [{"role": "assistant", "content": NOTICE,
+                                 "timestamp": "2026-12-01T10:00:00"},
+                                *_stored("t-1", ""), *_stored("t-2", TWO)]
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([NOTICE, TWO])
+    assert sb.REPLY_CUT_OFF_NOTE not in link.notes() and not bridge.turn_running
+
+
+def test_words_that_ended_while_away_swallow_no_answer(link):  # noqa: F811
+    """VAF's own words were partly shown and no chat stores them; the next turn's text has no round, like
+    theirs. MUTATION: leave their bubble open - red (the answer is not shown)."""
+    _runs(link.service, ["t-1"], [_own(NOTICE[:5])])
+    bridge, events = link.opened()
+    _read_all(bridge, link.service)
+    after = link.lose(running=True, turns={CHAT: ["t-1"]}, live={})
+    assert link.again()
+    _push(bridge, after, _text(ONE, None, turn="t-1"), _end(ONE, turn="t-1"))
+    after.left(CHAT, "t-1")
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([NOTICE[:5], ONE]) and not bridge.turn_running
+    assert link.notes()[-1] == sb.REPLY_CUT_OFF_NOTE
+
+
+def test_a_turn_that_leaves_late_does_not_close_the_words_behind_it(link):  # noqa: F811
+    """MUTATION: close what is on the screen for any turn that leaves - red (they show twice)."""
+    bridge, events = link.opened()
+    _push(bridge, link.service, _own(NOTICE))
+    link.service.left(CHAT, "t-1")
+    _push(bridge, link.service, _end(NOTICE, turn=None))
+    assert drawn(events)[NOTICE] == 1 and not bridge.turn_running
+
+
+def test_the_next_message_ends_one_that_only_looks_open(link):  # noqa: F811
+    """The chat ends with a question that got an empty reply, while something else runs there.
+    MUTATION: end only what the chat asked before the turn that runs - red."""
+    link.service.chats[CHAT] = []
+    bridge, _events = link.opened()
+    turn, = _asks(bridge, link.service, "ask 0")
+    after = link.lose(running=True, history=lambda sid: {
+        "type": "history_update", "sessionId": CHAT, "isActive": True, "live": True,
+        "messages": _stored(turn, "", "ask 0")}, turns={}, live={CHAT: [_own(NOTICE)]})
+    assert link.again()
+    _push(bridge, after, _end(NOTICE, turn=None))
+    assert bridge.submit_turn("next")
+    assert _until(lambda: after.turns.get(CHAT))
+    following = after.turns[CHAT][0]
+    _push(bridge, after, _text(TWO, turn=following), _end(TWO, turn=following))
+    assert not bridge.busy and not bridge.turn_running
+
+
 @pytest.mark.parametrize("own", [True, False])
 @pytest.mark.parametrize("comes", [True, False])
 def test_the_replay_decides_what_becomes_of_a_reply(link, own, comes):  # noqa: F811
@@ -310,6 +515,27 @@ class Vanished(Turn):
         return steps[:-4] + [(True, last)] + steps[-2:]
 
 
+class Refused(Turn):
+    """No model answers it: the refusal is stored behind the question and names no turn
+    (`refuse_turn_without_backend`)."""
+    def __init__(self, name):
+        super().__init__(name, rounds=False, quick=True)
+
+    def steps(self, world):
+        steps = list(super().steps(world))
+
+        def save():
+            world.save(SimpleNamespace(name=self.name, id=self.id, tools=0, answer=""))
+            world.save_words(self)
+        return steps[:-3] + [(False, save)] + steps[-2:]
+
+
+class Empty(Turn):
+    """Its text is empty once it is cleaned: the question alone is stored."""
+    def __init__(self, name):
+        super().__init__(name, answer=False)
+
+
 class Timed(_Connection):
     def __init__(self, world, stalls=None):
         super().__init__(world, stalls)
@@ -343,6 +569,35 @@ def _split(frames):
     return frames[at], replay["events"], frames[at + 2:]
 
 
+def _questions(events):
+    """The person's messages on the screen."""
+    texts = Counter()
+    for call in events.calls:
+        if call[0] == "transcript_replay":
+            if call[2]:
+                texts.clear()
+            texts.update(e[1] for e in call[1] if e[0] == "user")
+        elif call[0] == "turn_started":
+            texts.update([call[1]])
+    return texts
+
+
+def _sent_here(rng, first):
+    """The last questions that wait when the chat is opened, drawn as this terminal's messages:
+    sent once the chat is on the screen. Takes them out of the history."""
+    history, events, _rest = _split(first)
+    begun, own, messages = {e.get("turnId") for e in events}, [], history["messages"]
+
+    def waits():
+        # The world's clock says "t" on a prompt that is not stored.
+        return messages[-1]["timestamp"] == "t" and messages[-1]["turnId"] not in begun
+    while waits() and rng.random() < 0.7:
+        own.insert(0, messages.pop())
+    if own and messages[-1]["timestamp"] != "t" and not begun:
+        history.update(isActive=False, live=False, chatWait=None)
+    return own
+
+
 def drawn(events):
     """The agent's texts on the screen: the newest transcript, and every bubble below it."""
     texts, bubble = Counter(), ""
@@ -360,13 +615,18 @@ def drawn(events):
     return texts + Counter([bubble] if bubble else [])
 
 
-def play(link, world, first, lost_at, heard, second):  # noqa: F811
+def play(link, world, first, lost_at, heard, second, own=()):  # noqa: F811
+    """`own`: the questions this terminal sends once its chat is open."""
     history, events, rest = _split(first)
     link.service.chats[CHAT] = []
     link.service.history = lambda sid: history
     link.service.live[CHAT] = events
     bridge, seen = link.bridge, link.events = link.run(CHAT)
     bridge.request_transcript_replay()
+    turns = iter([m["turnId"] for m in own])
+    link.service._turn_id = lambda: next(turns)
+    for message in own:
+        assert bridge.submit_turn(message["content"])
     for frame in rest[:lost_at]:
         link.service.push(frame)
     _read_all(bridge, link.service)
@@ -392,6 +652,8 @@ def draw(rng, make, link):  # noqa: F811
             program.append(Vanished(name, split=rng.random() < 0.5))
         elif kind < 0.45:
             program.append(Words(name, split=rng.random() < 0.3))
+        elif kind < 0.6:
+            program.append((Refused if rng.random() < 0.5 else Empty)(name))
         else:
             program.append(Turn(name, rounds=rng.random() < 0.7, split=rng.random() < 0.4,
                                 quick=rng.random() < 0.2))
@@ -428,7 +690,8 @@ def draw(rng, make, link):  # noqa: F811
     else:
         world.finish()
         first = _frames(one)
-    bridge, seen = play(link, world, first, lost_at, heard, second)
+    own = _sent_here(rng, first)
+    bridge, seen = play(link, world, first, lost_at, heard, second, own)
     got = drawn(seen)
     bad = []
     stamps = {m.content: datetime.fromisoformat(m.timestamp).timestamp()
@@ -441,6 +704,8 @@ def draw(rng, make, link):  # noqa: F811
         came += [(f.get("turnId"), f.get("content"))
                  for f in _split(first)[1] + _split(first)[2][:lost_at]]
     for job in program:
+        if not job.answer:
+            continue
         n = got[job.answer]
         if (getattr(job, "id", None), job.answer) in came and not any(job.answer in t for t in got):
             bad.append(f"{job.answer}: came and is not shown")
@@ -456,14 +721,21 @@ def draw(rng, make, link):  # noqa: F811
         if n != 1 and not (n == 0 and may_lack) and not (n == 2 and between):
             bad.append(f"{job.answer}: {n}")
     notes = [n for (n,) in seen.of("system_note") if "Waiting" not in n]
-    parts = [t for t in got if any(j.answer != t and j.answer.startswith(t) for j in program)]
+    # A part without its rest. (A late end can part words of VAF's own, which come whole below then.)
+    parts = [t for t in got if any(j.answer != t and j.answer.startswith(t) and not got[j.answer]
+                                   for j in program)]
     if parts and not notes:
         bad.append(f"{parts} without a note")
     if notes and not split and not any(isinstance(j, (Notice, Vanished)) for j in program):
         bad.append(f"notes {notes}")
-    if bridge.turn_running or bridge._feed.any_bubble:
+    # Named boundary: a question with an empty reply, stored, and VAF's own words run behind it.
+    end = _split(last)[0]
+    looks_open = end["isActive"] and end["messages"][-1].get("turnId") in [
+        j.id for j in program if isinstance(j, Empty)] and end["messages"][-1]["timestamp"] != "t"
+    if (bridge.turn_running or bridge.busy) and not looks_open or bridge._feed.any_bubble:
         bad.append("still running")
-    return bad, first, lost_at, second
+    bad += [f"{text}: {n} times" for text, n in _questions(seen).items() if n != 1]
+    return bad, [m["content"] for m in own], first, lost_at, second
 
 
 SEED, DRAWS = 5131415, 300
@@ -484,4 +756,4 @@ def test_drawn_programs_over_the_service(make, boot):  # noqa: F811
             terminal.bridge.shutdown()
         if found:
             bad.append((number, found, drawn_as))
-    assert not bad, f"{len(bad)} wrong, such as {bad[0]}"
+    assert not bad, f"{len(bad)} wrong: {Counter(b for _, f, _d in bad for b in f)}, such as {bad[0]}"

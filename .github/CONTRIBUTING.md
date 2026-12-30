@@ -174,7 +174,8 @@ Two more locks have their input beside them and the command in their header: `re
 (PyGObject for the tray icon on Linux and the tools that build it; made with `-c requirements.lock`,
 so regenerate it after that one) and `docker/tts-multilang/requirements.lock` (the speech
 container). `lock-sync` and `ci_check.sh` regenerate and check them too, each for the machines it
-goes to (`lock_scope` in the checker).
+goes to (`lock_scope` in the checker). Regenerating keeps a pin that still fits; to raise the
+packages in them, add `--upgrade` to the command.
 
 The CI tools have small locks of their own in `.github/requirements/`: `pip.lock` (installed
 first everywhere), `uv.lock` (regenerating the locks) and `publish.lock` (building and

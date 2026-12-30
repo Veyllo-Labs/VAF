@@ -226,10 +226,13 @@ earlier versions read them.
    - Install pip and uv from the new locks with the two `pip install` lines of
      [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#dependencies-and-the-lock).
    - With that uv, regenerate all seven locks: `requirements.lock` and then
-     `requirements-headless.lock` with the commands from CONTRIBUTING, `requirements-tray.lock`
-     after them and `docker/tts-multilang/requirements.lock` with `--upgrade` added to the command
-     in its header (a new version there needs a build of the image and one spoken sentence), `pip.lock` and `uv.lock`
-     again (the new uv may write them differently), and `publish.lock` with `--upgrade` added to
+     `requirements-headless.lock` with the commands from CONTRIBUTING; after them
+     `requirements-tray.lock` and `docker/tts-multilang/requirements.lock`, each with `--upgrade`
+     added to the command in its header, because without it uv keeps every pin that still fits.
+     What the tray icon's lock shares with `requirements.lock` stays at the version there. A new
+     PyGObject, pycairo or build tool needs one build on a Linux desktop
+     (`venv/bin/python -I scripts/install_lock.py --set tray`), a new version in the speech
+     container a build of the image and one spoken sentence. Then `pip.lock` and `uv.lock` again (the new uv may write them differently), and `publish.lock` with `--upgrade` added to
      the command in its header. Run the checker, review the diff and commit it.
    - Tag only once `lock-sync` is green on that commit. The green check at the start of
      this step speaks for the commit before it.

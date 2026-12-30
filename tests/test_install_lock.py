@@ -810,7 +810,8 @@ _IMAGES = {"vaf/assets/sandbox/Dockerfile": ["pytest==9.1.1"]}  # an isolated en
 
 def test_images_install_packages_from_a_lock():
     """MUTATION: a package by name back into the speech container; drop --require-hashes or
-    --no-build-isolation there (langdetect has no wheel, so pip would fetch a build tool) - red."""
+    --no-build-isolation there (langdetect has no wheel, so pip would fetch a build tool); drop the
+    step that installs the locked setuptools, or put it last; take setuptools out of the lock - red."""
     found = {}
     for path in [*(ROOT / "docker").rglob("*Dockerfile*"), *(ROOT / "vaf").rglob("*Dockerfile*")]:
         name = path.relative_to(ROOT).as_posix()
@@ -820,13 +821,25 @@ def test_images_install_packages_from_a_lock():
             words = line.split()
             args = words[words.index("install") + 1:]
             if name == "docker/tts-multilang/Dockerfile":
-                assert {"--require-hashes", "--no-build-isolation", "--no-cache-dir"} <= set(args)
-            packages = [a for a in args if not a.startswith("-") and a != "/tmp/requirements.lock"]
+                assert {"--require-hashes", "--no-cache-dir"} <= set(args)
+                assert "--no-build-isolation" in args or args[-1] == "/tmp/setuptools.lock"
+            packages = [a for a in args if not a.startswith("-") and not re.fullmatch(r"/tmp/\w+\.lock", a)]
             if packages or "--require-hashes" not in args:
                 found[name] = packages
     assert found == _IMAGES
     speech = (ROOT / "docker" / "tts-multilang" / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY requirements.lock /tmp/requirements.lock\n" in speech and "FROM python:3.11-" in speech
+    # The setuptools that builds langdetect is the lock's, in place before the rest.
+    runs = [line.split() for line in re.sub(r"\\\r?\n", " ", speech).splitlines() if line.startswith("RUN ")]
+    files = [words[-1] for words in runs if words[1:3] == ["pip", "install"]]
+    assert files == ["/tmp/setuptools.lock", "/tmp/requirements.lock"]
+    script = next(line for line in speech.splitlines() if line.startswith("RUN awk '"))
+    assert script.endswith(" /tmp/requirements.lock > /tmp/setuptools.lock")
+    assert speech.index(script) < speech.index("-r /tmp/setuptools.lock")
+    if shutil.which("awk"):
+        lock = ROOT / "docker" / "tts-multilang" / "requirements.lock"
+        taken = subprocess.run(["awk", script.split("'")[1], str(lock)], capture_output=True, check=True).stdout
+        assert taken.decode("utf-8").splitlines() == _module().setuptools_block(lock.read_text(encoding="utf-8")).splitlines()
 
 
 def test_python_code_installs_packages_only_in_named_places():

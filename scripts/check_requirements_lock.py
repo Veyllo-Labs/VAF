@@ -272,8 +272,8 @@ _QT = frozenset({"pyside6", "pyside6-addons", "pyside6-essentials", "shiboken6"}
 BUILT_FROM_SOURCE = frozenset({"proxy-tools"})
 # The locks that go to fewer machines, with what is built from source there: PyGObject for the tray
 # icon of a Linux desktop (install_lock.py --set tray brings its build tools), and the speech
-# container, a Debian image with Python 3.11 on both architectures (its Dockerfile takes the
-# image's setuptools).
+# container, a Debian image with Python 3.11 on both architectures (its Dockerfile
+# installs the setuptools of the lock first).
 TRAY_LOCK = "requirements-tray.lock"
 SPEECH_LOCK = "docker/tts-multilang/requirements.lock"
 WITHOUT_A_FILE = {"linux-glibc-2.28-x86_64": _QT, "linux-glibc-2.28-aarch64": _QT,

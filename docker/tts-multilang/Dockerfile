@@ -18,10 +18,14 @@ RUN apt-get -o Acquire::Check-Date=false update && apt-get install -y --no-insta
     && rm -rf /var/lib/apt/lists/*
 
 # The Python packages, in exactly the versions of requirements.lock (made from requirements.in),
-# every file checked against its hash. langdetect has no wheel and is built here:
-# --no-build-isolation takes the setuptools this image brings, where pip would otherwise fetch
-# one that no lock names.
+# every file checked against its hash. langdetect has no wheel and is built here,
+# so the setuptools of the lock goes in first (awk takes its entry) and --no-build-isolation makes
+# the build use it, where pip would otherwise fetch one that no lock names. The pip that checks the
+# hashes is the base image's.
 COPY requirements.lock /tmp/requirements.lock
+RUN awk '/^[^ #]/ {keep = /^setuptools==/} keep' /tmp/requirements.lock > /tmp/setuptools.lock
+RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-deps \
+    -r /tmp/setuptools.lock
 RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-build-isolation \
     -r /tmp/requirements.lock
 

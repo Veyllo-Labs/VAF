@@ -728,9 +728,8 @@ def _kept(reason: str, digest: str, msg: str) -> Tuple[bool, str]:
 def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
     """Install the Node bridge's dependencies when they are missing or differ from the lockfile.
 
-    `vaf/whatsapp_node` ships `package.json`, `package-lock.json` and `wa-bridge.js`; the
-    `node_modules` behind them were a manual `npm install` nobody ran (no installer, no
-    `vaf update` step, no start path did it). This is the one place that does: every
+    `vaf/whatsapp_node` ships `package.json`, `package-lock.json` and `wa-bridge.js`, not
+    the `node_modules` behind them. This is the one place that installs those: every
     path that spawns the Node (bridge start, QR login, `vaf update`) calls it first.
 
     The whole lock is compared (node_runtime.lock_drift), not Baileys alone: a patched

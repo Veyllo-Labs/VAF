@@ -59,7 +59,7 @@ class Checkout:
 
     def files(self, folder, version, *, requires=">=3.10", without=(), **changed):
         """The files of a version; the text of each package file names the version it belongs to."""
-        texts = {"requirements.txt": "", "web/package-lock.json": "{}\n",
+        texts = {"requirements.txt": "", "web/package.json": "{}\n", "web/package-lock.json": "{}\n",
                  "vaf/version.py": f'__version__ = "{version}"\n', "pyproject.toml": pyproject(requires),
                  **{name: f"# {name} of {version}\n" for name in (*LOCKS, *TOOLS)}, **changed}
         for name, text in texts.items():

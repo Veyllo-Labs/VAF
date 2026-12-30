@@ -279,7 +279,7 @@ def test_packages_that_cannot_be_put_back_name_the_command(checkout, monkeypatch
     if tray:
         monkeypatch.setattr(upd, "_stop_service", lambda: upd.instance.Instance(pid=1, mode="tray"))
     monkeypatch.setattr(upd.service, "_relaunch_mode", lambda previous: previous.mode if previous else "headless")
-    checkout.answers = [(0, []), (1, ["y" * 900]), (5, ["z" * 900])]
+    checkout.answers = [(0, []), (3, ["y" * 900]), (5, ["z" * 900])]
     _apply(1)
     assert checkout.events[-1] == "start"
     result = checkout.outcome
@@ -324,11 +324,12 @@ def test_recover_brings_back_the_commit_and_its_packages(checkout, monkeypatch, 
     checkout then removes from the folder. MUTATION: read the files after the checkout; use the
     target's lock - red."""
     old = _interrupted(checkout, monkeypatch, {"without": without})
+    # The updater that runs is the one in the folder, so the checkout takes its files away.
+    monkeypatch.setattr(upd, "__file__", str(checkout.root / "vaf" / "cli" / "cmd" / "update.py"))
     upd._recover()
     (step,) = checkout.steps
     assert step.lock == "# requirements.lock of 0.9.0" and step.project == str(checkout.root)
-    assert step.script == ((ROOT / TOOLS[1]).read_text(encoding="utf-8").strip() if without
-                           else "# scripts/install_lock.py of 0.9.0")
+    assert step.script == f"# scripts/install_lock.py of {'9.9.9' if without else '0.9.0'}"
     assert run_git(checkout.root, "rev-parse", "HEAD") == old
     assert run_git(checkout.root, "status", "--porcelain") == ""
     assert checkout.outcome["outcome"] == "rolled_back" and checkout.outcome["error"] is None
@@ -410,7 +411,7 @@ def test_a_web_package_with_another_checksum_ends_the_update(checkout, monkeypat
     """Any other failure of npm stays a warning. Only `npm ci` runs, once in each direction: npm
     must not resolve the versions again. The rollback does not end on it. MUTATION: `npm install`
     as a second try; ignore the checksum; let the rollback raise - red."""
-    checkout.release(**{"web/package.json": "{}\n", "web/package-lock.json": '{"new": 1}\n'})
+    checkout.release(**{"web/package-lock.json": '{"new": 1}\n'})
     monkeypatch.setattr(node_runtime, "find", lambda name: "npm")
     monkeypatch.setattr(node_runtime, "child_env", lambda tool, base=None: {})
     npm = []
@@ -423,7 +424,7 @@ def test_a_web_package_with_another_checksum_ends_the_update(checkout, monkeypat
 
     monkeypatch.setattr(upd, "_run_shown", step)
     _apply(1 if outcome == "rolled_back" else None)
-    assert set(map(str, npm)) == {"(['ci'], 'web')"}
+    assert npm == [(["ci"], "web")] * (2 if outcome == "rolled_back" else 1)
     assert checkout.outcome["outcome"] == outcome
     assert checkout.outcome["error_code"] == ("package_checksum" if outcome == "rolled_back" else None)
     assert checkout.events[-1] == "start"

@@ -2295,6 +2295,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         report_stalls(tq)
                     except Exception:
                         pass
+            agent.end_local_turn()      # the last task is over, whichever way it ended
             # check for tasks
             task = tq.get()
             taken = task
@@ -2575,6 +2576,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         if _lp != "local" and Config.get_api_key(_lp):
                             if agent.provider != _lp or not agent.api_backend:
                                 agent.reload_api_backend()
+                        elif _lp == agent.provider == "local":
+                            # Another local model may have been chosen (PATCH /api/config and
+                            # `vaf models set` queue no RELOAD_CONFIG): the agent follows, or
+                            # keeps its file, before the check below makes the server hold it.
+                            agent.begin_local_turn(_live)
                     except Exception as _heal_e:
                         print(f"[Headless] provider self-heal failed: {_heal_e}")
                     from vaf.core import inference_profile

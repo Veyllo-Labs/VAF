@@ -1606,6 +1606,21 @@ def _exit_cleanup() -> None:
                                         used=any(a.use_server for a in agents))
 
 
+# Which file each agent runs a turn on is decided under this lock (`Agent._follow_local_model`).
+_LOCAL_FILE_LOCK = threading.RLock()
+
+
+def _in_a_turn(agent) -> bool:
+    """Whether `agent` is in a `chat_step`, or a runner prepares or finishes one with it
+    (`begin_local_turn`): its model file and identity stay until the turn is over."""
+    return bool(getattr(agent, "_chat_step_depth", 0) or getattr(agent, "_holds_local_file", False))
+
+
+def _uses_the_local_server(agent) -> bool:
+    return (getattr(agent, "provider", "") == "local"
+            and not getattr(agent, "api_backend", None) and getattr(agent, "llm", None) is None)
+
+
 def refresh_local_identity_all() -> int:
     """Recompute the local model identity (``_apply_local_model_identity``: the display name,
     the Gemma message handling and the tool-call parser) of every live agent on provider
@@ -1913,7 +1928,8 @@ def _host_stream_guarded(method):
     """Hand ``method`` the host's stream callback as a `_HostStream` and raise what the
     callback raised after the turn is committed. A decorator, so the method keeps its name,
     signature and source. A nested call that is given the same wrapper leaves the raising to
-    the outer one, and the outer call's wrapper is in place again on every exit."""
+    the outer one, and the outer call's wrapper is in place again on every exit. The calls
+    under way are counted here too, the one place every exit passes (`_in_a_turn`)."""
     @functools.wraps(method)
     def run(self, user_input, stream_callback=None, *args, **kwargs):
         host = stream_callback
@@ -1921,10 +1937,12 @@ def _host_stream_guarded(method):
             host = _HostStream(host)
         outer = getattr(self, "_host_stream", None)
         self._host_stream = host
+        self._chat_step_depth = getattr(self, "_chat_step_depth", 0) + 1
         try:
             result = method(self, user_input, host, *args, **kwargs)
         finally:
             self._host_stream = outer
+            self._chat_step_depth -= 1
         if host is not stream_callback and host.error is not None:
             raise host.error
         return result
@@ -2016,7 +2034,10 @@ class Agent:
         onboarding with a Veyllo key, or changing the provider in Settings -- and
         prevents a stale local agent from downloading a GGUF after the user picked a
         cloud provider. Returns True when the active backend actually changed.
-        Handles local->cloud, cloud->cloud (key/provider swap) and cloud->local.
+        Handles local->cloud, cloud->cloud (key/provider swap) and cloud->local, and
+        (forced) local->local after another model file was chosen: the agent then names the
+        new file (`_follow_local_model` says when). Nothing is downloaded or started here;
+        the server is loaded by its own lanes.
         """
         # An injected scripted backend stays: a provider change on disk would otherwise
         # replace it with a real backend (money) or, for a change to local, load a GGUF.
@@ -2088,9 +2109,77 @@ class Agent:
                 # via the download gate / load_model, exactly as on a fresh local start.
                 self.provider = "local"
                 self.api_backend = None
+                # The file is resolved at construction, so a changed setting has to be
+                # resolved again: the runner makes the server hold `model_path` before every
+                # turn and would load the previous model back.
+                self._follow_local_model(fresh)
                 self._tokenizer_instance = None
+                self._apply_local_model_identity()
 
             return True
+
+    def _local_model_in(self, config: dict) -> tuple:
+        """(repo_id, filename, path) of the `VAF_MODEL_OVERRIDE` pin, else of `config`'s `model`.
+        The names come from the resolver the server start uses (`backend._usable_model_ref`,
+        `_resolve_model_ref`), so an agent and the server agree on the file ("auto", a name
+        without .gguf, a vision projector). No download, no start."""
+        from vaf.core.backend import _resolve_model_ref, _usable_model_ref
+        name = os.environ.get("VAF_MODEL_OVERRIDE", "").strip() or config.get("model") or "auto"
+        repo_id, filename = _resolve_model_ref(_usable_model_ref(name)[0])
+        return (repo_id or "Veyllo/" + filename.replace(".gguf", ""), filename,
+                os.path.join(self.models_dir, filename))
+
+    def _resolve_local_model(self) -> None:
+        """Name the file `self.config` sets, on disk or not: a construction or a
+        `reload_local_model`, which download it when it is missing."""
+        self.repo_id, self.filename, self.model_path = self._local_model_in(self.config)
+        self._resolved_model_setting = self.config.get("model")
+
+    def _follow_local_model(self, config: dict) -> bool:
+        """Move this running agent to the local model `config` names, when it names another
+        than the one the agent resolved. True when it moved: file, setting and identity
+        together, never one of them alone.
+
+        Not with a `VAF_MODEL_OVERRIDE` pin, not with `config_overrides` (the caller chose) and
+        not while the weights are loaded in this process (`llm`; a swap there needs a restart).
+        Not YET while the file is missing (the server still holds the old model), inside a turn
+        of this agent, and while another agent of the process is in a turn on a different file:
+        the runner makes the one server hold `model_path` before a turn, which would cut that
+        reply off. The runner asks again before every turn.
+
+        The SETTING is compared, not the file: after a self-healed download
+        (`ensure_model_exists`) the agent runs another file than the setting names."""
+        if (os.environ.get("VAF_MODEL_OVERRIDE", "").strip()
+                or getattr(self, "_config_overrides", None)
+                or getattr(self, "llm", None) is not None
+                or config.get("model") == getattr(self, "_resolved_model_setting", None)):
+            return False
+        with _LOCAL_FILE_LOCK:
+            named = self._local_model_in(config)
+            if (not os.path.isfile(named[2]) or _in_a_turn(self)
+                    or any(_in_a_turn(a) and _uses_the_local_server(a)
+                           and a.model_path != named[2]
+                           for a in live_agents() if a is not self)):
+                return False
+            self.config = config
+            self._resolve_local_model()
+            self._tokenizer_instance = None
+            self._apply_local_model_identity()
+            return True
+
+    def begin_local_turn(self, config: dict) -> None:
+        """A runner's step before it makes the local server hold this agent's file: take a
+        changed setting, then keep the file until `end_local_turn`. Both under one lock, so of
+        two workers the later one sees the file the earlier one holds."""
+        with _LOCAL_FILE_LOCK:
+            try:
+                self._follow_local_model(config)
+            finally:
+                self._holds_local_file = True
+
+    def end_local_turn(self) -> None:
+        """Let the file go again, see `begin_local_turn`."""
+        self._holds_local_file = False
 
     def _active_model_name(self) -> str:
         """The local model that actually runs (see `_active_local_model_name`)."""
@@ -2102,7 +2191,7 @@ class Agent:
         Single source of truth for `model_display_name`, `is_gemma_local` and
         `model_mode` - the tool-call parser and the message-prepare merge gate
         on these, so they must follow the weights: computed at construction and
-        re-run by reload_local_model after a swap (a Gemma -> Qwen swap that
+        re-run by both reload methods after a change (a Gemma -> Qwen swap that
         kept `model_mode == "gemma4"` would keep the wrong parser active).
         """
         self.model_display_name = "VQ-1"
@@ -2169,8 +2258,9 @@ class Agent:
             lock = self._backend_swap_lock = threading.Lock()
         with lock:
             self.config = Config.load()
-            # Under vLLM the GGUF is not what runs: resolving it would download one (the
-            # same skip as load_model).
+            self._resolve_local_model()
+            # Under vLLM the GGUF is not what runs: making sure it is there would download one
+            # (the same skip as load_model).
             if not local_engine.is_vllm():
                 self.ensure_model_exists()
             from vaf.core.backend import ensure_local_model
@@ -2256,29 +2346,8 @@ class Agent:
         self.base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.models_dir = os.path.join(self.base_dir, "models")
         
-        # Determine model filename from config path or just name
-        model_name = os.environ.get("VAF_MODEL_OVERRIDE", "").strip() or self.config.get("model")
-        # "auto" -> VRAM-aware default (gemma-4 E4B Q8 if >10GB VRAM, else E2B).
-        if (model_name or "").strip().lower() == "auto":
-            from vaf.core.gpu_detection import recommended_default_model
-            model_name = recommended_default_model()
-        # Handle full HuggingFace paths (e.g. user/repo/filename.gguf)
-        if model_name.count("/") >= 2:
-            parts = model_name.rsplit("/", 1)
-            self.repo_id = parts[0]
-            self.filename = parts[1]
-            if not self.filename.endswith(".gguf"):
-                self.filename += ".gguf"
-        # Handle standard Repo ID (user/repo) -> assumes default filename or directory
-        elif "/" in model_name: 
-             self.filename = model_name.split("/")[-1] + ".gguf" 
-             self.repo_id = model_name
-        else:
-             self.filename = model_name
-             self.repo_id = "Veyllo/" + model_name.replace(".gguf", "")
+        self._resolve_local_model()
 
-        self.model_path = os.path.join(self.models_dir, self.filename)
-        
         # Backend initialization (Local or API)
         # Check for provider override from environment (for sub-agents)
         env_provider = os.environ.get("VAF_PROVIDER", "").strip()
@@ -2317,6 +2386,9 @@ class Agent:
         # Tools a suggestion note of the current turn names (use_skill, execute_workflow);
         # pinned into the capped set once the router has run, then cleared.
         self._note_tools_this_turn: set = set()
+        # A turn under way keeps the model file (`_in_a_turn`).
+        self._chat_step_depth = 0
+        self._holds_local_file = False
         # The host's stream callback of the running `chat_step` (`_HostStream`), None between two.
         self._host_stream = None
         # Tools a tool result of the current turn advised (vaf.advise_tools), in the order

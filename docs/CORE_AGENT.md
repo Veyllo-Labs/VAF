@@ -502,13 +502,20 @@ still runs a hidden tool, but never one outside the allowed set.
   that does not know which key changed must force. Do not reassign `provider`,
   `api_backend`, `use_server` or `llm` by hand; guarded by
   `tests/test_provider_swap_single_implementation.py`.
-- **What it does NOT re-derive**, so a caller knows where the line sits. It swaps the
-  API backend and nothing else: `prompt_manager` and the model name inside the system
-  prompt are built by `init_chat()`; `context_manager` and the `n_ctx` it was sized
-  with are built once in `__init__`; and `filename` / `repo_id` / `model_path` for a
-  local GGUF are resolved at construction. So a **provider or API-model change is
-  fully served** by this method, a **local model change is served by
-  `reload_local_model()`** (below), and only **`n_ctx` still needs a new agent**.
+  With provider `local` it also follows a changed `model` setting: `filename`, `repo_id`,
+  `model_path` and the model identity then name the new file, resolved by the resolver the
+  server start uses. It downloads and starts nothing. It leaves the file alone under a
+  `VAF_MODEL_OVERRIDE` pin and while the weights are loaded in this process, and does not
+  follow yet while the file is missing, inside a turn of the agent, or while another agent
+  of the process is in a turn on a different file; call it again later (`force=True`), or use
+  `reload_local_model()`.
+- **What it does NOT re-derive**, so a caller knows where the line sits. `prompt_manager`
+  and the model name inside the system prompt are built by `init_chat()`;
+  `context_manager` and the `n_ctx` it was sized with are built once in `__init__`; and the
+  model server is not touched. So a **provider or API-model change is fully served** by
+  this method, a **local model change** too where something else loads the server (VAF's
+  runner does before every turn), while **`reload_local_model()`** (below) moves the agent
+  and the server in one call, and only **`n_ctx` still needs a new agent**.
   Calling `init_chat()` to "finish" a reload is a trap: it resets `history` to the
   system message and drops the conversation's context state, which is fine when the
   caller already discarded the agent and destroys the conversation when it did not.

@@ -3383,3 +3383,22 @@ def test_no_test_signals_its_own_process_on_windows():
         "On Windows os.kill(os.getpid(), ...) is TerminateProcess: it ends the test runner "
         "itself. Send a real signal only from a child process of a test skipped on Windows, "
         "or call the handler directly:\n  " + "\n  ".join(hits))
+
+
+# ── a model setting names one file inside the models folder ─────────────────────────────
+
+def test_a_model_name_never_leads_out_of_the_models_folder_under_windows_semantics():
+    """`backend._resolve_model_ref` names the file that agent, download and server start join to
+    the models folder. On Linux a backslash is an ordinary character, so `..\\x.gguf` stays
+    inside there and leaves the folder on Windows only; the VALUE says it on every system.
+    MUTATION: split at "/" alone, or keep the drive letter - red."""
+    import ntpath
+
+    from vaf.core.backend import _resolve_model_ref
+    for name in ("..\\..\\x.gguf", "C:\\x\\y.gguf", "C:y.gguf", "a/b\\..\\c.gguf", "D:C:x.gguf",
+                 "\\\\host\\share\\z.gguf", "owner/repo/x.gguf", "x.gguf"):
+        filename = _resolve_model_ref(name)[1]
+        joined = ntpath.normpath(ntpath.join("M:\\models", filename))
+        assert ntpath.dirname(joined) == "M:\\models", f"{name!r} -> {joined}"
+        assert filename.endswith(".gguf")
+    assert _resolve_model_ref("owner\\repo\\x.gguf") == ("owner/repo", "x.gguf")

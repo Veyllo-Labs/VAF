@@ -42,8 +42,11 @@ def _resolve_model_ref(name: str):
         "file.gguf"            (bare)         -> (known repo by prefix or None, "file.gguf")
 
     repo_id is None for a bare filename whose repo is unknown -- it cannot be downloaded, and the
-    caller should fall back to the VRAM-adaptive default."""
-    name = (name or "").strip()
+    caller should fall back to the VRAM-adaptive default.
+
+    `filename` is one name inside the models folder on every system: a backslash separates like
+    a slash, and a drive letter is dropped (joined on Windows, either would lead out of it)."""
+    name = (name or "").strip().replace("\\", "/")
     repo_id = None
     if name.count("/") >= 2:
         repo_id, filename = name.rsplit("/", 1)
@@ -56,6 +59,7 @@ def _resolve_model_ref(name: str):
             if low.startswith(prefix):
                 repo_id = repo
                 break
+    filename = re.sub(r"^(?:[A-Za-z]:)+", "", filename)
     if filename and not filename.lower().endswith(".gguf"):
         filename += ".gguf"
     return repo_id, filename
@@ -247,9 +251,11 @@ def _usable_model_ref(model_name=None) -> tuple:
     A configured PROJECTOR is not a model, and llama-server dies on it with "unsupported
     model architecture: 'clip'". The selection surfaces no longer offer one, but a config
     written before that filter existed would still poison every start, so it counts as
-    "nothing usable configured" and the VRAM default takes its place."""
+    "nothing usable configured" and the VRAM default takes its place. A setting that is not
+    text (a number or `true`, stored by a save that checks no values) counts as "auto"."""
     from vaf.core.gpu_detection import recommended_default_model
-    name = (model_name or Config.get("model") or "").strip()
+    name = model_name or Config.get("model") or ""
+    name = name.strip() if isinstance(name, str) else "auto"
     if name.lower() == "auto":
         name = recommended_default_model()
     if name and not is_selectable_model(_resolve_model_ref(name)[1] or name):

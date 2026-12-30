@@ -54,7 +54,7 @@ def _agent(*, provider="local", api_backend=None, server=None, overrides=None, s
     """A stand-in carrying exactly the attributes reload_api_backend touches. Bound-method
     dispatch (Agent.reload_api_backend(fake, ...)) is the house pattern for exercising one
     dispatcher method without building a whole agent - see tests/test_tool_contract.py."""
-    return SimpleNamespace(
+    agent = SimpleNamespace(
         provider=provider,
         api_backend=api_backend,
         server=server,
@@ -67,7 +67,12 @@ def _agent(*, provider="local", api_backend=None, server=None, overrides=None, s
         _tokenizer_instance="stale",
         model_display_name="old-model",
         _build_api_backend=lambda p: FakeBackend(p),
+        models_dir="models",
+        filename="old.gguf",
     )
+    for name in ("_follow_local_model", "_apply_local_model_identity"):
+        setattr(agent, name, getattr(Agent, name).__get__(agent))
+    return agent
 
 
 @pytest.fixture

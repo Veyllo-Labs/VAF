@@ -155,7 +155,7 @@ Certain settings trigger an automatic server restart when changed in the Web UI:
 
 | Setting | Effect |
 | :--- | :--- |
-| `n_ctx`, `gpu_layers` | Stops and restarts `llama-server` with new values (local provider only). |
+| `model`, `n_ctx`, `gpu_layers` | Stops and restarts `llama-server` with new values (local provider only). For `model` the running agents move to the new file as well, see [MODEL_AND_PROVIDER_SWITCHING.md](../llm/MODEL_AND_PROVIDER_SWITCHING.md). |
 | `local_network_enabled`, `local_network_port`, `local_network_port_frontend` | Restarts the uvicorn backend (which serves the web interface too) with the new network binding, then sends the desktop window to the web interface's local address (8005 with TLS on, else 8001). |
 | `provider`, any `api_key_*` | `on_config_changed` re-applies the backend to **every** agent in the process (`reload_all_api_backends`), forcing the reload for a key change because that leaves the provider equal. A provider change additionally marks config refresh (`requires_refresh`) and triggers backend `RELOAD_CONFIG`; a key-only change does neither, so it produces no UI signal. What the activity loop (not `on_config_changed`) handles is the local model's memory: unload on a cloud/API provider, (re)load on switch back to local. |
 

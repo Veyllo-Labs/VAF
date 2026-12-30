@@ -45,6 +45,7 @@ def _dummy(monkeypatch, *, config_model="qwen-test.gguf", swap_ok=True,
         _backend_swap_lock=threading.Lock(),
         use_server=False,
         _tokenizer_instance="stale",
+        models_dir="/models",
         filename="gemma-4-old.gguf",
         model_path="/models/gemma-4-old.gguf",
         current_session_id=session_id,
@@ -63,6 +64,8 @@ def _dummy(monkeypatch, *, config_model="qwen-test.gguf", swap_ok=True,
         d.history = [{"role": "system", "content": "NEW"}]
 
     d.ensure_model_exists = _resolve
+    d._resolve_local_model = lambda: Agent._resolve_local_model(d)
+    d._local_model_in = lambda config: Agent._local_model_in(d, config)
     d.init_chat = _init_chat
     d._bind_session_persistence = lambda sid: calls["bind"].append(sid)
     d._apply_local_model_identity = lambda: Agent._apply_local_model_identity(d)

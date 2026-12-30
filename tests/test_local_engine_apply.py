@@ -373,14 +373,18 @@ def test_reload_under_vllm_downloads_no_gguf(monkeypatch):
     downloads = []
     d = SimpleNamespace(provider="local", llm=None, _backend_swap_lock=threading.Lock(),
                         use_server=False, _tokenizer_instance="x", filename="g.gguf",
-                        model_path="/m/g.gguf", current_session_id=None,
+                        model_path="/m/g.gguf", models_dir="/m", current_session_id=None,
                         history=[{"role": "system", "content": "S"}])
     d.ensure_model_exists = lambda: downloads.append(1)
     d.init_chat = lambda **kw: setattr(d, "history", [{"role": "system", "content": "N"}])
     d._apply_local_model_identity = lambda: Agent._apply_local_model_identity(d)
+    d._resolve_local_model = lambda: Agent._resolve_local_model(d)
+    d._local_model_in = lambda config: Agent._local_model_in(d, config)
     assert Agent.reload_local_model(d) is True
     assert downloads == [], "a reload under vLLM resolved (and would download) a GGUF"
     assert d.model_display_name == "Qwen"
+    # The setting is followed all the same: a later switch back to llama.cpp finds the file.
+    assert d.filename == "q.gguf"
 
 
 def test_refresh_identity_all(monkeypatch):

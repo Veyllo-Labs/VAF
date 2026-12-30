@@ -9,7 +9,7 @@ A detailed, beginner-friendly walkthrough of installing VAF. Each operating syst
 ## Before you start
 
 **You need:**
-- A 64-bit computer running Linux, macOS, or Windows 10/11.
+- A 64-bit computer running Linux, macOS, or Windows 10/11 ([supported versions](#supported-systems-and-python-versions)).
 - An internet connection - the installer downloads a few GB.
 - Roughly 10 GB of free disk space.
 - `git`, a small tool used to download the code (each section below installs it first). The coding agent's version history needs git 2.13 or newer, which every current system's package has. If you would rather not use git, see the [ZIP alternative](#alternative-install-without-git).
@@ -20,6 +20,20 @@ A detailed, beginner-friendly walkthrough of installing VAF. Each operating syst
 - A container engine (Docker) is handled too. If you already have Docker installed, the installer uses it; otherwise it sets up a free engine for you. You *can* install Docker yourself if you prefer (it will be reused), but you don't have to, and the free engines avoid Docker Desktop's paid-licensing requirement for business/organizational use.
 
 Installing with pip instead of the installer (`pip install --pre "vaf[server]"`): no Node.js is needed, the package carries the web interface already built. It brings no database, and without one nobody can sign in: see [EMBEDDING.md](../EMBEDDING.md#install).
+
+### Supported systems and Python versions
+
+| System | Versions |
+|---|---|
+| Linux, x86_64 | C library glibc 2.28 or newer (RHEL, Rocky and Alma 8, Debian 10, Ubuntu 20.04). The desktop window needs glibc 2.34 (RHEL 9, Ubuntu 22.04, Debian 12) |
+| Linux, ARM64 | glibc 2.28 or newer. The desktop window needs glibc 2.39 (Ubuntu 24.04, Debian 13) |
+| macOS, Apple Silicon and Intel | macOS 12 or newer |
+| Windows | Windows 10 and 11 with a Python for x64, also on a computer with an ARM processor |
+
+Python 3.10 to 3.13, on macOS 12 only 3.10 to 3.12. The installer takes a Python of this machine
+in that range, or brings 3.12. `ldd --version` shows the glibc version. Where only the desktop
+window is missing, VAF opens in the browser. A Linux with musl instead of glibc (Alpine) is not
+supported.
 
 **Two rules that apply on every operating system:**
 1. **Run the installer as your normal user** - not as administrator, and not with `sudo`. VAF installs into your own user account; running it elevated puts files in the wrong place and breaks the `vaf` command and Docker access. (The installer asks for a password or approval only for the few sub-steps that genuinely need it - that's expected; just approve those.)
@@ -315,10 +329,17 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 > - **"A package did not match the checksum recorded for this VAF version"** - the file that
 >   arrived is not the one VAF was tested with, so it was not installed. Often a proxy, a
 >   package mirror or a virus scanner changed the download. Run the installer again later or on
->   another network. If it stays, please report it.
-> - **"... has no file for this system"** - this package does not exist for your system and
->   Python version. On a Linux that is too old for the desktop window only the window and the
->   tray icon are left out; VAF then opens in the browser.
+>   another network. If it stays, please
+>   [report it](https://github.com/Veyllo-Labs/VAF/issues).
+> - **"... was not found in the version VAF needs"** - no file of this package was offered for
+>   your system and Python version. Compare them with the
+>   [supported ones](#supported-systems-and-python-versions). If yours is there, a package mirror
+>   or a proxy may not have the file (yet): try again later, or without it. If it stays, please
+>   [report it](https://github.com/Veyllo-Labs/VAF/issues).
+> - **"The packages for the desktop window ... are left out"** - on a Linux that is too old for
+>   the window, VAF opens in the browser. On a newer one, a package mirror is the likely reason.
+> - **"pip reported no error, but the locked version of ... is not in this Python"** - a setting
+>   of pip sends the packages elsewhere. `venv/bin/python -m pip config list` shows the settings.
 > - **Start over:** packages that are already installed in the right version are kept and not
 >   checked again. To download and check everything, stop VAF, delete the `venv` folder and run
 >   the installer. Settings, chats and memory are kept elsewhere.

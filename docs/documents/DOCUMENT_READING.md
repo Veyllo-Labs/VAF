@@ -19,7 +19,7 @@ The VAF Librarian Agent supports reading multiple document formats including PDF
 
 **Install (if not auto-installed):**
 ```bash
-pip install -r requirements.txt
+venv/bin/python -I scripts/install_lock.py     # Windows: .\venv\Scripts\python.exe -I scripts\install_lock.py
 ```
 
 **Read a document:**
@@ -57,13 +57,14 @@ User: "Read pages 10-20 of large_report.pdf"  # Navigate to specific sections
 
 ## Installation
 
-To use document reading features, install the required dependencies:
+To use document reading features, install the packages of this VAF version (on
+Windows `.\venv\Scripts\python.exe -I scripts\install_lock.py`):
 
 ```bash
-pip install -r requirements.txt
+venv/bin/python -I scripts/install_lock.py
 ```
 
-Or install specific packages individually:
+An application that uses VAF from pip can install single packages instead:
 
 ```bash
 pip install 'pdfplumber>=0.11.0'      # PDF support: text, headings, and tables as Markdown

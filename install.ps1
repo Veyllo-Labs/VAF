@@ -818,7 +818,7 @@ $env:Path = "$venvPath\Scripts;$env:Path"
 # 7. PYTHON DEPENDENCIES
 # ============================================================================
 Write-Step "Installing Python Dependencies..."
-Write-Host "  (This may take 2-5 minutes depending on your internet connection)" -ForegroundColor DarkGray
+Write-Host "  (About 0.5 GB to download: a few minutes, much longer on a slow connection)" -ForegroundColor DarkGray
 
 # Legacy no-op guard: checkouts before the pyproject.toml migration had a setup.py
 # post-install hook that read this; kept for update/downgrade onto such a checkout.
@@ -866,9 +866,7 @@ if ($pipExit -ne 0) {
     Write-Host "`b] Package installation FAILED (${pipTime}s)" -ForegroundColor Red
     $pipLines | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
     Write-Host ""
-    Write-Info "Once that is solved, run install.bat again, or only this step:"
-    Write-Info "  cd `"$PROJECT_ROOT`""
-    Write-Info "  .\venv\Scripts\python.exe -I scripts\install_lock.py"
+    Write-Err "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run install.bat again."
     exit 1
 }
 Write-Host "`b] Packages installed (${pipTime}s)" -ForegroundColor Green
@@ -963,7 +961,8 @@ if ($nodeInstalled) {
             }
         } elseif ($npmChecksum) {
             # The same sentence as scripts\install_lock.py prints.
-            Write-Err "A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it."
+            Write-Err "A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it at https://github.com/Veyllo-Labs/VAF/issues."
+            Write-Err "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run install.bat again."
             exit 1
         } else {
             Write-Warn "Web UI dependency install returned exit $npmExit (${npmTime}s) - skipping the build; the UI may rebuild on first launch."

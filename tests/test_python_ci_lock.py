@@ -157,8 +157,9 @@ def test_a_server_gets_the_releases_everyone_gets():
 
 
 def test_an_older_or_intel_mac_gets_releases_it_has_files_of():
-    """onnxruntime 1.24 and later have no file for an Intel Mac or macOS 13, cryptography 49 and
-    later no wheel for an Intel Mac; every other machine keeps the current ones. MUTATION: drop a
+    """onnxruntime 1.24 and later have no file for an Intel Mac or macOS 13, 1.20 and later none for
+    macOS 12, cryptography 49 and later no wheel for an Intel Mac; every other machine keeps the
+    current ones. MUTATION: drop a
     line of constraint-dependencies in requirements-lock.toml and regenerate - red."""
     from packaging.version import Version
 
@@ -169,21 +170,27 @@ def test_an_older_or_intel_mac_gets_releases_it_has_files_of():
         env = target.env()
         pins = {e.name: Version(e.version) for e in entries if e.applies(env)}
         intel = target.runner.startswith("macos") and target.runner.endswith("x86_64")
-        old_mac = intel or target.runner == "macos-13-arm64"
-        seen.add((intel, old_mac))
+        macos_12 = target.runner.startswith("macos-12")
+        old_mac = intel or macos_12 or target.runner == "macos-13-arm64"
+        seen.add((intel, macos_12, old_mac))
         assert (pins["cryptography"] < Version("49")) is intel, (target.label, pins["cryptography"])
         assert (pins["onnxruntime"] < Version("1.24")) is (old_mac or target.python == (3, 10)), target.label
-    assert seen == {(True, True), (False, True), (False, False)}
+        assert (pins["onnxruntime"] < Version("1.20")) is macos_12, (target.label, pins["onnxruntime"])
+    assert seen == {(True, True, True), (True, False, True), (False, True, True), (False, False, True),
+                    (False, False, False)}
 
 
 def test_the_systems_users_run_are_checked():
     """The checker's default run covers them on every supported Python, with no value of the host
     in their markers. Only the Qt window may lack a file, and only where the server's lock covers
-    the rest. MUTATION: drop USER_TARGETS from main(); name another package in WITHOUT_A_FILE - red."""
+    the rest. macOS 12 with Python 3.13 is the one pair that cannot be installed. MUTATION: drop
+    USER_TARGETS from main(); name another package in WITHOUT_A_FILE; leave out another pair - red."""
     import inspect
 
     check = _checker()
-    assert len(check.USER_TARGETS) == 9 * 4
+    pairs = {(t.runner, t.python) for t in check.USER_TARGETS}
+    assert len(check.USER_TARGETS) == len(pairs) == 12 * 4 - 2
+    assert not {("macos-12-x86_64", (3, 13)), ("macos-12-arm64", (3, 13))} & pairs
     assert {t.python for t in check.USER_TARGETS} == {t.python for t in check.matrix_targets()}
     assert "matrix_targets() + USER_TARGETS" in inspect.getsource(check.main)
     server = {e.name for e in check.parse_lock(HEADLESS_LOCK.read_bytes().decode("utf-8"))}

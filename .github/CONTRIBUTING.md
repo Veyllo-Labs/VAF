@@ -18,9 +18,12 @@ For anything beyond a small fix, please open an issue first to discuss the chang
     git clone https://github.com/YOUR-USERNAME/VAF.git
     cd VAF
     python -m venv venv
-    venv/bin/python -I scripts/install_lock.py          # the locked packages and the `vaf` command
+    source venv/bin/activate
+    python -I scripts/install_lock.py          # the locked packages and the `vaf` command
     ```
-    On Windows the second command is `venv\Scripts\python.exe -I scripts\install_lock.py`. It
+    `python` has to be 3.10 to 3.13. On Windows the venv is activated with
+    `venv\Scripts\Activate.ps1` (PowerShell) or `venv\Scripts\activate.bat` (cmd.exe). Activate
+    it in every new terminal, so that `pytest` and `vaf` below are the ones of this venv. The script
     installs what the installers install (see [Dependencies and the lock](#dependencies-and-the-lock)).
     For the **full runtime** (Docker memory stack + Web UI + tray), run `./install.sh` instead - it
     provisions Python, Node, Docker and the Web UI for you.
@@ -141,7 +144,7 @@ The targets are the CI matrices and the systems VAF is installed on that no runn
 Intel Macs, older macOS versions, Linux with an older C library and Linux on ARM64
 (`USER_TARGETS` in the checker). A release without a wheel for one of them is a problem, because
 the installer brings no compiler: keep an older release there with a line in
-`requirements-lock.toml`. Only the Qt window may be missing on two Linux targets
+`requirements-lock.toml`. Only the Qt window may be missing on some older Linux targets
 (`WITHOUT_A_FILE`); the installer takes the server's lock there.
 
 The checker needs the `packaging` library, which the throwaway venv does not have; the

@@ -9,7 +9,8 @@ main [README](../../README.md).
 
 The installer provisions what it can, so a bare machine works:
 
-- **macOS** on Apple Silicon (M1/M2/M3/…) or Intel.
+- **macOS** 12 or newer on Apple Silicon (M1/M2/M3/…) or Intel. On macOS 12 with Python 3.10 to
+  3.12: one of VAF's packages has no file for 3.13 there.
 - **Homebrew** - detected; the installer offers to install it if missing.
 - **Python** - not required up front: if no suitable Python is found, the installer installs
   [uv](https://docs.astral.sh/uv/) and provisions Python itself. A system `python@3.12` is used if present.

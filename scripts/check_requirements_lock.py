@@ -232,7 +232,7 @@ _GLIBC = (2, 43)
 # Machines VAF is installed on that no runner stands for: {name: (marker values, wheel platform)}.
 # The wheel platform is ("macos", version, architecture) or ("glibc", version, architecture).
 # glibc 2.28 is RHEL, Rocky and Alma 8, 2.34 the same at 9, 2.35 Ubuntu 22.04, 2.36 Debian 12 and
-# 2.39 Ubuntu 24.04; Darwin 22 is macOS 13, 23 is 14 and 24 is 15.
+# 2.39 Ubuntu 24.04; Darwin 21 is macOS 12, 22 is 13, 23 is 14 and 24 is 15.
 def _mac(darwin: str, version: tuple, arch: str) -> tuple:
     return ({"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
              "platform_machine": arch, "platform_release": darwin}, ("macos", version, arch))
@@ -248,13 +248,19 @@ _USER_MACHINES = {
     "macos-15-x86_64": _mac("24.6.0", (15, 0), "x86_64"),
     "macos-13-arm64": _mac("22.6.0", (13, 0), "arm64"),
     "macos-14-arm64": _mac("23.6.0", (14, 0), "arm64"),
+    "macos-12-x86_64": _mac("21.6.0", (12, 0), "x86_64"),
+    "macos-12-arm64": _mac("21.6.0", (12, 0), "arm64"),
     "linux-glibc-2.28-x86_64": _linux((2, 28), "x86_64"),
+    "linux-glibc-2.28-aarch64": _linux((2, 28), "aarch64"),
     "linux-glibc-2.34-x86_64": _linux((2, 34), "x86_64"),
     "linux-glibc-2.35-x86_64": _linux((2, 35), "x86_64"),
     "linux-glibc-2.36-aarch64": _linux((2, 36), "aarch64"),
     "linux-glibc-2.39-aarch64": _linux((2, 39), "aarch64"),
 }
 _USER_PYTHONS = ((3, 10), (3, 11), (3, 12), (3, 13))
+# NAMED LIMIT: no release of onnxruntime has a file for macOS 12 and Python 3.13, so VAF cannot be
+# installed there, and scripts/install_lock.py says that the package was not found.
+_NOT_SUPPORTED = {("macos-12-x86_64", (3, 13)), ("macos-12-arm64", (3, 13))}
 # {machine: packages with no file there}. Only what the desktop window needs may be listed:
 # scripts/install_lock.py then installs the server's lock, which must be complete everywhere. An
 # entry that is no longer missing is reported, so this list cannot outlive its reason.
@@ -263,7 +269,8 @@ _QT = frozenset({"pyside6", "pyside6-addons", "pyside6-essentials", "shiboken6"}
 # locked setuptools and no other build tool. Any other release without a wheel for a target (one
 # that needs a Rust or C++ toolchain there) is a problem, not a note.
 BUILT_FROM_SOURCE = frozenset({"proxy-tools"})
-WITHOUT_A_FILE = {"linux-glibc-2.28-x86_64": _QT, "linux-glibc-2.36-aarch64": _QT}
+WITHOUT_A_FILE = {"linux-glibc-2.28-x86_64": _QT, "linux-glibc-2.28-aarch64": _QT,
+                  "linux-glibc-2.36-aarch64": _QT}
 # The two macOS versions pip can see on macos-latest. macOS 26 reports itself as 16.0 to a
 # program built against an older SDK, and pip's tag code maps only the older 10.16
 # compatibility value back to the real version, so pip under such a Python accepts wheels up
@@ -340,7 +347,8 @@ class Target:
         return [self.tag_priority(view) for view in range(count)]
 
 
-USER_TARGETS = [Target(machine, python) for machine in _USER_MACHINES for python in _USER_PYTHONS]
+USER_TARGETS = [Target(machine, python) for machine in _USER_MACHINES for python in _USER_PYTHONS
+                if (machine, python) not in _NOT_SUPPORTED]
 
 
 def matrix_targets(workflows=WORKFLOWS) -> list:

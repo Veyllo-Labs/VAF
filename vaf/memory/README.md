@@ -24,7 +24,7 @@ This starts PostgreSQL 16 with the pgvector extension.
 ### 2. Install Dependencies
 
 ```bash
-pip install -r requirements.txt
+venv/bin/python -I scripts/install_lock.py
 ```
 
 New dependencies for the memory system:

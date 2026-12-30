@@ -82,7 +82,8 @@ The script auto-detects the distribution and installs all dependencies.
 # Remove old Windows venv if present
 rm -rf venv
 
-# Create new Linux venv
+# Create new Linux venv. VAF needs Python 3.10 to 3.13: if `python3 --version` shows another
+# one, install one of these and use its name here, for example python3.13
 python3 -m venv venv
 source venv/bin/activate
 

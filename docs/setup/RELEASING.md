@@ -149,7 +149,11 @@ update. The check belongs to the version that is installed when the update start
    **Refresh the lock as part of every release**: run the two compile commands of
    [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#dependencies-and-the-lock), the first with
    `--upgrade-package <name>` for every package that has a security release (or `--upgrade`),
-   run the checker on both locks, and let CI test the result. The daily "VAF CI (newest
+   run the checker on both locks, and let CI test the result. Look whether each line of
+   `constraint-dependencies` in `requirements-lock.toml` is still needed: it holds a package at an
+   older release for some Macs, also when a newer one is out, and no `--upgrade-package` moves it.
+   Delete the line, compile again and run the checker; put it back when that reports a problem.
+   The daily "VAF CI (newest
    dependencies)" run (`.github/workflows/ci-latest-deps.yml`) shows what such a refresh will
    bring, and it tests what somebody who installs VAF with pip gets: its last run should be
    green, or its red understood (its job summary lists the versions that moved), before you

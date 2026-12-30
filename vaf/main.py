@@ -42,6 +42,23 @@ for _vaf_stream in (sys.stdout, sys.stderr):
 from vaf.cli.autoclose import title_window
 title_window()
 
+def _install_command(base_dir: str, package_set: str) -> list:
+    """How a source checkout installs its locked packages into this Python. --no-project: VAF
+    itself is installed, it is running (and Windows would refuse to replace the vaf.exe that
+    started this process)."""
+    return [sys.executable, "-I", os.path.join(base_dir, "scripts", "install_lock.py"),
+            "--set", package_set, "--no-project"]
+
+
+def _by_hand(command: list) -> str:
+    """``command`` as a person types it. PowerShell takes a line that starts with a quoted path
+    for a text and prints it; its call operator makes it a command (cmd.exe has none)."""
+    if os.name != "nt":
+        return shlex.join(command)
+    line = subprocess.list2cmdline(command)
+    return f"& {line}   (PowerShell; in cmd.exe without the &)" if line.startswith('"') else line
+
+
 def bootstrap():
     """Checks for ALL dependencies and auto-installs if confirmed."""
     # Safety hatch for App Bundles / CI
@@ -138,11 +155,8 @@ def bootstrap():
             package_set = "headless"
     except Exception:
         pass
-    # --no-project: VAF itself is installed, it is running (and Windows would refuse to replace
-    # the vaf.exe that started this process).
-    install_cmd = [sys.executable, "-I", os.path.join(base_dir, "scripts", "install_lock.py"),
-                   "--set", package_set, "--no-project"]
-    by_hand = subprocess.list2cmdline(install_cmd) if os.name == "nt" else shlex.join(install_cmd)
+    install_cmd = _install_command(base_dir, package_set)
+    by_hand = _by_hand(install_cmd)
     
     print(f"\n{'='*60}")
     print("  VAF - Dependency Check")
@@ -768,7 +782,8 @@ def tray_command(
         print(f"Error starting tray app: {e}")
         print("The tray/desktop app needs VAF's full dependency set:")
         print('  pip install:      pip install "vaf[all]"')
-        print("  source checkout:  pip install -r requirements.txt")
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        print(f"  source checkout:  {_by_hand(_install_command(base_dir, 'desktop'))}")
     except Exception as e:
         import traceback
         _log_tray_error("Tray exception", f"{e}\n{traceback.format_exc()}")

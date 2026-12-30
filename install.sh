@@ -143,7 +143,7 @@ python_package_set() {
 }
 
 # The same sentence as scripts/install_lock.py prints (tests/test_install_lock.py pins it).
-CHECKSUM_MESSAGE="A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it."
+CHECKSUM_MESSAGE="A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it at https://github.com/Veyllo-Labs/VAF/issues."
 
 # Flags
 SKIP_DOCKER=false
@@ -909,7 +909,7 @@ export VAF_SKIP_POSTINSTALL=1
 # pip, the packages of this VAF version and VAF itself, every download checked against the
 # lock. A missing package stops here: VAF would start and fail later, somewhere else.
 if ! "$PROJECT_ROOT/venv/bin/python3" -I "$PROJECT_ROOT/scripts/install_lock.py" --set "$(python_package_set "$INSTALL_MODE")"; then
-    print_error "The installation stopped, for the reason above. Run the installer again once it is solved."
+    print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again."
     exit 1
 fi
 
@@ -942,8 +942,9 @@ if [[ "$NODE_INSTALLED" == "true" ]]; then
             if grep -q "EINTEGRITY" "$NPM_LOG"; then
                 print_error "$CHECKSUM_MESSAGE"
             else
-                print_error "The Web UI packages could not be installed. The lines above say why; run the installer again once it is solved."
+                print_error "The Web UI packages could not be installed. The lines above say why."
             fi
+            print_error "The installation stopped, VAF is not completely installed yet. Solve what is named above, then run ./install.sh again."
             rm -f "$NPM_LOG"
             exit 1
         fi
@@ -1436,6 +1437,16 @@ echo -e "    - Restart your terminal (or run: source $SHELL_CONFIG)"
 echo -e "    - Then just type: ${CYAN}vaf${NC}"
 echo -e "    - Or run: ${CYAN}./run_vaf.sh${NC}"
 echo ""
+
+# install_lock.py leaves the desktop packages out when it finds no file of them for this system.
+if [[ "$OS_TYPE" == "linux" ]] && [[ "$INSTALL_MODE" != "server" ]] && ! python3 -c "import PySide6" 2>/dev/null; then
+    echo -e "  ${CYAN}Without a desktop window:${NC}"
+    echo -e "    - The packages for the window, the tray icon and the terminal microphone are not"
+    echo -e "      installed (the step \"Installing Python Dependencies\" above says why)."
+    echo -e "    - VAF opens in the browser shortly after its start."
+    echo -e "    - Stop it with: ${CYAN}vaf stop${NC}"
+    echo ""
+fi
 
 if [[ "$SETUP_AUTOSTART" == "true" ]]; then
     echo -e "  ${CYAN}Service (autostart enabled):${NC}"

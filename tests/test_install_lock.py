@@ -16,8 +16,10 @@ import random
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -43,13 +45,14 @@ def _module():
 # A package index in a folder
 
 
-def _write_wheel(folder: Path, name: str, version: str, files: dict, metadata: str | None = None) -> Path:
+def _write_wheel(folder: Path, name: str, version: str, files: dict, metadata: str | None = None,
+                 tag: str = "py3-none-any") -> Path:
     info = f"{name.replace('-', '_')}-{version}.dist-info"
     files = {**files,
              f"{info}/METADATA": metadata or f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
-             f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+             f"{info}/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: {tag}\n"}
     record = []
-    path = folder / f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+    path = folder / f"{name.replace('-', '_')}-{version}-{tag}.whl"
     with zipfile.ZipFile(path, "w") as zf:
         for rel, data in files.items():
             data = data.encode("utf-8") if isinstance(data, str) else data
@@ -81,6 +84,10 @@ class World:
         for version in ("0.9", "1.0"):
             self.publish("alpha-pkg", version, {"alpha_pkg.py": f"VERSION = '{version}'\n"})
         self.publish("qt-window", "0.9", {"qt_window.py": ""})
+        # Only another system has a file of this one.
+        self.publish("foreign-window", "1.0", {"foreign_window.py": ""}, tag="py3-none-solaris_5_11_sparc")
+        self.publish("added-by-hand", "1.0", {}, metadata="Metadata-Version: 2.1\nName: added-by-hand\n"
+                                                          "Version: 1.0\nRequires-Dist: alpha-pkg<1.0\n")
         self.root.mkdir()
         (self.root / ".github" / "requirements").mkdir(parents=True)
         self.lock(".github/requirements/pip.lock", ("pip", self.pip_version))
@@ -106,10 +113,10 @@ class World:
         return subprocess.run([str(self.python), "-I", "-c", code], check=True, capture_output=True,
                               text=True, timeout=120).stdout.strip()
 
-    def publish(self, name: str, version: str, files: dict) -> None:
+    def publish(self, name: str, version: str, files: dict, **how) -> None:
         folder = self.index / name
         folder.mkdir(parents=True, exist_ok=True)
-        wheel = _write_wheel(folder, name, version, files)
+        wheel = _write_wheel(folder, name, version, files, **how)
         self.hashes[name, version] = hashlib.sha256(wheel.read_bytes()).hexdigest()
         links = "".join(f'<a href="{p.name}">{p.name}</a>\n' for p in sorted(folder.glob("*.whl")))
         (folder / "index.html").write_text(f"<!DOCTYPE html><html><body>{links}</body></html>", encoding="utf-8")
@@ -127,11 +134,11 @@ class World:
         self.lock("requirements-headless.lock", *shared, wrong=wrong)
         self.lock("requirements.lock", *desktop_only, *shared, wrong=wrong)
 
-    def install(self, *options, index=None) -> subprocess.CompletedProcess:
+    def install(self, *options, index=None, cwd=None, **settings) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PIP_") and k != "PYTHONPATH"}
-        env.update(PIP_CONFIG_FILE=os.devnull, PIP_INDEX_URL=(index or self.index).as_uri())
+        env.update({"PIP_CONFIG_FILE": os.devnull, "PIP_INDEX_URL": index or self.index.as_uri(), **settings})
         return subprocess.run([str(self.python), "-I", str(SCRIPT), "--root", str(self.root), *options],
-                              capture_output=True, text=True, timeout=600, env=env, cwd=self.base,
+                              capture_output=True, text=True, timeout=600, env=env, cwd=cwd or self.base,
                               stdin=subprocess.DEVNULL)
 
     def installed(self) -> dict:
@@ -147,7 +154,7 @@ def world(tmp_path_factory):
 @pytest.fixture
 def clean(world):
     """The venv as it was made, with pip and nothing the tests install."""
-    gone = [n for n in ("alpha-pkg", "qt-window", "vaf-demo") if n in world.installed()]
+    gone = [n for n in ("alpha-pkg", "qt-window", "vaf-demo", "added-by-hand") if n in world.installed()]
     if gone:
         subprocess.run([str(world.python), "-I", "-m", "pip", "uninstall", "-y", *gone], check=True,
                        capture_output=True, timeout=120)
@@ -190,23 +197,35 @@ def test_a_file_with_another_checksum_is_never_installed(clean, options):
     assert done.returncode == 3, done.stdout + done.stderr
     assert "alpha-pkg" not in clean.installed() and "vaf-demo" not in clean.installed()
     assert _last(done) == _module().SENTENCES[3]
-    assert done.stdout.count("DO NOT MATCH THE HASHES") == 1, "pip's own lines come before the sentence"
+    # Of pip's own words the package and both sums, once: nobody is told of tampering or to
+    # update a hash. MUTATION: show the heading - red.
+    assert "alpha-pkg==1.0" in done.stdout, done.stdout
+    assert done.stdout.count("Expected sha256 " + "0" * 64) == 1
+    assert clean.hashes["alpha-pkg", "1.0"] in done.stdout
+    assert not re.search("tamper|update the hashes|DO NOT MATCH", done.stdout), done.stdout
 
 
-def test_a_package_without_a_file_for_this_system(clean):
-    """The index knows the package, the locked version has no file: exit 4, by name. MUTATION:
-    answer 5 whenever pip finds no distribution - red."""
-    clean.locks(shared=(("alpha-pkg", "3.0"),))
+@pytest.mark.parametrize("pin", [("alpha-pkg", "3.0"), ("foreign-window", "1.0")])
+def test_a_package_without_a_file_for_this_system(clean, pin):
+    """The index has other versions of it, or files for another system only (pip then knows no
+    version at all): exit 4, by name, with what to try. MUTATION: answer 5 whenever pip finds no
+    distribution, or no version - red."""
+    clean.locks(shared=(pin,))
     done = clean.install("--set", "headless")
     assert done.returncode == 4, done.stdout + done.stderr
-    assert _last(done).startswith("alpha-pkg has no file for this system")
-    assert "alpha-pkg" not in clean.installed()
+    assert _last(done).startswith(f"{pin[0]} was not found in the version VAF needs")
+    assert "without a package mirror" in _last(done) and _module().REPORT_URL in _last(done)
+    assert not {"alpha-pkg", "vaf-demo"} & set(clean.installed())
 
 
-def test_an_index_that_does_not_answer(clean, tmp_path):
-    """MUTATION: answer 4 whenever pip finds no distribution - red."""
+def test_an_index_that_does_not_answer(clean):
+    """A port of this machine that nobody listens on. MUTATION: answer 4 whenever pip finds no
+    distribution - red."""
     clean.locks()
-    done = clean.install(index=tmp_path / "gone")
+    with socket.socket() as taken:  # bound and not listening: every connection is refused
+        taken.bind(("127.0.0.1", 0))
+        done = clean.install(index=f"http://127.0.0.1:{taken.getsockname()[1]}/simple", PIP_RETRIES="1",
+                             PIP_TIMEOUT="5")
     assert done.returncode == 5, done.stdout + done.stderr
     assert _last(done) == _module().SENTENCES[5]
 
@@ -243,19 +262,100 @@ def test_check_changes_nothing(clean):
     done = clean.install("--check", "--cache-dir", str(clean.base / "cache"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert state() == before
+    assert _last(done).startswith("Every package that is not installed yet is available and matches")
+    assert _last(done).endswith("Nothing was changed.")
+
+
+def test_check_says_what_it_did_not_look_at(clean):
+    """An installed package at its locked version is not loaded again, so its checksum is not
+    compared, and the last line says that; --force compares every one. MUTATION: one sentence for
+    both; drop --force-reinstall from the check - red."""
+    clean.locks()
+    assert clean.install().returncode == 0
+    clean.locks(wrong=("alpha-pkg",))
+    done = clean.install("--check")
+    assert done.returncode == 0 and "Installed ones were not checked again." in _last(done), done.stdout
+    assert clean.install("--check", "--force").returncode == 3
+    clean.locks()
+    done = clean.install("--check", "--force")
     assert _last(done) == "Every package is available and matches its checksum. Nothing was changed."
 
 
+@pytest.mark.parametrize("missing", [("qt-window", "2.0"), ("foreign-window", "1.0")])
 @pytest.mark.parametrize("options", [(), ("--check",)])
-def test_a_system_without_the_desktop_packages_gets_the_server_set(clean, options):
-    """qt-window is only in the desktop lock and has no file here; the last line says what is
-    missing. MUTATION: drop the second run; drop its sentence - red."""
-    clean.locks(("qt-window", "2.0"))
+def test_a_system_without_the_desktop_packages_gets_the_server_set(clean, options, missing):
+    """The package is only in the desktop lock and has no file here: another version has one, or
+    only another system. The last line says what is missing and which package decided that.
+    MUTATION: drop the second run; drop its sentence; take "no versions" for a missing
+    connection - red."""
+    clean.locks(missing)
     done = clean.install(*options)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "VAF opens in the browser" in _last(done)
+    assert "VAF opens in the browser" in _last(done) and missing[0] in _last(done)
     assert ("alpha-pkg" in clean.installed()) is (not options)
-    assert "qt-window" not in clean.installed()
+    assert missing[0] not in clean.installed()
+
+
+@pytest.mark.parametrize("setting", ["dry-run", "target", "prefix", "root"])
+@pytest.mark.parametrize("where", ["variable", "file"])
+def test_a_pip_setting_that_keeps_the_packages_out_is_no_success(clean, tmp_path, setting, where):
+    """pip ends without an error and the packages are elsewhere, or nowhere. Said before the large
+    download. MUTATION: drop the look at what is installed after setuptools - red."""
+    clean.locks()
+    subprocess.run([str(clean.python), "-I", "-m", "pip", "uninstall", "-y", "setuptools"], check=True,
+                   capture_output=True, timeout=120)
+    value = "1" if setting == "dry-run" else str(tmp_path / "elsewhere")
+    if where == "variable":
+        settings = {"PIP_" + setting.upper().replace("-", "_"): value}
+    else:
+        (tmp_path / "pip.conf").write_text(f"[install]\n{setting} = {value}\n", encoding="utf-8")
+        settings = {"PIP_CONFIG_FILE": str(tmp_path / "pip.conf")}
+    done = clean.install(**settings)
+    assert done.returncode == 1 and "is not in this Python" in _last(done), done.stdout + done.stderr
+    assert not {"alpha-pkg", "vaf-demo"} & set(clean.installed())
+    assert "Downloading, checking" not in done.stdout
+
+
+def test_a_check_whose_tools_do_not_arrive_says_why(clean):
+    """MUTATION: start the locked pip without looking whether it is there - red."""
+    clean.locks()
+    done = clean.install("--check", PIP_DRY_RUN="1")
+    assert done.returncode == 1 and "is not in this Python" in _last(done), done.stdout + done.stderr
+
+
+def test_the_whole_lock_has_to_be_there_at_the_end(clean, tmp_path):
+    """setuptools is in place already, the packages go elsewhere. MUTATION: look at setuptools
+    only - red."""
+    clean.locks()
+    assert clean.install().returncode == 0
+    clean.locks(shared=(("alpha-pkg", "0.9"),))
+    done = clean.install(PIP_TARGET=str(tmp_path / "elsewhere"))
+    assert done.returncode == 1 and "version of alpha-pkg is not in this Python" in _last(done), done.stdout
+
+
+def test_packages_added_by_hand_that_do_not_fit_are_named(clean):
+    """The locked version is installed all the same, and pip's line about it is shown. MUTATION:
+    show pip's lines on a failure only - red."""
+    clean.locks(shared=(("alpha-pkg", "0.9"),))
+    assert clean.install().returncode == 0
+    subprocess.run([str(clean.python), "-I", "-m", "pip", "install", "--no-index", "--no-deps",
+                    str(next((clean.index / "added-by-hand").glob("*.whl")))], check=True,
+                   capture_output=True, timeout=120)
+    clean.locks()
+    done = clean.install()
+    assert done.returncode == 0 and clean.installed()["alpha-pkg"] == "1.0", done.stdout
+    assert "added-by-hand 1.0 requires alpha-pkg<1.0, but you have alpha-pkg 1.0" in done.stdout
+    assert _last(done) == "The packages of this VAF version are installed."
+
+
+def test_a_pip_in_the_current_folder_is_not_started(clean, tmp_path):
+    """MUTATION: start pip without -I - red."""
+    (tmp_path / "pip").mkdir()
+    (tmp_path / "pip" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pip" / "__main__.py").write_text("raise SystemExit('the planted pip ran')\n", encoding="utf-8")
+    clean.locks()
+    done = clean.install(cwd=tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_missing_shared_package_is_not_excused_as_a_desktop_one(clean):
@@ -283,11 +383,14 @@ def test_a_folder_without_locks_says_so(clean, tmp_path):
 
 def _steps(monkeypatch, tmp_path, *options, codes=()):
     module = _module()
+    monkeypatch.setattr(module, "not_installed", lambda lock: None)
     calls = []
     codes = iter(codes)
 
     def run_pip(args, pip, env=None):
         calls.append((pip, args, env))
+        if "--target" in args:
+            (Path(args[args.index("--target") + 1]) / "pip").mkdir(parents=True)
         out = module.PipOutput()
         out.status = next(codes, 0)
         return out
@@ -363,15 +466,55 @@ def test_what_a_failure_means():
     """MUTATION: look at the network lines before the mismatch, or before the disk - red."""
     heading = "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE."
     retry = "WARNING: Retrying (Retry(total=4, connect=None)) after connection broken by 'NewConnectionError'"
+    tls = "Could not fetch URL https://x/simple/pyside6/: There was a problem confirming the ssl certificate"
     known, unknown = ([line.format(v) for line in _NOT_FOUND] for v in ("6.7.0, 6.8.0", "none"))
     disk = "ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device"
     for lines, code in (([heading], 3), ([retry, heading], 3), ([*known, heading], 3), (known, 4),
-                        ([retry, *known], 4), (unknown, 5), ([retry, *unknown], 5), ([retry], 5),
+                        ([retry, *known], 4), (unknown, 4), ([retry, *unknown], 5), ([tls, *unknown], 5), ([retry], 5),
                         ([retry, disk], 1), ([disk], 1), (["error: subprocess-exited-with-error"], 1), ([], 1)):
         assert _code(lines)[0] == code, lines
         assert _code(lines, 0)[0] == 0
     assert _code(known)[1].package == "pyside6"
     assert _code(["ERROR: No matching distribution found for ruamel.yaml>=1"])[1].package == "ruamel.yaml"
+
+
+def test_a_long_download_shows_what_is_loaded(monkeypatch, capsys):
+    """pip's own lines about files of a megabyte and more, and one line for the writing at the
+    end, each while pip is still running. MUTATION: print them after pip has ended; print every
+    small file - red."""
+    module = _module()
+    told = []
+    monkeypatch.setattr(module, "say", lambda text: told.append((text, time.monotonic())))
+    program = ("import time\n"
+               "print('  Downloading big-1.0-py3-none-any.whl (170.1 MB)', flush=True)\n"
+               "print('  Downloading small-1.0-py3-none-any.whl (25 kB)', flush=True)\n"
+               "time.sleep(1)\n"
+               "print('Installing collected packages: big, small', flush=True)\n")
+    out = module.run_pip([], ["-c", program])
+    assert out.status == 0
+    assert [text for text, _ in told] == ["    Downloading big-1.0-py3-none-any.whl (170.1 MB)",
+                                          "    Writing the packages..."]
+    assert told[1][1] - told[0][1] > 0.5
+
+
+def test_a_locked_version_counts_as_installed_only_when_it_is(monkeypatch):
+    """Names in any spelling, extras, both line endings; an entry with a marker is not read, since
+    it may belong to another system, and an old version left beside the new one is no error.
+    MUTATION: compare the names as written; read the entries with a marker - red."""
+    module = _module()
+
+    class Found:
+        def __init__(self, name, version):
+            self.metadata, self.version = {"Name": name}, version
+
+    found = [Found("Proxy_Tools", "0.1.0"), Found("uvicorn", "0.9"), Found("uvicorn", "1.0"), Found(None, "1")]
+    monkeypatch.setattr(module.importlib.metadata, "distributions", lambda: found)
+    pin = " \\\n    --hash=sha256:" + "a" * 64 + "\n"
+    good = "proxy-tools==0.1.0" + pin + "uvicorn[standard]==1.0" + pin + "pyobjc==1 ; sys_platform == 'darwin'" + pin
+    for ending in ("\n", "\r\n"):
+        assert module.not_installed(good.replace("\n", ending)) is None
+        assert module.not_installed((good + "uvicorn==2.0" + pin).replace("\n", ending)) == "uvicorn"
+        assert module.not_installed((good + "absent==1.0" + pin).replace("\n", ending)) == "absent"
 
 
 def test_any_output_is_classified_and_only_success_is_success():
@@ -383,7 +526,7 @@ def test_any_output_is_classified_and_only_success_is_success():
     corpus = [*(line.format(v) for line in _NOT_FOUND for v in ("none", "1.0, 2.0")),
               "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE. If you have updated",
               "    unknown package:", "        Expected sha256 " + "0" * 64, "WARNING: Retrying (Retry(total=0",
-              "[Errno 13] Permission denied", "No matching distribution found for", "\x1b[31mERROR\x1b[0m \ufffd", ""]
+              "[Errno 13] Permission denied", "x 1.0 requires y<2, but you have y 2.0 which is incompatible.", "No matching distribution found for", "\x1b[31mERROR\x1b[0m \ufffd", ""]
     for _ in range(draws):
         lines = []
         for _ in range(rng.randrange(60)):
@@ -401,7 +544,9 @@ def test_any_output_is_classified_and_only_success_is_success():
         assert (code == 0) is (returncode == 0) and code in (0, 1, 3, 4, 5)
         if returncode and any("DO NOT MATCH THE HASHES" in line for line in lines):
             assert code == 3
-        assert len(out.tail) <= 40 and all(len(line) <= 2000 for line in out.tail)
+        for kept in (out.tail, out.conflicts):
+            assert len(kept) <= 40 and all(len(line) <= 2000 for line in kept)
+        assert not any("DO NOT MATCH THE HASHES" in line for line in out.tail)
         if code == 4:
             assert module.SENTENCES[4].format(package=out.package).isascii()
 
@@ -587,6 +732,7 @@ def test_install_sh_takes_the_web_packages_from_the_lockfile(tmp_path, output, c
     assert done.returncode == code, done.stderr
     assert (tmp_path / "calls").read_text(encoding="utf-8").split("\n")[:-1] == ["ci --no-fund --no-audit"]
     assert says in done.stdout and ("DONE" in done.stdout) is (code == 0), done.stdout
+    assert ("VAF is not completely installed yet" in done.stdout) is (code != 0), done.stdout
     assert not list(tmp_path.glob("vaf-npm.*"))
 
 
@@ -608,6 +754,7 @@ def test_install_sh_stops_when_the_packages_are_not_installed(tmp_path, mode, pa
                  tmp_path)
     assert done.returncode == (1 if code else 0), done.stderr
     assert ("DONE" in done.stdout) is (code == 0)
+    assert ("VAF is not completely installed yet" in done.stdout) is (code != 0), done.stdout
     assert (tmp_path / "args").read_text(encoding="utf-8").splitlines() == [
         "-I", f"{tmp_path}/scripts/install_lock.py", "--set", package_set]
 
@@ -629,13 +776,31 @@ def test_install_sh_gives_a_uv_venv_the_locked_pip(tmp_path, code):
     assert (tmp_path / "venv").exists() is (code == 0)
 
 
-def test_install_ps1_stops_on_a_failure_and_names_the_command():
-    """MUTATION: drop the exit after the package step or after the checksum sentence - red."""
+@_needs_bash
+@pytest.mark.parametrize("system, mode, code, says", [
+    ("linux", "desktop", 1, True), ("linux", "desktop", 0, False), ("linux", "server", 1, False),
+    ("macos", "desktop", 1, False)])
+def test_install_sh_repeats_at_the_end_that_the_window_is_missing(tmp_path, system, mode, code, says):
+    """The summary's own block, with a Python that has or has not the window's package. MUTATION:
+    drop the block, or say it to a server - red."""
+    start = SH.index("# install_lock.py leaves the desktop packages out")
+    done = _bash("\n".join(["set -e", f'OS_TYPE={system} INSTALL_MODE={mode} CYAN= NC=',
+                            f'python3() {{ [ "$2" = "import PySide6" ] && return {code}; }}',
+                            SH[start:SH.index("\nfi\n", start) + 4], "echo DONE"]), tmp_path)
+    assert done.returncode == 0 and "DONE" in done.stdout, done.stderr
+    assert ("VAF opens in the browser" in done.stdout and "vaf stop" in done.stdout) is says
+    assert SH.index("INSTALLATION COMPLETE!") < start
+
+
+def test_install_ps1_stops_on_a_failure_and_says_that_vaf_is_not_installed():
+    """MUTATION: drop the exit after the package step or after the checksum sentence, or the line
+    before it - red."""
     step = PS1[PS1.index("$pipExit = -1"):PS1.index("Packages installed (")]
     assert "if ($pipExit -ne 0) {" in step and step.rstrip().rsplit("}", 1)[0].rstrip().endswith("exit 1")
-    assert r".\venv\Scripts\python.exe -I scripts\install_lock.py" in step
+    assert "VAF is not completely installed yet" in step
     web = PS1[PS1.index("} elseif ($npmChecksum) {"):]
-    assert web[:web.index("} else {")].rstrip().endswith("exit 1")
+    web = web[:web.index("} else {")]
+    assert web.rstrip().endswith("exit 1") and "VAF is not completely installed yet" in web
     assert "& npm ci --no-fund --no-audit" in PS1
 
 

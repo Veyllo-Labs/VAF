@@ -14,12 +14,15 @@
 #
 # onnxruntime 1.24 and later publish no wheel for an Intel Mac and none for macOS 13 (Darwin 22),
 # and there is no sdist, so a lock with one release for every Mac cannot be installed there.
-# 1.23 has wheels for both, for every supported Python. cryptography 49 and later publish no
+# 1.23 has wheels for both, for every supported Python. 1.20 and later publish none for macOS 12
+# (Darwin 21); 1.19 has one for Python 3.10 to 3.12. No release has one for macOS 12 and Python
+# 3.13, so nothing can be locked there. cryptography 49 and later publish no
 # wheel for an Intel Mac, and building it needs a Rust toolchain.
-# The third line keeps every other machine on the current cryptography: without it uv names one
+# The last line keeps every other machine on the current cryptography: without it uv names one
 # release for all of them, the older one.
 constraint-dependencies = [
     "onnxruntime<1.24 ; sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_release < '23')",
+    "onnxruntime<1.20 ; sys_platform == 'darwin' and platform_release < '22' and python_full_version < '3.13'",
     "cryptography<49 ; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "cryptography>=50 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]

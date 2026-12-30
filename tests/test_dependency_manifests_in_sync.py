@@ -286,6 +286,32 @@ def test_the_bootstrap_installs_the_locked_set_of_this_installation(
     assert options == ["--set", expected, "--no-project"]
 
 
+def test_the_command_to_type_is_one_the_shell_runs(monkeypatch):
+    """PowerShell takes a line that starts with a quoted path for a text. The tray's hint names the
+    same command. MUTATION: drop the call operator, or put it before a path without a space - red."""
+    import shlex
+
+    import vaf.main as vaf_main
+
+    command = vaf_main._install_command("/a folder/VAF", "desktop")
+    assert shlex.split(vaf_main._by_hand(command)) == command
+    monkeypatch.setattr(vaf_main, "os", type("nt", (), {"name": "nt"}))
+    spaced, plain = r"C:\Program Files\VAF\python.exe", r"C:\VAF\python.exe"
+    assert vaf_main._by_hand([spaced, "-I", "x"]).startswith(f'& "{spaced}" -I x   (PowerShell')
+    assert vaf_main._by_hand([plain, "-I", "x"]) == f"{plain} -I x"
+    source = (ROOT / "vaf" / "main.py").read_text(encoding="utf-8")
+    assert "source checkout:  {_by_hand(" in source and "pip install -r requirements" not in source
+
+
+def test_the_recommended_extra_comes_with_both_locks_everywhere():
+    """bootstrap() recommends hf_xet where it is missing, so installing has to bring it. MUTATION:
+    a marker on the hf-xet entry of a lock - red."""
+    assert 'optional_extras.append("huggingface_hub[hf_xet]")' in (ROOT / "vaf" / "main.py").read_text("utf-8")
+    for name in ("requirements.lock", "requirements-headless.lock"):
+        lock = (ROOT / name).read_text(encoding="utf-8")
+        assert re.search(r"^hf-xet==[^\s;]+ \\$", lock, re.M), name
+
+
 def test_the_lock_check_regenerates_from_both_requirement_files():
     """uv reads the include and its settings file, and the server's lock is made from the main one,
     so the local lock check must copy them

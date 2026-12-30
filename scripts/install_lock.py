@@ -13,9 +13,9 @@ platform.py there would hide the standard library's. Its own output is ASCII, fo
 console on a legacy code page.
 
 The sets: ``desktop`` is requirements.lock, ``headless`` is requirements-headless.lock, what a
-server needs. When a desktop package has no file for this system (the Qt window on an older
-Linux), the headless set is installed instead and the last line says so: VAF then opens in the
-browser. Both sets are locked.
+server needs. When no file of a desktop package is found for this system (the Qt window on an
+older Linux), the headless set is installed instead and the last line says so: VAF then opens in
+the browser. Both sets are locked.
 
 The steps, in order:
   1. pip, by hash (.github/requirements/pip.lock): the tool that checks every other hash must not
@@ -28,7 +28,10 @@ The steps, in order:
      then fails here, which is the point.
   3. The lock, every file by hash.
   4. VAF itself, editable, with --no-deps: nothing outside the lock is resolved.
-Any step that fails ends the run. There is no option to go on without the hashes.
+Any step that fails ends the run. There is no option to go on without the hashes. A setting of
+pip's own can send the packages elsewhere, or keep pip from installing any, while pip reports
+success (dry-run, target, prefix, root, python; from PIP_ variables or a pip.conf), so step 3 is
+believed only when this Python has the locked versions afterwards.
 
 A package that is installed at its locked version already is left as it is, and pip then checks no
 hash. Deliberate: reinstalling everything would download about 0.5 GB and rewrite the venv in use
@@ -36,21 +39,23 @@ at every update, for packages that have run before. ``--force`` reinstalls all o
 To start over, delete the venv folder and run the installer.
 
 Without ``--cache-dir`` pip runs without its cache: it trusts a wheel it built and cached earlier
-past --require-hashes. ``--check`` downloads and checks every file that an installation would need
-and changes nothing; a later run with the same ``--cache-dir`` takes the files from there. It uses
+past --require-hashes. ``--check`` downloads and checks every file that an installation would
+load, so not those of packages installed at their locked version (``--force``: every file), and
+changes nothing; a later run with the same ``--cache-dir`` takes the files from there. It uses
 the locked pip and setuptools from a temporary folder, so an older pip in the venv does not decide
 how the lock is read.
 
 pip's own settings (a mirror, a proxy) stay in force. A mirror that serves the published files
 works, one that rebuilds them is refused by the hashes.
 
-Exit codes: 0 done, 3 a file did not match its checksum, 4 a package has no file for this system,
-5 the packages could not be loaded, 1 anything else. The last line of the output is one sentence
-for a person; on a failure pip's last lines come before it.
+Exit codes: 0 done, 3 a file did not match its checksum, 4 no file of a package was found for this
+system, 5 the packages could not be loaded, 1 anything else. The last line of the output is one
+sentence for a person; on a failure pip's last lines come before it.
 """
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import importlib.util
 import os
 import re
@@ -65,43 +70,63 @@ PIP_LOCK = Path(".github") / "requirements" / "pip.lock"
 
 OK, FAILED, MISMATCH, NO_FILE, NO_DOWNLOAD = 0, 1, 3, 4, 5
 
+REPORT_URL = "https://github.com/Veyllo-Labs/VAF/issues"
 SENTENCES = {
     FAILED: "The packages could not be installed. The lines above say why.",
     MISMATCH: ("A package did not match the checksum recorded for this VAF version, so it was not "
                "installed. Often a proxy, a package mirror or a virus scanner changed the download. "
-               "Try again later or on another network. If it stays, please report it."),
-    NO_FILE: ("{package} has no file for this system and Python version, so this VAF version "
-              "cannot be installed here. docs/setup/INSTALLATION_GUIDE.md lists the supported "
-              "systems."),
+               "Try again later or on another network. If it stays, please report it at "
+               f"{REPORT_URL}."),
+    NO_FILE: ("{package} was not found in the version VAF needs for this system and this Python. "
+              "docs/setup/INSTALLATION_GUIDE.md lists the systems and Python versions VAF supports. "
+              "If yours is one of them, try again later, and without a package mirror or proxy if "
+              f"you use one. If it stays, please report it at {REPORT_URL}."),
     NO_DOWNLOAD: ("The packages could not be downloaded. Check the internet connection, and the "
                   "proxy or package mirror if you use one, then try again."),
 }
-_NO_DESKTOP = ("The desktop window and the tray icon are not available for this system, so VAF "
-               "opens in the browser.")
+_NO_DESKTOP = ("The packages for the desktop window, the tray icon and the terminal microphone are "
+               "left out, because {package} was not found for this system. VAF opens in the browser. "
+               "If you use a package mirror, try again without it.")
+_ELSEWHERE = ("pip reported no error, but the locked version of {package} is not in this Python. "
+              "Often a setting of pip sends the packages elsewhere: look for dry-run, target, prefix, "
+              "root and python in pip's configuration file and in the variables that start with PIP_.")
+
+_SIZE = "about 0.5 GB for a new installation, on a slow connection this takes long"
 
 _TAIL = 40  # lines of pip's output shown on a failure
 _LINE_MAX = 2000  # characters kept of one of them
 
+# The line with this text speaks of tampering and tells the reader to update the hashes, which is
+# advice for whoever writes a lock. It is not shown: the lines after it name the package and both
+# sums, and the sentence says what to do.
 _MISMATCH_TEXT = "DO NOT MATCH THE HASHES"
 _NOT_FOUND = re.compile(r"No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)")
 _LOCAL_TROUBLE = ("[Errno 28]", "[Errno 13]", "No space left on device", "Permission denied")
 _NETWORK_TROUBLE = ("Retrying (Retry(", "ReadTimeoutError", "ConnectTimeoutError", "ConnectionResetError",
                     "NewConnectionError", "NameResolutionError", "SSLError", "ProtocolError",
-                    "IncompleteRead", "incomplete-download", "Temporary failure in name resolution")
+                    "IncompleteRead", "incomplete-download", "Temporary failure in name resolution",
+                    "Could not fetch URL")
 
 
 class PipOutput:
-    """What pip printed, read line by line: the last lines, and what they say about a failure."""
+    """What pip printed, read line by line: the last lines, what they say about a failure, and the
+    packages the person added that do not fit the installed ones (``conflicts``)."""
 
     def __init__(self):
         self.tail = deque(maxlen=_TAIL)
         self.package = None
+        self.conflicts: list = []
         self._mismatch = self._none_found = self._local = self._network = False
 
     def feed(self, line: str) -> None:
         line = line.rstrip("\r\n")
+        if _MISMATCH_TEXT in line:
+            self._mismatch = True
+            return
         self.tail.append(line[:_LINE_MAX])
-        self._mismatch = self._mismatch or _MISMATCH_TEXT in line
+        if (" requires " in line and (", but you have " in line or ", which is not installed." in line)
+                and len(self.conflicts) < _TAIL):
+            self.conflicts.append(line[:_LINE_MAX])
         self._none_found = self._none_found or "(from versions: none)" in line
         self._local = self._local or any(t in line for t in _LOCAL_TROUBLE)
         self._network = self._network or any(t in line for t in _NETWORK_TROUBLE)
@@ -116,9 +141,9 @@ class PipOutput:
         if self._mismatch:
             return MISMATCH
         if self.package is not None:
-            # Without a connection pip knows no version at all; where only this system's file is
-            # missing it lists the versions it found.
-            return NO_DOWNLOAD if self._none_found else NO_FILE
+            # pip knows no version ("none") without a connection, and also when no version has a
+            # file for this system. Only its connection errors tell the two apart.
+            return NO_DOWNLOAD if self._none_found and self._network else NO_FILE
         if self._local:
             return FAILED
         return NO_DOWNLOAD if self._network else FAILED
@@ -126,6 +151,15 @@ class PipOutput:
 
 def say(text: str) -> None:
     print(text.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
+
+
+def progress(line: str) -> str | None:
+    """What a line of pip's output says about a step that takes long: a file of a megabyte or more
+    that is loaded now, or the writing of the packages at the end."""
+    line = line.strip()
+    if line.startswith("Downloading ") and line.endswith(("MB)", "GB)")):
+        return line[:_LINE_MAX]
+    return "Writing the packages..." if line.startswith("Installing collected packages:") else None
 
 
 def run_pip(args: list, pip: list, env: dict | None = None) -> PipOutput:
@@ -136,7 +170,10 @@ def run_pip(args: list, pip: list, env: dict | None = None) -> PipOutput:
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     with proc:
         for raw in proc.stdout:
-            out.feed(raw.decode("utf-8", "replace"))
+            line = raw.decode("utf-8", "replace")
+            out.feed(line)
+            if text := progress(line):
+                say("    " + text)
     out.status = out.code(proc.returncode)
     return out
 
@@ -156,6 +193,10 @@ def setuptools_block(lock: str) -> str:
     return "\n".join(block) + "\n"
 
 
+def _text(path: Path) -> str:
+    return path.read_bytes().decode("utf-8")
+
+
 def _canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -163,6 +204,20 @@ def _canonical(name: str) -> str:
 def locked_names(lock: str) -> set:
     return {_canonical(m.group(1)) for m in re.finditer(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==",
                                                        lock, re.M)}
+
+
+def not_installed(lock: str) -> str | None:
+    """A package of ``lock`` whose locked version this Python does not have, or None.
+
+    Only entries without a marker are read: they apply to every system, so nothing here has to
+    decide whether one belongs to this machine. Every version found counts, because an interrupted
+    pip can leave the metadata of an old one beside the new."""
+    importlib.invalidate_caches()
+    have = {(_canonical(d.metadata["Name"] or ""), d.version) for d in importlib.metadata.distributions()}
+    for m in re.finditer(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)[ \t]*\\?\r?$", lock, re.M):
+        if (_canonical(m.group(1)), m.group(2)) not in have:
+            return m.group(1)
+    return None
 
 
 def _finish(out: PipOutput) -> int:
@@ -184,7 +239,7 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
         return FAILED
     setuptools = scratch / "setuptools.txt"
     try:
-        setuptools.write_text(setuptools_block(lock.read_bytes().decode("utf-8")), encoding="utf-8")
+        setuptools.write_text(setuptools_block(_text(lock)), encoding="utf-8")
     except ValueError as e:
         say(f"{lock}: {e}. Nothing was installed.")
         return FAILED
@@ -207,6 +262,11 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
         out = run_pip(args, pip)
         if out.status != OK:
             return _finish(out)
+    # Before the large download: a pip that puts setuptools elsewhere does so with the rest.
+    arrived = (tools / "pip").is_dir() if options.check else not not_installed(_text(setuptools))
+    if not arrived:
+        say(_ELSEWHERE.format(package="pip" if options.check else "setuptools"))
+        return FAILED
 
     if options.check:
         # A folder with a __main__ runs as a program. The build of an sdist is a child process
@@ -215,31 +275,43 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
         if options.force:
             hashed.append("--force-reinstall")
         hashed.append("--dry-run")
-        say("Downloading and checking the packages (this can take several minutes)...")
+        say(f"Downloading and checking the packages ({_SIZE})...")
     else:
-        say("Downloading, checking and installing the packages (this can take several minutes)...")
+        say(f"Downloading, checking and installing the packages ({_SIZE})...")
     hashed.append("--no-build-isolation")
     out = run_pip([*hashed, "-r", str(lock)], pip, env)
-    desktop_missing = False
+    left_out = None  # the desktop package that was not found
     if out.status == NO_FILE and options.set == "desktop":
         headless = root / LOCKS["headless"]
-        if headless.is_file() and _canonical(out.package) not in locked_names(
-                headless.read_bytes().decode("utf-8")):
-            desktop_missing = True
-            say(f"{out.package} has no file for this system. Taking the packages without the desktop window...")
+        if headless.is_file() and _canonical(out.package) not in locked_names(_text(headless)):
+            left_out, lock = out.package, headless
+            say(f"{left_out} was not found for this system. Taking the packages without the desktop window...")
             out = run_pip([*hashed, "-r", str(headless)], pip, env)
     if out.status != OK:
         return _finish(out)
+    if not options.check and (missing := not_installed(_text(lock))):
+        say(_ELSEWHERE.format(package=missing))
+        return FAILED
 
+    conflicts = out.conflicts
     if not options.check and not options.no_project:
         say("Installing VAF...")
         out = run_pip(["install", "--disable-pip-version-check", "--no-input", "--no-deps",
                        "--no-build-isolation", "-e", str(root)], pip)
         if out.status != OK:
             return _finish(out)
-    done = ("Every package is available and matches its checksum. Nothing was changed."
-            if options.check else "The packages of this VAF version are installed.")
-    say(f"{done} {_NO_DESKTOP}" if desktop_missing else done)
+    if conflicts:
+        say("Other packages in this environment do not fit VAF's versions, which were installed all the same:")
+        for line in conflicts:
+            say("    " + line)
+    if not options.check:
+        done = "The packages of this VAF version are installed."
+    elif options.force:
+        done = "Every package is available and matches its checksum. Nothing was changed."
+    else:
+        done = ("Every package that is not installed yet is available and matches its checksum. "
+                "Installed ones were not checked again. Nothing was changed.")
+    say(f"{done} {_NO_DESKTOP.format(package=left_out)}" if left_out else done)
     return OK
 
 
@@ -250,7 +322,7 @@ def main(argv=None) -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
                         help="the VAF folder whose locks are installed (default: this one)")
     parser.add_argument("--check", action="store_true",
-                        help="download and check everything, change nothing")
+                        help="download and check what an installation would load, change nothing")
     parser.add_argument("--cache-dir", type=Path, help="keep the downloads in this folder")
     parser.add_argument("--force", action="store_true", help="reinstall every package")
     parser.add_argument("--no-project", action="store_true", help="leave VAF itself out")

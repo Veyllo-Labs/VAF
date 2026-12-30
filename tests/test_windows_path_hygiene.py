@@ -307,18 +307,21 @@ in the same function: the claim itself is `os.open(..., O_CREAT | O_EXCL)`.
 ## 25. An os function that Windows gained inside the supported range is not a POSIX probe.
 `os.set_blocking` exists on Windows only from Python 3.12, `os.fchmod` from 3.13, where it
 sets only the read-only flag. Neither is POSIX-only, so neither is in section 3's list:
-`hasattr(os, "fchmod")` is true on a Windows 3.13 runner, and `_true_on_windows` must keep
+`hasattr(os, "fchmod")` is true on a Windows 3.13 runner, `os.chmod` is in `os.supports_fd` there, and `_true_on_windows` must keep
 answering None for these names, never False. Two nightly classes came from reading them
 as POSIX probes, both green here, where Linux has every one of them:
 `folder_mount.run_guarded` calls `os.set_blocking`, its lane runs on Linux only, and tests
 that turned the lane on by hand died on Windows 3.10 and 3.11 with an AttributeError (five
 tests); a test that skipped only `if not hasattr(os, "fchmod")` asserted mode 0o600 on
-Windows 3.13 and read 0o666. Two scans hold the class. (a) A truthy patch of
+Windows 3.13 and read 0o666, and one that skipped only `os.chmod not in os.supports_fd`
+asserted 0o755 and read the same. Two scans hold the class. (a) A truthy patch of
 `workspace_exec._bwrap_available` or `folder_mount.namespace_available` in a test (a lambda
 or a function returning a truthy constant) sits only in tests/platform_gaps.py, whose
 `namespace_lane_on` skips where `os.set_blocking` is missing. (b) A `hasattr(os, "fchmod")`
-or `hasattr(os, "lchmod")` in a test shares its boolean expression with a platform probe
-(`os.name`, `sys.platform`, `platform.system()`). Named boundary: (a) reads `setattr` calls
+or `hasattr(os, "lchmod")` in a test, or a question whether `os.chmod` is in
+`os.supports_fd`, shares its boolean expression with a platform probe (`os.name`,
+`sys.platform`, `platform.system()`); a set that asks for `os.utime` as well needs none,
+which Windows never has there. Named boundary: (a) reads `setattr` calls
 only, not `mock.patch.object` with a `return_value`, which no test uses for the lane.
 
 ## 26. A test never searches the text of an OSError it raised for the filename it handed in.
@@ -2955,12 +2958,19 @@ def _truthy_lane_patches(tree) -> list:
 
 
 def _fchmod_probes_without_a_platform_probe(tree) -> list:
-    """Lines of `hasattr(os, "fchmod" | "lchmod")` whose boolean expression (the run of
+    """Lines of `hasattr(os, "fchmod" | "lchmod")`, and of a comparison of `os.chmod` with
+    `os.supports_fd` that does not ask for `os.utime` too, whose boolean expression (the run of
     `and`, `or` and `not` around it) holds no platform probe (`_probe`, section 5)."""
+    def by_handle(node) -> bool:
+        named = {ast.unparse(n) for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+        return (isinstance(node, ast.Compare) and {"os.chmod", "os.supports_fd"} <= named
+                and "os.utime" not in named)
+
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     hits = []
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "hasattr"
+        if not (by_handle(node)
+                or isinstance(node, ast.Call) and getattr(node.func, "id", "") == "hasattr"
                 and len(node.args) == 2 and ast.unparse(node.args[0]) == "os"
                 and isinstance(node.args[1], ast.Constant)
                 and node.args[1].value in ("fchmod", "lchmod")):
@@ -3022,15 +3032,23 @@ def test_the_fchmod_probe_scanner_wants_a_platform_probe_beside_it():
                 'reason="x")') == []
     assert hits('if platform.system() != "Windows" and hasattr(os, "fchmod"):\n    pass') == []
     assert hits('if hasattr(os, "chmod"):\n    pass') == []
+    assert hits('mark = pytest.mark.skipif(os.chmod not in os.supports_fd, reason="x")') == [1]
+    assert hits('if os.chmod in os.supports_fd:\n    pass') == [1]
+    assert hits('if {os.chmod} <= os.supports_fd:\n    pass') == [1]
+    assert hits('ok = os.name == "nt" or os.chmod not in os.supports_fd') == []
+    assert hits('if not {os.chmod, os.utime} <= os.supports_fd:\n    pass') == []
+    assert hits('if os.utime in os.supports_fd:\n    pass') == []
 
 
 def test_no_fchmod_probe_stands_for_posix_alone():
-    """MUTATION: `if not hasattr(os, "fchmod")` alone back in
-    tests/test_browser_interactive.py's owner-only sweep test - red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="[fl]chmod")
+    """MUTATIONS: `if not hasattr(os, "fchmod")` alone back in
+    tests/test_browser_interactive.py's owner-only sweep test; `os.chmod not in os.supports_fd`
+    alone back over tests/test_sandbox_export.py's executable script - red."""
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="[fl]chmod|supports_fd")
             for no in _fchmod_probes_without_a_platform_probe(tree)]
-    assert hits == [], ("Windows has os.fchmod and os.lchmod from Python 3.13, where they set "
-                        "only the read-only flag, so hasattr is no POSIX probe; add "
+    assert hits == [], ("Windows has os.fchmod, os.lchmod and os.chmod on a handle from Python "
+                        "3.13, where they set only the read-only flag, so asking for one is no "
+                        "POSIX probe; add "
                         "`os.name == \"nt\" or` to the condition: " + ", ".join(hits))
 
 

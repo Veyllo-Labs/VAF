@@ -10,6 +10,7 @@ the tests mean the same thing when the suite itself runs under hostile_env.
 """
 import ast
 import importlib.util
+import json
 import os
 import re
 import select
@@ -605,6 +606,42 @@ assert refused(socket.socket(), ("127.0.0.1", waiting)), "a TIME_WAIT is no hold
     assert [(who, cost) for who, _addr, cost in lines] == [(_TEST_NAME, "2.0")] * 2
 
 
+@needs_counter
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"), reason="needs the kernel's tables")
+def test_a_time_wait_on_another_address_hides_no_holder(tmp_path):
+    """The kernel's tables are read by address and port: a TIME_WAIT that a finished test left on
+    127.0.0.1 says nothing about a socket that holds the same number on 127.0.0.2. One on the
+    asked address stays a refusal, in its IPv6 spelling and through the wildcard as well.
+    MUTATION: compare the port only; read the address in the wrong byte order; drop the IPv4
+    reading of a mapped address; drop the wildcard - red."""
+    _refusal_run(tmp_path, r'''
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen(1)
+port = server.getsockname()[1]
+client = socket.create_connection(("127.0.0.1", port))
+accepted, _ = server.accept()
+accepted.close()                        # the server's end closes first and goes to TIME_WAIT
+client.close()
+server.close()
+holder = socket.socket()
+holder.bind(("127.0.0.2", port))
+for address in ("127.0.0.2", "127.2"):
+    code = socket.socket().connect_ex((address, port))
+    assert code == errno.ETIMEDOUT, (address, errno.errorcode.get(code))
+holder.close()
+assert refused(socket.socket(), ("127.0.0.1", port)), "the TIME_WAIT's own address"
+assert refused(socket.socket(), ("0.0.0.0", port)), "the wildcard"
+try:
+    mapped = socket.socket(socket.AF_INET6)
+    mapped.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+except OSError:
+    pass                                # a host without IPv6
+else:
+    assert refused(mapped, ("::ffff:127.0.0.1", port)), "the mapped spelling"
+''')
+
+
 def test_the_verdict_sums_phases_and_names_the_test():
     """setup + call + teardown of one test add up; each key over the budget is named,
     the most expensive first; a thread that outlived its test is judged as well.
@@ -1053,6 +1090,70 @@ def test_the_long_link_axis_refuses_what_macos_refuses(tmp_path, monkeypatch, ca
     assert child("darwin") == ["True"] and child("nt") == ["True"]
     _child_env(_module(), monkeypatch, "linux", None)
     assert "  long link text  a symlink with more than 1023 bytes" in capsys.readouterr().out
+
+
+# The C PATH TESTS axis.
+
+_PATH_CHILD = r'''
+import genericpath, json, os, sys
+snippet, folder, host = sys.argv[1:4]
+plain = [getattr(os.path, name) for name in ("exists", "lexists", "isfile", "isdir", "islink")]
+if host == "nt":
+    os.name = "nt"
+with open(snippet, encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+if host == "nt":
+    print([getattr(os.path, name) for name in ("exists", "lexists", "isfile", "isdir", "islink")]
+          == plain)
+    raise SystemExit(0)
+asked = []
+
+
+def recording(real):
+    def look(path, *args, **kwargs):
+        asked.append(str(path))
+        return real(path, *args, **kwargs)
+    return look
+
+
+os.stat, os.lstat = recording(os.stat), recording(os.lstat)
+said = dict()
+for entry in ("file", "folder", "dead", "nothing", "a\0b"):
+    path = os.path.join(folder, entry)
+    said[entry.replace("\0", "-")] = [name for name in ("exists", "lexists", "isfile", "isdir", "islink")
+                                      if getattr(os.path, name)(path)]
+said["fd"] = os.path.exists(1)
+said["same"] = genericpath.exists is os.path.exists and genericpath.isfile is os.path.isfile
+said["asked"] = asked
+print(json.dumps(said))
+'''
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has the C functions themselves")
+def test_the_c_path_axis_answers_past_a_replaced_stat(tmp_path, monkeypatch, capsys):
+    """The five questions answer as before for a file, a folder, a dead link, nothing and a name no
+    system has, and a replacement of os.stat or os.lstat sees none of them.
+    MUTATION: leave out one of the five; ask the os.stat of the moment; let a null byte raise;
+    install it on Windows; drop the announcement line - red."""
+    snippet, lab = tmp_path / "sitecustomize_snippet.py", tmp_path / "lab"
+    snippet.write_text(_blocker(), encoding="utf-8")
+    (lab / "folder").mkdir(parents=True)
+    (lab / "file").write_text("x", encoding="utf-8")
+    (lab / "dead").symlink_to(lab / "gone")
+
+    def child(host):
+        out = subprocess.run([sys.executable, "-c", _PATH_CHILD, str(snippet), str(lab), host],
+                             capture_output=True, text=True, timeout=60, env=_clean_env())
+        assert out.returncode == 0, out.stderr
+        return out.stdout
+
+    assert json.loads(child("posix")) == {
+        "file": ["exists", "lexists", "isfile"], "folder": ["exists", "lexists", "isdir"],
+        "dead": ["lexists", "islink"], "nothing": [], "a-b": [], "fd": True, "same": True,
+        "asked": []}
+    assert child("nt").split() == ["True"]
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert "  c path tests    os.path.exists, isfile, isdir, islink and lexists" in capsys.readouterr().out
 
 
 # The LATE WORKER axis.

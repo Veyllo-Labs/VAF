@@ -1127,8 +1127,10 @@ def _git_object(project: Path, kind: bytes, body: bytes) -> str:
                          ids=["rooted", "up", "backslash", "linked folder"])
 def test_no_name_of_a_commit_is_looked_up(lab, monkeypatch, parts):
     """A commit of the folder is input like the rest of it. Only git touches the paths it
-    names, and git refuses a rooted name and "..". MUTATION: `lstat` the names of the commit, for a
-    count - red."""
+    names, and git refuses a rooted name and "..". The questions of os.path are recorded by name: on
+    Windows they do not go through os. MUTATIONS: `lstat` the names of the commit, for a count;
+    ask os.path.lexists of them; leave a question out of the recorder (red on Windows and under
+    scripts/hostile_env.py) - red."""
     _git_project(lab.project)
     entry, mode = _git_object(lab.project, b"blob", b"theirs"), b"100644"
     for part in reversed(parts):
@@ -1153,11 +1155,17 @@ def test_no_name_of_a_commit_is_looked_up(lab, monkeypatch, parts):
     with monkeypatch.context() as patched:
         for name in ("lstat", "stat", "open", "scandir", "listdir", "readlink", "access"):
             patched.setattr(os, name, _recording(getattr(os, name)))
-        os.path.lexists(str(lab.out / "look-here.txt"))         # the recorder sees a look
-        assert len(seen) == 1
+        questions = ("exists", "lexists", "isfile", "isdir", "islink", "realpath")
+        for name in questions:
+            patched.setattr(os.path, name, _recording(getattr(os.path, name)))
+        for name in questions:                                  # the recorder sees each look
+            seen.clear()
+            getattr(os.path, name)(str(lab.out / "look-here.txt"))
+            assert seen, name
+        seen.clear()
         snap = Snapshot(str(lab.project))
         undone = snap.undo()
-    assert len(seen) == 1, seen[1:]
+    assert seen == []
     assert _outside(lab) == before
     if parts[0] == b"d":                                        # git replaced the link
         assert undone is True

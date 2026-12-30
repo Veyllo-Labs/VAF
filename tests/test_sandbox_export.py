@@ -158,7 +158,8 @@ def test_an_export_replaces_a_link_at_its_name(export_env, monkeypatch, tmp_path
     assert (dest / "chart.png").read_bytes() == b"\x89PNG-fake" and other.read_text() == "kept"
 
 
-@pytest.mark.skipif(os.chmod not in os.supports_fd, reason="no modes on this host")
+@pytest.mark.skipif(os.name == "nt" or os.chmod not in os.supports_fd,
+                    reason="no modes on this host")
 def test_an_exported_script_stays_executable(export_env, monkeypatch):
     """docker cp keeps the mode of a file. MUTATION: drop the chmod in _export_artifacts - red."""
     dest, _ = export_env

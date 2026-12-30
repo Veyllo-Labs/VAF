@@ -198,11 +198,15 @@ locally, in the time the suite already takes:
                   nothing holds: bind, read the port, close. Asked on a
                   refusal only, so it costs nothing on the path that connects:
                   a bind probe without SO_REUSEADDR (a holder that set it
-                  still conflicts) answers EADDRINUSE, and the port is in none
-                  of /proc/net/tcp and tcp6, where a TIME_WAIT or a connection
-                  on it would be listed and an only-bound socket never is. A
-                  port listed there stays a refusal. Installed with the slow
-                  refusal axis on Linux only; macOS has the real behaviour.
+                  still conflicts) answers EADDRINUSE, and /proc/net/tcp and
+                  tcp6 list nothing with that port on the asked address (or on
+                  the wildcard, which conflicts with every address), where a
+                  TIME_WAIT or a connection on it would be listed and an
+                  only-bound socket never is. A port listed there stays a
+                  refusal. The address counts: a TIME_WAIT another test left on
+                  127.0.0.1 once hid the holder of the same port on 127.0.0.2.
+                  Installed with the slow refusal axis on Linux only; macOS has
+                  the real behaviour.
   LARGE ALLOCS    glibc's mmap threshold is pinned at 32 KiB, on Linux only
                   (GLIBC_TUNABLES=glibc.malloc.mmap_threshold=32768, appended
                   after a value already set). Every larger block is then mapped
@@ -342,6 +346,18 @@ locally, in the time the suite already takes:
                   failed. Named boundary: os.symlink only, which pathlib and tarfile go
                   through; a program that makes links itself is not measured, and neither
                   is a path of more than 1023 bytes handed to another call.
+  C PATH TESTS    os.path.exists, isfile, isdir, islink and lexists do not go through
+                  os.stat and os.lstat, as on Windows, where ntpath takes the first four
+                  from C since Python 3.12 and lexists since 3.13. A test that replaces
+                  os.stat or os.lstat, to record who looks at a path or to give another
+                  answer, does not reach these five there. One recorded looks that way and
+                  checked itself with os.path.lexists: green here, red on Windows 3.13 in all
+                  four cases, and on 3.12 it could not have seen an os.path.exists. The five
+                  answer from the os.stat and os.lstat this file found; replace them by name
+                  as well. On every host that is not Windows. Measured when this was added:
+                  the four cases of that test failed under it, and once they were fixed the
+                  whole suite had no failure of this kind. Named boundary: only these five;
+                  os.path.realpath, samefile, getsize and pathlib still ask os.
   LATE WORKER     a thread that showed something in the terminal app through Textual's
                   App.call_from_thread gets back to work 0.1 s late, as on a busy runner. Two
                   updates of one event reach the screen in two such calls, and a test that
@@ -618,6 +634,30 @@ def _windows_expanduser(path):
 _posixpath.expanduser = _windows_expanduser
 
 
+if _os.name != "nt":
+    import genericpath as _genericpath
+    import stat as _stat
+
+    def _c_path_test(name, look, answer):
+        """os.path's question `name`, asked through the os.stat or os.lstat of now: one a test
+        puts in their place later is not asked, as ntpath's C functions do not ask it."""
+        def test(path):
+            try:
+                found = look(path)
+            except (OSError, ValueError):
+                return False
+            return answer(found.st_mode)
+        test.__name__ = test.__qualname__ = name
+        for module in (_genericpath, _posixpath):
+            setattr(module, name, test)
+
+    _c_path_test("exists", _os.stat, lambda mode: True)
+    _c_path_test("lexists", _os.lstat, lambda mode: True)
+    _c_path_test("isfile", _os.stat, _stat.S_ISREG)
+    _c_path_test("isdir", _os.stat, _stat.S_ISDIR)
+    _c_path_test("islink", _os.lstat, _stat.S_ISLNK)
+
+
 import email.utils as _email_utils
 
 _patched_getaddresses = _email_utils.getaddresses
@@ -889,17 +929,28 @@ if _refusal_log and _os.name != "nt":
         except OSError:
             pass
 
-    def _in_kernel_tables(port):
-        """Whether any TCP socket of this machine has `port` as its local port in the kernel's
-        tables: a listener, a connection, a TIME_WAIT. A socket that is only bound is in none
-        of them (measured), which is what tells it apart."""
-        port = "%04X" % port
+    def _plain_ip(ip):
+        return getattr(ip, "ipv4_mapped", None) or ip
+
+    def _in_kernel_tables(host, port):
+        """Whether a TCP socket in the kernel's tables (a listener, a connection, a TIME_WAIT)
+        holds `port` on the numeric address `host`, or on the wildcard, or on any address when
+        `host` is the wildcard. A socket that is only bound is in none of them (measured),
+        which is what tells it apart."""
+        asked, port = _plain_ip(_ipaddress.ip_address(host.split("%")[0])), "%04X" % port
         for table in ("/proc/net/tcp", "/proc/net/tcp6"):
             try:
                 with open(table, encoding="ascii", errors="replace") as rows:
                     for row in rows:
                         fields = row.split()
-                        if len(fields) > 3 and fields[1].rpartition(":")[2] == port:
+                        if len(fields) < 4 or fields[1].rpartition(":")[2] != port:
+                            continue
+                        # An address stands there as 32-bit words in this machine's byte order.
+                        words = fields[1].rpartition(":")[0]
+                        held = _plain_ip(_ipaddress.ip_address(b"".join(
+                            int(words[at:at + 8], 16).to_bytes(4, sys.byteorder)
+                            for at in range(0, len(words), 8))))
+                        if held == asked or held.is_unspecified or asked.is_unspecified:
                             return True
             except OSError:
                 continue
@@ -910,9 +961,9 @@ if _refusal_log and _os.name != "nt":
         refuses a connect to it at once, macOS lets it time out (ETIMEDOUT). Asked only after
         a refusal, so nothing listens there. A bind of our own, without SO_REUSEADDR so that a
         holder that set it still conflicts, answers EADDRINUSE for a holder in this process or
-        another; it answers the same for a TIME_WAIT or a connection on that port, and those
-        are in the kernel's tables where an only-bound socket is not, so a port listed there
-        stays a refusal. A host without the tables (macOS itself) has the real behaviour."""
+        another; it answers the same for a TIME_WAIT or a connection on that address and port,
+        and those are in the kernel's tables where an only-bound socket is not, so one listed
+        there stays a refusal. A host without the tables (macOS itself) has the real behaviour."""
         if not _os.path.exists("/proc/net/tcp"):
             return False
         host = address[0]
@@ -937,7 +988,7 @@ if _refusal_log and _os.name != "nt":
         try:
             probe.bind((host, port) + tuple(address[2:]))
         except OSError as exc:
-            return exc.errno == _errno.EADDRINUSE and not _in_kernel_tables(port)
+            return exc.errno == _errno.EADDRINUSE and not _in_kernel_tables(host, port)
         finally:
             probe.close()
         return False
@@ -1616,6 +1667,9 @@ def main() -> int:
         print(f"  long link text  " + (
             "a symlink with more than 1023 bytes of text is refused, as on macOS"
             if os.name != "nt" and sys.platform != "darwin" else "real host, not simulated"))
+        print(f"  c path tests    " + (
+            "os.path.exists, isfile, isdir, islink and lexists do not ask a replaced os.stat or "
+            "os.lstat, as on Windows" if os.name != "nt" else "real host, Windows has them in C"))
         print("  late worker     a thread that updated the terminal app goes on 0.1 s later")
         print(f"  caseless temp   " + (
             f"TMPDIR and pytest's basetemp in {caseless_tmp}, a folder that ignores case "

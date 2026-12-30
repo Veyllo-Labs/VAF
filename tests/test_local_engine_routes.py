@@ -195,6 +195,19 @@ def test_sub_agents_on_the_local_model_are_counted(client, monkeypatch, tmp_path
     assert count() == 0
 
 
+def test_a_count_that_fails_hides_no_engine(client, monkeypatch):
+    """A damaged or unreadable sub-agent queue: the engine is still shown, and the number is null and
+    not 0. MUTATION: let the error out; answer 0 - red."""
+    from vaf.core import agent as agent_mod
+
+    def broken():
+        raise ValueError("damaged queue")
+    monkeypatch.setattr(agent_mod, "local_replies_running", broken)
+    answer = client.get("/api/system/local-engine")
+    assert answer.status_code == 200 and answer.json()["running_replies"] is None
+    assert "job" in answer.json()
+
+
 def test_the_job_names_its_log(client, monkeypatch):
     """A client with folders of its own cannot know the server's. MUTATION: drop the field - red."""
     monkeypatch.setattr(sr, "_start_job", lambda *a, **k: None)

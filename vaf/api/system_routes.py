@@ -28,6 +28,7 @@ cache is read from disk, and only `POST /update/check` reaches GitHub.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -303,13 +304,17 @@ async def get_local_engine(model: Optional[str] = None,
     prints. ``running_replies``: how many replies of every chat and account the local model writes
     now, automations, thinking runs and sub-agents included
     (``agent.local_replies_running``), a number and nothing else, so an interface can ask before
-    a switch cuts them off.
+    a switch cuts them off; null when they could not be counted, never a wrong 0.
     Admin only: the engine is the installation's."""
     from vaf.core import local_engine
     from vaf.core.agent import local_replies_running
     state = await run_in_threadpool(local_engine.state, model)
     state["job"] = dict(_engine_state)
-    state["running_replies"] = await run_in_threadpool(local_replies_running)
+    try:
+        state["running_replies"] = await run_in_threadpool(local_replies_running)
+    except Exception:       # a damaged sub-agent queue must not hide the engine
+        logging.getLogger(__name__).exception("local engine: the running replies could not be counted")
+        state["running_replies"] = None
     return state
 
 

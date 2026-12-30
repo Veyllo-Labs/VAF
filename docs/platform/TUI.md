@@ -630,13 +630,16 @@ Another local model file is the `model` setting, which the service saves. Its en
 follow a saved model as they do when it is changed in the browser: the model loads right away or
 with the next message.
 
-Both switches apply to everyone who uses this VAF, which a line above the rows says, and they cut
-off every reply the local model is writing. One in a chat this terminal follows refuses the switch,
+Both switches apply to everyone who uses this VAF, which a line above the rows says, in the model
+picker too, and they cut off every reply the local model is writing when they stop its server (after
+a download, if there is one). One in a chat this terminal follows refuses the switch,
 as for a provider. For any other, of whatever chat or account, automations, thinking runs and
-sub-agents on the local model included (also when the main chat runs on an API), the service tells
+sub-agents on the local model included, the service tells
 only how many there are (`running_replies`), and the terminal asks: "2 replies are being written
-with the local model. They will be cut off. Switch anyway?". Only `y` switches; Enter answers no
-here. A service from before that number is switched without the question.
+with the local model. They may be cut off. Switch anyway?". Only `y` switches; Enter answers no
+here. An engine switch asks this also when the main chat runs on an API; another model file does not
+then, because the running engine stays as it is. When the service cannot count them, the terminal
+says so and asks too. A service from before that number is switched without the question.
 
 Named boundaries of that question: a terminal with an agent of its own is not counted, nor is a
 browser agent's separate model; a sub-agent that crashed counts until its missing heartbeat is

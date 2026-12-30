@@ -38,8 +38,10 @@ from vaf.harness import ws_client
 from vaf.harness.ws_client import ServiceRefused, service_request
 
 TOKEN = "synthetic-token-0123456789"
-ASK_ONE = "1 reply is being written with the local model. It will be cut off. Switch anyway?"
-ASK_TWO = ("2 replies are being written with the local model. They will be cut off. Switch "
+ASK_UNKNOWN = ("VAF could not tell whether replies are being written with the local model. Any that "
+               "are may be cut off. Switch anyway?")
+ASK_ONE = "1 reply is being written with the local model. It may be cut off. Switch anyway?"
+ASK_TWO = ("2 replies are being written with the local model. They may be cut off. Switch "
            "anyway?")
 DONE = {"status": "done", "code": "switched_vllm", "text": "The local engine is vLLM.",
         "detail": "", "note": "", "engine": "vllm"}
@@ -398,6 +400,27 @@ def test_a_request_is_listed_with_the_connection_it_goes_out_on(boot, route):  #
 
 # ── the replies being written ───────────────────────────────────────────────────────
 
+def test_the_model_picker_says_whom_a_switch_reaches(attached_app):  # noqa: F811
+    """It switches for everybody too. MUTATION: leave the line out - red."""
+    from textual.widgets import Static
+
+    from vaf.cli.tui_app.screens import ModelScreen
+    app = attached_app.app
+
+    async def drive(pilot):
+        await pilot.pause()
+        for attached in (True, False):
+            attached_app.bridge.attached = attached
+            app.push_screen(ModelScreen())
+            assert await _settle(pilot, lambda: isinstance(app.screen, ModelScreen))
+            await pilot.pause()
+            shown = " ".join(str(w.render()) for w in app.screen.query(Static))
+            assert (FOR_EVERYONE in shown) is attached
+            app.pop_screen()
+            await pilot.pause()
+    _run(app, drive)
+
+
 def _pick(app, what):
     """What the engine's and the model file's rows call."""
     if what == "engine":
@@ -409,16 +432,17 @@ def _pick(app, what):
 @pytest.mark.parametrize("what", ["engine", "model"])
 @pytest.mark.parametrize("running, question, answer", [
     (0, "", ""), (1, ASK_ONE, "n"), (2, ASK_TWO, "escape"), (2, ASK_TWO, "enter"),
-    (2, ASK_TWO, "y"), (None, "", ""), ("2", "", ""), (True, "", "")])
+    (2, ASK_TWO, "y"), ("no field", "", ""), (None, ASK_UNKNOWN, "enter"),
+    ("2", "", ""), (True, "", "")])
 def test_other_replies_are_asked_about(attached_app, route, what, running, question,  # noqa: F811
                                        answer):
     """Only `y` switches: the Enter that made the pick is easily pressed twice, and the window
     names what it does here. A no is said. A service that gives no number is switched as a browser
     does it. MUTATION: Enter answers yes; the old row of keys; no note after a no; ignore the
-    count; ask without a count - red."""
+    count; ask without the field; take a count that failed for none - red."""
     app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
     route.state = _state(running_replies=running)
-    if running is None:
+    if running == "no field":
         del route.state["running_replies"]
     said = _toasts(app)
 

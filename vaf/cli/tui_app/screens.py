@@ -388,13 +388,17 @@ def _with_state(app, newest, query, then) -> None:
 
 def _cut_off_text(state: dict) -> str:
     """What a switch now does to the replies the service counts, or "". Only a number is known of
-    them; a service of an older version gives none and is switched without a question."""
-    running = state.get("running_replies")
+    them, null when the service could not count; one of an older version has no such field and is
+    switched without a question."""
+    running = state.get("running_replies", 0)
+    if running is None:
+        return ("VAF could not tell whether replies are being written with the local model. "
+                "Any that are may be cut off.")
     if type(running) is not int or running < 1:
         return ""
-    return (f"{running} replies are being written with the local model. They will be cut off."
+    return (f"{running} replies are being written with the local model. They may be cut off."
             if running > 1 else
-            "1 reply is being written with the local model. It will be cut off.")
+            "1 reply is being written with the local model. It may be cut off.")
 
 
 def _switch_refused(app) -> bool:
@@ -1836,6 +1840,8 @@ class ModelScreen(ModalScreen[tuple]):
     def compose(self) -> ComposeResult:
         with Vertical(id="model-box", classes="modal-box"):
             yield Static("[bold $text]Provider · Engine · Model[/]", classes="modal-title")
+            if getattr(getattr(self.app, "_bridge", None), "attached", False):
+                yield Static(f"[$text-disabled]{FOR_EVERYONE}[/]", classes="modal-keys")
             yield ListView(id="model-list")
             yield Static("[$text-disabled]enter selects · k sets a provider's key · "
                          "esc closes[/]", classes="modal-keys")

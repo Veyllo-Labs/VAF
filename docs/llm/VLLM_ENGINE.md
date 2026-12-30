@@ -584,7 +584,7 @@ only through `local_engine.apply`.
 `running_replies`, how many replies the local model writes now, of every chat and account and with
 automations, thinking runs and the sub-agents started on the local provider, each once
 (`agent.local_replies_running`). It is a number, so an interface can ask before a switch cuts them
-off. A terminal with an agent of its own is not in it. `POST /api/system/local-engine
+off, or null when they could not be counted (a damaged sub-agent queue): ask then too. A terminal with an agent of its own is not in it. `POST /api/system/local-engine
 {engine, model?, install?, gpu_share?}` (`gpu_share` 0 = automatic, 0.30 to 0.95 by hand, vLLM only; any other value is
 `bad_share`) refuses a wrong request with 400 and its code (`validate`), then runs `apply` as a job (202,
 GET follows `job`), because pip plus a model download outlasts any proxy; `DELETE

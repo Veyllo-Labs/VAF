@@ -38,8 +38,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   service, or `vaf run --local`): press esc or type `interrupt`. Messages still waiting behind the
   reply are dropped, as with Stop in the browser.
 - In the terminal that is connected to the running VAF you can switch the engine, the local model
-  and the GPU memory, as in the browser. It asks first when that would cut off replies in other
-  chats. Restart VAF once after the update.
+  and the GPU memory, as in the browser. It asks first when something large has to be
+  downloaded, or when replies the local model is writing elsewhere may be cut off, also those of
+  automations and sub-agents. Restart VAF once after the update.
 - `/context` and `/restore` work in the terminal that is connected to the running VAF. `/context` shows
   how full the context of this chat is, with the messages, the files touched and the goal.
 - `/restore` gives the agent the whole stored chat again after its context was shortened, in every
@@ -50,7 +51,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `context_restore`; `context_status` has three new fields, `intent_goal`, `files_touched` and
   `errors` (wire contract `30b9047d3dba`).
 - For interfaces built on VAF: `GET /api/system/local-engine` has a new field `running_replies`, the
-  number of replies the local model is writing now, automations and sub-agents included. Its
+  number of replies the local model is writing now, automations and sub-agents included, or null when
+  they could not be counted. Its
   `job` names the installer's log file in `log`.
 
 ### Changed

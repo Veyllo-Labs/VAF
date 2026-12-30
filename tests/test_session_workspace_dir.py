@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from vaf.core import path_jail
 from vaf.core.platform import Platform
 from vaf.core.session import (
     SessionManager,
@@ -97,6 +98,69 @@ def fresh_chat(documents, session):
     sess, chat_dir = session
     assert chat_dir == documents / "cafe1234" / sess.id
     return sess, chat_dir
+
+
+@pytest.fixture(params=[True, False], ids=["handles", "by path"])
+def handles(request, monkeypatch):
+    if request.param and not path_jail._DIR_FD:
+        pytest.skip("no folder handles on this host")
+    monkeypatch.setattr(path_jail, "_DIR_FD", request.param)
+
+
+def _link(link, target):
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=not target.is_file())
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+
+
+@pytest.mark.parametrize("where", ["account", "chat"])
+def test_no_chat_folder_is_made_behind_a_link(handles, fresh_chat, tmp_path, where):
+    """MUTATION: `target.mkdir` in `get_session_workspace_dir` - red for the account's folder.
+    MUTATION: no raise in `resolve_agent_output_dir` - red (the default folder appears)."""
+    from vaf.core.path_jail import PathEscape
+    sess, chat_dir = fresh_chat
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _link(*((chat_dir.parent, elsewhere) if where == "account"
+            else (chat_dir, elsewhere / "missing")))
+    assert get_session_workspace_dir(sess.id, create=True) is None
+    default = tmp_path / "docs" / "VAF_Documents"
+    with pytest.raises(PathEscape, match="Replace the link with an ordinary folder"):
+        resolve_agent_output_dir(default, session_id=sess.id)
+    assert not default.exists() and list(elsewhere.iterdir()) == []
+
+
+def test_a_linked_projects_folder_takes_new_chats(handles, fresh_chat, documents, tmp_path):
+    """MUTATION: judge VAF_Projects itself in `chat_folder_for_write` - red."""
+    sess, chat_dir = fresh_chat
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    _link(documents, disk)
+    assert get_session_workspace_dir(sess.id, create=True) == chat_dir
+    assert (disk / "cafe1234" / sess.id).is_dir()
+    assert resolve_agent_output_dir(tmp_path / "unused", session_id=sess.id) == chat_dir
+
+
+def test_an_existing_folder_is_answered_by_its_name(fresh_chat, tmp_path):
+    """MUTATION: judge an existing folder as well in `get_session_workspace_dir` - red."""
+    sess, chat_dir = fresh_chat
+    (tmp_path / "elsewhere" / sess.id).mkdir(parents=True)
+    _link(chat_dir.parent, tmp_path / "elsewhere")
+    assert get_session_workspace_dir(sess.id, create=True) == chat_dir
+
+
+def test_a_chats_own_older_folder_comes_before_the_default(fresh_chat, documents, tmp_path):
+    """MUTATION: no answer for an existing folder in `resolve_agent_output_dir` - red."""
+    sess, chat_dir = fresh_chat
+    older = documents / sess.id
+    older.mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    _link(chat_dir.parent, tmp_path / "elsewhere")
+    default = tmp_path / "docs" / "VAF_Documents"
+    assert resolve_agent_output_dir(default, session_id=sess.id) == older
+    assert not default.exists()
 
 
 def _workspace_line(session_id):

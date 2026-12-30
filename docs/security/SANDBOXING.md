@@ -546,7 +546,9 @@ folder, the chat's and the folder VAF adds in it have to be ordinary folders (`f
 the open is held to that answer (`expect_folder`); where one of them is a link nothing is saved,
 and the caller is told so where the writer has an answer. `VAF_Projects` itself, and the folders
 above it, may be links, and so may a folder somebody made inside the chat's folder that an upload
-names, as long as it leads to a place in the chat's folder. An exported sandbox file is copied into
+names, as long as it leads to a place in the chat's folder. The folder's display label is written
+beside its place and then put there, both in the folder that was judged (`replace_below` in
+`vaf/core/path_jail.py`). An exported sandbox file is copied into
 a private temporary folder first, so it needs its size free there as well.
 
 A guard test (`tests/test_writes_do_not_follow_links.py`) refuses a new raw write in `vaf/tools`,

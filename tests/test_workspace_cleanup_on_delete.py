@@ -25,9 +25,44 @@ def session():
     mgr.save(sess, sync_state=False)
     chat_dir = Platform.documents_dir() / "VAF_Projects" / "dead5678" / sess.id
     yield mgr, sess, chat_dir
-    if chat_dir.exists():
+    if chat_dir.exists() and not chat_dir.is_symlink():
         shutil.rmtree(chat_dir)
     mgr.delete(sess.id)
+
+
+@pytest.fixture
+def documents(tmp_path, monkeypatch):
+    monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: tmp_path / "docs"))
+    return tmp_path / "docs" / "VAF_Projects"
+
+
+@pytest.mark.parametrize("handles", [True, False], ids=["handles", "by path"])
+@pytest.mark.parametrize("where", ["account", "chat", "projects"])
+def test_delete_removes_only_a_folder_that_lies_where_its_name_says(
+        documents, session, tmp_path, monkeypatch, where, handles):
+    """A link in the place of the account's or the chat's folder: what it leads to stays. A
+    linked VAF_Projects is the person's own, and an empty folder below it goes.
+    MUTATION: `shutil.rmtree(path)` in `_cleanup_empty_session_workspace` - red."""
+    from vaf.core import path_jail
+    monkeypatch.setattr(path_jail, "_DIR_FD", handles and path_jail._DIR_FD)
+    mgr, sess, chat_dir = session
+    link = {"account": chat_dir.parent, "chat": chat_dir, "projects": documents}[where]
+    target = tmp_path / "elsewhere"
+    inside = target / chat_dir.relative_to(link)
+    inside.mkdir(parents=True)
+    (inside / ".kept").write_text("x")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+
+    mgr.delete(sess.id)
+
+    if where == "projects":
+        assert not inside.exists() and inside.parent.is_dir()
+    else:
+        assert link.is_symlink() and [p.name for p in inside.iterdir()] == [".kept"]
 
 
 def test_delete_removes_a_truly_empty_workspace(session):

@@ -51,7 +51,7 @@ __all__ = ["FolderMoved", "JudgedEntry", "JudgedRoot", "JudgedWalk", "NAME_CHARS
            "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
            "contained_path", "describe_error", "discard_written", "folder_below", "is_overlong_path",
            "is_remote_path", "is_rooted", "links_without_end", "open_folder", "open_for_read", "open_for_write", "remove_below",
-           "safe_entry_name"]
+           "replace_below", "safe_entry_name"]
 
 # Longer than any path a Linux or macOS system call opens: PATH_MAX is 4096 bytes on Linux
 # (the terminating NUL included) and 1024 on macOS, and every character is at least one byte
@@ -1048,6 +1048,42 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
             os.close(handle)
     if first is not None:
         raise first
+
+
+def replace_below(folder, name, data: bytes) -> None:
+    """Write ``data`` as the file ``name`` in ``folder`` (a REAL path) in one step: whoever reads
+    it finds the old content or the new one, never a part. Written as ``name + ".tmp"`` first and
+    then put in place, or `PathEscape` or ``OSError`` (`WriteRefused` is one) and ``name`` is as
+    it was. A link at ``name`` is replaced, never followed; one at the temporary name is refused.
+
+    For a file in a folder somebody else can change while it is written: the write and the
+    replace are both relative to one handle of ``folder``, whose kernel path must be ``folder``.
+
+    NAMED BOUNDARY, Windows (no folder handles): the folder is judged by `folder_below` before
+    the write and again right before the replace, which goes by path, so only what is swapped in
+    between the last two is not seen.
+
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: one caller, inside
+    ``vaf/core`` (`vaf.core.session.write_workspace_label`). The code audit's state
+    (`vaf.core.code_audit`) keeps its own form: it holds its folder's handle across a
+    comparison of the folder's identity, which a path cannot carry."""
+    entry = _entry_name(name)
+    temporary = entry + ".tmp"
+    if not _DIR_FD:
+        real = folder_below(folder, ())
+        with open_for_write(os.path.join(real, temporary), "wb", expect_folder=real) as f:
+            f.write(data)
+        real = folder_below(folder, ())
+        os.replace(os.path.join(real, temporary), os.path.join(real, entry))
+        return
+    fd, real = open_folder(folder, expect_folder=folder)
+    try:
+        with open_for_write(os.path.join(real, temporary), "wb", expect_folder=real,
+                            dir_fd=fd) as f:
+            f.write(data)
+        os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        os.close(fd)
 
 
 def folder_below(root, parts, *, create: bool = False) -> str:

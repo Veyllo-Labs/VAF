@@ -122,6 +122,25 @@ def test_the_workspace_and_the_announced_chat_are_the_same_chat(monkeypatch, tmp
     assert args["_session_workspace"] == str(tmp_path)
 
 
+def test_a_chat_without_a_folder_refuses_a_relative_path(monkeypatch, tmp_path):
+    """Its folder is a link, so there is none to save into: a relative name is refused with the
+    reason, an absolute path goes on. MUTATION: swallow the `PathEscape` in the write_file
+    branch - red."""
+    import vaf.core.session as session_mod
+    from vaf.core.path_jail import PathEscape
+
+    def refuse(*_a, **_k):
+        raise PathEscape("This chat has no folder to save into")
+    monkeypatch.setattr(session_mod, "resolve_agent_output_dir", refuse)
+    agent = agent_mod.Agent.__new__(agent_mod.Agent)
+    agent.current_session_id, agent._current_chat_source = "chat", "web"
+    answer = agent._chat_session_plumbing("write_file", {"path": "a.txt", "content": "x"})
+    assert answer == "Tool Error: This chat has no folder to save into"
+    absolute = {"path": str(tmp_path / "a.txt"), "content": "x"}
+    assert agent._chat_session_plumbing("write_file", absolute) is None
+    assert "_session_workspace" not in absolute
+
+
 # ── Workspace join (relative paths) vs explicit targets ─────────────────────
 
 def test_relative_path_joins_injected_workspace(fake_home):

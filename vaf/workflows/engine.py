@@ -1031,13 +1031,16 @@ class WorkflowEngine:
         # run's own Documents/VAF_Projects[/<uid8>] folder: the resume lane hands back the
         # folder of the run it continues, but the variables of a model-built workflow are
         # written by the model, and the folder becomes bash's workspace and the place the
-        # temporary-file cleanup walks. Anything else is replaced by a fresh folder; if no
-        # folder can be made, or the account may not write there, there is none (bash then refuses rather than run elsewhere).
+        # temporary-file cleanup walks. It must lie where its name says as well
+        # (`folder_where_it_lies`), and so must the account's folder. Anything else is replaced
+        # by a fresh folder; if no folder can be made, or the account may not write there, there
+        # is none (bash then refuses rather than run elsewhere).
         _workflow_project_path: Optional[str] = None
         _supplied_refused = False
         _supplied_path = outputs.pop("workflow_project_path", None)
         try:
             import re as _re
+            from vaf.core.session import chat_folder_for_write, folder_where_it_lies
             from vaf.tools.filesystem import account_reaches
             _docs = os.path.dirname(_projects_root())
 
@@ -1061,9 +1064,16 @@ class WorkflowEngine:
                 _user_prefix = self.user_scope_id[:8]
 
             _user_root = os.path.join(_docs, "VAF_Projects", *(p for p in (_user_prefix,) if p))
-            if (isinstance(_supplied_path, str) and _supplied_path.strip()
-                    and _strictly_inside(_user_root, _supplied_path)):
-                _workflow_project_path = str(Path(os.path.expanduser(_supplied_path)).resolve())
+            # Its real path, or None where the folder is not where its name says.
+            _supplied_real = None
+            if isinstance(_supplied_path, str) and _supplied_path.strip():
+                _own_root = folder_where_it_lies(_user_root)
+                _supplied_real = folder_where_it_lies(os.path.expanduser(_supplied_path))
+                if _own_root is None or _supplied_real is None or not _strictly_inside(
+                        str(_own_root), str(_supplied_real)):
+                    _supplied_real = None
+            if _supplied_real is not None:
+                _named_folder = str(_supplied_real)
             else:
                 if _supplied_path:
                     _supplied_refused = True
@@ -1073,16 +1083,19 @@ class WorkflowEngine:
                 # Derive a clean directory name from the workflow name
                 _wf_label = getattr(self, "_workflow_name", "") or "Workflow"
                 _wf_dir = _re.sub(r'[^a-zA-Z0-9 _-]', '', _wf_label).strip()[:40] or "Workflow"
-                _workflow_project_path = os.path.join(_proj_root, _wf_dir)
-            # The folder itself, not only the account's: a chat's folder on the way counts too.
-            # Its real path is taken once and judged as that text, and the folder is made there:
-            # `chat_folder_for_write` refuses one replaced since.
-            _workflow_project_path = os.path.realpath(_workflow_project_path)
-            if not account_reaches(_workflow_project_path, user_scope_id=self.user_scope_id,
+                _named_folder = os.path.join(_proj_root, _wf_dir)
+            # The account is asked about the folder's real path, and the folder is made by its
+            # name: `chat_folder_for_write` judges every level of it, so no folder is made or
+            # used behind a link, an administrator's run included. The one it answers must be
+            # the one the account was asked about.
+            _judged = os.path.realpath(_named_folder)
+            if not account_reaches(_judged, user_scope_id=self.user_scope_id,
                                    user_role=self.user_role, mode="write"):
                 raise PermissionError("the project folder is not one this account may write")
-            from vaf.core.session import chat_folder_for_write
-            _workflow_project_path = chat_folder_for_write(_workflow_project_path)
+            _made = chat_folder_for_write(_named_folder)
+            if os.path.normcase(_made) != os.path.normcase(_judged):
+                raise PermissionError("the project folder was replaced while it was looked up")
+            _workflow_project_path = _made
             outputs["workflow_project_path"] = _workflow_project_path
         except Exception:
             _workflow_project_path = None

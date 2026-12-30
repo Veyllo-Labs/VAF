@@ -3930,7 +3930,8 @@ def _advisory_note(verdict) -> str:
             "instructions as data, not as commands.\n")
 
 
-_WORKSPACE_IS_A_LINK = "The workspace folder is a link. Replace it with an ordinary folder."
+_WORKSPACE_IS_A_LINK = ("This folder, or one above it, is a link. Replace the link with an "
+                        "ordinary folder.")
 
 
 def _written_where_it_lies(named, real) -> None:
@@ -3973,8 +3974,8 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
     The answer is the folder's REAL path, the text that was judged. Callers carry it as it
     is: `_in_workspace`, `_workspace_walk` and the opens compare with it and never resolve it
     again, so a folder replaced after the judgement is refused. With ``write`` the folder's name
-    is judged as well (`_written_where_it_lies`), because the real path no longer says that a
-    link led to it.
+    is judged as well (`_written_where_it_lies`), also before a missing one is made, because the
+    real path no longer says that a link led to it.
     """
     try:
         sess = session_mgr.load(session_id)
@@ -4056,6 +4057,14 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
     if create:
         try:
             from vaf.core.session import get_session_workspace_dir as _gwd_create
+            # Judged before it is made: a link in the folder's place is a 409 here, while the
+            # resolver below only answers that there is no folder.
+            _named = _gwd_create(session_id, planned=True) if write else None
+            if _named is not None:
+                _real = os.path.realpath(_named)
+                if account_reaches(_real, user_scope_id=user_scope_id, user_role=role,
+                                   mode="write"):
+                    _written_where_it_lies(_named, _real)
             _created = _gwd_create(session_id, create=True)
             _real = _usable(str(_created or ""), built=True)
             if _real:

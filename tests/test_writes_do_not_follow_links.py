@@ -1454,6 +1454,91 @@ def test_a_linked_projects_folder_is_the_persons_own(lab, monkeypatch):
     assert (lab.home / "disk" / "ab12cd34" / "chat" / "drafts" / "entwurf.md").is_file()
 
 
+# -- a finished file put in place --------------------------------------------------------------
+
+LABEL = ".vaf_workspace.json"
+
+
+def _label_lab(lab):
+    """A folder that holds files under both names a label is written under."""
+    from vaf.core.session import write_workspace_label
+    assert write_workspace_label(lab.ws, "before")
+    elsewhere = lab.home / "elsewhere"
+    elsewhere.mkdir()
+    for name in (LABEL, LABEL + ".tmp"):
+        (elsewhere / name).write_bytes(b"kept")
+    return elsewhere
+
+
+@pytest.mark.parametrize("dir_fd", [True, False], ids=["handles", "no handles"])
+def test_a_label_is_replaced_and_leaves_no_temporary_file(lab, monkeypatch, dir_fd):
+    """MUTATION: leave out the replace in `replace_below` - red."""
+    from vaf.core.session import read_workspace_label, write_workspace_label
+    monkeypatch.setattr(path_jail, "_DIR_FD", dir_fd and path_jail._DIR_FD)
+    for label in ("first, and longer", "Zweite Übersicht"):
+        assert write_workspace_label(lab.ws, label)
+        assert read_workspace_label(lab.ws) == label
+    assert [p.name for p in lab.ws.iterdir()] == [LABEL]
+    assert (lab.ws / LABEL).read_bytes() == '{"label": "Zweite Übersicht"}'.encode("utf-8")
+
+
+def test_a_label_is_put_in_place_in_the_folder_it_was_written_in(lab, monkeypatch):
+    """The folder is replaced right before the last step.
+    MUTATION: replace by path instead of by handle in `replace_below` - red."""
+    if not path_jail._DIR_FD:
+        pytest.skip("no folder handles on this host")
+    from vaf.core.session import write_workspace_label
+    elsewhere = _label_lab(lab)
+    before, real_replace = _files(elsewhere), os.replace
+
+    def swap_then_replace(*args, **kwargs):
+        if not lab.ws.is_symlink():
+            _swap_for_link(lab.ws, elsewhere)
+        return real_replace(*args, **kwargs)
+
+    monkeypatch.setattr(path_jail.os, "replace", swap_then_replace)
+    write_workspace_label(lab.ws, "after")
+    assert lab.ws.is_symlink() and _files(elsewhere) == before
+    kept = lab.ws.with_name(lab.ws.name + ".old")
+    assert b"after" in (kept / LABEL).read_bytes()
+
+
+def test_a_label_without_handles_asks_for_the_folder_again(lab, monkeypatch):
+    """The folder is replaced after the write and before the second question.
+    MUTATION: drop the second `folder_below` in `replace_below` - red."""
+    from vaf.core.session import write_workspace_label
+    monkeypatch.setattr(path_jail, "_DIR_FD", False)
+    elsewhere = _label_lab(lab)
+    before, real_below, asked = _files(elsewhere), path_jail.folder_below, []
+
+    def swap_the_second_time(*args, **kwargs):
+        asked.append(args)
+        if len(asked) == 2:
+            _swap_for_link(lab.ws, elsewhere)
+        return real_below(*args, **kwargs)
+
+    real_replace = os.replace
+
+    def replace(*args, **kwargs):
+        if not lab.ws.is_symlink():
+            _swap_for_link(lab.ws, elsewhere)
+        return real_replace(*args, **kwargs)
+
+    monkeypatch.setattr(path_jail, "folder_below", swap_the_second_time)
+    monkeypatch.setattr(path_jail.os, "replace", replace)
+    assert write_workspace_label(lab.ws, "after") is False
+    assert lab.ws.is_symlink() and _files(elsewhere) == before
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\\b", "/a"])
+def test_a_file_put_in_place_is_named_by_one_entry(lab, name):
+    """MUTATION: take the name as it is in `replace_below` - red."""
+    before = sorted(lab.ws.parent.rglob("*"))
+    with pytest.raises(path_jail.PathEscape):
+        path_jail.replace_below(os.path.realpath(lab.ws), name, b"x")
+    assert sorted(lab.ws.parent.rglob("*")) == before
+
+
 def test_the_refusal_says_what_to_do(lab):
     """MUTATION: drop "; choose another folder" from the state refusal - red."""
     with pytest.raises(WriteRefused) as caught:
@@ -1618,7 +1703,7 @@ def test_the_writers_named_in_the_docs_use_the_safe_open():
         "vaf/tools/coder_templates/__init__.py",
         "vaf/tools/cloud_storage.py", "vaf/cloud/google_drive.py", "vaf/cloud/onedrive.py",
         "vaf/cloud/dropbox_provider.py", "vaf/cloud/nextcloud.py", "vaf/cloud/icloud.py",
-        "vaf/core/session.py", "vaf/core/headless_runner.py", "vaf/core/speaker_confirm.py",
+        "vaf/core/path_jail.py", "vaf/core/headless_runner.py", "vaf/core/speaker_confirm.py",
         "vaf/core/app_link/bridge.py", "vaf/core/browser_interactive.py",
         "vaf/core/automation.py", "vaf/core/environments.py", "vaf/harness/web_server.py", "vaf/tools/python_sandbox.py",
     }

@@ -15213,6 +15213,7 @@ class Agent:
             # because a dispatcher is not always in the picture: edit_file calls
             # WriteFileTool().run directly (the coder, the librarian and the workflow engine,
             # automations included, dispatch through their own ToolCaller funnels).
+            from vaf.core.path_jail import PathEscape
             try:
                 from vaf.core.platform import Platform as _PlatWF
                 from vaf.core.session import resolve_agent_output_dir as _resolve_out
@@ -15228,6 +15229,11 @@ class Agent:
                     session_id=self._dispatch_session_id(),
                     unsaved_scope_id=getattr(self, "_current_user_scope_id", None),
                 ))
+            except PathEscape as e:
+                # The chat has no folder to save into. Without one a relative path would lead
+                # to the process's own folder, so only an absolute path goes on.
+                if not os.path.isabs(os.path.expanduser(str(tool_args.get("path") or ""))):
+                    return f"Tool Error: {e}"
             except Exception:
                 pass
         if name in ALL_SEND_TOOLS or name == "send_to_user":

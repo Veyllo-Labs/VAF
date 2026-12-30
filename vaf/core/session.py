@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, asdict, fields
 
 from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS, CHAT_SESSION_PREFIXES
 from vaf.core.path_jail import (PathEscape, contained_path, folder_below, is_rooted,
-                                open_for_write, safe_entry_name)
+                                remove_below, replace_below, safe_entry_name)
 
 #: One lock per session, so two background lanes appending to the SAME chat cannot
 #: lose a message. The sequence is read-modify-write against a whole file: both callers
@@ -2494,6 +2494,11 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     holds files stays, and an account that later starts a chat under exactly
     that id (a server-shaped id it would have to know) reaches it. A fresh
     installation has no legacy folders.
+
+    `create` makes a missing folder only where its name says (`chat_folder_for_write`): with a
+    link in the place of the account's or the chat's folder nothing is made and the answer is
+    None. A folder that exists is answered by its name; what writes into it asks
+    `chat_folder_for_write` itself.
     """
     import re as _re
 
@@ -2546,7 +2551,8 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     if create:
         target = candidates[0]
         try:
-            target.mkdir(parents=True, exist_ok=True)
+            if not target.is_dir():
+                chat_folder_for_write(target)
             _apply_channel_workspace_label(target, sid)
             return target
         except Exception:
@@ -2594,7 +2600,8 @@ def _cleanup_empty_session_workspace(session_id: str) -> None:
     SessionManager.delete() before the session record is removed (the
     uid-scoped lookup inside get_session_workspace_dir needs the session to
     still be loadable). Best-effort: any failure is swallowed, deleting the
-    session must never be blocked by a workspace-folder problem.
+    session must never be blocked by a workspace-folder problem. Only a folder that lies where
+    its name says is removed (`folder_where_it_lies`), and by its handle (`remove_below`).
 
     Live sub-agent guard: while a sub-agent/workflow is still RUNNING (or
     pending) for this session it may be writing into the workspace at this
@@ -2616,10 +2623,10 @@ def _cleanup_empty_session_workspace(session_id: str) -> None:
         path = get_session_workspace_dir(session_id, create=False)
         if not path or not path.is_dir():
             return
-        if _workspace_has_real_content(path):
-            return  # holds real content - never auto-delete
-        import shutil as _shutil
-        _shutil.rmtree(path, ignore_errors=True)
+        real = folder_where_it_lies(path)
+        if real is None or _workspace_has_real_content(real):
+            return  # not this chat's own folder, or holds real content - never auto-delete
+        remove_below(real.parent, real.name, keep_going=True)
     except Exception:
         pass
 
@@ -2661,11 +2668,23 @@ def resolve_agent_output_dir(default: Path, session_id: Optional[str] = None, *,
     show up in the WebUI workspace browser), otherwise the agent's legacy
     default directory. `user_scope_id`, when the caller holds it, skips reading
     the scope back off disk; `unsaved_scope_id` counts only while the chat has
-    no record (see `get_session_workspace_dir`)."""
+    no record (see `get_session_workspace_dir`).
+
+    Raises `PathEscape` for a chat whose folder cannot be made because it, or a folder above
+    it, is a link: the default is no chat's folder, so a file saved there would be missing from
+    the chat, and the caller says what to do instead."""
     workspace = get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id,
                                           unsaved_scope_id=unsaved_scope_id)
     if workspace:
         return workspace
+    planned = get_session_workspace_dir(session_id, planned=True, user_scope_id=user_scope_id,
+                                        unsaved_scope_id=unsaved_scope_id)
+    if planned is not None:
+        if folder_where_it_lies(planned) is None:
+            raise PathEscape("This chat has no folder to save into: it, or a folder above it, is "
+                             "a link. Replace the link with an ordinary folder.")
+        if planned.is_dir():
+            return planned      # the chat's folder from before the per-account level
     default.mkdir(parents=True, exist_ok=True)
     return default
 
@@ -2940,18 +2959,15 @@ def read_workspace_label(folder: Path) -> Optional[str]:
 def write_workspace_label(folder: Path, label: str) -> bool:
     """Set the workspace display label (a small dotfile INSIDE the workspace, so it survives session
     deletion -> orphans stay renamable). Never renames the folder. Atomic write, only into the
-    folder itself (`chat_folder_for_write`) and never through a link. Returns success."""
-    import os as _os
+    folder itself (`chat_folder_for_write`, `replace_below`) and never through a link. Returns
+    success."""
     try:
         folder = Path(folder)
         if not folder.is_dir():
             return False
         label = str(label or "").strip()[:200]
-        real = chat_folder_for_write(folder)
-        p = _os.path.join(real, WORKSPACE_LABEL_FILE)
-        with open_for_write(p + ".tmp", "w", encoding="utf-8", expect_folder=real) as f:
-            f.write(json.dumps({"label": label}, ensure_ascii=False))
-        _os.replace(p + ".tmp", p)
+        replace_below(chat_folder_for_write(folder), WORKSPACE_LABEL_FILE,
+                      json.dumps({"label": label}, ensure_ascii=False).encode("utf-8"))
         return True
     except Exception:
         return False

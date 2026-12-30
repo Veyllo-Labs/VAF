@@ -20,7 +20,7 @@ from starlette.requests import Request
 import vaf.harness.web_server as ws
 from vaf.core import path_jail
 from vaf.core.a2a.room import Room
-from vaf.core.session import folder_where_it_lies
+from vaf.core.session import folder_where_it_lies, get_session_workspace_dir
 
 ALICE = "ab12cd34-0000-0000-0000-000000000000"
 MINE, OTHER = "OWNWORDS", "OTHERWORDS"
@@ -286,6 +286,50 @@ def test_nothing_is_written_behind_a_link_in_the_folders_place(chat, route, role
     own = {"rename": "500", "delete a workspace": "400"}.get(route) if at == "chat" else None
     assert said.startswith(own or "409"), said
     assert _tree(target) == before and (folder / "f.txt").read_text() == MINE
+
+
+@pytest.mark.parametrize("route", ["upload", "mkdir", "window"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("at", ["chat", "account"])
+def test_no_missing_folder_is_made_behind_a_link(chat, tmp_path, monkeypatch, route, role, at):
+    """The chat has no folder yet, and a link stands in its place or in the account's.
+    MUTATION, one each - red: `target.mkdir` in `get_session_workspace_dir`; no judgement
+    before the folder is made in `_resolve_session_workspace` (404 for an administrator)."""
+    folder, _target = chat()
+    monkeypatch.setattr("vaf.core.session.get_session_workspace_dir", get_session_workspace_dir)
+    monkeypatch.setattr("vaf.core.session.get_manager", lambda: ws.session_mgr)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (folder / "f.txt").unlink()
+    folder.rmdir()
+    if at == "account":
+        folder.parent.rmdir()
+    try:
+        (folder if at == "chat" else folder.parent).symlink_to(
+            outside / "missing" if at == "chat" else outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    if route == "window":
+        said = _answer(ws.get_session_workspace(_request_as(role), sessionId="chat1", subpath=""))
+        assert "'path': ''" in said
+    else:
+        said = _answer(WRITES[route](_request_as(role)))
+        assert said == ("404 Session has no workspace" if role == "user" else
+                        "409 This folder, or one above it, is a link. Replace the link with an "
+                        "ordinary folder.")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("route", ["upload", "mkdir"])
+@pytest.mark.parametrize("home", ["home", "linked home"])
+def test_a_missing_folder_is_made_where_its_name_says(chat, monkeypatch, route, home):
+    folder, _target = chat(home=home)
+    monkeypatch.setattr("vaf.core.session.get_session_workspace_dir", get_session_workspace_dir)
+    monkeypatch.setattr("vaf.core.session.get_manager", lambda: ws.session_mgr)
+    (folder / "f.txt").unlink()
+    folder.rmdir()
+    assert "'ok': True" in _answer(WRITES[route](_request()))
+    assert [p.name for p in folder.iterdir()] == ["f.txt" if route == "upload" else "new"]
 
 
 @pytest.mark.parametrize("route", WRITES)

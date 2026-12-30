@@ -11,6 +11,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Changed
+
+- If the folder of a single account below `VAF_Projects` is a link, VAF makes no new chat folders
+  in it, for administrators too: documents and files from new chats are then not saved there, and
+  the answer says why. Workflow runs have no project folder behind a linked account or chat
+  folder. Move `VAF_Projects` or the whole Documents folder instead; those may be links.
+
 ### Fixed
 
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not

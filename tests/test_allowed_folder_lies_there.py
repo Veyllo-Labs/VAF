@@ -288,13 +288,14 @@ def test_vafs_own_folders_work_under_a_home_spelled_like_a_share(web, home, monk
 
 
 def test_a_second_administrators_linked_folder_is_rendered_and_cleaned(web, home):
-    """The role reaches both lanes. MUTATION: leave `user_role` out of either - red."""
+    """The role reaches both lanes. MUTATION: leave `user_role` out of either - red. A workflow
+    run gets no project folder there, whatever the role."""
     own = _projects(home) / "ab12cd34"
     _link(own, home / "private")
     (own / "chat1").mkdir()
     (own / "chat1" / "own.txt").write_text("x")
     assert _lanes(web, home, "admin") == {"explorer": ["chat1"], "rendered": "chat1/own.txt",
-                                          "workflow": True, "cleaned": 1}
+                                          "workflow": False, "cleaned": 1}
     assert _lanes(web, home, "user") == {"explorer": [], "rendered": None, "workflow": False,
                                          "cleaned": 0}
 

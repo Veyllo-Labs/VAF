@@ -37,6 +37,7 @@ MUTATIONS, each turns the named tests red:
 - an incomplete snapshot treated as complete -> test_an_incomplete_snapshot_skips_the_cleanup;
 - execute() without its own snapshot -> test_the_engine_takes_the_snapshot.
 """
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,10 +75,10 @@ def home(monkeypatch, tmp_path):
     return tmp_path
 
 
-def _run(variables, *, scope=OWN_SCOPE):
+def _run(variables, *, scope=OWN_SCOPE, role=None):
     shell = _Shell()
     engine = WorkflowEngine(tools={"bash": shell}, callback=lambda *a, **k: None,
-                            user_scope_id=scope, username="alice")
+                            user_scope_id=scope, username="alice", user_role=role)
     engine._workflow_name = "Probe"
     steps = [WorkflowStep(tool="bash", input_template="", args_template={"command": "ls"},
                           output_name="a"),
@@ -112,8 +113,30 @@ def test_a_resumed_runs_own_folder_is_kept(home):
     assert shell.workspaces == [str(own), str(own)]
 
 
-def test_a_run_has_no_folder_where_the_accounts_folder_leads_elsewhere(home):
-    """MUTATION: no question about the account's folder in `execute`."""
+def test_a_resumed_run_keeps_its_folder_below_a_linked_projects_folder(home):
+    """MUTATION: judge VAF_Projects itself in `folder_where_it_lies` - red."""
+    disk = home / "disk"
+    disk.mkdir()
+    (home / "Documents").mkdir()
+    try:
+        (home / "Documents" / "VAF_Projects").symlink_to(disk, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    _shell, first = _run({})
+    assert os.path.realpath(disk / OWN_SCOPE[:8] / "Probe") == first.project_path
+    kept = os.path.join(first.project_path, "Kept")
+    for named in (kept, home / "Documents" / "VAF_Projects" / OWN_SCOPE[:8] / "Probe" / "Kept"):
+        _shell, again = _run({"workflow_project_path": str(named)})
+        assert again.project_path == kept and not again.supplied_path_refused
+
+
+ROLES = pytest.mark.parametrize("role", ["user", "admin"])
+
+
+@ROLES
+def test_a_run_has_no_folder_where_the_accounts_folder_leads_elsewhere(home, role):
+    """MUTATION, one each - red for an administrator: hand `chat_folder_for_write` the real path
+    in `execute`; hold a supplied path against the account's folder as it resolves."""
     elsewhere = home / "elsewhere"
     (elsewhere / "Probe").mkdir(parents=True)
     own = home / "Documents" / "VAF_Projects" / OWN_SCOPE[:8]
@@ -122,15 +145,18 @@ def test_a_run_has_no_folder_where_the_accounts_folder_leads_elsewhere(home):
         own.symlink_to(elsewhere, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("no links on this host")
-    for variables in ({}, {"workflow_project_path": str(elsewhere / "Probe")}):
-        shell, result = _run(variables)
+    for supplied in (None, elsewhere / "Probe", own / "Probe", own / "x" / "y"):
+        shell, result = _run({"workflow_project_path": str(supplied)} if supplied else {},
+                             role=role)
         assert result.project_path is None
         assert not any(shell.workspaces)
     assert [p.name for p in elsewhere.iterdir()] == ["Probe"]
 
 
-def test_a_run_makes_no_folder_behind_a_linked_chat_folder(home, monkeypatch):
-    """MUTATION: ask about the account's folder instead of the project folder in `execute`."""
+@ROLES
+def test_a_run_makes_no_folder_behind_a_linked_chat_folder(home, monkeypatch, role):
+    """MUTATION: hand `chat_folder_for_write` the real path in `execute` - red for an
+    administrator; a user's run is refused by the account's question as well."""
     foreign = home / "Documents" / "VAF_Projects" / OTHER_UID8 / "chat"
     foreign.mkdir(parents=True)
     own = _own_root(home)
@@ -140,9 +166,68 @@ def test_a_run_makes_no_folder_behind_a_linked_chat_folder(home, monkeypatch):
     except (OSError, NotImplementedError):
         pytest.skip("no links on this host")
     monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "green123456")
-    shell, result = _run({})
-    assert result.project_path is None and not any(shell.workspaces)
+    for supplied in (None, own / "green123456" / "x" / "y"):
+        shell, result = _run({"workflow_project_path": str(supplied)} if supplied else {},
+                             role=role)
+        assert result.project_path is None and not any(shell.workspaces)
     assert list(foreign.iterdir()) == []
+
+
+def test_a_run_in_a_chat_of_another_account_gets_no_folder(home, monkeypatch):
+    """The folder is named after the chat's owner, and the run's account may not write there.
+    MUTATION: no question about the account in `execute` - red."""
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "green123456")
+    monkeypatch.setattr("vaf.core.session.SessionManager.load", lambda *_a, **_k: SimpleNamespace(
+        metadata={"user_scope_id": OTHER_UID8 + OWN_SCOPE[8:]}))
+    shell, result = _run({}, role="user")
+    assert result.project_path is None and not any(shell.workspaces)
+    assert not (home / "Documents" / "VAF_Projects" / OTHER_UID8).exists()
+
+
+@ROLES
+def test_a_supplied_folder_behind_a_link_is_replaced_by_a_fresh_one(home, role):
+    """The link stays inside the account's own folder. MUTATION: take the supplied path as it
+    resolves, without `folder_where_it_lies` - red."""
+    own = _own_root(home)
+    other = own / "other"
+    other.mkdir(parents=True)
+    try:
+        (own / "green123456").symlink_to(other, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    _shell, result = _run({"workflow_project_path": str(own / "green123456" / "x" / "y")},
+                          role=role)
+    assert result.supplied_path_refused and result.project_path == str(own / "Probe")
+    assert list(other.iterdir()) == []
+
+
+def test_the_folder_made_is_the_one_the_account_was_asked_about(home, monkeypatch):
+    """A link while the account is asked, an ordinary folder again when the folder is made.
+    MUTATION: drop the comparison with the judged path in `execute` - red."""
+    import vaf.tools.filesystem as fs
+    elsewhere = home / "elsewhere"
+    elsewhere.mkdir()
+    chat = _own_root(home) / "green123456"
+    chat.parent.mkdir(parents=True)
+    try:
+        chat.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    asked = fs.account_reaches
+
+    def then_restored(path, **kwargs):
+        answer = asked(path, **kwargs)
+        if chat.is_symlink():
+            assert answer
+            chat.unlink()
+            chat.mkdir()
+        return answer
+    monkeypatch.setattr(fs, "account_reaches", then_restored)
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "green123456")
+    shell, result = _run({}, role="admin")
+    assert not chat.is_symlink()
+    assert result.project_path is None and not any(shell.workspaces)
+    assert list(elsewhere.iterdir()) == []
 
 
 def test_a_chat_folder_replaced_after_the_question_gets_no_folder(home, monkeypatch):

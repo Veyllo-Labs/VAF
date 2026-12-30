@@ -691,7 +691,7 @@ def test_a_stop_that_could_not_be_made_is_taken_back(lane, monkeypatch, how):
     second = a.events.hold("agent_chunk", 2)
     held.go.set()
     _reached(second)
-    a.bridge.stop_turn(from_key=True)
+    _press(a.bridge)
     second.go.set()
     _idle(a.bridge)
     assert a.events.notes() == [STOPPED_NOTE + STOPPED_DROPPED_NOTE]

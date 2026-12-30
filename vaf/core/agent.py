@@ -1606,19 +1606,26 @@ def _exit_cleanup() -> None:
                                         used=any(a.use_server for a in agents))
 
 
-# Which file each agent runs a turn on is decided under this lock (`Agent._follow_local_model`).
+# Which file each agent runs a turn on is decided under this lock (`Agent._begin_local_turn`).
 _LOCAL_FILE_LOCK = threading.RLock()
 
 
 def _in_a_turn(agent) -> bool:
     """Whether `agent` is in a `chat_step`, or a runner prepares or finishes one with it
-    (`begin_local_turn`): its model file and identity stay until the turn is over."""
-    return bool(getattr(agent, "_chat_step_depth", 0) or getattr(agent, "_holds_local_file", False))
+    (`_begin_local_turn`): its model file and identity stay until the turn is over."""
+    return bool(getattr(agent, "_chat_step_depth", 0) > 0
+                or getattr(agent, "_holds_local_file", False))
 
 
 def _uses_the_local_server(agent) -> bool:
     return (getattr(agent, "provider", "") == "local"
             and not getattr(agent, "api_backend", None) and getattr(agent, "llm", None) is None)
+
+
+def _others_replying_locally(agent) -> list:
+    """The other agents of the process in a turn the one local server answers."""
+    return [a for a in live_agents()
+            if a is not agent and _in_a_turn(a) and _uses_the_local_server(a)]
 
 
 def refresh_local_identity_all() -> int:
@@ -1937,12 +1944,16 @@ def _host_stream_guarded(method):
             host = _HostStream(host)
         outer = getattr(self, "_host_stream", None)
         self._host_stream = host
-        self._chat_step_depth = getattr(self, "_chat_step_depth", 0) + 1
+        # Counted first inside the `try` and uncounted first in the `finally`: a Ctrl+C beside
+        # the call must not leave the agent counted as replying. One that lands before the
+        # count leaves -1, which counts as no turn and is made good here.
+        depth = max(0, getattr(self, "_chat_step_depth", 0)) + 1
         try:
+            self._chat_step_depth = depth
             result = method(self, user_input, host, *args, **kwargs)
         finally:
-            self._host_stream = outer
             self._chat_step_depth -= 1
+            self._host_stream = outer
         if host is not stream_callback and host.error is not None:
             raise host.error
         return result
@@ -2135,50 +2146,77 @@ class Agent:
         self.repo_id, self.filename, self.model_path = self._local_model_in(self.config)
         self._resolved_model_setting = self.config.get("model")
 
-    def _follow_local_model(self, config: dict) -> bool:
-        """Move this running agent to the local model `config` names, when it names another
-        than the one the agent resolved. True when it moved: file, setting and identity
-        together, never one of them alone.
+    def _keeps_its_local_model(self) -> bool:
+        """Pinned by `VAF_MODEL_OVERRIDE`, built with `config_overrides` (the caller chose), or
+        with the weights loaded in this process (`llm`; a swap there needs a restart)."""
+        return bool(os.environ.get("VAF_MODEL_OVERRIDE", "").strip()
+                    or getattr(self, "_config_overrides", None)
+                    or getattr(self, "llm", None) is not None)
 
-        Not with a `VAF_MODEL_OVERRIDE` pin, not with `config_overrides` (the caller chose) and
-        not while the weights are loaded in this process (`llm`; a swap there needs a restart).
-        Not YET while the file is missing (the server still holds the old model), inside a turn
-        of this agent, and while another agent of the process is in a turn on a different file:
-        the runner makes the one server hold `model_path` before a turn, which would cut that
-        reply off. The runner asks again before every turn.
+    def _changed_local_model(self, config: dict) -> tuple | None:
+        """`_local_model_in(config)` when `config` names another local model than the one this
+        agent resolved and the agent may follow it, else None. Asked BEFORE `_LOCAL_FILE_LOCK`
+        is taken: "auto" may run the graphics card detection, which takes seconds.
 
         The SETTING is compared, not the file: after a self-healed download
         (`ensure_model_exists`) the agent runs another file than the setting names."""
-        if (os.environ.get("VAF_MODEL_OVERRIDE", "").strip()
-                or getattr(self, "_config_overrides", None)
-                or getattr(self, "llm", None) is not None
+        if (self._keeps_its_local_model()
                 or config.get("model") == getattr(self, "_resolved_model_setting", None)):
+            return None
+        return self._local_model_in(config)
+
+    def _take_local_file(self, named: tuple, setting) -> None:
+        """File, setting and identity together, never one of them alone."""
+        self.repo_id, self.filename, self.model_path = named
+        self._resolved_model_setting = setting
+        self._tokenizer_instance = None
+        self._apply_local_model_identity()
+
+    def _move_to_local_model(self, config: dict, named: tuple | None) -> bool:
+        """Under `_LOCAL_FILE_LOCK`: take what `_changed_local_model` answered. Not YET while
+        the file is missing (the server still holds the old model), inside a turn of this
+        agent, and while another agent of the process is in a turn on a different file: the
+        runner makes the one server hold `model_path` before a turn, which would cut that
+        reply off. The runner asks again before every turn."""
+        if (named is None or not os.path.isfile(named[2]) or _in_a_turn(self)
+                or any(a.model_path != named[2] for a in _others_replying_locally(self))):
             return False
-        with _LOCAL_FILE_LOCK:
-            named = self._local_model_in(config)
-            if (not os.path.isfile(named[2]) or _in_a_turn(self)
-                    or any(_in_a_turn(a) and _uses_the_local_server(a)
-                           and a.model_path != named[2]
-                           for a in live_agents() if a is not self)):
-                return False
-            self.config = config
-            self._resolve_local_model()
-            self._tokenizer_instance = None
-            self._apply_local_model_identity()
-            return True
+        self.config = config
+        self._take_local_file(named, config.get("model"))
+        return True
 
-    def begin_local_turn(self, config: dict) -> None:
-        """A runner's step before it makes the local server hold this agent's file: take a
-        changed setting, then keep the file until `end_local_turn`. Both under one lock, so of
-        two workers the later one sees the file the earlier one holds."""
+    def _follow_local_model(self, config: dict) -> bool:
+        """Move this running agent to the local model `config` names, when it names another
+        than the one the agent resolved. True when it moved."""
+        named = self._changed_local_model(config)
         with _LOCAL_FILE_LOCK:
-            try:
-                self._follow_local_model(config)
-            finally:
-                self._holds_local_file = True
+            return self._move_to_local_model(config, named)
 
-    def end_local_turn(self) -> None:
-        """Let the file go again, see `begin_local_turn`."""
+    def _begin_local_turn(self, config: dict) -> None:
+        """The runner's step before it makes the local server hold this agent's file: take a
+        changed setting, then keep the file until `_end_local_turn`. Both under one lock, so of
+        two workers the later one sees the file the earlier one holds.
+
+        An agent that stays on another file than the one a reply is running on takes THAT file
+        for this turn, with the setting it came from, so the next turn looks at the newest
+        setting again. Its own file would be loaded under the reply."""
+        try:
+            named = self._changed_local_model(config)
+            with _LOCAL_FILE_LOCK:
+                if not (self._move_to_local_model(config, named)
+                        or self._keeps_its_local_model()):
+                    used = next((a for a in _others_replying_locally(self)
+                                 if a.model_path != self.model_path
+                                 and os.path.isfile(a.model_path)), None)
+                    if used is not None:
+                        self._take_local_file((used.repo_id, used.filename, used.model_path),
+                                              used._resolved_model_setting)
+                self._holds_local_file = True       # before another worker can look
+        finally:
+            self._holds_local_file = True           # also when the step above raised
+
+    def _end_local_turn(self) -> None:
+        """Let the file go again, see `_begin_local_turn`."""
         self._holds_local_file = False
 
     def _active_model_name(self) -> str:

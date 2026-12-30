@@ -70,7 +70,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The exchange rate example the agent learns from when it builds its own tools names a service that
   answers again: the daily rates of the European Central Bank (Frankfurter), which VAF uses already.
 - Choosing another local model takes effect with the next message. Before, VAF loaded the old one
-  again with that message and kept using it until VAF was restarted.
+  again with that message and kept using it until VAF was restarted. If an automation or another
+  reply is still running on the old model, the change waits until it is done.
+- A local model is always looked for in VAF's models folder. If you wrote a full Windows path into
+  `model` by hand, move the file into that folder.
 - The document editor names what a Word file would lose on saving (unsupported content, pictures)
   instead of saying it could not be read.
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not

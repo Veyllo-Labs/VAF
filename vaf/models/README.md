@@ -15,6 +15,6 @@ Local models are stored in the repo-root `models/` directory (resolved as `base_
 Local-model resolution and provisioning live in `vaf/core/backend.py`:
 
 - `ensure_model_available(model_name, models_dir)` ensures the requested GGUF model is present, downloading it into `models_dir` when needed.
-- `get_model_path(...)` returns the on-disk path for a model under the repo-root `models/` directory.
+- `ServerManager.ensure_model_present(...)` does the same for the configured model and the repo-root `models/` directory, and returns the file's path.
 
 The `models_dir` passed to these functions is computed from the repository root (see `vaf/core/agent.py`, where `self.models_dir = base_dir/models`).

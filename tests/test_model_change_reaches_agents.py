@@ -151,7 +151,7 @@ def test_a_choice_that_queues_no_reload_reaches_the_next_turn_too(world, server,
                                                                   tmp_path, choose):
     """These writers queue no `RELOAD_CONFIG`. The server still holds OLD here, so the check
     before the turn loads NEW, once, and leaves the one server alone afterwards. MUTATION:
-    drop `begin_local_turn` from the runner's config check - both turns run on OLD, red."""
+    drop `_begin_local_turn` from the runner's config check - both turns run on OLD, red."""
     agent = _agent(tmp_path)
     choose()
     assert Config.load()["model"] == NEW
@@ -227,16 +227,140 @@ def test_a_second_worker_does_not_take_the_server_from_a_running_reply(world, se
         turn = _as_a_turn(lambda self, user_input, stream_callback=None: second_worker())
         beside = turn(first, "Hi")
     else:
-        first.begin_local_turn(Config.load())
+        first._begin_local_turn(Config.load())
         beside = second_worker()
-        first.end_local_turn()
+        first._end_local_turn()
     assert beside == [(OLD, OLD)] and server.starts == []
     assert _turns(monkeypatch, second, server, [_task(BOB_SESSION, BOB, "Und jetzt?")]) == [(NEW, NEW)]
     assert server.starts == [NEW]
 
-    second.begin_local_turn(Config.load())      # the second is in a turn on NEW now
-    first.begin_local_turn(Config.load())
+    second._begin_local_turn(Config.load())      # the second is in a turn on NEW now
+    first._begin_local_turn(Config.load())
     assert first.filename == NEW, "the first worker would load OLD back under that reply"
+
+
+def test_a_worker_that_may_not_move_yet_takes_the_file_in_use(world, server, monkeypatch, tmp_path):  # noqa: F811
+    """Two choices in a row, no `RELOAD_CONFIG` in between: the first worker replies on NEW, the
+    second still names OLD and may not take the third file yet. Loading OLD would cut the reply
+    off, so its turn runs on NEW as well, and the next one on the third file. MUTATION: keep the
+    own file in `_begin_local_turn`, or record the newest setting with the borrowed file - red."""
+    third = "gemma-4-third.gguf"
+    (tmp_path / "models" / third).write_bytes(b"GGUF")
+    first, second = _agent(tmp_path), _agent(tmp_path)
+    _save(model=NEW)
+    server.holds = NEW
+    first._begin_local_turn(Config.load())
+    _save(model=third)
+    assert _turns(monkeypatch, second, server, [_task(BOB_SESSION, BOB, "Hallo?")]) == [(NEW, NEW)]
+    assert (second.model_mode, server.starts) == ("gemma4", [])
+    first._end_local_turn()
+    assert _turns(monkeypatch, second, server, [_task(BOB_SESSION, BOB, "Und jetzt?")]) == [(third, third)]
+    assert server.starts == [third]
+
+
+def test_a_worker_already_on_the_chosen_file_takes_the_file_in_use_too(server, tmp_path):
+    """Its setting did not change, the reply beside it runs on another file all the same.
+    MUTATION: return early on an unchanged setting - red. An embedded agent keeps the file its
+    caller chose. MUTATION: drop `_keeps_its_local_model` there - red."""
+    replying = _agent(tmp_path)
+    _save(model=NEW)
+    chosen, embedded = _agent(tmp_path), _agent(tmp_path, config_overrides={"model": NEW})
+    replying._chat_step_depth = 1
+    chosen._begin_local_turn(Config.load())
+    embedded._begin_local_turn(Config.load())
+    assert (chosen.filename, embedded.filename) == (OLD, NEW)
+    chosen._end_local_turn()
+    replying._chat_step_depth = 0
+    embedded._end_local_turn()
+    chosen._begin_local_turn(Config.load())
+    assert chosen.filename == NEW
+
+
+def test_a_file_that_is_still_missing_is_not_in_use(server, tmp_path):
+    """The agent beside it has yet to download its file, the server holds OLD. MUTATION: take
+    the other agent's file without looking at the disk - red."""
+    agent = _agent(tmp_path)
+    _save(model="owner/repo/gemma-4-late.gguf")
+    fetching = _agent(tmp_path)
+    fetching._holds_local_file = True
+    agent._begin_local_turn(Config.load())
+    assert (agent.filename, agent.model_mode) == (OLD, None)
+
+
+def test_an_error_ends_the_turn(server, tmp_path):
+    """MUTATION: uncount only after a normal return - the agent never follows again, red."""
+    agent = _agent(tmp_path)
+
+    def fails(self, user_input, stream_callback=None):
+        assert agent_mod._in_a_turn(self)
+        raise ValueError("no answer")
+    with pytest.raises(ValueError, match="no answer"):
+        _as_a_turn(fails)(agent, "Hi")
+    assert not agent_mod._in_a_turn(agent)
+
+
+def test_a_call_inside_a_turn_does_not_end_it(server, tmp_path):
+    """MUTATION: a flag in place of the depth - red."""
+    agent, inside = _agent(tmp_path), []
+
+    def outer(self, user_input, stream_callback=None):
+        _as_a_turn(lambda self, user_input, stream_callback=None: "inner")(self, "Hi")
+        inside.append(agent_mod._in_a_turn(self))
+    _as_a_turn(outer)(agent, "Hi")
+    assert inside == [True] and not agent_mod._in_a_turn(agent)
+
+
+def test_a_turn_broken_off_before_it_was_counted_is_made_good(server, tmp_path):
+    """Ctrl+C between the `try` and the count leaves -1. MUTATION: take any number but 0 for a
+    turn, or count on from -1 - red."""
+    agent, inside = _agent(tmp_path), []
+    agent._chat_step_depth = -1
+    assert not agent_mod._in_a_turn(agent)
+    _as_a_turn(lambda self, user_input, stream_callback=None:
+               inside.append(agent_mod._in_a_turn(self)))(agent, "Hi")
+    assert inside == [True] and not agent_mod._in_a_turn(agent)
+
+
+def test_the_file_is_held_also_when_following_failed(server, monkeypatch, tmp_path):
+    """The runner goes on with the turn after such an error. MUTATION: drop the `finally` of
+    `_begin_local_turn` - red."""
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(agent, "_local_model_in", _refuse("a name"))
+    _save(model=NEW)
+    with pytest.raises(AssertionError, match="a name was called"):
+        agent._begin_local_turn(Config.load())
+    assert agent._holds_local_file and agent.filename == OLD
+
+
+@pytest.mark.parametrize("step", ["_begin_local_turn", "_follow_local_model"])
+def test_the_name_is_resolved_before_the_lock_and_held_before_it_is_free(server, monkeypatch,
+                                                                         tmp_path, step):
+    """"auto" may run the graphics card detection, and another worker's turn would wait for it.
+    MUTATION: resolve under the lock - red. MUTATION: hold the file only after the lock is
+    released, where another worker can look in between - red."""
+    agent, seen = _agent(tmp_path), []
+    resolve = agent._local_model_in
+
+    class Lock:
+        taken = False
+
+        def __enter__(self):
+            self.taken = True
+
+        def __exit__(self, *exc):
+            self.taken = False
+            seen.append(("free", agent._holds_local_file))
+    lock = Lock()
+
+    def resolving(config):
+        seen.append(("resolving", lock.taken))
+        return resolve(config)
+    monkeypatch.setattr(agent_mod, "_LOCAL_FILE_LOCK", lock)
+    monkeypatch.setattr(agent, "_local_model_in", resolving)
+    _save(model=NEW)
+    getattr(agent, step)(Config.load())
+    assert seen == [("resolving", False), ("free", step == "_begin_local_turn")]
+    assert agent.filename == NEW
 
 
 def test_a_turn_the_local_server_does_not_serve_holds_nobody_up(server, tmp_path):
@@ -245,12 +369,12 @@ def test_a_turn_the_local_server_does_not_serve_holds_nobody_up(server, tmp_path
     cloud.provider, cloud.api_backend = "deepseek", object()
     cloud._chat_step_depth = 1
     _save(model=NEW)
-    local.begin_local_turn(Config.load())
+    local._begin_local_turn(Config.load())
     assert local.filename == NEW
 
 
 def test_the_runner_lets_the_file_go_after_the_turn(world, server, monkeypatch, tmp_path):  # noqa: F811
-    """MUTATION: drop `end_local_turn` from the runner's loop - no agent ever follows again, red."""
+    """MUTATION: drop `_end_local_turn` from the runner's loop - no agent ever follows again, red."""
     agent, held = _agent(tmp_path), []
     _turns(monkeypatch, agent, server, [_task(BOB_SESSION, BOB, "Hallo?")],
            during=[lambda: held.append(agent._holds_local_file)])
@@ -342,13 +466,13 @@ def test_an_unrelated_save_keeps_the_file_that_replaced_a_missing_one(server, tm
 
 
 @pytest.mark.parametrize("setting", ["qwen3.5-4b", "auto", "", "mmproj-F16.gguf",
-                                     "owner/name", "owner/repo/x.gguf", 5, True,
+                                     "owner/name", "owner/repo/x.gguf", 5, True, " ", "\t",
                                      "..\\..\\x.gguf", "C:\\x\\y.gguf"])
 def test_the_agent_and_the_server_start_mean_the_same_file(server, monkeypatch, tmp_path, setting):
     """The tray starts the server with what `ensure_model_available` answers. An agent that
     reads the same setting differently finds a foreign model on the server before every turn.
     MUTATION: name the file from the raw setting in `_local_model_in`, or let a setting that is
-    no text through in `_usable_model_ref` - red."""
+    no text, or a blank one, through in `_usable_model_ref` - red."""
     import vaf.core.gpu_detection as gpu
     monkeypatch.setattr(gpu, "recommended_default_model", lambda: "owner/repo/default.gguf")
     monkeypatch.setattr(backend_mod.Path, "is_file", lambda self: True)

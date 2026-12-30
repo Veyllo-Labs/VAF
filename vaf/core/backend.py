@@ -252,11 +252,12 @@ def _usable_model_ref(model_name=None) -> tuple:
     model architecture: 'clip'". The selection surfaces no longer offer one, but a config
     written before that filter existed would still poison every start, so it counts as
     "nothing usable configured" and the VRAM default takes its place. A setting that is not
-    text (a number or `true`, stored by a save that checks no values) counts as "auto"."""
+    text (a number or `true`, stored by a save that checks no values) or is blank counts as
+    "auto"."""
     from vaf.core.gpu_detection import recommended_default_model
     name = model_name or Config.get("model") or ""
     name = name.strip() if isinstance(name, str) else "auto"
-    if name.lower() == "auto":
+    if name.lower() in ("", "auto"):
         name = recommended_default_model()
     if name and not is_selectable_model(_resolve_model_ref(name)[1] or name):
         return recommended_default_model(), name
@@ -717,38 +718,10 @@ class ServerManager:
         self.server_path = os.path.join(self.bin_dir, self.server_exe)
         self.legacy_server_path = os.path.join(self.bin_root, self.server_exe)
 
-    def get_model_path(self, model_name: str | None = None) -> str:
-        """
-        Resolve the local model file path from config or input name.
-        Handles repo-style names and ensures .gguf extension.
-        """
-        from pathlib import Path
-        from vaf.core.config import Config
-
-        name = (model_name or Config.get("model") or "").strip()
-        # "auto" -> VRAM-aware default (gemma-4 E4B/E2B Q8). The server/tray path builds the model path
-        # independently of the Agent, so it must expand the sentinel here too (else it looks for auto.gguf).
-        if name.lower() == "auto":
-            from vaf.core.gpu_detection import recommended_default_model
-            name = recommended_default_model()
-        if not name:
-            return str(Path(self.base_dir) / "models" / "VQ-1_Instruct-q4_k_m.gguf")
-
-        candidate = Path(name)
-        if candidate.is_file():
-            return str(candidate.resolve())
-
-        # If a repo/path was supplied, use the filename portion.
-        filename = name.rsplit("/", 1)[-1]
-        if not filename.lower().endswith(".gguf"):
-            filename += ".gguf"
-
-        return str(Path(self.base_dir) / "models" / filename)
-
     def ensure_model_present(self, model_name: str | None = None) -> str:
         """Resolve + download (locked, self-healing) the configured model and return its local path.
-        The tray/server auto-start uses this instead of get_model_path(), which only builds a path and
-        would otherwise launch llama-server against a non-existent file. Thin wrapper around the shared
+        The tray/server auto-start uses this, so that llama-server is never launched against a file
+        that does not exist. Thin wrapper around the shared
         module-level ``ensure_model_available`` so every load path uses one implementation.
 
         Under the vLLM engine the model is the configured Hugging Face repo (vllm_model), not

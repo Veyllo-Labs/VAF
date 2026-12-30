@@ -70,7 +70,8 @@ def _agent(*, provider="local", api_backend=None, server=None, overrides=None, s
         models_dir="models",
         filename="old.gguf",
     )
-    for name in ("_follow_local_model", "_apply_local_model_identity"):
+    for name in ("_follow_local_model", "_keeps_its_local_model", "_changed_local_model",
+                 "_move_to_local_model", "_apply_local_model_identity"):
         setattr(agent, name, getattr(Agent, name).__get__(agent))
     return agent
 

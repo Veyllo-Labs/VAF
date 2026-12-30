@@ -502,12 +502,13 @@ still runs a hidden tool, but never one outside the allowed set.
   that does not know which key changed must force. Do not reassign `provider`,
   `api_backend`, `use_server` or `llm` by hand; guarded by
   `tests/test_provider_swap_single_implementation.py`.
-  With provider `local` it also follows a changed `model` setting: `filename`, `repo_id`,
-  `model_path` and the model identity then name the new file, resolved by the resolver the
-  server start uses. It downloads and starts nothing. It leaves the file alone under a
-  `VAF_MODEL_OVERRIDE` pin and while the weights are loaded in this process, and does not
-  follow yet while the file is missing, inside a turn of the agent, or while another agent
-  of the process is in a turn on a different file; call it again later (`force=True`), or use
+  With provider `local` it also follows a changed `model` setting (while the provider stays
+  the same, only with `force=True`): `filename`, `repo_id`, `model_path` and the model
+  identity then name the new file, resolved by the resolver the server start uses. It
+  downloads and starts nothing. It leaves the file alone under a `VAF_MODEL_OVERRIDE` pin
+  and while the weights are loaded in this process, and does not follow yet while the file
+  is missing, inside a turn of the agent, or while another agent of the process is in a turn
+  on a different file; call it again later (`force=True`), or use
   `reload_local_model()`.
 - **What it does NOT re-derive**, so a caller knows where the line sits. `prompt_manager`
   and the model name inside the system prompt are built by `init_chat()`;

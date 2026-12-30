@@ -25,7 +25,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - An account's own folder and a room's shared folder below `VAF_Projects` count only where they
   really lie: a link in the place of such a folder gives access to nothing. This affects you only
-  if you keep the folder of a single account, chat or room on another disk through a link. Move
+  if you keep the folder of a single account, chat or room in another place through a link. Move
   `VAF_Projects` or the whole Documents folder instead; those may be links. Administrators still
   reach their files, but the workspace window and the list of all workspaces refuse uploads, new
   folders, new names and deletions behind such a link, and a room whose folder is behind one has

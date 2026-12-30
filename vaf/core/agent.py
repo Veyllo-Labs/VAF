@@ -7123,7 +7123,7 @@ class Agent:
             prompt.mpm = store
 
     def load_session_context(self, session_id: str, *, force: bool = False,
-                             keep_identity: bool = False):
+                             keep_identity: bool = False, _stored=None):
         """
         Swap the agent's context to a specific session.
         Prevents cross-contamination between TUI and Web UI.
@@ -7148,9 +7148,13 @@ class Agent:
         builds its prompt from the kept identity. A failed load gives the caller's
         identity back either way (below), and the early return (already on the session,
         not forced) changes nothing.
+
+        `_stored` is for `restore_context` alone: the stored chat it has read already. The file
+        is not read again, and a failure raises with nothing emptied; the caller puts the live
+        conversation back.
         """
         from vaf.core.subagent_ipc import set_current_session_id
-        from vaf.core.session import take_transcript_changed
+        from vaf.core.session import note_transcript_changed, take_transcript_changed
 
         # A background lane appended to this session's FILE behind this agent's
         # in-memory history (see session.note_transcript_changed): rebuild from
@@ -7185,8 +7189,12 @@ class Agent:
         set_current_session_id(session_id)
         self._bind_session_persistence(session_id)
         try:
-            self._enter_session(session_id, same_chat=same_chat)
+            self._enter_session(session_id, same_chat=same_chat, stored=_stored)
         except BaseException:
+            if _stored is not None:
+                if changed_underneath:
+                    note_transcript_changed(session_id)     # still to be read
+                raise
             # Fail closed. The target is already declared, so a load that dies here would
             # leave the agent claiming the new chat while it holds the previous chat's
             # history (another account's, on a runner worker), and every later load of
@@ -7213,10 +7221,11 @@ class Agent:
             reassert_identity(self, Identity(scope=caller_identity[0],
                                              username=caller_identity[1]))
 
-    def _enter_session(self, session_id: str, *, same_chat: bool) -> None:
+    def _enter_session(self, session_id: str, *, same_chat: bool, stored=None) -> None:
         """The body of `load_session_context` once the target session is declared:
         context state, the load and its restore, the prompt, the replay, the compression
-        on load and the broadcast. Raising leaves the caller to fail closed."""
+        on load and the broadcast. Raising leaves the caller to fail closed. With `stored`
+        (the chat, already read) a failure raises instead of starting an empty conversation."""
         from vaf.core.subagent_ipc import set_current_session_id
         from vaf.core.session import model_text
 
@@ -7237,7 +7246,8 @@ class Agent:
         # CRITICAL: Pass state_registry so runtime state (ContextManager, etc.) is restored
         sm = SessionManager(state_registry=self.state_registry)
         try:
-            session = sm.load(session_id, restore_state=not same_chat)
+            session = stored if stored is not None else sm.load(
+                session_id, restore_state=not same_chat)
             # Set current user from session metadata so build_prompt() shows the right User identity.
             # Assign UNCONDITIONALLY (including None): switching to a session that has no owner must
             # RESET the in-memory identity, otherwise the previous session's user_scope_id/username
@@ -7343,6 +7353,8 @@ class Agent:
             self._bind_session_persistence(session_id)
 
         except Exception:
+            if stored is not None:
+                raise
             # New/Empty session, definitely no prior history. A plain init_chat: a chat
             # that has no file, or one that cannot be read, starts from a clean state.
             self._is_new_session = True
@@ -8637,7 +8649,7 @@ class Agent:
                         "tools_tokens": tools_tokens,
                         "user_turn_count": user_turn_count,
                         "compaction_interval": compaction_interval,
-                        "compaction_progress": round((user_turn_count % compaction_interval) / compaction_interval * 100),
+                        "compaction_progress": round((user_turn_count % compaction_interval) / compaction_interval * 100) if compaction_interval else 0,
                         **tracked
                     }
                 }, session_id=session_id)
@@ -8651,17 +8663,28 @@ class Agent:
         not saved to the chat yet are not in it and are lost.
 
         False, with nothing changed, when the agent is on no chat, or when that chat is not
-        stored or cannot be read: a load would then start an empty conversation. Not while a
-        turn of this agent runs."""
+        stored, cannot be read or cannot be built up again: a load would then start an empty
+        conversation. Not while a turn of this agent runs."""
         from vaf.core.session import SessionManager
         session_id = getattr(self, "current_session_id", None)
         if not session_id:
             return False
+        # What the rebuild replaces. The context state is not in it: a rebuild of the same
+        # chat keeps the live one.
+        live = {name: value for name, value in vars(self).items() if name in (
+            "history", "prompt_manager", "main_persistence", "_folder_store_failed",
+            "_is_new_session", "_chat_project_dir", "_current_user_scope_id",
+            "_current_username")}
         try:
-            SessionManager().load(session_id, restore_state=False, repoint=False)
-        except Exception:
+            # Read once: a second read could fail where this one did not.
+            stored = SessionManager().load(session_id, restore_state=False, repoint=False)
+            self.load_session_context(session_id, force=True, keep_identity=True, _stored=stored)
+        except BaseException as e:
+            vars(self).update(live)
+            if not isinstance(e, Exception):
+                raise
+            append_domain_log("backend", f"restore_context: {type(e).__name__}: {e}")
             return False
-        self.load_session_context(session_id, force=True, keep_identity=True)
         return True
     
     def get_context_status(self) -> dict:

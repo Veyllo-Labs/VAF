@@ -279,7 +279,8 @@ logger = logging.getLogger(__name__)
 
 # What `context` and `restore` say when there is nothing to show or to read, and `halt`.
 NO_FIGURES_NOTE = "No figures for this chat yet. They come once the agent has read it."
-RESTORE_REFUSED_NOTE = "The VAF service could not read this chat, so nothing was changed."
+RESTORE_REFUSED_NOTE = "The VAF service could not do this now. The stored chat is unchanged."
+RESTORE_CHAT_CHANGED_NOTE = "Another chat opened before the restore went out; nothing was changed."
 RESTORE_UNANSWERED_NOTE = "The VAF service did not answer. Try `restore` again."
 TOO_OLD_NOTE = "The running VAF service is too old for this. Restart VAF."
 HALT_NOTE = "Nothing speaks in this terminal while it is attached to the VAF service."
@@ -770,6 +771,10 @@ class ServiceBridge(LocalCommands):
         # (`_wait_for`). The service also sends a tool list on its own, at the connect: only one
         # asked for opens the overlay.
         self._waits: Dict[str, Dict[str, Any]] = {}
+        # Every `restore` of this connection without an answer, oldest first, also one no longer
+        # waited for: the service answers in order, so a late answer settles its own request
+        # (`_restore_answered`). The tool list needs none of this: a late one is a right one.
+        self._restores: List[Dict[str, Any]] = []
         # What `context` shows: the last figures of the chat on screen; empty for none yet.
         self._figures: Dict[str, Any] = {}
         self._local_lock = threading.Lock()
@@ -978,6 +983,8 @@ class ServiceBridge(LocalCommands):
                 heard=self._heard)
         self._take_wait("tools")
         restoring = self._take_wait("restore")
+        with self._state_lock:
+            self._restores = []
         with self._save_lock:
             unanswered = [*self._saves, *self._model_lists]
             self._saves, self._model_lists = [], []
@@ -1584,10 +1591,11 @@ class ServiceBridge(LocalCommands):
         command = frame.get("command")
         command = command if isinstance(command, str) and command else None
         # A service that does not know the type names no command in its answer.
-        if (command == "restore_context" or (command is None and code == "unknown_type")
-                ) and self._take_wait("restore"):
-            self.events.system_note(TOO_OLD_NOTE if code == "unknown_type"
-                                    else RESTORE_REFUSED_NOTE)
+        if self._restores and (command == "restore_context"
+                               or (command is None and code == "unknown_type")):
+            if self._restore_answered():
+                self.events.system_note(TOO_OLD_NOTE if code == "unknown_type"
+                                        else RESTORE_REFUSED_NOTE)
             return
         if code == "access_denied" or command == "load_session":
             self._on_denied(command, frame)
@@ -2321,12 +2329,27 @@ class ServiceBridge(LocalCommands):
         self.events.context_status(status)
 
     def restore_context(self) -> None:
-        """`restore`: the service's agent reads the stored chat on screen again."""
+        """`restore`: the service's agent reads the stored chat on screen again. It goes to the
+        chat the person sees, or nowhere (as `stop_turn`)."""
+        sid = str(self.session.id)
+        if sid != self._shown_id:
+            self.events.system_note(RESTORE_CHAT_CHANGED_NOTE)
+            return
         self._wait_for("restore", RESTORE_TIMEOUT_S, RESTORE_UNANSWERED_NOTE, "restore_context",
-                       sessionId=str(self.session.id))
+                       self._restores, sessionId=sid)
+
+    def _restore_answered(self, chat: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """An answer came: it belongs to the oldest `restore` without one (of `chat`, when the
+        answer names it). That request when it is still waited for, else None."""
+        with self._state_lock:
+            at = next((i for i, r in enumerate(self._restores)
+                       if chat is None or r["sessionId"] == chat), None)
+            request = None if at is None else self._restores.pop(at)
+        return request and self._take_wait("restore", request)
 
     def _on_restored(self, frame) -> None:
-        if str(frame.get("sessionId")) != str(self.session.id) or not self._take_wait("restore"):
+        chat = str(frame.get("sessionId"))
+        if not self._restore_answered(chat) or chat != str(self.session.id):
             return
         if frame.get("status") == "queued":
             self.events.system_note(RESTORED_NOTE)
@@ -2692,9 +2715,11 @@ class ServiceBridge(LocalCommands):
         """`tools`: the service's tools, asked for and shown when they arrive (`_on_tools`)."""
         self._wait_for("tools", TOOLS_TIMEOUT_S, TOOLS_UNANSWERED_NOTE, "get_tools")
 
-    def _wait_for(self, what: str, limit: float, unanswered: str, kind: str, **fields) -> None:
+    def _wait_for(self, what: str, limit: float, unanswered: str, kind: str,
+                  owed: Optional[List[Dict[str, Any]]] = None, **fields) -> None:
         """Send a frame that is answered once: one request of a kind at a time, and one that
-        gets no answer within `limit` seconds says `unanswered`."""
+        gets no answer within `limit` seconds says `unanswered`. `owed` lists it until its
+        answer comes, also when nobody waits any more."""
         with self._state_lock:
             if what in self._waits:
                 return
@@ -2703,9 +2728,14 @@ class ServiceBridge(LocalCommands):
             waiter.daemon = True
             waiter.name = f"vaf-attach-{what}"
             request["timer"] = waiter
+            if owed is not None:
+                owed.append(request)
         waiter.start()
         if not self._send(kind, **fields):
             self._take_wait(what)
+            if owed is not None:
+                with self._state_lock:
+                    owed[:] = [r for r in owed if r is not request]
 
     def _take_wait(self, what: str,
                    request: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:

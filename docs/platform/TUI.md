@@ -570,10 +570,11 @@ named with `@`, so that text does not come back; the chat of a terminal that run
 no tool results either (the service stores them, or a short note of them once the context was full).
 When attached, the goal the agent noted and its summary of older messages are read from the stored
 chat too. While a reply is being written it is refused when attached; a
-terminal that runs its own agent does it after the reply. With a service that does not know the
+terminal that runs its own agent does it after the reply. Given while another chat is opening, it
+says "Another chat opened before the restore went out; nothing was changed." With a service that does not know the
 request it says "The running VAF service is too old for this. Restart VAF.", and with one that does
 not answer within ten seconds, or a connection lost meanwhile, "The VAF service did not answer. Try
-`restore` again."
+`restore` again." An answer that comes after that is not taken for the next request's.
 
 **A chat whose reply is being written.** Opening it shows the question and what the agent has done so
 far, its text and its tool cards, and the rest follows below; a reply that has written nothing yet

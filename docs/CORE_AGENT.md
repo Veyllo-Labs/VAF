@@ -449,7 +449,8 @@ still runs a hidden tool, but never one outside the allowed set.
 - `get_live_session_subagents()` - session-scoped, heartbeat-verified list of
   running sub-agents (use this, never process-global state).
 - `restore_context()` - build the history again from the stored chat the agent is on, after a
-  compression shortened it; `False`, with nothing changed, when there is no stored chat to read.
+  compression shortened it; `False`, with nothing changed, when there is no stored chat to read
+  or it cannot be built up again.
   Messages not saved to the chat are not in it.
 - `load_session_context(session_id, *, force=False, keep_identity=False)` - swap the agent onto a persisted
   session: declares the session first (so the system prompt is built for its workspace

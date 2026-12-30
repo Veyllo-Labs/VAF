@@ -11392,14 +11392,19 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                                    "status": "refused", "reason": _refused})
                         continue
                     # The note is what restores: the next load of this chat rebuilds, a message
-                    # that overtakes the command included. The command only makes that load come
-                    # now, with its figures, so one that cannot be queued costs nothing else.
+                    # that overtakes the command included. The command makes that load come now,
+                    # with its figures. When it cannot be queued nothing comes, so the answer is
+                    # a refusal. The note stays: one that a background append left is not told
+                    # apart from this one, and the rebuild it causes is what was asked for.
                     note_transcript_changed(str(session_id))
                     try:
                         enqueue_system_command(f"LOAD_SESSION:{session_id}",
                                                user_scope_id=manager.get_connection_user(websocket))
                     except Exception as e:
                         append_domain_log("webui", f"LOAD_SESSION:{session_id} not queued: {_why(e)}")
+                        await websocket.send_json({"type": "context_restore", "sessionId": session_id,
+                                                   "status": "refused", "reason": "error"})
+                        continue
                     await websocket.send_json({"type": "context_restore", "sessionId": session_id,
                                                "status": "queued"})
 

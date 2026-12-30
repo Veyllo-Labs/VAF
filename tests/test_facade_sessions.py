@@ -143,7 +143,7 @@ def test_keep_identity_keeps_the_caller(store, monkeypatch):
     agent.load_session_context(ALICE_CHAT)
     bind_identity(agent, Identity(scope=ALICE, username="alice"))
 
-    def broken(session_id, *, same_chat):
+    def broken(session_id, *, same_chat, stored=None):
         agent._current_user_scope_id, agent._current_username = BOB, "bob"
         raise RuntimeError("the load failed")
 
@@ -261,7 +261,7 @@ def test_a_failed_engine_load_names_no_chat(store, monkeypatch):
     agent = _facade(user_scope=ALICE, session=ALICE_CHAT)
     core = agent.core
 
-    def broken(session_id, *, same_chat):
+    def broken(session_id, *, same_chat, stored=None):
         raise RuntimeError("the load failed")
 
     monkeypatch.setattr(core, "_enter_session", broken)

@@ -314,7 +314,7 @@ PostgreSQL (pgvector) + Redis back the memory system; both are optional for embe
 | `memory_profile_cache_chars` | `4000` | Admin-only. Ceiling on the `known_facts` block, the retrieved user-profile summary injected into every system prompt of the user's own turns. Measured before it existed: 9,471 characters, more than a third of the whole system message, growing 38% in 20 days with nothing bounding it. Cut at a line boundary and marked as cut, at the writer AND at the reader, so a cache from before the ceiling is bounded on the next turn rather than the next refresh. `0` turns the ceiling off. |
 | `memory_hybrid_rrf_k` | `60` | Reciprocal-rank-fusion constant. |
 | `memory_compaction_enabled` | `True` | Compact long histories. |
-| `memory_compaction_interval` | `15` | Turns between compaction checks. |
+| `memory_compaction_interval` | `15` | Turns between compaction checks. `0`: after every turn. |
 | `memory_compaction_max_tokens` | `4000` | Target size of a compaction summary. |
 | `resume_compaction_enabled` | `True` | Compact on session resume. |
 | `attachment_rag_*` | (12 keys) | Per-attachment RAG: `attachment_rag_enabled` (`True`), `attachment_rag_k` (`4`), `attachment_rag_threshold` (`0.28`), `attachment_rag_ttl_hours` (`24`), plus hierarchical/lexical/size tuning. See config.py. |

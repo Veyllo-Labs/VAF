@@ -88,6 +88,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- With `memory_compaction_interval` set to `0` the context gauge gets its figures too.
 - A reply the agent took back and tried again is no longer kept in a terminal chat or delivered
   with an automation's result. What it wrote before a tool call stays in both.
 - For applications built on VAF: when the last answer of a turn is empty, `Agent.run` no longer

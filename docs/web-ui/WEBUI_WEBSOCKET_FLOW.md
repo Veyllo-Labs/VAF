@@ -777,7 +777,9 @@ name the snapshot's digest.
   message while the agent's own history is shortened, so afterwards it has the whole chat; what does
   not fit its context is shortened again. Nothing stored changes. Answered on the asking socket with
   `context_restore`: `queued`, or `refused` with the reason `busy` (a turn of that chat runs or waits)
-  or `error` (the chat cannot be read), and then nothing changed. The rebuild happens at the next load
+  or `error` (the chat cannot be read, or the load could not be queued). Then no load and no figures
+  come; only after a load that could not be queued is the next message still answered from the whole
+  chat. The answers come in the order of the requests. The rebuild happens at the next load
   of that chat, which the server queues at once (`LOAD_SESSION`); a message that comes in between is
   answered from the whole chat as well. The queued load takes the goal,
   the summary, the files and the errors noted from the chat's stored state (`runtime_state`), as any

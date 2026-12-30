@@ -30,7 +30,8 @@ NO_FIGURES = "No figures for this chat yet. They come once the agent has read it
 BUSY = "A reply is being written; restore once it has ended (esc stops it)."
 BUSY_ELSEWHERE = "A reply is being written; restore once it has ended."
 TOO_OLD = "The running VAF service is too old for this. Restart VAF."
-UNREADABLE = "The VAF service could not read this chat, so nothing was changed."
+UNREADABLE = "The VAF service could not do this now. The stored chat is unchanged."
+CHAT_CHANGED = "Another chat opened before the restore went out; nothing was changed."
 UNANSWERED = "The VAF service did not answer. Try `restore` again."
 
 FIRST = "MINE7Q the first question"
@@ -178,6 +179,50 @@ def test_a_chat_that_cannot_be_read_changes_nothing(make_agent, why):  # noqa: F
     assert agent.history == before and agent.current_session_id == chat
 
 
+def test_the_chat_is_read_once(make_agent, monkeypatch):  # noqa: F811
+    """The file goes away right after the look at it: the chat that was read is the one built up.
+    MUTATION: read the file again for the rebuild - red."""
+    from vaf.core.session import SessionManager
+    agent, real = _two_chats(make_agent), SessionManager.load
+    stored = SessionManager().storage_dir / f"{OWNER_SESSION}.json"
+
+    def _once(self, sid, *a, **k):
+        chat = real(self, sid, *a, **k)
+        stored.unlink(missing_ok=True)
+        return chat
+    monkeypatch.setattr(SessionManager, "load", _once)
+    assert agent.restore_context() is True
+    assert FIRST in _whole(agent) and not stored.exists()
+
+
+@pytest.mark.parametrize("at", ["init_chat", "model_text", "_compress_history_if_needed"])
+@pytest.mark.parametrize("noted", [False, True])
+def test_a_rebuild_that_fails_leaves_the_live_chat(make_agent, monkeypatch, at, noted):  # noqa: F811
+    """An error while the chat is built up, before, among and after its messages: False, and the
+    agent goes on with what it had; a message stored behind it is still to be read. MUTATION:
+    start an empty conversation there; empty it as a failed switch does; put nothing back; forget
+    the note - red."""
+    from vaf.core import session
+    agent = _two_chats(make_agent)
+    agent._current_user_scope_id, agent._current_username = CALLER_SCOPE, "carol"
+    agent.context_manager.intent.primary_goal = "the live goal"
+    names = ("history", "prompt_manager", "main_persistence", "current_session_id",
+             "_current_user_scope_id", "_current_username", "_is_new_session")
+    before = {name: getattr(agent, name) for name in names}
+    messages = list(agent.history)
+
+    def _fails(*a, **k):
+        raise RuntimeError("not now")
+    monkeypatch.setattr(session if at == "model_text" else agent, at, _fails)
+    if noted:
+        session.note_transcript_changed(OWNER_SESSION)
+    assert agent.restore_context() is False
+    assert {name: getattr(agent, name) for name in names} == before
+    assert agent.history == messages
+    assert agent.context_manager.intent.primary_goal == "the live goal"
+    assert _noted(OWNER_SESSION) is noted
+
+
 def test_the_archives_have_no_reader_left():
     """The files name no chat, so no method hands one back. MUTATION: bring one back - red."""
     from vaf.core.context import ContextManager
@@ -210,6 +255,20 @@ def test_the_figures_carry_the_goal_the_files_and_the_errors(make_agent, monkeyp
     assert {"tokens", "max_tokens", "percent", "message_count", "rag_preview", "system_tokens",
             "history_tokens", "tools_tokens", "user_turn_count", "compaction_interval",
             "compaction_progress"} <= set(stats)
+
+
+def test_an_interval_of_zero_still_gives_the_figures(make_agent, monkeypatch):  # noqa: F811
+    """`memory_compaction_interval` 0 stores memories after every turn; there is no progress to
+    count. MUTATION: divide by it - red, no figures at all."""
+    from vaf.core.config import Config
+    agent, real = _two_chats(make_agent), Config.get
+    monkeypatch.setattr(Config, "get", staticmethod(
+        lambda key, *a: 0 if key == "memory_compaction_interval" else real(key, *a)))
+    seen = _figures_of(agent, monkeypatch)
+    agent._broadcast_context_status()
+    (_sid, stats), = seen
+    assert (stats["compaction_interval"], stats["compaction_progress"]) == (0, 0)
+    assert stats["tokens"] > 0 and stats["max_tokens"] > 0
 
 
 def _a_worker_takes_the_next(agent, queue):
@@ -298,15 +357,21 @@ def test_a_restore_is_noted_and_queued(monkeypatch, tmp_path, queued):
     assert queued.seen == [(f"LOAD_SESSION:{SID}", {"user_scope_id": SCOPE})]
 
 
-def test_a_command_that_cannot_be_queued_still_restores(monkeypatch, tmp_path):
-    """The note alone makes the next load rebuild. MUTATION: refuse, or let the error out - red."""
+def test_a_command_that_cannot_be_queued_is_refused(monkeypatch, tmp_path):
+    """No load comes and no figures, so it is not called queued, and it is answered once. The next
+    message still reads the whole chat. MUTATION: say queued, or say both; let the error out; take
+    the note back - red."""
     import vaf.core.task_queue as tq_mod
     with _bob(monkeypatch, tmp_path) as (ws, _server):
         def _full(command, **k):
             raise RuntimeError("the queue is full")
         monkeypatch.setattr(tq_mod, "enqueue_system_command", _full)
         _send(ws, {"type": "restore_context", "sessionId": SID})
-        assert _frames_until(ws, "context_restore")[-1]["status"] == "queued"
+        assert _frames_until(ws, "context_restore")[-1] == {
+            "type": "context_restore", "sessionId": SID, "status": "refused", "reason": "error"}
+        monkeypatch.setattr(tq_mod, "enqueue_system_command", lambda command, **k: None)
+        _send(ws, {"type": "restore_context", "sessionId": SID2})
+        assert _frames_until(ws, "context_restore")[-1]["sessionId"] == SID2
     assert _noted(SID)
 
 
@@ -601,6 +666,90 @@ def test_the_answer_for_a_chat_left_says_nothing_in_the_next(boot):  # noqa: F81
     assert (UNREADABLE,) not in events.of("system_note")
 
 
+def test_during_a_switch_only_the_chat_on_screen_counts(boot, monkeypatch):  # noqa: F811
+    """The reader is already on the next chat while the person sees the last one: `restore` sends
+    nothing and says why, and `context` shows no figures of the chat that is not on screen yet.
+    MUTATION: restore the bridge's chat; clear the figures after the chat is drawn - red."""
+    boot.service.chats[OTHER] = [{"role": "user", "content": "the other one"}]
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    _push(boot.service, CHAT, **_FULL)
+    assert _until(lambda: bridge._figures)
+    real, tried = bridge._draw_transcript, []
+
+    def _in_between(*a, **k):
+        tried.append((str(bridge.session.id), bridge._shown_id))
+        bridge.restore_context()
+        bridge.show_context()
+        return real(*a, **k)
+    monkeypatch.setattr(bridge, "_draw_transcript", _in_between)
+    bridge.load_session(OTHER)
+    assert _until(lambda: bridge._shown_id == OTHER)
+    assert tried == [(OTHER, CHAT)]
+    assert not [f for f in boot.service.sent if f["type"] == "restore_context"]
+    assert events.of("system_note")[:2] == [(CHAT_CHANGED,), (NO_FIGURES,)]
+    assert events.of("context_status") == []
+
+
+_LATE = {"busy": {"type": "context_restore", "sessionId": CHAT, "status": "refused",
+                  "reason": "busy"},
+         "queued": {"type": "context_restore", "sessionId": CHAT, "status": "queued"},
+         "denied": {"type": "error", "code": "access_denied", "message": "Access denied",
+                    "command": "restore_context"}}
+
+
+@pytest.mark.parametrize("late", sorted(_LATE))
+def test_a_late_answer_settles_its_own_request(boot, monkeypatch, late):  # noqa: F811
+    """The first wait ran out and the person asked again: the first answer is the first request's
+    and says nothing, the second one is told. MUTATION: give an answer to whoever waits; forget a
+    request when its wait ends - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("restore_context")
+    monkeypatch.setattr(sb, "RESTORE_TIMEOUT_S", 0.05)
+    bridge.restore_context()
+    assert _until(lambda: events.of("system_note") == [(UNANSWERED,)])
+    monkeypatch.setattr(sb, "RESTORE_TIMEOUT_S", 600)
+    bridge.restore_context()
+    boot.service.push(_LATE[late])
+    other = "busy" if late == "queued" else "queued"
+    boot.service.push(_LATE[other])
+    said = BUSY_ELSEWHERE if other == "busy" else RESTORED
+    assert _until(lambda: len(events.of("system_note")) == 2)
+    assert events.of("system_note") == [(UNANSWERED,), (said,)]
+    assert not bridge._waits and not bridge._restores
+
+
+def test_the_late_refusal_of_a_chat_left_is_not_the_next_ones(boot):  # noqa: F811
+    """A refusal names no chat: the oldest request takes it, not the one of the chat now open.
+    MUTATION: give a refusal to whoever waits - red."""
+    boot.service.chats[OTHER] = [{"role": "user", "content": "the other one"}]
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("restore_context")
+    bridge.restore_context()
+    bridge.load_session(OTHER)
+    assert _until(lambda: bridge._shown_id == OTHER)
+    bridge.restore_context()
+    boot.service.push(_LATE["denied"])
+    boot.service.push({"type": "context_restore", "sessionId": OTHER, "status": "queued"})
+    assert _until(lambda: (RESTORED,) in events.of("system_note"))
+    assert (UNREADABLE,) not in events.of("system_note")
+
+
+def test_a_restore_that_was_not_sent_awaits_no_answer(boot, monkeypatch):  # noqa: F811
+    """MUTATION: keep it listed - red (it would take the answer of the next one)."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    real = bridge._send
+    monkeypatch.setattr(bridge, "_send", lambda *a, **k: False)
+    bridge.restore_context()
+    assert not bridge._waits
+    monkeypatch.setattr(bridge, "_send", real)
+    bridge.restore_context()
+    assert _until(lambda: (RESTORED,) in events.of("system_note"))
+
+
 def test_a_restore_is_not_waited_for_over_a_lost_connection(link):  # noqa: F811
     """It says so, once, and the next connection answers nothing of it. MUTATION: drop the wait
     without a word; keep it - red (a refusal of the next connection is taken for it)."""
@@ -612,6 +761,9 @@ def test_a_restore_is_not_waited_for_over_a_lost_connection(link):  # noqa: F811
     assert link.again()
     assert not bridge._waits
     assert events.of("system_note").count((UNANSWERED,)) == 1
+    link.service.silent.clear()
+    bridge.restore_context()                # its answer is its own, not the lost one's
+    assert _until(lambda: (RESTORED,) in events.of("system_note"))
 
 
 def test_restore_over_the_real_handler(real):  # noqa: F811

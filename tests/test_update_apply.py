@@ -140,7 +140,7 @@ def test_apply_non_git_converts_and_resets(patched, monkeypatch):
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     calls = patched.git.calls
     heads = [c[0] for c in calls]
-    assert "init" in heads                                   # converted to a git checkout
+    assert any("init" in c for c in calls)                   # converted to a git checkout
     assert any(c[0] == "remote" and uc.REPO_URL in c for c in calls)  # origin -> official repo
     assert ["reset", "--hard", "9" * 40] in calls            # adopts the tag's commit
     assert "checkout" not in heads                           # never uses checkout in the non-git path
@@ -153,7 +153,8 @@ def test_apply_non_git_dry_run_changes_nothing(patched, monkeypatch):
     with pytest.raises(typer.Exit):
         upd._apply(dry_run=True, assume_yes=True, target_tag=None)
     heads = [c[0] for c in patched.git.calls]
-    assert "init" not in heads and "reset" not in heads and "fetch" not in heads
+    assert not any("init" in c for c in patched.git.calls)
+    assert "reset" not in heads and "fetch" not in heads
     assert patched.events["stopped"] == 0 and patched.events["started"] == 0
 
 

@@ -333,6 +333,8 @@ def test_commands_to_type_are_never_cut(result_file, monkeypatch):
     got = uc.read_update_result()
     assert got["by_hand"] == {"reason": "r" * 1000, "commands": ["stop", f"run {folder}", "start"],
                               "folder": str(folder), "powershell": False, "solve_first": False}
+    uc.write_update_result("failed", "1", "2", steps=uc.by_hand("x", ["y"], folder, solve_first=True))
+    assert uc.read_update_result()["by_hand"]["solve_first"] is True
     assert got["error"].splitlines()[2:] == [f"VAF folder: {folder}", "stop", f"run {folder}", "start"]
     for wrong in (None, "x", [], {}, {"commands": "x"}, {"commands": []}):
         result_file.write_text(json.dumps({"outcome": "failed", "error": "x", "by_hand": wrong}))

@@ -129,10 +129,11 @@ the result name the commands that finish it (`by_hand` in the result: `reason`, 
 `folder`, `powershell`, `solve_first` when they help only once the cause in `reason` is gone;
 `error` holds the same as text). The same holds for `vaf update --recover`.
 
-A converted archive has no version to go back to. When its run fails or is killed after the stop,
-VAF stays stopped, the outcome is `recover_needed` and `by_hand` names what finishes the update:
+A converted archive has no version to go back to. When its run fails after the stop, VAF stays
+stopped, the outcome is `recover_needed` and `by_hand` names what finishes the update:
 `vaf update --tag <version>` before the new files are there, afterwards the package step and
-`vaf update --recover`, which then installs the rest and starts VAF. A run that finds the newest
+`vaf update --recover`, which then installs the rest and starts VAF. A killed run writes no
+outcome; the next `vaf update` goes on, or names the command that does. A run that finds the newest
 version in place but the breadcrumb of a cut off run beside it says so instead of "Already up to
 date".
 

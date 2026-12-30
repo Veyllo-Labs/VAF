@@ -322,6 +322,22 @@ def test_an_updater_that_is_gone_frees_the_lane_and_gets_a_result(client, applia
     assert args[0] == outcome and args[2] == ("2" if breadcrumb else "") and kw["error"]
 
 
+def test_a_late_request_writes_nothing_over_a_new_update(client, appliable, monkeypatch):
+    """Another request has settled the old run and a new update began while this one was looking.
+    MUTATION: write the result before the marker is compared - red."""
+    _started(client, monkeypatch, 121)
+    written = []
+    monkeypatch.setattr(sr, "write_update_result", lambda *a, **k: written.append(a))
+
+    def meanwhile():
+        monkeypatch.setattr(sr, "_update_started_at", sr._now())
+        return None
+
+    monkeypatch.setattr(sr, "read_last_update", meanwhile)
+    sr._settle_refused_update()
+    assert written == [] and sr._update_started_at
+
+
 @pytest.mark.parametrize("seconds, running", [(121, True), (60, False), (121, None)])
 def test_an_updater_that_may_be_at_work_keeps_the_lane(client, appliable, monkeypatch, seconds, running):
     """It holds the lock, has not had the time to take it, or nobody can tell. MUTATION: drop one of

@@ -753,6 +753,9 @@ def has_no_branch(root: Path) -> bool:
     commit beside others, and for a branch file a power loss emptied, and those hold a person's
     work. Whether the index does too is the updater's question (`vaf.cli.cmd.update`), before it
     resets anything.
+
+    Named boundary: packed refs count as a branch without being read. The updater never packs
+    them; where a person did, the update ends with nothing changed.
     """
     git = root / ".git"
     try:

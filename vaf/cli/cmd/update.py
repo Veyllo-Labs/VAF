@@ -130,21 +130,34 @@ def _staged_in_archive(root: Path) -> "list[str]":
     """Files a person has put into the index of an archive that has a `.git` without a commit.
 
     The updater leaves the index empty until its reset, and one that was cut off in the reset
-    leaves exactly the release it had fetched, whose tag it had set (earlier updaters as well). A file
-    changed since then counts too."""
+    leaves exactly the release it had fetched. Its breadcrumb names that one (earlier updaters'
+    as well): a tag a person made says nothing. A file changed since then counts too.
+
+    Named boundary: a change the person told git to hide (`update-index --assume-unchanged`) is
+    not seen."""
     code, listed, err = _git(root, "ls-files", "--cached")
     if code != 0:
         raise _UpdateError(f"git could not read the files of the VAF folder: {err or code}")
     if not listed:
         return []
-    _, tags, _ = _git(root, "for-each-ref", "--format=%(refname)", "refs/tags/v*")
-    for tag in tags.splitlines():
-        if _git(root, "diff", "--cached", "--quiet", tag)[0] == 0:
-            code, changed, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
+    for tag in _fetched_tags():
+        if _git(root, "diff", "--cached", "--quiet", f"refs/tags/{tag}")[0] == 0:
+            # Not through `_git`: it strips, and the state of the first file may begin with a space.
+            code, changed, err = run_git(["status", "--porcelain", "--untracked-files=no"], cwd=str(root))
+            if code != 0:
+                raise _UpdateError(f"git could not read the files of the VAF folder: {err or code}")
             # Without a commit every file is new: "A " as in the index, "AM" changed since.
             return [line for line in changed.splitlines()
                     if line[:2] != "A " and line.split(maxsplit=1)[-1] not in _SELF_CHURN_PATHS]
     return listed.splitlines()
+
+
+def _fetched_tags() -> "list[str]":
+    """The releases an unfinished run, and unfinished runs before it, had set out to install."""
+    ended = update_check.read_last_update() or {}
+    earlier = ended.get("earlier_tags")
+    tags = [ended.get("target_tag"), *(earlier if isinstance(earlier, list) else [])]
+    return list(dict.fromkeys(tag for tag in tags if isinstance(tag, str) and tag))
 
 
 def _no_git_lock(root: Path) -> None:
@@ -650,7 +663,8 @@ def _convert_to_git_checkout(root: Path, assume_yes: bool) -> bool:
             UI.event("Update", "Cancelled. To update, re-install with `git clone` or the official "
                      "installer (see the README).")
             return False
-    code, _, err = _git(root, "init")
+    # The format is named because `has_no_branch` tells a cut off conversion by its files.
+    code, _, err = _git(root, "-c", "init.defaultRefFormat=files", "init")
     if code != 0:
         UI.error(f"git init failed: {err or 'unknown error'} (is git installed?)")
         return False
@@ -707,7 +721,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
                 own_files = _staged_in_archive(root)
             _no_git_lock(root)
     except _UpdateError as e:
-        UI.error(f"{e}. Cannot update safely.")
+        UI.error(f"{str(e).rstrip('.')}. Cannot update safely.")
         if not dry_run:
             update_check.write_update_result("failed", __version__, "", error=str(e))
         raise typer.Exit(1)
@@ -926,6 +940,8 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
                     tag_object: str, commit: str, files: Path, downloads: Path, non_git: bool, cur_sha: str,
                     cur_branch: str, churn_paths: "list[str]") -> None:
     """Stop VAF, put the fetched version and its checked packages in place and start it."""
+    unfinished = update_check.read_last_update()
+    earlier = _fetched_tags() if non_git else []
     # The breadcrumb says that VAF is being changed. While it exists the web server keeps the
     # update lane taken, so it must not be there before the check above has passed.
     update_check.write_breadcrumb({
@@ -933,12 +949,16 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
         "branch": cur_branch,
         "from_version": __version__,
         "target_tag": target,
+        "earlier_tags": earlier,
         "started_at": datetime.now(timezone.utc).isoformat(),
     })
     previous = None
     try:
         UI.info("Stopping VAF service...")
         previous = _stop_service()
+        if non_git:
+            # Once more: the reset below asks nobody, and the stop can take a while.
+            _still_the_same_checkout(root, "")
 
         if churn_paths:
             UI.info("Restoring updater-managed files (npm lockfile churn)...")
@@ -994,6 +1014,19 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
     except Exception as e:
         UI.error(f"Update failed: {e}")
         reason = getattr(e, "code", None)
+        if isinstance(e, _ChangedMeanwhile):
+            # Nothing was changed yet: the version that ran starts again.
+            if unfinished:
+                update_check.write_breadcrumb(unfinished)
+            else:
+                update_check.clear_breadcrumb()
+            try:
+                _start_service(previous)
+                UI.print("Nothing was changed, and VAF was started again.")
+            except Exception:
+                UI.warning("Nothing was changed, but VAF did not start again; run `vaf start`.")
+            update_check.write_update_result("failed", __version__, target_version, error=str(e))
+            raise typer.Exit(1)
         if non_git:
             # There is no version to go back to: this install was a downloaded archive. VAF stays
             # stopped and the breadcrumb stays, so the next run does not take the files for done.
@@ -1080,6 +1113,13 @@ def _recover() -> None:
             update_check.write_update_result("recover_needed", from_version, target_version, steps=left)
             raise typer.Exit(1)
         update_check.clear_breadcrumb()
+        there = _head(root)
+        if _git(root, "rev-parse", "--verify", "--quiet", f"refs/tags/{target_tag}^{{commit}}")[1] != there:
+            # Somebody has put another version into the folder since then.
+            update_check.write_update_result("rolled_back", from_version, target_version)
+            UI.warning(f"The folder does not hold {target_tag}. The version that is in it has its "
+                       "packages again. Run `vaf update` for the new one.")
+            return
         update_check.write_update_result("succeeded", from_version, target_version)
         UI.success("The update is finished.")
         return

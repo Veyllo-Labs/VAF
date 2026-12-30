@@ -558,14 +558,13 @@ def _state(root):
 def _own_repository(checkout, how):  # noqa: F811
     """A `.git` without a commit that is no cut off conversion. Returns what the update says."""
     root = checkout.root
-    if how == "staged" or how == "changed after the reset":
+    if how in ("staged", "tagged", "changed after the reset", "added after the reset"):
         shutil.move(root / ".git", root.parent / "git-of-before")
-        if how == "staged":
+        if how in ("staged", "tagged"):
             run_git(root, "init", "-q")
             run_git(root, "remote", "add", "origin", "https://example.invalid/mine.git")
         else:
             _cut_off_in_the_reset(checkout)
-            checkout.breadcrumb.unlink()
     elif how == "emptied branch":
         (root / ".git" / "refs" / "heads" / "main").write_bytes(b"")
         (root / ".git" / "packed-refs").unlink(missing_ok=True)
@@ -580,18 +579,27 @@ def _own_repository(checkout, how):  # noqa: F811
     (root / "own.txt").write_text("a file of the person\n")
     if how == "changed after the reset":
         return "local changes"
+    if how == "added after the reset":       # git lists it first, and its state begins with a space
+        run_git(root, "checkout-index", "-f", "-a")
+        (root / ".aaa").write_text("a file of the person\n")
+        run_git(root, "add", "-N", ".aaa")
+        return "local changes"
     if how != "emptied branch":
         run_git(root, "add", "-A")
-    return "local changes" if how == "staged" else "could not read the commit"
+    if how == "tagged":
+        run_git(root, "tag", "vmine", run_git(root, "write-tree"))
+    return "local changes" if how in ("staged", "tagged") else "could not read the commit"
 
 
 @pytest.mark.parametrize("command", ["update", "dry run", "recover"])
-@pytest.mark.parametrize("how", ["staged", "changed after the reset", "orphan", "orphan, packed", "emptied branch"])
+@pytest.mark.parametrize("how", ["staged", "tagged", "changed after the reset",
+                                 "added after the reset", "orphan", "orphan, packed", "emptied branch"])
 def test_a_repository_of_a_person_is_never_reset(checkout, how, command):  # noqa: F811
     """No file, staged file, branch or `origin` changes, VAF is not stopped, and the button does not
     do it either: it is off, or runs into the same end. MUTATION: take any `.git` without a commit
     for a cut off conversion; do not look into the index; do not look whether the files still are
-    the index's; look for the branch of HEAD only - red."""
+    the index's; look for the branch of HEAD only; take every tag for a fetched release; strip
+    what git lists - red."""
     checkout.release()
     reason = _own_repository(checkout, how)
     before = _state(checkout.root)
@@ -624,6 +632,60 @@ def test_files_a_person_adds_during_the_download_end_the_conversion(archive, mon
     _apply(1)
     assert archive.events == ["check"] and files_of(archive.root) == before
     assert run_git(archive.root, "ls-files") == "requirements.txt"
+
+
+@pytest.mark.parametrize("cut_off_before", [False, True])
+@pytest.mark.parametrize("what", ["staged", "committed"])
+def test_files_a_person_adds_during_the_stop_are_kept(archive, monkeypatch, what, cut_off_before):
+    """Nothing is reset and VAF runs again. MUTATION: look at them only before the stop; leave VAF
+    stopped; keep the breadcrumb of this run - red."""
+    if cut_off_before:
+        _cut_off_in_the_reset(archive)
+    crumb = uc.read_last_update()
+    stop = upd._stop_service
+
+    def stopping():
+        (archive.root / "own.txt").write_text("a file of the person\n")
+        run_git(archive.root, "add", "own.txt")
+        if what == "committed":
+            run_git(archive.root, "commit", "-q", "-m", "mine")
+        return stop()
+
+    monkeypatch.setattr(upd, "_stop_service", stopping)
+    before = files_of(archive.root)
+    _apply(1)
+    assert archive.events == ["check", "stop", "start"]
+    assert files_of(archive.root) == {**before, "own.txt": files_of(archive.root)["own.txt"]}
+    assert archive.outcome["outcome"] == "failed" and uc.read_last_update() == crumb
+
+
+def test_an_archive_cut_off_twice_goes_on(archive):
+    """The index is the first run's release, the breadcrumb the second one's. MUTATION: forget the
+    earlier release - red."""
+    _cut_off_in_the_reset(archive)
+    archive.release("9.9.10")
+    uc.write_breadcrumb({"recorded_head": "", "target_tag": "v9.9.10", "earlier_tags": upd._fetched_tags()})
+    _apply(target_tag="v9.9.10")
+    assert archive.events == ["check", "stop", "install", "start"]
+
+
+def test_an_archive_becomes_a_checkout_whatever_format_git_prefers(archive, monkeypatch):
+    """MUTATION: leave the format to git's settings - red where git knows reftable."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "init.defaultRefFormat")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "reftable")
+    _apply()
+    assert archive.events == ["check", "stop", "install", "start"]
+    assert not (archive.root / ".git" / "reftable").exists()
+
+
+def test_a_recovery_of_another_version_is_no_success(archive):
+    """The person put a version of their own into the folder. MUTATION: record "succeeded"
+    whatever lies there - red."""
+    _cut_off_in_the_reset(archive)
+    run_git(archive.root, "commit", "-q", "-m", "mine")
+    upd._recover()
+    assert archive.outcome["outcome"] == "rolled_back" and not archive.breadcrumb.exists()
 
 
 def test_an_archive_whose_packages_fail_names_what_finishes_it(archive, monkeypatch):

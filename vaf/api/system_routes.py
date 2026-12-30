@@ -151,14 +151,14 @@ def _settle_refused_update() -> None:
         waited = (datetime.now(timezone.utc) - started).total_seconds()
         if running is None or waited < _UPDATER_START_SECONDS:
             return
+    with _update_lock:
+        if _update_started_at != started_at:
+            return      # another request was faster, and a new update may be writing its own result
         if not of_this_run:
             write_update_result(
                 "recover_needed" if unfinished else "failed", __version__,
                 str((unfinished or {}).get("target_tag") or "").removeprefix("v"),
                 error="The updater ended before it was finished. Its last lines are in the log.")
-    with _update_lock:
-        if _update_started_at != started_at:
-            return
         _update_started_at = None
         container_jobs.release(container_jobs.UPDATE)
 

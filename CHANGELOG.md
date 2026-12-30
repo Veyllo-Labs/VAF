@@ -18,7 +18,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- PowerPoint files can be read again: `read_file` and the librarian show the text of a `.pptx`
+- PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`
   instead of an error.
 
 ### Security
@@ -28,9 +28,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   keeps the folder of one account or room on another disk through a link: move `VAF_Projects` or
   the Documents folder as a whole instead, those may be links. Administrators reach their files
   as before; for a room's shared folder the rule holds for them too.
-- The file tools open exactly the file they checked, even if something in its folder changes at
-  that moment. This covers `read_file`, the librarian, the document viewer, mail attachments and
-  single-file uploads over SSH and FTP.
+- `read_file`, the librarian, the document viewer, mail attachments and single-file uploads over
+  SSH and FTP open the file they checked. A file that changed in that moment is refused, and the
+  answer says to try again.
+- These tools refuse a file in a folder that you may enter but not list. Give the folder read
+  permission to open it.
 
 ## [0.1.0a39] - 2026-12-29
 

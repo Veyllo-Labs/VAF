@@ -1064,9 +1064,9 @@ through only split-horizon names the local resolver does not know.
   their own data. Symlinks are resolved at check time and the real path is
   re-checked. The attachment is opened as the file that was checked (`walk_allowed`,
   `JudgedEntry.open`), and its BYTES are read inside the jail window and embedded in the
-  MIME, for every account: something put in its place after the check, or before the send,
-  is not what goes out (the non-imap_ready delegate that used to read paths in the
-  transport is gone). Guarded by `tests/test_mail_config_and_jail_guards.py` and
+  MIME, for every account. An attachment that is no longer the checked file ends the send, and
+  the answer says that no mail was sent (the non-imap_ready delegate that used to read
+  paths in the transport is gone). Guarded by `tests/test_mail_config_and_jail_guards.py` and
   `tests/test_checked_file_is_opened.py`.
 - Rate limiting: failed IMAP credential tests feed the per-IP login limiter.
 

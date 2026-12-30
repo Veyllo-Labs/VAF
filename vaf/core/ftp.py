@@ -501,7 +501,8 @@ def upload(session: Session, local: Path, remote: str, *,
     """A file to `remote` (its full path there), or a folder INTO `remote`. Folders: links,
     .git, .vaf and whatever the file tools would not read (`walk_allowed`) left out, the whole
     size checked against `limit` before the first byte. Either way what is sent is the file
-    that was judged; one that changed meanwhile is an `FtpError`. Returns
+    that was judged; one that changed meanwhile is an `FtpError`, one that is gone or cannot be
+    read any more the ``OSError`` of opening it. Returns
     {"files": n, "bytes": n}, for a folder with "left_out", the number of entries the file
     tools do not read."""
     stop = _stop_check(check_stop)

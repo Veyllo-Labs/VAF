@@ -39,6 +39,7 @@ while it is still text, when it is longer than any file system opens (`is_overlo
 `PATH_CHARS_MAX`; a single name: `NAME_CHARS_MAX`), and the containment comparison asks the
 one parent that can equal the root (`_within`) instead of all of them.
 """
+import errno
 import logging
 import os
 import shutil
@@ -1175,7 +1176,7 @@ def open_for_read(path, *, expect_folder=None):
         raise
 
 
-_ENTRY_CHANGED = "the file or its folder changed while it was being opened"
+_ENTRY_CHANGED = "the file or its folder changed while it was being opened; try again"
 
 
 class JudgedEntry:
@@ -1258,7 +1259,8 @@ class JudgedWalk:
 
     - ``judge(path)`` gives the refusal for a path, or "" when it may be read. It is asked for
       the start (`PathEscape` with its text on a refusal, the one thing iterating raises) and
-      for every entry, on the entry's path and on its path without links.
+      for every entry, on the entry's path and on its path without links; for the start and
+      for a link, whose path is resolved in between, always both.
     - A refused entry is left out and counted (``left_out``, complete once the walk is). A
       refused folder is not opened. A refused link counts when ``wanted`` takes its name, also
       where it leads to a folder: the count does not tell what is behind it.
@@ -1361,10 +1363,15 @@ class JudgedWalk:
         try:
             real, st = self._follow(path)
         except PermissionError as e:
-            raise PathEscape(f"{path} cannot be read: no permission to open its folder") from e
+            raise PathEscape(f"{path} cannot be read: its folder, or one above it, gives no "
+                             "permission to open it. Check the folder's permissions.") from e
         except (OSError, ValueError) as e:
+            if getattr(e, "errno", None) == errno.ENAMETOOLONG:
+                raise PathEscape(f"{path} cannot be read: the file name is too long") from e
             raise PathEscape(f"{path} cannot be resolved") from e
-        refusal = self._judge_target(real) if real != path else ""
+        # Also where the two are spelled alike: a link that stood on the way when ``path`` was
+        # judged may be the folder itself by now.
+        refusal = self._judge_target(real)
         if refusal:
             raise PathEscape(refusal)
         if st is not None and _stat.S_ISLNK(st.st_mode):

@@ -1044,7 +1044,6 @@ _READS_PAST_IT = {
                                         "staged for one transfer"),
     "vaf/core/browser_jar.py": ("_linux_start_ticks", "/proc"),
     "vaf/core/file_revision.py": ("revision_of", "the person's document"),
-    "vaf/core/ftp.py": ("upload", "the person's file"),
     "vaf/core/learn_ledger.py": ("file_sha256", "the person's document"),
     "vaf/core/recovery_kit.py": ("renew_recovery_kit", "the note, written once per key"),
     "vaf/core/secure_store.py": ("ensure_pre_migration_backup", "an error keeps the old keys"),
@@ -1063,7 +1062,6 @@ _READS_PAST_IT = {
                                  "a leaf is issued again, and the authority itself is read "
                                  "through the helper"),
     "vaf/tools/browser_agent.py": ("_fold_session_tmp_back _run_browser", "this run's own files"),
-    "vaf/tools/ssh.py": ("run", "the person's file"),
     "vaf/tray.py": ("<module> start_uvicorn _run_icon_and_window", "the null device, a page "
                     "shipped with VAF"),
 }

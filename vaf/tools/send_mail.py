@@ -217,13 +217,14 @@ class SendMailTool(BaseTool):
                 try:
                     entry = walk_allowed(str(resolved)).start()
                 except PathEscape as e:
-                    return str(e)
+                    return f"Email not sent: {e}"
                 if entry.is_file:
                     try:
                         with entry.open() as fh:
                             payload = fh.read()
                     except Exception as e:
-                        return f"Could not read attachment {resolved.name}: {e}"
+                        return (f"Email not sent: could not read attachment {resolved.name}: "
+                                f"{e}")
                     attachments.append({"path": str(resolved), "filename": resolved.name})
                     att_bytes.append({
                         "filename": resolved.name,

@@ -134,6 +134,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
         try:
             from vaf.core.agent_events import publish
             from vaf.core.subagent_ipc import get_current_session_id
+            from vaf.core.path_jail import PathEscape, describe_error
             from vaf.core.session import SessionManager
             from vaf.tools.librarian import LibrarianTool
         except ImportError as e:
@@ -152,16 +153,18 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
             return f"Error: Could not read file: {e}"
 
         name = path.name
-        new_doc = {"name": name, "content": content, "path": str(path)}
+        # No document without its bytes: the text above was read from the path once more, so a
+        # refusal here can mean it is another file's.
         try:
             with entry.open() as f:
                 raw = f.read()
-            new_doc["data"] = base64.b64encode(raw).decode("ascii")
-            mime_type, _ = mimetypes.guess_type(str(path))
-            if mime_type:
-                new_doc["mimeType"] = mime_type
-        except Exception:
-            pass
+        except (PathEscape, OSError) as e:
+            return f"Error: Could not read file: {describe_error(e)}"
+        new_doc = {"name": name, "content": content, "path": str(path),
+                   "data": base64.b64encode(raw).decode("ascii")}
+        mime_type, _ = mimetypes.guess_type(str(path))
+        if mime_type:
+            new_doc["mimeType"] = mime_type
 
         try:
             session_mgr = SessionManager()

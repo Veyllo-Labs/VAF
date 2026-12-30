@@ -1892,6 +1892,8 @@ Remove duplicates and ensure smooth flow.
             
             return f"### File: {file_path.name}\n\n```\n{content}\n```"
             
+        except PathEscape as e:
+            return f"[ERROR] {e}"
         except PermissionError:
             return (
                 f"[LIBRARIAN_ERROR type=permission_denied]\n"

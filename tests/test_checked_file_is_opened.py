@@ -188,15 +188,18 @@ def test_an_own_file_is_read_also_through_a_link_inside(accounts, reader, kind):
 def test_a_file_swapped_after_the_check_is_not_read(accounts, handles, reader, kind, place):
     """MUTATION, one per branch of either reader: open ``entry.path`` there - red. Hand the
     workbook branch ``os.path.realpath(entry.path)`` - red. Let `JudgedEntry.open` pass on what
-    `open_for_read` says - red (the answer names the other account's folder)."""
+    `open_for_read` says - red (the answer names the other account's folder). Leave out the
+    librarian's own ``except PathEscape`` - red (it called the text file corrupted)."""
     path = _pair(accounts, f"f.{kind}", kind)
     with _swapped_after_judging(accounts, PLACES[place].format(path.name)):
         answer = READERS[reader](path)
     _nothing_of_the_other(answer, kind)
-    if kind == "png":
+    if kind == "png" and reader == "read_file":
         assert _shown(kind, MINE) not in answer
     else:
-        assert "changed while it was being opened" in answer, answer
+        assert "changed while it was being opened; try again" in answer, answer
+    if reader == "librarian":
+        assert answer.startswith("[ERROR] ") and "corrupted" not in answer
     if reader == "read_file" and kind != "png":
         assert answer.startswith(ReadFileTool.failure_openers)
 
@@ -237,14 +240,33 @@ def _viewed(monkeypatch, path):
 
 
 def test_the_viewer_stores_the_checked_file(accounts, handles, monkeypatch):
-    """MUTATION: `open(path, "rb")` for the raw bytes - red."""
+    """MUTATION: `open(path, "rb")` for the raw bytes - red; store the document without its bytes
+    when they are refused - red."""
     path = _pair(accounts, "f.txt")
     _answer, (shown,) = _viewed(monkeypatch, path)
     assert MINE in shown["content"] and base64.b64decode(shown["data"]) == MINE.encode()
     with _swapped_after_judging(accounts, "a/b"):
         answer, documents = _viewed(monkeypatch, path)
     _nothing_of_the_other(answer + repr(documents))
-    assert all("data" not in d for d in documents)
+    assert documents == [] and answer == (
+        "Error: Could not read file: the file or its folder changed while it was being opened; "
+        "try again")
+
+
+def test_the_viewer_opens_no_document_whose_file_is_gone(accounts, monkeypatch):
+    """MUTATION: catch `PathEscape` alone for the raw bytes - red."""
+    from vaf.tools.librarian import LibrarianTool
+    path = _pair(accounts, "f.txt")
+    monkeypatch.setattr(LibrarianTool, "_read_file", lambda *_a, **_k: path.unlink() or MINE)
+    answer, documents = _viewed(monkeypatch, path)
+    assert documents == [] and answer == "Error: Could not read file: No such file or directory"
+
+
+def test_the_viewer_says_what_is_no_file(accounts, monkeypatch):
+    """MUTATION: leave out the question before `_open_in_viewer` - red."""
+    path = _pair(accounts, "f.txt")
+    for asked, words in ((path.parent, "Not a file"), (path.with_name("no.txt"), "File not found")):
+        assert _viewed(monkeypatch, asked) == (f"Error: {words}: {asked}", [])
 
 
 def _mailed(monkeypatch, path):
@@ -270,7 +292,9 @@ def test_a_mail_carries_the_checked_attachment(accounts, handles, monkeypatch):
     assert files == [MINE.encode()]
     with _swapped_after_judging(accounts, "a/b"):
         answer, files, count = _mailed(monkeypatch, path)
-    assert answer.startswith("Could not read attachment f.txt") and not files and not count
+    assert answer == ("Email not sent: could not read attachment f.txt: the file or its folder "
+                      "changed while it was being opened; try again")
+    assert not files and not count
     _nothing_of_the_other(answer)
 
 
@@ -286,7 +310,7 @@ def test_a_missing_attachment_is_left_out_and_a_refused_one_ends_the_send(accoun
     swapped = accounts[1] / "a" / "b" / "f.txt"
     monkeypatch.setattr(sm, "_resolve_path", lambda _p: (swapped, None))
     answer, _files, count = _mailed(monkeypatch, accounts[0] / "a" / "b" / "f.txt")
-    assert answer == "Access denied: outside your own data" and not count
+    assert answer == "Email not sent: Access denied: outside your own data" and not count
 
 
 def _over_ssh(monkeypatch, path):
@@ -329,6 +353,32 @@ def test_an_upload_sends_the_checked_file(accounts, handles, monkeypatch, upload
     _nothing_of_the_other(answer)
 
 
+@pytest.mark.parametrize("upload", [_over_ssh, _over_ftp])
+def test_an_upload_of_what_is_no_file_says_so(accounts, monkeypatch, upload):
+    """MUTATION: leave out the question for a file in vaf/tools/ssh.py or vaf/core/ftp.py - red."""
+    missing = _pair(accounts, "f.txt").with_name("no.txt")
+    answer, sent = upload(monkeypatch, missing)
+    assert answer.rstrip(".") == f"Error: {missing} is not a file or a folder" and sent == []
+
+
+def test_an_upload_over_the_limit_is_not_begun(accounts, monkeypatch):
+    """MUTATION: leave out the size question in vaf/tools/ssh.py or vaf/core/ftp.py - red."""
+    from vaf.core import ftp, ssh
+    path = _pair(accounts, "f.txt")
+    monkeypatch.setattr(ssh, "MAX_TRANSFER_BYTES", len(MINE) - 1)
+    assert _over_ssh(monkeypatch, path) == ("Error: the file is larger than 500 MB.", [])
+    monkeypatch.setattr(ssh, "MAX_TRANSFER_BYTES", len(MINE))
+    assert _over_ssh(monkeypatch, path)[1] == [MINE.encode()]
+    made = []
+    session = SimpleNamespace(ftp=SimpleNamespace(
+        mkd=made.append, storbinary=lambda _c, fh, callback=None: fh.read()))
+    with user_jail(**WHO):
+        with pytest.raises(ftp.FtpError, match="the file is larger than"):
+            ftp.upload(session, path, "web/f.txt", limit=len(MINE) - 1)
+        assert made == []
+        assert ftp.upload(session, path, "web/f.txt", limit=len(MINE))["files"] == 1
+
+
 # -- 3. what a judged entry says ---------------------------------------------------------------
 
 @pytest.mark.parametrize("place", ["the file", "its folder"])
@@ -350,6 +400,26 @@ def test_what_opening_an_entry_raises_names_no_other_place(accounts, handles, pl
                 unread.stat()
             _nothing_of_the_other(str(moved.value))
     _nothing_of_the_other(str(refused.value))
+
+
+def test_a_path_is_judged_again_where_it_was_resolved(accounts, handles, monkeypatch):
+    """A folder on the way that was a link when the path was judged and is the folder itself when
+    it is resolved: the two spellings are equal, the places are not. MUTATION: ask only where
+    they differ - red."""
+    mine, other = accounts
+    _pair(accounts, "f.txt")
+    asked = other / "a" / "b" / "f.txt"
+    (other / "a").rename(other / "kept")
+    _link(other / "a", mine / "a")
+    real = JudgedWalk._follow
+
+    def follow(self, path):
+        (other / "a").unlink()
+        (other / "kept").rename(other / "a")
+        return real(self, path)
+
+    monkeypatch.setattr(JudgedWalk, "_follow", follow)
+    assert _read_file(asked) == "Access denied: outside your own data"
 
 
 def test_an_error_of_the_system_names_the_path_as_it_was_asked_for(accounts):
@@ -426,11 +496,21 @@ def test_a_folder_that_may_not_be_opened_is_a_clear_answer(accounts):
     path = _pair(accounts, "f.txt")
     path.parent.chmod(0o311)
     try:
-        words = f"{path} cannot be read: no permission to open its folder"
+        words = (f"{path} cannot be read: its folder, or one above it, gives no permission to "
+                 "open it. Check the folder's permissions.")
         assert _read_file(path) == f"Error: {words}"
         assert _librarian(path) == f"[ERROR] {words}"
     finally:
         path.parent.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no error of its own for it")
+def test_a_name_that_is_too_long_is_a_clear_answer(accounts):
+    """MUTATION: let it fall into "cannot be resolved" - red."""
+    path = accounts[0] / ("n" * 300 + ".txt")
+    words = f"{path} cannot be read: the file name is too long"
+    assert _read_file(path) == f"Error: {words}"
+    assert _librarian(path) == f"[ERROR] {words}"
 
 
 # -- 5. the document readers take an open file --------------------------------------------------
@@ -500,6 +580,48 @@ def test_a_given_file_is_measured_before_the_wait_and_again_at_the_read():
     given.write(b"6")
     with pytest.raises(OfficeFileUnreadable):
         held()
+
+
+def test_a_workbook_with_formulas_is_read_from_an_open_file_without_a_name(accounts):
+    """Reads that go over the file more than once, each from a file that stands at its end: the
+    ones that would calculate, and the streamed one of a workbook with too many cells. MUTATION: leave out the `seek` before the read - red."""
+    openpyxl = pytest.importorskip("openpyxl")
+    from vaf.core.workbook_model import read_workbook, workbook_text
+    book = openpyxl.Workbook()
+    book.active.append([20, 22, "=A1+B1"])
+    path = accounts[0] / "sum.xlsx"
+    book.save(path)
+    reads = {"=A1+B1": lambda f: workbook_text(f, calculate="on"),
+             "formulas are not shown": lambda f: workbook_text(f, max_cells=1),
+             "'20'": lambda f: repr(read_workbook(f, calculate="on").to_dict())}
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)), "rb") as fh:
+        for words, read in reads.items():
+            fh.seek(0, os.SEEK_END)
+            answer = read(fh)
+            assert answer == read(path) and words in answer
+            assert not fh.closed
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_a_scanned_pdf_is_read_by_either_tool(accounts, monkeypatch, reader):
+    """The text comes from the page's picture. MUTATION: leave the picture reading to a path,
+    ``str(file_path)`` for pypdfium2 - red."""
+    pytest.importorskip("pypdfium2")
+    pytest.importorskip("PIL")
+    path = _pair(accounts, "f.pdf", "pdf")
+    path.write_bytes(_pdf("x"))
+    monkeypatch.setattr(pdf_extract, "resolve_ocr_engine", lambda: ("vision", ""))
+    monkeypatch.setattr("vaf.core.vision_infer.vision_infer", lambda *_a, **_k: "READ " * 20)
+    assert "READ READ" in READERS[reader](path)
+
+
+def test_a_given_pdf_is_read_from_its_start(accounts):
+    """MUTATION: leave out the `seek` in `_pdf_file` - red."""
+    given = io.BytesIO(b"%PDF-1.4 and more")
+    given.seek(7)
+    with pdf_extract._pdf_file(given) as fh:
+        assert fh is given and fh.tell() == 0
+    assert not given.closed
 
 
 def _no_pdfplumber(monkeypatch):

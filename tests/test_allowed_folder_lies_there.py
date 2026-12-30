@@ -46,7 +46,7 @@ def _link(link: Path, target: Path) -> None:
     if link.is_dir():
         link.rename(link.with_name(link.name + "-before"))
     try:
-        link.symlink_to(target, target_is_directory=True)
+        link.symlink_to(target, target_is_directory=target.is_dir())
     except (OSError, NotImplementedError):
         pytest.skip("no links on this host")
 

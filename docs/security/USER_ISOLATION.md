@@ -486,13 +486,14 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   `tests/test_walk_allowed.py` compares both ways over random trees, tries every walking tool
   on one project and refuses a new walk in `vaf/tools` that does not go through it.
 - **A tool that reads one file opens the file it judged.** The same entry, for a single path:
-  `walk_allowed(path).start()` judges it once and `entry.open()` opens what was judged, so
-  asking about one file and reading another is not possible when something is renamed or
-  linked in between. `read_file` and the librarian (every file type, the preview of a large
-  file included), the raw bytes of `document_viewer`, the attachments of `send_mail` and the
+  `walk_allowed(path).start()` judges it once and `entry.open()` opens the file that was
+  judged. `read_file` and the librarian (every file type, the preview of a large file
+  included), the raw bytes of `document_viewer`, the attachments of `send_mail` and the
   single-file uploads of `ssh` and `ftp` read this way, and hand the open file, not the path,
   to the PDF, Word, PowerPoint and workbook readers. When the file is no longer the judged
-  one, the answer says that it changed and names no other place. Guarded by
+  one, the answer says that it changed and names no other place. A file in a folder that may be
+  entered but not listed (mode 0711) is refused, because the folder itself is opened: give it
+  read permission. Guarded by
   `tests/test_checked_file_is_opened.py`. This is about tools that read the file
   themselves, in the same call; one that hands a path on to another program judges that path
   by the same rule.

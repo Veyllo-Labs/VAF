@@ -26,6 +26,7 @@ from textual.filter import LineFilter
 from vaf.cli.commands import parse, suggest
 from vaf.cli.history import append_history, load_history
 from vaf.cli.themes import ThemeManager
+from vaf.cli.tui_app.local_commands import REPLAY_CAP
 from vaf.cli.tui_app.screens import (
     ApiKeyScreen,
     ConfirmScreen,
@@ -233,6 +234,7 @@ class TuiEvents:
     def voice_done(self, text, note):        self._ui(self._app_call, "voice_done", text, note)
     def tool_rows(self, rows):               self._ui(self._app_call, "show_tools", rows)
     def ask_yes(self, question, on_yes):     self._ui(self._app_call, "ask_yes", question, on_yes)
+    def maintenance(self, snap, started):    self._ui(self._app_call, "maintenance_changed", snap, started)
     def setting_saved(self, key, value, problem=""): self._ui(self._app_call, "setting_saved", key, value, problem)
 
     def _app_call(self, name, *args) -> None:
@@ -326,6 +328,11 @@ def maintenance_notice(snap: dict, *, started: bool) -> str:
     re-embed, the database migration."""
     from vaf.core.local_engine import MAINTENANCE_KIND
     counts = f"({snap.get('done', 0)}/{snap.get('total', 0)})"
+    if snap.get("unseen"):
+        # It ended while this terminal was not connected to the service that ran it.
+        return ("vLLM setup is no longer running - see Settings > AI & Model or `vaf engine`"
+                if snap.get("kind") == MAINTENANCE_KIND
+                else "database migration is no longer running - see logs/memory.log")
     if snap.get("kind") == MAINTENANCE_KIND:
         if started:
             return f"vLLM setup running in the background {counts}"
@@ -502,7 +509,7 @@ class VafApp(App):
     }
     PaletteScreen { align: center top; background: rgba(0, 0, 0, 0.5); }
     #palette-box {
-        width: 60; height: auto; max-height: 20; margin-top: 3;
+        width: 60; max-width: 100%; height: auto; max-height: 20; margin-top: 3;
         background: $surface; border: round $vaf-border; padding: 1 1;
     }
     #palette-input { background: $background; border: none; margin-bottom: 1; }
@@ -648,14 +655,16 @@ class VafApp(App):
                 from vaf.core.maintenance_state import MAINTENANCE
                 snap = MAINTENANCE.snapshot()
                 if snap["active"] and not maint_was_active:
-                    self.call_from_thread(self.notify, maintenance_notice(snap, started=True),
-                                          timeout=6.0)
+                    self.call_from_thread(self.maintenance_changed, snap, True)
                 elif maint_was_active and not snap["active"]:
-                    self.call_from_thread(self.notify, maintenance_notice(snap, started=False),
-                                          timeout=6.0)
+                    self.call_from_thread(self.maintenance_changed, snap, False)
                 maint_was_active = snap["active"]
             except Exception:
                 pass
+
+    def maintenance_changed(self, snap: dict, started: bool) -> None:
+        """A machine-level job started or ended, of this process or of the service."""
+        self.notify(maintenance_notice(snap, started=started), timeout=6.0)
 
     # helpers ------------------------------------------------------------------------
     @property
@@ -738,7 +747,9 @@ class VafApp(App):
             self._avatar_host.avatar.set_state(_avatar_state(state))
 
     def set_context(self, used: int, total: int) -> None:
+        """The gauge; without a `total` the figures of the chat on screen are not known."""
         self.query_one("#contextbar", ContextBar).set_usage(used, total)
+        self.query_one("#statusstrip", StatusStrip).refit()
 
     # transcript mutations (called by TuiEvents, always on the UI thread) ------------
     def begin_agent_message(self) -> None:
@@ -808,11 +819,8 @@ class VafApp(App):
         if self.query_one("#sessions", SessionsPanel).has_class("visible"):
             self._bridge.request_session_list()
 
-    # The newest messages a replay paints as widgets. Enough to read back the
-    # working context; a 400-message session as 800 mounted widgets would make
-    # every switch pay seconds for scrollback nobody reads - /export carries
-    # the full record.
-    REPLAY_CAP = 40
+    # `/export` carries the full record.
+    REPLAY_CAP = REPLAY_CAP
 
     def replay_transcript(self, entries, fresh: bool) -> None:
         """Paint a session's conversation. `fresh` clears first (a session

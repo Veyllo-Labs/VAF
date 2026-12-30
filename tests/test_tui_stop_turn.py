@@ -1226,6 +1226,8 @@ def _one_sequence(queue, rng, chats, steps=40):
         agent_events.remove_event_listener(wire.hear)
     if bridge.busy or bridge.turn_running:
         broken.append(f"at rest, but counted as running (busy {bridge.busy})")
+    if bridge._ring is not None:
+        bridge._ring_over()                     # the ring after a turn that worked has had its time
     if events.of("presence") and events.of("presence")[-1] != ("idle", ""):
         broken.append(f"at rest, but the bar says {events.of('presence')[-1]}")
     sent = len(wire.presses)

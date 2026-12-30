@@ -30,6 +30,8 @@ turn: the message and its answer go into the chat, stamped now and with the turn
 `ask` opens a confirmation in a chat, which its viewers get at once and a load of the chat brings
 again; `gate_response` answers it (`gate_decision`), or nothing that is open (`gate_expired`);
 `decide` answers it from elsewhere. `press` is a key of a person who has read the question.
+`live` is what the chat's running turn did so far, sent as `live_replay` behind every loaded
+chat's `history_update`; `job` is the machine-level job `get_maintenance_status` names.
 `greeting` is what a `ServiceSocket` keeps of the first frame: which optional fields of `chat`
 the service takes (`chatFields`), none of them with `legacy=True`.
 `Recorder` is an events object that records every call.
@@ -98,6 +100,9 @@ class FakeService:
         self.account: Optional[str] = "ab12cd34"
         # What each turn asked.
         self.texts: Dict[str, str] = {}
+        # The live record per chat (its events), and the running maintenance job's frame.
+        self.live: Dict[str, List[Any]] = {}
+        self.job: Dict[str, Any] = {}
         # The open confirmation per chat, as its frame.
         self.asked: Dict[str, Dict[str, Any]] = {}
         if autoload:
@@ -144,6 +149,7 @@ class FakeService:
         after._made = self._made + 100
         if running:
             after.asked = self.asked
+            after.live = {sid: list(events) for sid, events in self.live.items()}
             after.turns = {sid: list(turns) for sid, turns in self.turns.items()}
             after.running = dict(self.running)
         for name, value in changes.items():
@@ -238,7 +244,7 @@ class FakeService:
     def history(self, sid: str) -> Dict[str, Any]:
         """The `history_update` that answers a load of a stored chat."""
         return {"type": "history_update", "sessionId": sid,
-                "isActive": bool(self.turns.get(sid)), "live": False,
+                "isActive": bool(self.turns.get(sid)), "live": bool(self.live.get(sid) or self.turns.get(sid)),
                 "messages": [*self.chats[sid], *(
                     {"role": "user", "content": self.texts.get(turn, "a message"), "turnId": turn}
                     for turn in self.turns.get(sid, []))]}
@@ -280,6 +286,9 @@ class FakeService:
             else:
                 self.subscribed = sid
                 self.push(self.history(sid))
+                if not self.legacy:
+                    self.push({"type": "live_replay", "sessionId": sid,
+                               "events": list(self.live.get(sid, []))})
                 if sid in self.asked:
                     self.push(dict(self.asked[sid]))
         elif kind == "gate_response":
@@ -318,6 +327,9 @@ class FakeService:
         elif kind == "get_tools":
             self.push({"type": "tools_list", "tools": list(self.tools),
                        **({"error": self.tools_error} if self.tools_error else {})})
+        elif kind == "get_maintenance_status":
+            self.push({"type": "maintenance_progress", "kind": "", "active": False, "done": 0,
+                       "total": 0, "pct": 0.0, "phase": "", "error": "", **self.job})
         elif kind == "get_sessions":
             self.push({"type": "session_list", "sessions": self.rows()})
         elif kind == "save_config":

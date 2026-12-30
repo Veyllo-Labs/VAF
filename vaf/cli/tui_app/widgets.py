@@ -794,7 +794,8 @@ class ContextBar(Static):
     It shares its row with the key hints and gives ground first when the two
     do not fit: the token counts go, then the caption and half the bar. The
     percentage is the last thing standing, because it is the number a user
-    actually reads off this bar.
+    actually reads off this bar. Without a total nothing is known yet (a chat
+    just opened): the bar is empty and has no figure, since 0 % would be one.
     """
 
     LEVELS = ("full", "short", "bare")
@@ -802,11 +803,11 @@ class ContextBar(Static):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._used = 0
-        self._total = 1
+        self._total = 0
         self._level = "full"
 
     def on_mount(self) -> None:
-        self.set_usage(0, 1)
+        self.set_usage(0, 0)
 
     def set_level(self, level: str) -> None:
         if level in self.LEVELS and level != self._level:
@@ -825,11 +826,15 @@ class ContextBar(Static):
 
     @staticmethod
     def _parts(used: int, total: int, level: str):
-        total = max(1, int(total or 1))
+        total = max(0, int(total or 0))
         used = max(0, int(used or 0))
-        pct = min(100, int(used / total * 100))
         cells = 18 if level != "bare" else 10
-        filled = int(pct / 100 * cells)
+        if not total:
+            return "Context" if level != "bare" else "", "▱" * cells, "", ""
+        # Whole numbers throughout: a figure too large for a float would raise, on the UI thread at
+        # the next resize.
+        pct = min(100, used * 100 // total)
+        filled = pct * cells // 100
         return (
             "Context" if level != "bare" else "",
             "▰" * filled + "▱" * (cells - filled),
@@ -840,7 +845,7 @@ class ContextBar(Static):
     def set_usage(self, used: int, total: int) -> None:
         self._used, self._total = used, total
         caption, bar, pct, tail = self._parts(used, total, self._level)
-        percent = int(pct.rstrip("%"))
+        percent = int(pct.rstrip("%") or 0)
         color = "$success"
         if percent > 70:
             color = "$warning"
@@ -850,7 +855,8 @@ class ContextBar(Static):
         if caption:
             chunks.append(f"[$vaf-muted]{caption}[/]")
         chunks.append(f"[{color}]{bar}[/]")
-        chunks.append(f"[bold $text]{pct}[/]")
+        if pct:
+            chunks.append(f"[bold $text]{pct}[/]")
         if tail:
             chunks.append(f"[$vaf-muted]{tail}[/]")
         self.update(" ".join(chunks))
@@ -908,8 +914,14 @@ class StatusStrip(Horizontal):
     detail first, static hints go last and whole.
     """
 
-    def on_resize(self, event: events.Resize) -> None:
-        self.fit(event.size.width)
+    def on_resize(self, _event: events.Resize) -> None:
+        self.refit()
+
+    def refit(self) -> None:
+        """The row or the figures changed. The width is the row's without its padding, which
+        the event's size would count as room."""
+        if self.size.width:
+            self.fit(self.size.width)
 
     def fit(self, width: int) -> None:
         try:

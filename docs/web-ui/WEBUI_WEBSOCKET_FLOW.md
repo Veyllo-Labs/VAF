@@ -1074,7 +1074,7 @@ name the snapshot's digest.
   Any other running download (the first-run GGUF, a vLLM model of an engine switch) can be
   cancelled only by an admin. It is never answered: a refused cancel is silent.
 - `get_maintenance_status` (no payload): the snapshot for a client that connects during a
-  maintenance job; `page.tsx` sends it on connect. Answered with `maintenance_progress`
+  maintenance job; `page.tsx` and the attached terminal send it on connect. Answered with `maintenance_progress`
   (`{ kind, active, done, total, pct, phase, error }`). A finished job is answered as no job
   (`kind: ""`, `active: false`), so a reload does not show its closing banner again.
 - **Custom tools (admin):** `create_custom_tool` (`{ name, code, shared_with? }`, `name` in

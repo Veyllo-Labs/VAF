@@ -925,7 +925,7 @@ def test_a_reply_nobody_here_asked_for(link, case):
         _stream(after, "For the browser.", turn="turn-b")
         assert _until(lambda: _said(events)[-1] == ".")
         return
-    assert not bridge.turn_running
+    assert bridge.turn_running == (case == "cut off, another runs")
     assert link.notes() == ([] if case == "stored" else [sb.REPLY_CUT_OFF_NOTE])
     assert len(events.of("transcript_replay")) == (case == "stored")
 

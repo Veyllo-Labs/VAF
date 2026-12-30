@@ -22,6 +22,13 @@ import threading
 
 logger = logging.getLogger(__name__)
 
+# How long the avatar shows that a turn which used tools worked, before it rests again.
+SUCCESS_RING_S = 1.6
+# The newest entries a replay draws: the messages of a stored chat, the steps of a reply that runs
+# already. Enough to read back the working context; a widget costs time to mount, so hundreds of
+# them would make every switch pay seconds for scrollback nobody reads.
+REPLAY_CAP = 40
+
 
 def emit_optional(events, name: str, *args) -> None:
     """An event a recorder or an older events object may not have; never raises."""

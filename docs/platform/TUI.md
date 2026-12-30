@@ -111,7 +111,8 @@ the right, and the two do not fit together below roughly 120 columns. Rather
 than let the row clip mid-label, the strip does the arithmetic itself: the
 context bar drops its token counts first, then its caption and half its cells,
 and only when that is not enough do whole hint pairs drop from the right. What
-is shown is always shown whole.
+is shown is always shown whole. While the figures of the chat on screen are not
+known, the bar is empty and has no number.
 
 ## Architecture: a client over the framework seams
 
@@ -548,7 +549,31 @@ goes past what was shown is added (a stream of reasoning only, a round whose las
 not extend what was shown); a final text that differs from what was shown, rather than
 extending it, is not fed again. The engine's retraction before a retry removes nothing here:
 the retry's text starts a bubble of its own below. A second message while a turn runs is
-queued by the service, as in the browser.
+queued by the service, as in the browser. After a turn that used tools the avatar shows its ring for
+a moment, as in process, unless the turn was stopped or failed. Named boundary: no frame tells of a
+stop pressed elsewhere, so the ring also follows such a reply when the stop hit no running tool.
+
+**The gauge.** Its figures belong to the chat on screen. When another chat or a new one opens, the
+bar is empty until the service sends that chat's own (`context_status`), at the latest with the
+chat's next reply.
+
+**A chat whose reply is being written.** Opening it shows the question and what the agent has done so
+far, its text and its tool cards, and the rest follows below; a reply that has written nothing yet
+shows as running too, and esc stops it. A turn of a timer or a messenger has no question on record.
+Messages that wait behind the reply come after what it has done so far, with a line that says they are
+answered later. The service sends all this as one `live_replay` behind the chat, and the terminal
+draws each part of it only when it is not on the screen yet. Of a long reply it draws the newest 40
+steps and says how many it left out, and it says so when a part is missing because the service's
+record holds 64 KB of a text. The views of a sub-agent and of a workflow, which the replay can also
+hold, have no place in the terminal. Named boundary: a turn nobody asked for in this chat (a
+timer's, a messenger's, a sub-agent's summary) shows as running with its first word or step, because
+before that the service does not tell it from work that ends without a word.
+
+**Jobs of the service.** While the service sets up vLLM or migrates the memory database
+(`maintenance_progress`), the terminal shows one notice at the start and one at the end, also when
+the job began before the terminal connected (`get_maintenance_status`). A job that ended while the
+terminal was not connected is said to be no longer running, not how it went: the service does not
+tell that afterwards.
 
 **Provider, model and settings.** The picker (`c`, `/model`, AI Provider and API Model in
 Settings) works as in process, and the running service uses the choice from the next message on.
@@ -620,7 +645,8 @@ stores:
   nothing, and the note says that instead.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
-  note adds "The reply being written is not in it yet." while one runs, and a new chat says
+  note adds "The reply being written is not in it yet." while one runs, also when it was seen running
+  as the command was given and its chat is no longer on screen when the file is written, and a new chat says
   "Nothing to export yet: no message of this chat is stored.". `undo` and `export` run one at a
   time; one that has to wait says so.
 - The sub-agent tasks line reads the queue the service writes, for the chat on screen only.
@@ -743,7 +769,7 @@ The chat on screen is then opened again, and the service's answer decides about 
 | Found | Shown |
 |---|---|
 | Nothing new | the screen stays |
-| A message of this terminal waits or runs | the reply goes on where the screen stopped |
+| A message of this terminal waits or runs | the reply goes on where the screen stopped; what it did meanwhile comes with the chat |
 | The reply was finished meanwhile | the chat is drawn anew from the stored one, so it is there once and whole |
 | Others wrote in the chat meanwhile | their exchanges, below; a reply that still runs goes on in a new bubble under them |
 | A reply is neither stored nor running (the service stores a message with its answer) | its bubble closes with what was shown, and a line names it: the up arrow brings the message back, and part of it may have been done already when a tool had run. It is never sent again by itself: the agent may have acted on it already |

@@ -742,7 +742,8 @@ def test_the_started_again_program_opens_that_chat(start, stored_chat, monkeypat
     _store_chat(start)
     monkeypatch.setenv(RESTARTED_ENV, CHAT)
     start.invoke(*args)
-    assert start.store.service.sent == [{"type": "load_session", "id": CHAT}]
+    assert start.store.service.sent == [{"type": "load_session", "id": CHAT},
+                                        {"type": "get_maintenance_status"}]
     assert RESTARTED_ENV not in os.environ
 
 

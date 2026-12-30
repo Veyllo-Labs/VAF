@@ -33,7 +33,7 @@ import time
 from typing import Optional
 
 from vaf.cli.tui_app.local_commands import (
-    SESSION_MISSING_NOTE, LocalCommands, check_microphone)
+    SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands, check_microphone)
 from vaf.cli.tui_app.service_bridge import (
     ALREADY_STOPPING_NOTE, NOTHING_RUNNING_NOTE, STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE,
     STOPPED_NOTE)
@@ -292,7 +292,7 @@ class AgentBridge(LocalCommands):
                     def _settle():
                         if self._work is work:
                             self.events.presence("idle", "")
-                    timer = threading.Timer(1.6, lambda: self._queue.put(_settle))
+                    timer = threading.Timer(SUCCESS_RING_S, lambda: self._queue.put(_settle))
                     timer.daemon = True
                     timer.start()
                 else:

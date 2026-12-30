@@ -80,6 +80,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   read a Word or PowerPoint file attached before it, or a report it had opened there itself.
 - A second administrator can have the agent learn an attached document that lies outside their own
   project folder.
+- The terminal that is connected to the running VAF now shows a reply that was already being written
+  when you open its chat, and tells you when VAF starts and finishes setting up vLLM or migrating the
+  memory database. There, after `clear` and in a new chat, the context display no longer keeps the
+  old chat's value. The command palette (ctrl+p) fits a narrow window.
 
 ### Security
 

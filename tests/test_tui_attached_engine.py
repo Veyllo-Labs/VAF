@@ -24,7 +24,7 @@ import pytest
 from textual.widgets import Static
 
 from attach_harness import Recorder, press
-from test_tui_app_smoke import smoke_app  # noqa: F401
+from test_tui_app_smoke import _lane_done, smoke_app  # noqa: F401
 from test_tui_attached_switch import (  # noqa: F401 (the fixtures)
     _saves, _toasts, config_file, key_check, missing)
 from test_tui_service_bridge import (  # noqa: F401 (the fixtures)
@@ -571,6 +571,10 @@ def terminal(request, monkeypatch, route):  # noqa: F811
     fixture = request.getfixturevalue(
         "attached_app" if request.param == "attached" else "smoke_app")
     app, bridge, calls = fixture.app, fixture.bridge, []
+    if request.param != "attached":
+        # Its polls run on the agent's lane, which refuses a pick while it is busy.
+        for tick in ("drain_tick", "queue_tick"):
+            monkeypatch.setattr(type(bridge), tick, lambda self: None)
     monkeypatch.setattr(type(bridge), "apply_engine",
                         lambda self, engine, **kw: calls.append((engine, kw)))
     monkeypatch.setattr(type(bridge), "apply_provider_change",
@@ -580,6 +584,15 @@ def terminal(request, monkeypatch, route):  # noqa: F811
                           held=Held(monkeypatch, type(bridge), _state()))
     if request.param != "attached":
         bridge.shutdown()
+
+
+async def _started(pilot, terminal):
+    """The app is up, and its agent's lane is through with the session list and the context usage
+    of the start: it refuses a pick until then, which a slow machine shows."""
+    await pilot.pause()
+    if not getattr(terminal.bridge, "attached", False):
+        assert await _lane_done(pilot, terminal.bridge)
+        assert await _settle(pilot, lambda: not terminal.bridge.busy)
 
 
 @pytest.mark.parametrize("then, wanted", [
@@ -594,7 +607,7 @@ def test_a_newer_pick_replaces_one_whose_state_is_late(terminal, then, wanted):
     Config.set("provider", "anthropic")
 
     async def drive(pilot):
-        await pilot.pause()
+        await _started(pilot, terminal)
         app._model_chosen(("local", "", False, "vllm"))
         assert await _settle(pilot, lambda: len(held.asked) == 1)
         app._model_chosen(then)
@@ -616,7 +629,7 @@ def test_two_picks_ask_one_question(terminal):
     held.answer["vllm"].update(needs_install=True, download_gb_at_least=4.0)
 
     async def drive(pilot):
-        await pilot.pause()
+        await _started(pilot, terminal)
         for asked in (1, 2):
             app._model_chosen(("local", "", False, "vllm"))
             assert await _settle(pilot, lambda: len(held.asked) == asked)
@@ -639,7 +652,7 @@ def test_a_question_waits_for_the_one_that_is_open(terminal):
     held.answer["vllm"].update(needs_install=True, download_gb_at_least=4.0)
 
     async def drive(pilot):
-        await pilot.pause()
+        await _started(pilot, terminal)
         app._model_chosen(("local", "", False, "vllm"))
         assert await _settle(pilot, lambda: held.asked)
         app.push_screen(ConfirmScreen("Another one?"))
@@ -661,7 +674,7 @@ def test_a_pick_of_closed_settings_still_counts(terminal):
     Config.set("provider", "local")
 
     async def drive(pilot):
-        await pilot.pause()
+        await _started(pilot, terminal)
         screen = SettingsScreen()
         app.push_screen(screen)
         await pilot.pause()
@@ -1160,7 +1173,7 @@ def test_states_fuzz(attached_app, route, monkeypatch):  # noqa: F811
 # ── VAF's own app ───────────────────────────────────────────────────────────────────
 
 @pytest.fixture(params=["this machine", "network and tls"])
-def real(request, live_service, monkeypatch, no_engine):  # noqa: F811
+def real(request, live_service, monkeypatch, tmp_path, no_engine):  # noqa: F811
     """The terminal's bridge on VAF's own app and its real `/ws`: the server's own port, and the
     internal one it has while the local network and TLS are on, an instance of its own as the
     service builds it, where every request passes the sign-in as well. Only the switch, this
@@ -1171,8 +1184,10 @@ def real(request, live_service, monkeypatch, no_engine):  # noqa: F811
     import vaf.auth.crypto as crypto
     import vaf.core.instance as instance
     import vaf.core.parent_relay as parent_relay
+    import vaf.core.subagent_ipc as ipc_mod
     from door_harness import serving
     from vaf.core import container_jobs
+    from vaf.core.platform import Platform
     from vaf.harness.web_server import AppSettings, create_app
     base, token = live_service
     # What the routes read a token with. A token they cannot read counts as none, and a program on
@@ -1187,6 +1202,12 @@ def real(request, live_service, monkeypatch, no_engine):  # noqa: F811
     else:
         assert parent_relay.internal_api_base() == "http://127.0.0.1:8001"
         server = None
+    # A sub-agent queue of its own: the route counts the sub-agents in it, and the one of the test
+    # home can hold a file that an earlier test wrote with another key.
+    with monkeypatch.context() as scratch:
+        scratch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "queue"))
+        queue = ipc_mod.SubAgentIPC()
+    monkeypatch.setattr(ipc_mod, "_ipc_instance", queue)
     monkeypatch.setattr(container_jobs, "_running", None)
     monkeypatch.setattr(sr, "_engine_state", dict(sr._engine_state, running=False, result=None))
     monkeypatch.setattr(le, "state", lambda model=None: _state(running_replies="not the route's"))

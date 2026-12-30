@@ -143,6 +143,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   is being written or a message waits before it, and behind a switch "queued, runs after the switch".
   `/clear` speaks of a discarded reply only when there is one. Before, it could also hide the reply
   to your next message.
+- A file path that cannot exist because it holds a null byte is refused as an invalid path on every
+  system.
+- On Windows with Python 3.10 and 3.11, `vaf server ui try` starts no other program while it serves.
 
 ### Security
 

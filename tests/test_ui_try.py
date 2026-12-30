@@ -51,11 +51,40 @@ def _digest(folder: Path) -> dict:
             for path in sorted(folder.rglob("*")) if path.is_file()}
 
 
+# `platform.uname` as Windows' Python before 3.12 answers it the first time in a process: it runs
+# `ver` in up to three spellings through a shell and passes over a refusal. Later Pythons ask
+# Windows itself and other systems start nothing, so a server that asks behind its wall is seen
+# only there. Who asked is noted beside this file, which only a process without the wall can do.
+OLD_PLATFORM = """
+import os, platform, subprocess, sys
+answer = platform.uname
+
+def uname():
+    if platform._uname_cache is None:
+        for command in ("ver", "command /c ver", "cmd /c ver"):
+            try:
+                subprocess.check_output(command, stdin=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, shell=True)
+            except (OSError, subprocess.CalledProcessError):
+                continue
+            break
+        try:
+            with open(os.path.join(os.path.dirname(__file__), "asked.txt"), "a") as asked:
+                asked.write(" ".join(sys.argv) + "\\n")
+        except OSError:
+            pass
+    return answer()
+
+platform.uname = uname
+"""
+
+
 class Command:
     """The command as a person starts it. Their home holds a VAF of its own; the temporary folder
-    is the test's, so what is left behind can be seen. With `typing` its input is a terminal."""
+    is the test's, so what is left behind can be seen. With `typing` its input is a terminal, with
+    `site` its Python runs that folder's sitecustomize."""
 
-    def __init__(self, base: Path, *more, typing: bool = False):
+    def __init__(self, base: Path, *more, typing: bool = False, site: Path = None):
         self.home, self.temporary = base / "person", base / "temporary"
         (self.home / ".vaf" / "sessions").mkdir(parents=True)
         (self.home / ".vaf" / "config.json").write_text('{"provider": "deepseek"}', encoding="utf-8")
@@ -66,7 +95,8 @@ class Command:
         env.update({"HOME": str(self.home), "USERPROFILE": str(self.home),
                     "APPDATA": str(self.home / "roaming"), "LOCALAPPDATA": str(self.home / "local"),
                     "VAF_LOG_DIR": str(base / "logs"), "VAF_SKIP_DEP_CHECK": "1", "COLUMNS": "80",
-                    "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8",
+                    "PYTHONPATH": os.pathsep.join(str(p) for p in (site, ROOT) if p),
+                    "PYTHONIOENCODING": "utf-8",
                     **{name: str(self.temporary) for name in ("TMPDIR", "TEMP", "TMP")}})
         self.keys, far = os.openpty() if typing else (None, subprocess.DEVNULL)
         self.errors = open(base / "errors.txt", "wb")
@@ -111,7 +141,12 @@ class Command:
 
 @pytest.fixture(scope="module")
 def running(tmp_path_factory):
-    command = Command(tmp_path_factory.mktemp("ui-try"), typing=os.name != "nt")
+    base = tmp_path_factory.mktemp("ui-try")
+    site = base / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(OLD_PLATFORM, encoding="utf-8")
+    command = Command(base, typing=os.name != "nt", site=site)
+    command.asked = site / "asked.txt"
     yield command
     command.close()
 
@@ -393,8 +428,9 @@ def test_a_message_is_never_a_command(running, client, words):
     """The agent has the script's tools only and no workflows: whatever a message says and whatever
     is allowed, nothing runs, and nothing even gets as far as the wall, which would write it into
     the server's log. The machine's graphics card is not asked for either: that starts a program,
-    another one on each system. MUTATIONS: keep VAF's own tools; leave the model on "auto";
-    leave `workflows_enabled` on - red."""
+    another one on each system. The server runs with the `platform` of an older Python (above).
+    MUTATIONS: keep VAF's own tools; leave the model on "auto"; leave `workflows_enabled` on; ask
+    `platform.uname` first behind the wall - red."""
     from vaf.workflows.templates import WORKFLOW_TEMPLATES
     assert "deep_research" in WORKFLOW_TEMPLATES, "the name in the third message is no workflow"
     client.say(words)
@@ -409,6 +445,7 @@ def test_a_message_is_never_a_command(running, client, words):
     (log,) = running.temporary.glob("*/server.log")
     refused = [line for line in log.read_text(encoding="utf-8").splitlines() if "] refused " in line]
     assert refused == []
+    assert "try-child" in running.asked.read_text(encoding="utf-8"), "the older platform never ran"
     outcomes = [f["data"] for f in _of(frames, "tool_update") if f["subType"] != "start"]
     assert all(said.startswith("Error: Unknown tool") for said in outcomes), outcomes
     assert bool(outcomes) is ("tool_call" in words)

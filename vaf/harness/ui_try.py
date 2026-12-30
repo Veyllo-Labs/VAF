@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -719,6 +720,10 @@ def run_child(root: Path, port: int) -> None:
     """The child's whole life. It never returns: it ends the process without the engine's exit
     handlers, which would look for other VAF processes and for a model server to stop."""
     root = Path(root).resolve()
+    # Asked before the wall stands: on Windows before Python 3.12 the first question runs `ver`
+    # through cmd.exe, and a library asks it at import. `platform` keeps the answer for the life of
+    # the process. `platform.platform()` and `win32_ver()` start it again; nothing here calls them.
+    platform.uname()
     refuse_the_outside(root)
     try:
         _serve(root, port)

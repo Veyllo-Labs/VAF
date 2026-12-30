@@ -18,6 +18,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   project or chat folder that is a link, or behind a link that leads out of a chat's folder. It
   raises `vaf.WriteRefused` there. Pass the real path of your folder instead.
 
+### Added
+
+- For applications built on VAF: `vaf.document_text` gives the text of a Word or PowerPoint file
+  (`docs/EMBEDDING.md`).
+
 ### Changed
 
 - Documents, reports, workbooks, pictures and downloads that VAF saves into a chat's folder need an
@@ -30,9 +35,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
   or automation output any more, for administrators too. To save where such a link leads, name that
   folder by its own path.
+- Word and PowerPoint files are read in a separate process with a memory and time limit, as Excel
+  workbooks already are, and share their queue. A file that needs more is refused with the
+  reason, and when the reader is busy you are asked to try again. Long Word documents and large
+  tables open several times faster in the editor.
 
 ### Fixed
 
+- The document editor names what a Word file would lose on saving (unsupported content, pictures)
+  instead of saying it could not be read.
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not
   read a Word or PowerPoint file attached before it, or a report it had opened there itself.
 

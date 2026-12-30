@@ -14,6 +14,7 @@ import { useEditShortcuts } from '@/hooks/useEditShortcuts';
 import { cn, getApiBase } from '@/lib/utils';
 import EditorFileBanner from '@/components/EditorFileBanner';
 import { fileInfoFromResponse, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
+import { saveFailureKey } from '@/lib/workbookEdit';
 import {
   EditHistory, canRedo, canUndo, createEditHistory, historyShortcut, recordStep, redoStep, undoStep,
 } from '@/lib/editHistory';
@@ -756,6 +757,7 @@ export default function NativeDocxEditor({
   pendingFile = null, onOpenPending, onKeepDraft,
 }: NativeDocxEditorProps) {
   const tc = useTranslations('common');
+  const tf = useTranslations('editorFile');
   const shortcuts = useEditShortcuts(tc('ctrlKey'));
   // The model and its undo history change together: an edit records the model it
   // replaces, undo and redo move between the recorded snapshots. One state object keeps
@@ -776,6 +778,8 @@ export default function NativeDocxEditor({
   const [isSaving, setIsSaving] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A failed save, a notice above the editor: the draft stays in it.
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [selectedBlock, setSelectedBlock] = useState<SelectedBlock>(null);
   const [showWarnings, setShowWarnings] = useState(false);
@@ -834,6 +838,7 @@ export default function NativeDocxEditor({
       setFileInfo(info);
       onFileInfoRef.current?.(info);
       setConflict(null);
+      setSaveError(null);
       setLoadFailed(false);
       onExternalChangeHandledRef.current?.();
     } catch (e) {
@@ -968,7 +973,7 @@ export default function NativeDocxEditor({
   /** Save the model, naming the revision it was edited from (see web/lib/editorFile.ts). */
   const saveDocument = async (opts: { overwrite?: boolean; asCopy?: boolean } = {}) => {
     if (!documentModel || loadFailed) return;
-    setIsSaving(true); setError(null);
+    setIsSaving(true); setSaveError(null); setError(null); setSaveMessage(null);
     try {
       const outcome = await saveEditorFile(`${getApiBase()}/api/file/save-docx-native`, {
         path: filePath, document: documentModel,
@@ -977,7 +982,10 @@ export default function NativeDocxEditor({
       });
       if (!outcome.ok) {
         if (outcome.conflict) { setConflict(outcome.conflict); return; }
-        throw new Error(outcome.error || 'Save failed');
+        // Worded by its code where the document reader refused; the table's other sentences
+        // speak of a workbook.
+        const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
+        throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || 'Save failed'));
       }
       setConflict(null);
       const info: EditorFileInfo = { revision: outcome.revision, loss: [], editCopy: null };
@@ -1001,7 +1009,7 @@ export default function NativeDocxEditor({
         onFileInfo?.(next);
       }
       setSaveMessage(outcome.path || filePath); setTimeout(() => setSaveMessage(null), 5000);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Save failed'); }
+    } catch (e) { setSaveError(e instanceof Error ? e.message : 'Save failed'); }
     finally { setIsSaving(false); }
   };
 
@@ -1344,6 +1352,8 @@ export default function NativeDocxEditor({
         externalChange={externalChange}
         loadFailed={loadFailed}
         pendingFile={pendingFile}
+        saveError={saveError}
+        onRetrySave={() => void saveDocument()}
         onOpenPending={onOpenPending}
         onKeepDraft={onKeepDraft}
         onReload={() => { setConflict(null); void loadModel(); }}

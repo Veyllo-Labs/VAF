@@ -275,17 +275,47 @@ def _loop_stays_free(coro_factory):
 
 
 def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monkeypatch):
-    """The loss report and the conversion parse the file on every open and save; on the event
-    loop a large one held every other request. MUTATION: call them directly in the routes."""
+    """The conversion and the loss report wait for the reader on every open and save; on the
+    event loop that wait held every other request. MUTATION: call them directly in the
+    routes."""
     import time
 
+    from vaf.core import office_convert
     from vaf.harness import web_server as ws
-    monkeypatch.setattr(ws, "_office_loss_report",
-                        lambda target: time.sleep(0.5) or [])
-    monkeypatch.setattr(ws, "_pptx_to_html", lambda target: "<h2>Slide 1</h2>")
+    monkeypatch.setattr(office_convert, "convert",
+                        lambda *a, **k: time.sleep(0.5) or office_convert.Converted(b"{}"))
     deck = tree["own"].with_name("slow.pptx")
     deck.write_bytes(b"not really a deck")
+    letter = tree["own"].with_name("slow.docx")
+    letter.write_bytes(b"not really a letter")
     assert _loop_stays_free(lambda: ws.get_file_as_html(_request(TENANT), str(deck))) >= 4
+    assert _loop_stays_free(lambda: ws.get_file_as_docx_model(_request(TENANT), str(letter))) >= 4
+
+    # The two saves with their real `_save_editor_file`: only the wait for the reader is slow.
+    # Its answer, a busy reader, comes out as the route's 503 with nothing written.
+    from vaf import QueueBusy
+
+    def busy(*args, **kwargs):
+        time.sleep(0.5)
+        raise QueueBusy("document", "timeout")
+    monkeypatch.setattr(office_convert, "convert", busy)
+    before = {p: p.read_bytes() for p in letter.parent.iterdir()}
+    for route, body in (
+            (ws.save_file_as_docx_native, ws.FileSaveDocxNativeRequest(
+                path=str(letter), document={"title": "x", "sections": []},
+                base_revision=_rev(letter))),
+            (ws.save_file_as_pptx, ws.FileSaveRequest(
+                path=str(deck), content="<h2>x</h2>", base_revision=_rev(deck)))):
+        refused = []
+
+        async def saving():
+            try:
+                await route(body, _request(TENANT, path="/api/file/save"))
+            except HTTPException as e:
+                refused.append((e.status_code, e.detail["code"]))
+        assert _loop_stays_free(saving) >= 4, route.__name__
+        assert refused == [(503, "reader_busy")]
+    assert {p: p.read_bytes() for p in letter.parent.iterdir()} == before
 
     monkeypatch.setattr(ws, "_render_pptx", lambda html: time.sleep(0.5) or b"x")
     monkeypatch.setattr(ws, "_save_editor_file", lambda *a, **k: {"status": "ok"})
@@ -376,17 +406,18 @@ def _route(src: str, decorator: str) -> str:
     return src[start:end if end > 0 else len(src)]
 
 
-def test_the_document_editor_words_no_reader_failure_its_routes_cannot_send():
-    """The workbook reader's 503 (`reader_busy`, `reader_unavailable`) comes only from the
-    workbook routes, which the grid editor words itself (`saveFailureKey`); the routes the
-    Document Editor loads from and saves to never run that reader, so it keeps no wording for
-    it, and the save outcome carries the route's code in `refusal` only. A status alone never
-    decides the words: a missing extra is a 503 with its own sentence. MUTATION: put the
-    reader's 503 into /api/file/as-html - red; keep the dead load branch - red."""
+def test_a_load_shows_the_readers_sentence_as_it_comes():
+    """A busy reader or one that cannot start is a 503. The routes the document editors load
+    from send its sentence alone, a string like every other `detail` there, which the editors
+    show as it is, so a load has no wording for it. A plain file is read without the reader. A
+    status alone never decides the words: a missing extra is a 503 with its own sentence.
+    MUTATION: send the object on /api/file/as-html - red; keep a load branch for the reader in
+    the editor - red."""
     server = _src("vaf/harness/web_server.py")
-    for decorator in ('@router.get("/api/file")', '@router.get("/api/file/as-html")',
-                      '@router.post("/api/file/save")', '@router.post("/api/file/save-pptx")'):
+    for decorator in ('@router.get("/api/file")', '@router.post("/api/file/save")'):
         assert "_reader_unavailable" not in _route(server, decorator), decorator
+    for decorator in ('@router.get("/api/file/as-html")', '@router.get("/api/file/docx-model")'):
+        assert '_reader_unavailable_detail(e)["message"]' in _route(server, decorator), decorator
     editor = _src("web/components/DocumentEditor.tsx")
     lib = _src("web/lib/editorFile.ts")
     assert "status === 503" not in editor and "status === 503" not in lib
@@ -394,6 +425,41 @@ def test_the_document_editor_words_no_reader_failure_its_routes_cannot_send():
     assert "readerFailure" not in lib and "readerFailure" not in editor
     grid = _src("web/lib/workbookEdit.ts")
     assert "case 'reader_busy': return { ns: 'editorFile', key: 'readerBusySave' };" in grid
+
+
+@pytest.mark.parametrize("rel", ["web/components/DocumentEditor.tsx",
+                                 "web/components/NativeDocxEditor.tsx"])
+def test_a_save_the_reader_refused_is_worded_by_its_code(rel):
+    """In the person's language, from the catalogue: the changes are still here, and what to
+    do. The table of codes is the grid editor's (`saveFailureKey`), whose other sentences speak
+    of a workbook and are not taken; anything else keeps the server's own. The notice above the
+    editor carries it, with Save again. MUTATIONS: show `outcome.error` for every code - red;
+    leave the notice without the words or without its retry - red; put a failed save into the
+    load error - red."""
+    src = _src(rel)
+    save = src[src.index("const saveDocument = async"):]
+    save = save[:save.index("setIsSaving(false)")]
+    assert "const failure = saveFailureKey(outcome.refusal?.code, outcome.status);" in save
+    words = save[save.index("const failure = "):]
+    assert "throw new Error(failure?.ns === 'editorFile' ? tf(failure.key)" in words
+    assert "setSaveError(null);" in save and "setSaveError(e instanceof Error" in save
+    assert "setError(" not in save.replace("setError(null);", "")
+    assert "const tf = useTranslations('editorFile');" in src
+    banner = src[src.rindex("<EditorFileBanner"):] if "Native" in rel else src[src.index(
+        "<EditorFileBanner"):]
+    banner = banner[:banner.index("/>")]
+    assert "saveError={saveError}" in banner
+    assert "onRetrySave={() => void saveDocument()}" in banner
+    # A load that succeeds clears it.
+    load = src[src.index("const loadModel = " if "Native" in rel else "const loadDocument = "):]
+    load = load[:load.index("finally")]
+    assert "setSaveError(null);" in load
+    # No second table of the codes.
+    assert "reader_busy" not in src and "readerBusySave" not in src
+    for lang in ("en", "de", "ja", "ko", "th", "tr", "zh"):
+        import json
+        words = json.loads(_src(f"web/messages/{lang}.json"))["editorFile"]
+        assert words["readerBusySave"] and words["readerUnavailableSave"], lang
 
 
 def test_the_save_notice_gives_way_to_the_file_state_notices():

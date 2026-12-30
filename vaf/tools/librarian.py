@@ -1632,8 +1632,8 @@ Remove duplicates and ensure smooth flow.
                 An explicit range bypasses the size gate and the preview page
                 cap: extraction streams page by page now, so "read pages
                 100-120 of an 85 MB PDF" must extract that slice, not preview.
-            queue_key: Excel only - the caller's scope, the person the workbook's
-                load waits for in the shared workbook queue.
+            queue_key: Excel, Word and PowerPoint - the caller's scope, the person
+                the read waits for in the queue the three share.
             sheet/start_line/end_line: Excel only - one sheet and its rows, as
                 read_file takes them; without them the overview of every sheet.
         """
@@ -1773,35 +1773,15 @@ Remove duplicates and ensure smooth flow.
             # ═══════════════════════════════════════════════════════════
             elif ext == '.docx':
                 try:
-                    from vaf.core.office_package import open_word
+                    from vaf import document_text
                     with entry.open() as fh:
-                        doc = open_word(fh)
-                    
-                    content = []
-                    
-                    # Extract paragraphs
-                    for para in doc.paragraphs:
-                        text = para.text.strip()
-                        if text:
-                            content.append(text)
-                    
-                    # Extract tables
-                    if doc.tables:
-                        content.append("\n--- Tables ---")
-                        for i, table in enumerate(doc.tables[:5], 1):  # Limit to 5 tables
-                            content.append(f"\nTable {i}:")
-                            for row in table.rows[:10]:  # Limit to 10 rows per table
-                                row_text = " | ".join([cell.text.strip() for cell in row.cells])
-                                if row_text:
-                                    content.append(row_text)
-                    
-                    full_text = "\n".join(content)
-                    
+                        document = document_text(fh, kind="docx", queue_key=queue_key)
+                    full_text = document.text
+
                     # Truncate if too long
                     if len(full_text) > 15000:
                         full_text = full_text[:15000] + "\n\n... (truncated)"
-                    
-                    return f"### Word Document: {file_path.name}\n**Paragraphs:** {len(doc.paragraphs)}\n**Tables:** {len(doc.tables)}\n\n{full_text}"
+                    return f"### Word Document: {file_path.name}\n**Paragraphs:** {document.paragraphs}\n**Tables:** {document.tables}\n\n{full_text}"
                     
                 except ImportError:
                     return f"[ERROR] Word document support not installed. Run: pip install python-docx"
@@ -1846,31 +1826,13 @@ Remove duplicates and ensure smooth flow.
             # ═══════════════════════════════════════════════════════════
             elif ext == '.pptx':
                 try:
-                    from vaf.core.office_package import open_powerpoint
+                    from vaf import document_text
                     with entry.open() as fh:
-                        prs = open_powerpoint(fh)
-                    
-                    content = []
-                    content.append(f"**Slides:** {len(prs.slides)}\n")
-                    
-                    # Read first 20 slides
-                    for i, slide in enumerate(list(prs.slides)[:20], 1):
-                        content.append(f"\n--- Slide {i} ---")
-                        
-                        # Extract text from shapes
-                        for shape in slide.shapes:
-                            if hasattr(shape, "text") and shape.text.strip():
-                                content.append(shape.text)
-                    
-                    if len(prs.slides) > 20:
-                        content.append(f"\n... ({len(prs.slides) - 20} more slides not shown)")
-                    
-                    full_text = "\n".join(content)
-                    
+                        full_text = document_text(fh, kind="pptx", queue_key=queue_key).text
+
                     # Truncate if too long
                     if len(full_text) > 15000:
                         full_text = full_text[:15000] + "\n\n... (truncated)"
-                    
                     return f"### PowerPoint: {file_path.name}\n{full_text}"
                     
                 except ImportError:

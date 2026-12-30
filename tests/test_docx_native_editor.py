@@ -9,13 +9,18 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from vaf.core.docx_export import export_native_docx
-from vaf.core.docx_import import import_docx_to_native_model
+from vaf.core.docx_import import _native_model
 from vaf.core.docx_native_model import NativeDocxDocument, flatten_document_text
+from vaf.core.office_package import open_word
 
 
 SAMPLE_PNG_BASE64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9l9Y4AAAAASUVORK5CYII="
 )
+
+
+def _model_of(path: Path) -> NativeDocxDocument:
+    return _native_model(open_word(path), path.stem, str(path))
 
 
 def test_native_docx_document_roundtrip_dict_and_flatten():
@@ -89,7 +94,7 @@ def test_native_docx_document_roundtrip_dict_and_flatten():
     assert document.to_dict()["title"] == "Contract"
 
 
-def test_import_docx_to_native_model_preserves_block_order_and_structure(tmp_path: Path):
+def test_the_native_model_preserves_block_order_and_structure(tmp_path: Path):
     source = tmp_path / "source.docx"
     doc = Document()
     doc.core_properties.title = "Native Import"
@@ -105,7 +110,7 @@ def test_import_docx_to_native_model_preserves_block_order_and_structure(tmp_pat
     table.rows[0].cells[1].text = "Right"
     doc.save(source)
 
-    native = import_docx_to_native_model(source)
+    native = _model_of(source)
 
     assert native.path == str(source.resolve())
     assert native.sections[0].header.paragraphs[0].runs[0].text == "Header text"
@@ -119,7 +124,7 @@ def test_import_docx_to_native_model_preserves_block_order_and_structure(tmp_pat
     assert native.sections[0].blocks[3].type == "table"
 
 
-def test_import_docx_to_native_model_treats_ooxml_zero_on_off_flags_as_false(tmp_path: Path):
+def test_the_native_model_treats_ooxml_zero_on_off_flags_as_false(tmp_path: Path):
     source = tmp_path / "flags-zero.docx"
     doc = Document()
     paragraph = doc.add_paragraph("Paragraph with disabled pagination flags")
@@ -130,7 +135,7 @@ def test_import_docx_to_native_model_treats_ooxml_zero_on_off_flags_as_false(tmp
         p_pr.append(element)
     doc.save(source)
 
-    native = import_docx_to_native_model(source)
+    native = _model_of(source)
     block = native.sections[0].blocks[0]
 
     assert block.type == "paragraph"
@@ -310,9 +315,9 @@ def test_import_export_roundtrip_keeps_supported_text_features(tmp_path: Path):
     doc.add_paragraph("Numbered entry", style="List Number")
     doc.save(source)
 
-    native = import_docx_to_native_model(source)
+    native = _model_of(source)
     export_native_docx(native, exported)
-    reopened = import_docx_to_native_model(exported)
+    reopened = _model_of(exported)
 
     assert flatten_document_text(reopened).startswith("Header\nTitle\nHello world")
     assert any(
@@ -331,7 +336,7 @@ def test_import_drops_trailing_body_sectpr_without_warning(tmp_path):
     doc.add_paragraph("Body text")
     doc.save(source)
 
-    native = import_docx_to_native_model(source)
+    native = _model_of(source)
 
     assert all(block.type != "unsupported" for section in native.sections for block in section.blocks)
     assert not any(w.code == "unsupported_block" for w in native.warnings)
@@ -346,9 +351,9 @@ def test_trailing_sectpr_roundtrips_section_properties(tmp_path):
     doc.add_paragraph("Body")
     doc.save(source)
 
-    native = import_docx_to_native_model(source)
+    native = _model_of(source)
     export_native_docx(native, exported)
-    reopened = import_docx_to_native_model(exported)
+    reopened = _model_of(exported)
 
     assert reopened.sections[0].properties.page_width_twips is not None
     assert all(block.type != "unsupported" for section in reopened.sections for block in section.blocks)

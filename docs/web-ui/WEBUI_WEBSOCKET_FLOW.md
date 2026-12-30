@@ -1792,8 +1792,15 @@ The native DOCX editor uses dedicated backend endpoints instead of the legacy HT
 
 - `GET /api/file/docx-model`
   - Loads `.docx` into VAF's native DOCX model.
+  - 503 with a sentence as `detail` while the document reader is busy or cannot start (also
+    `GET /api/file/as-html`), which says nothing about the file; 500 with the reason for a file
+    that cannot be opened.
 - `POST /api/file/save-docx-native`
   - Saves the native DOCX model back to `.docx`.
+  - 503 with `detail` `{"code": "reader_busy" | "reader_unavailable", "message": ...}` when what
+    the save would lose could not be judged (also `POST /api/file/save-pptx`): nothing was
+    written, and the same request can be sent again. A save with `as_copy` is written without
+    being judged.
 
 These endpoints are used only for the native DOCX editor path. The legacy HTML editor endpoints remain available for non-DOCX editor flows.
 

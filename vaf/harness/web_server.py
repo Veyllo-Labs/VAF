@@ -5034,40 +5034,22 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
     return pdf or None
 
 
-def _docx_to_html(target) -> str:
-    from vaf.core.office_package import open_word
-    doc = open_word(target)
-    parts = []
-    for para in doc.paragraphs:
-        text = para.text.strip()
-        if not text:
-            continue
-        style_name = (para.style.name or "").lower()
-        if "heading 1" in style_name or para.style.name == "Title":
-            parts.append(f"<h1>{_escape_html(text)}</h1>")
-        elif "heading 2" in style_name:
-            parts.append(f"<h2>{_escape_html(text)}</h2>")
-        elif "heading 3" in style_name:
-            parts.append(f"<h3>{_escape_html(text)}</h3>")
-        else:
-            parts.append(f"<p>{_escape_html(text)}</p>")
-    for table in doc.tables:
-        parts.append("<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\">")
-        for row in table.rows:
-            parts.append("<tr>")
-            for cell in row.cells:
-                parts.append(f"<td>{_escape_html(cell.text.strip())}</td>")
-            parts.append("</tr>")
-        parts.append("</table>")
-    return "".join(parts) if parts else "<p></p>"
+# What an Office file is read as by the conversions, by suffix.
+_DOCUMENT_KINDS = {".docx": "word", ".pptx": "powerpoint"}
 
 
-# What an attachment's text fallback shows of a workbook (`_xlsx_to_html`), and what the
-# editor shows of a deck, and therefore all it can write back: `_office_loss_report` counts a
-# deck beyond it as lost. A workbook is edited in the grid editor, cell by cell, and saved
-# through `edit_workbook` (`save_file_as_xlsx`), which keeps everything else of the file.
+def _document_html(target, queue_key=None) -> str:
+    """The simple layout of a .docx or .pptx, for the viewer. Blocking (a worker process reads
+    the file, after its turn in the queue): call it in a worker thread."""
+    from vaf.core.office_convert import convert
+    return convert(target, _DOCUMENT_KINDS[Path(target).suffix.lower()], want="html",
+                   queue_key=queue_key).data.decode("utf-8")
+
+
+# What an attachment's text fallback shows of a workbook (`_xlsx_to_html`). A workbook is
+# edited in the grid editor, cell by cell, and saved through `edit_workbook`
+# (`save_file_as_xlsx`), which keeps everything else of the file.
 XLSX_MAX_SHEETS, XLSX_MAX_ROWS, XLSX_MAX_COLS = 10, 500, 30
-PPTX_MAX_SLIDES = 50
 
 
 def _xlsx_to_html(target, queue_key=None) -> str:
@@ -5093,18 +5075,6 @@ def _xlsx_to_html(target, queue_key=None) -> str:
             parts.append("</table>")
     finally:
         wb.close()
-    return "".join(parts) if parts else "<p></p>"
-
-
-def _pptx_to_html(target) -> str:
-    from vaf.core.office_package import open_powerpoint
-    prs = open_powerpoint(target)
-    parts = []
-    for i, slide in enumerate(list(prs.slides)[:PPTX_MAX_SLIDES], 1):
-        parts.append(f"<h2>Slide {i}</h2>")
-        for shape in slide.shapes:
-            if hasattr(shape, "text") and shape.text.strip():
-                parts.append(f"<p>{_escape_html(shape.text.strip())}</p>")
     return "".join(parts) if parts else "<p></p>"
 
 
@@ -5143,17 +5113,19 @@ def _preview_html(body: str) -> str:
 
 
 def _reader_unavailable() -> tuple:
-    """The two failures that say nothing about a file: a busy workbook queue and a worker
+    """The two failures that say nothing about a file: a busy reader queue and a worker
     that cannot start (or answered out of protocol). Imported on use: both modules load
-    nothing heavy, and a route that never opens a workbook need not import them."""
+    nothing heavy, and a route that never opens an Office file need not import them."""
     from vaf import QueueBusy
     from vaf import ReaderUnavailable
     return (QueueBusy, ReaderUnavailable)
 
 
-# What the editor's routes answer when the workbook reader is busy or cannot start: a 503
-# whose detail carries a code, so the editor words it in the person's language by the code,
-# never by the status alone (a missing extra is a 503 too, with its own sentence).
+# What the editor's routes answer when the reader is busy or cannot start: a 503 whose detail
+# carries a code, so the editor words it in the person's language by the code, never by the
+# status alone (a missing extra is a 503 too, with its own sentence). The two load routes of
+# the document editors answer the sentence alone: their detail is a string in every case, and
+# the editors show it as it is.
 READER_BUSY_DETAIL = "The document reader is busy right now; try again in a moment."
 READER_UNAVAILABLE_DETAIL = ("The document reader could not start here; restart VAF, or ask an "
                              "administrator.")
@@ -5168,7 +5140,7 @@ def _reader_unavailable_detail(error) -> dict:
     return {"code": "reader_unavailable", "message": READER_UNAVAILABLE_DETAIL}
 
 
-def _office_loss_report(target) -> list:
+def _office_loss_report(target, queue_key=None) -> list:
     """What saving this office file from the editor would LOSE, as reason codes; [] when
     nothing. The editor shows a deck as HTML and a document as its native model, and writes
     back only what it shows, so a deck with anything but plain text boxes, or a document
@@ -5177,39 +5149,21 @@ def _office_loss_report(target) -> list:
     file that cannot be read counts as lossy - the safe answer. What the editor wrote itself
     has no reasons, so the copy is saved in place from then on. A workbook is not asked
     here: its save measures what it loses on the save itself (`WorkbookEdit.lost`) and
-    passes it as ``lossy`` to `_save_editor_file`."""
-    suf = target.suffix.lower()
-    reasons: list = []
-    try:
-        if suf == ".pptx":
-            from pptx.enum.shapes import MSO_SHAPE_TYPE
+    passes it as ``lossy`` to `_save_editor_file`.
 
-            from vaf.core.office_package import open_powerpoint
-            prs = open_powerpoint(target)
-            slides = list(prs.slides)
-            if len(slides) > PPTX_MAX_SLIDES:
-                reasons.append("too_large")
-            for slide in slides:
-                shapes = list(slide.shapes)
-                if any(s.shape_type != MSO_SHAPE_TYPE.TEXT_BOX for s in shapes):
-                    reasons.append("non_text_shapes")
-                if len(shapes) > 2 or any(s.is_placeholder for s in shapes):
-                    reasons.append("layout")
-        elif suf == ".docx":
-            import zipfile
-            from vaf.core.docx_import import import_docx_to_native_model
-            from vaf.core.office_package import checked_office_bytes
-            reasons.extend(w.kind for w in import_docx_to_native_model(target).warnings)
-            with zipfile.ZipFile(checked_office_bytes(target, "Word")) as z:
-                names = set(z.namelist())
-                if "word/comments.xml" in names:
-                    reasons.append("comments")
-                body = z.read("word/document.xml") if "word/document.xml" in names else b""
-                if b"<w:ins " in body or b"<w:del " in body:
-                    reasons.append("tracked_changes")
+    A busy reader and one that cannot start are raised (`_reader_unavailable`), never
+    answered as "cannot be read": they say nothing about the file, and a save in place would
+    become a copy because of a busy moment. Blocking."""
+    from vaf.core.office_convert import UNREADABLE, convert
+    kind = _DOCUMENT_KINDS.get(target.suffix.lower())
+    if kind is None:
+        return []
+    try:
+        return list(convert(target, kind, want=None, losses=True, queue_key=queue_key).losses)
+    except _reader_unavailable():
+        raise
     except Exception:
-        return ["unreadable"]
-    return sorted(set(reasons))
+        return [UNREADABLE]
 
 
 # The editor's view of a file it opened: the revision its save must name, what a save would
@@ -5221,12 +5175,10 @@ EDIT_COPY_HEADER = "X-VAF-Edit-Copy"
 _REVISION_MAX_BYTES = 20 * 1024 * 1024
 
 
-def _editor_headers(target, *, office: bool = False) -> dict:
+def _editor_headers(target) -> dict:
     """Revision first, content after: if the file changes in between, the editor holds newer
     content than its revision, and its save is refused rather than overwriting anything."""
-    from urllib.parse import quote
-
-    from vaf.core.file_revision import edit_copy_path, revision_of
+    from vaf.core.file_revision import revision_of
     headers: dict = {}
     try:
         if target.stat().st_size <= _REVISION_MAX_BYTES:
@@ -5234,15 +5186,27 @@ def _editor_headers(target, *, office: bool = False) -> dict:
             if rev:
                 headers[REVISION_HEADER] = rev
     except OSError:
-        return headers
-    if office:
-        reasons = _office_loss_report(target)
-        if reasons:
-            headers[LOSS_HEADER] = json.dumps(reasons)
-            copy = edit_copy_path(target)
-            if copy.exists():
-                headers[EDIT_COPY_HEADER] = quote(str(copy))
+        pass
     return headers
+
+
+def _load_document(target, want: str, queue_key) -> tuple:
+    """What the document editors open: the headers (`_editor_headers`, and what a save would
+    lose with the copy a lossy file already has) and the converted bytes, from one request to
+    the reader. Blocking."""
+    from urllib.parse import quote
+
+    from vaf.core.file_revision import edit_copy_path
+    from vaf.core.office_convert import convert
+    headers = _editor_headers(target)
+    document = convert(target, _DOCUMENT_KINDS[target.suffix.lower()], want=want, losses=True,
+                       title=target.stem, model_path=str(target), queue_key=queue_key)
+    if document.losses:
+        headers[LOSS_HEADER] = json.dumps(list(document.losses))
+        copy = edit_copy_path(target)
+        if copy.exists():
+            headers[EDIT_COPY_HEADER] = quote(str(copy))
+    return headers, document.data
 
 
 @router.get("/api/file/as-html")
@@ -5255,21 +5219,18 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
     if suf not in (".docx", ".pptx"):
         raise HTTPException(status_code=400, detail="Only .docx and .pptx can be converted to HTML here")
 
-    def _convert():
-        # Parsing the file twice (the loss report, then the HTML) is seconds for a large one:
-        # in a worker thread, so every other request keeps being answered meanwhile.
-        headers = _editor_headers(target, office=True)
-        if suf == ".docx":
-            body = _docx_to_html(target)
-        else:
-            body = _pptx_to_html(target)
-        return headers, body
-
     try:
-        headers, body = await asyncio.to_thread(_convert)
-        html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>" + body + "</body></html>"
+        # In a worker thread: the wait for the reader and the conversion are seconds for a
+        # large file, in which every other request keeps being answered.
+        headers, body = await asyncio.to_thread(_load_document, target, "html",
+                                                _request_scope(request))
+        html = (b"<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>" + body
+                + b"</body></html>")
         from fastapi.responses import HTMLResponse
         return HTMLResponse(html, headers=headers)
+    except _reader_unavailable() as e:
+        # Nothing about the file: the reader is busy or cannot start.
+        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e)["message"])
     except ImportError as e:
         raise HTTPException(status_code=503, detail=f"Support not installed: {e}")
     except Exception as e:
@@ -5283,15 +5244,15 @@ async def get_file_as_docx_model(request: Request, path: str = Query(..., descri
     if target.suffix.lower() != ".docx":
         raise HTTPException(status_code=400, detail="Only .docx files are supported")
     try:
-        from fastapi.responses import JSONResponse
+        from fastapi.responses import Response
 
-        from vaf.core.docx_import import import_docx_to_native_model
-
-        def _convert():
-            return _editor_headers(target, office=True), import_docx_to_native_model(target).to_dict()
-
-        headers, model = await asyncio.to_thread(_convert)
-        return JSONResponse(model, headers=headers)
+        headers, model = await asyncio.to_thread(_load_document, target, "model",
+                                                 _request_scope(request))
+        # The JSON the reader wrote, sent as it is: parsed here, a document's pictures would
+        # be in this process's memory a second time.
+        return Response(model, media_type="application/json", headers=headers)
+    except _reader_unavailable() as e:
+        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e)["message"])
     except ImportError as e:
         raise HTTPException(status_code=503, detail=f"DOCX support not installed: {e}")
     except Exception as e:
@@ -5433,7 +5394,13 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
                                         write_if_revision)
     dest, base, redirected = target, base_revision, False
     if lossy is None:
-        lossy = office and target.exists() and bool(_office_loss_report(target))
+        try:
+            # A copy the person asked for is written whatever the save would lose.
+            lossy = office and not as_copy and target.exists() and bool(
+                _office_loss_report(target, _request_scope(request)))
+        except _reader_unavailable() as e:
+            # Not judged, so nothing is written, neither in place nor as a copy.
+            raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
     if as_copy or lossy:
         dest, base, redirected = edit_copy_path(target), None, True
         dest = _allowed_file_path(str(dest), request, mode="write", must_exist=False)
@@ -12486,15 +12453,14 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                         entry["previewSha256"] = hashlib.sha256(pdf_bytes).hexdigest()
                     else:
                         try:
-                            if suf == ".docx":
-                                html_body = await asyncio.to_thread(_docx_to_html, temp_path)
+                            # Off the event loop: the load waits its turn in the reader's
+                            # queue and runs in a worker process.
+                            if suf in _DOCUMENT_KINDS:
+                                html_body = await asyncio.to_thread(functools.partial(
+                                    _document_html, temp_path, queue_key=user_scope_id))
                             elif suf == ".xlsx":
-                                # Off the event loop: the load waits its turn in the
-                                # workbook queue and is read by a worker.
                                 html_body = await asyncio.to_thread(functools.partial(
                                     _xlsx_to_html, temp_path, queue_key=user_scope_id))
-                            elif suf == ".pptx":
-                                html_body = await asyncio.to_thread(_pptx_to_html, temp_path)
                             elif preview_busy:
                                 # No HTML converter of its own: the viewer shows the
                                 # extracted text. "Not reachable" would not be true here.

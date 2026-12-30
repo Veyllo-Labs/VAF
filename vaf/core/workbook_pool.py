@@ -1,13 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Every workbook opens in an isolated worker process with a hard memory and time limit.
+"""Every Excel, Word and PowerPoint file from outside is read in an isolated worker process
+with a hard memory and time limit.
 
 If a file explodes there, only the worker dies, the file is refused with
 `OfficeFileUnreadable` (reason ``too_large``), and the VAF process keeps running. Several
 workers run side by side, as many as free memory allows. The package inspection in
 vaf/core/office_package.py stays in front as a fast pre-filter, run in the worker too; it
 gives cheap, clear refusals and is no longer the guarantee.
+
+A worker is started for one kind of file: ``workbook``, ``word`` or ``powerpoint``. The
+process, the limits, the queue, the settings and the protocol are the same, and so is the
+admission: a queue of their own for Word and PowerPoint would not see the
+workbooks running and would hand out the same memory twice. That is why the names here and
+the ``workbook_*`` settings say workbook. What differs by kind is what the worker imports,
+what its handshake must name, the word a refusal calls the file by, and the operations: a
+document has one, ``convert`` (`convert_package`, called by vaf/core/office_convert.py).
 
 What runs where:
 
@@ -38,6 +47,9 @@ What runs where:
   measured the same to within 1 %), and only once it survived is that load made here,
   the inspection skipped. That costs about 60 % more time (the
   120,000-row LibreOffice sheet: 9.7 s against 6.0 s), the same memory.
+- A Word or PowerPoint file is converted entirely in the worker, one request: the counts and
+  loss codes come back as one checked frame, and the text, HTML or model as one raw frame of
+  a bounded size, checked for its shape and not parsed.
 
 The worker starts as ``sys.executable -I -c <boot>``, a fresh interpreter: not a fork,
 which would copy the server's thread locks, and not ``multiprocessing``, whose spawn
@@ -50,7 +62,9 @@ reaches a process that parses hostile bytes; its working directory is a private,
 owner-only ``vaf-workbook-*`` directory, removed after it; on POSIX it leads a session of
 its own, and its core-file limit is 0 (POSIX). Before any byte of the file goes out, its handshake must
 name the same ``office_package`` and openpyxl files, the same openpyxl version and the same
-parser flags as this process. Measured start: 0.23 to 0.26 s and 50 MB.
+parser flags as this process. Measured start: 0.23 to 0.26 s and 50 MB. For a document it
+names the ``office_package`` file and python-docx's or python-pptx's file and version, and
+openpyxl is not imported on either side (0.1 s and 30 to 40 MB).
 
 The limits, per platform (`_guard`):
 
@@ -111,6 +125,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -120,14 +135,15 @@ import weakref
 from typing import Callable, Optional
 
 from vaf.core import memory_admission
-from vaf.core.office_package import OfficeFileUnreadable
+from vaf.core.office_convert import KINDS, LOSS_CODES, RESULT_LIMITS, UNREADABLE, import_library
+from vaf.core.office_package import OFFICE_MAX_MARKUP, OfficeFileUnreadable
 from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROWS_PER_FRAME,
                                       ProtocolError, ReaderGone, allowlist_env, decode_value,
                                       parse_message, read_frame, write_frame)
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
-           "edit_package", "isolated", "open_stream", "probe_then",
+           "convert_package", "edit_package", "isolated", "open_stream", "probe_then",
            "read_model", "read_text", "recalc_package"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
@@ -188,6 +204,23 @@ _NOT_STARTED = ("the workbook reader could not start here (restart VAF; if it st
 _OUT_OF_PROTOCOL = "the workbook reader answered out of protocol"
 
 
+def _words(text: str, kind: str) -> str:
+    """One of the sentences above for a worker of ``kind``."""
+    return text if kind == "workbook" else text.replace("the workbook reader",
+                                                        "the document reader")
+
+
+def _generic(reason: str, kind: str) -> str:
+    """The words of a refusal the worker gave no printable words for."""
+    if kind == "workbook":
+        return _GENERIC[reason]
+    label = KINDS[kind][0]
+    if reason == "encrypted":
+        return (f"a password-protected {label} file, which cannot be opened here; save a copy "
+                "without a password")
+    return _GENERIC["too_large"] if reason.startswith("too_") else f"not a valid {label} file"
+
+
 class ReaderUnavailable(RuntimeError):
     """No worker could read the file: none could start, or it answered out of protocol.
     Says nothing about the file; a caller that tells "the file" from "the reader" (the
@@ -237,7 +270,8 @@ def isolated() -> bool:
         return True
     if not _told_off.is_set():
         _told_off.set()
-        _log("workbook_workers is 0: workbooks open in this process, without a worker")
+        _log("workbook_workers is 0: workbooks, Word and PowerPoint files open in this "
+             "process, without a worker")
     return False
 
 
@@ -369,13 +403,15 @@ def _guard() -> str:
     return "rlimit" if sys.platform.startswith("linux") else "watchdog"
 
 
-def _worker_env() -> dict:
-    """What the worker inherits of this environment: the allowlist. openpyxl's two parser
-    switches are set to the state this process's openpyxl runs in, which it read from the
-    environment when it was imported: the variables may have changed since, and the
+def _worker_env(kind: str = "workbook") -> dict:
+    """What the worker inherits of this environment: the allowlist. For a workbook openpyxl's
+    two parser switches are set to the state this process's openpyxl runs in, which it read
+    from the environment when it was imported: the variables may have changed since, and the
     handshake refuses a worker on another parser."""
-    import openpyxl.xml
     env = allowlist_env()
+    if kind != "workbook":
+        return env
+    import openpyxl.xml
     env["OPENPYXL_LXML"] = "True" if openpyxl.xml.LXML else "False"
     env["OPENPYXL_DEFUSEDXML"] = "True" if openpyxl.xml.DEFUSEDXML else "False"
     return env
@@ -400,6 +436,14 @@ def _identity() -> dict:
             "defusedxml": bool(openpyxl.xml.DEFUSEDXML)}
 
 
+def _document_identity(kind: str) -> dict:
+    """The same for a document's worker, which has no parser switches."""
+    from vaf.core import office_package
+    library = import_library(kind)
+    return {"vaf_file": office_package.__file__, "library_file": library.__file__,
+            "library_version": library.__version__}
+
+
 def _printable(text) -> bool:
     return type(text) is str and 0 < len(text) <= _MESSAGE_MAX and text.isprintable()
 
@@ -411,7 +455,11 @@ def _seconds(value: float) -> str:
 class _Worker:
     """One worker process for one load: started, handshaken, watched, and ended."""
 
-    def __init__(self, settings: dict, *, cpu_s: float):
+    # The kind of file it reads: "workbook" or one of `office_convert.KINDS`.
+    kind = "workbook"
+
+    def __init__(self, settings: dict, *, cpu_s: float, kind: str = "workbook"):
+        self.kind = kind
         self.memory_mb = settings["memory_mb"]
         self.timeout_s = settings["timeout_s"]
         self.guard = _guard()
@@ -445,15 +493,15 @@ class _Worker:
         try:
             self._home = tempfile.mkdtemp(prefix="vaf-workbook-", dir=neutral_temp())
         except OSError as e:
-            raise ReaderUnavailable(_NOT_STARTED) from e
+            raise self._not_started() from e
         try:
             self.proc = subprocess.Popen(
-                [sys.executable, "-I", "-c", _BOOT], stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True,
-                cwd=self._home, env=_worker_env(), **kwargs)
+                [sys.executable, "-I", "-c", _BOOT.replace("main()", f"main({kind!r})")],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                close_fds=True, cwd=self._home, env=_worker_env(kind), **kwargs)
         except Exception as e:
             self._remove_home()
-            raise ReaderUnavailable(_NOT_STARTED) from e
+            raise self._not_started() from e
         self._arm()
         threading.Thread(target=self._watch, name="workbook-worker-watch",
                          daemon=True).start()
@@ -464,7 +512,7 @@ class _Worker:
                                               die_on_unhandled_exception=True,
                                               process_time_s=cpu_s)
                 if not self.job or not win_job.assign(self.job, self.proc):
-                    raise ReaderUnavailable(_NOT_STARTED)
+                    raise self._not_started()
             import json
             write_frame(self.proc.stdin, json.dumps(_worker_path()).encode("utf-8"))
             self._handshake(self._message(FRAME_MAX), cpu_s)
@@ -473,7 +521,10 @@ class _Worker:
             if not isinstance(e, Exception) or isinstance(e, ReaderUnavailable):
                 # An interrupt stays an interrupt.
                 raise
-            raise ReaderUnavailable(_NOT_STARTED) from e
+            raise self._not_started() from e
+
+    def _not_started(self) -> ReaderUnavailable:
+        return ReaderUnavailable(_words(_NOT_STARTED, self.kind))
 
     def _arm(self) -> None:
         # The deadline as (its own object, end): the watch decides on the one that is active.
@@ -501,7 +552,7 @@ class _Worker:
         launcher was in the job: it is put there itself, or the worker does not run."""
         from vaf.core import win_job
         if not win_job.contains_pid(self.job, pid) and not win_job.assign_pid(self.job, pid):
-            raise ReaderUnavailable(_NOT_STARTED)
+            raise self._not_started()
 
     def _remove_home(self) -> None:
         """The working directory and what a request left in it: a recalculation ended with
@@ -516,21 +567,21 @@ class _Worker:
         import psutil
         ready = message.get("ready")
         if type(ready) is not dict:
-            raise ReaderUnavailable(_NOT_STARTED)
-        wanted = _identity()
+            raise self._not_started()
+        wanted = _identity() if self.kind == "workbook" else _document_identity(self.kind)
         # The same reader, and an interpreter that read no environment and no user site.
         if any(ready.get(key) != value for key, value in wanted.items()) \
                 or ready.get("isolated") is not True:
-            raise ReaderUnavailable(_NOT_STARTED)
+            raise self._not_started()
         pid = ready.get("pid")
         if type(pid) is not int:
-            raise ReaderUnavailable(_NOT_STARTED)
+            raise self._not_started()
         watched = psutil.Process(pid)
         # Behind a launcher (python.exe of a Windows venv starts the interpreter as its
         # child) the reader is a child of the process started here; anything else is not
         # the reader.
         if pid != self.proc.pid and self.proc.pid not in {p.pid for p in watched.parents()}:
-            raise ReaderUnavailable(_NOT_STARTED)
+            raise self._not_started()
         info = watched.memory_info()
         cap = self.memory_mb * 1024 * 1024
         self.threshold = info.rss + cap
@@ -543,7 +594,7 @@ class _Worker:
                                       die_on_unhandled_exception=True,
                                       process_memory_bytes=private + cap,
                                       process_time_s=cpu_s):
-                raise ReaderUnavailable(_NOT_STARTED)
+                raise self._not_started()
         self._watched = watched
         self._disarm()
 
@@ -678,8 +729,7 @@ class _Worker:
                 # The worker ended (a closed pipe writes as OSError or ValueError).
                 raise self._ended() from None
             except ProtocolError:
-                self.kill("protocol")
-                raise ReaderUnavailable(_OUT_OF_PROTOCOL) from None
+                raise self.out_of_protocol() from None
         finally:
             self._disarm()
         self._answered_at = time.monotonic()
@@ -688,9 +738,9 @@ class _Worker:
         return message
 
     def raw_frame(self, limit: int) -> bytes:
-        """The next frame's raw bytes (the saved workbook of an ``edit``), under a deadline
-        of its own: a frame over ``limit`` is out of protocol, a worker that ended answers
-        as its end says."""
+        """The next frame's raw bytes (the saved workbook of an ``edit``, the result of a
+        ``convert``), under a deadline of its own: a frame over ``limit`` is out of protocol, a
+        worker that ended answers as its end says."""
         self._arm()
         try:
             try:
@@ -698,14 +748,13 @@ class _Worker:
             except (ReaderGone, OSError, ValueError):
                 raise self._ended() from None
             except ProtocolError:
-                self.kill("protocol")
-                raise ReaderUnavailable(_OUT_OF_PROTOCOL) from None
+                raise self.out_of_protocol() from None
         finally:
             self._disarm()
 
     def out_of_protocol(self) -> RuntimeError:
         self.kill("protocol")
-        return ReaderUnavailable(_OUT_OF_PROTOCOL)
+        return ReaderUnavailable(_words(_OUT_OF_PROTOCOL, self.kind))
 
     def _refused(self, message: dict) -> Exception:
         refused = message.get("refused")
@@ -717,7 +766,8 @@ class _Worker:
         if reason not in OfficeFileUnreadable.REASONS:
             reason = "invalid"
         text = refused.get("message")
-        return OfficeFileUnreadable(text if _printable(text) else _GENERIC[reason], reason)
+        return OfficeFileUnreadable(text if _printable(text) else _generic(reason, self.kind),
+                                    reason)
 
     def _memory_refusal(self) -> OfficeFileUnreadable:
         self._note("memory")
@@ -736,7 +786,7 @@ class _Worker:
         if self.killed == "memory":
             return self._memory_refusal()
         if self.killed == "protocol":
-            return ReaderUnavailable(_OUT_OF_PROTOCOL)
+            return ReaderUnavailable(_words(_OUT_OF_PROTOCOL, self.kind))
         if self.killed == "closed" or (code == IDLE_EXIT and self._idled_out()):
             return ValueError(_CLOSED)
         if self.killed == "time" or _cpu_signal(code) or self._job_time_ended():
@@ -797,11 +847,11 @@ def _header(op: str, settings: dict, package: bytes, cpu_s: float, **extra) -> d
             "rlimit_data": _guard() == "rlimit", **extra}
 
 
-def _start(settings: dict, cpu_s: float) -> _Worker:
-    return _Worker(settings, cpu_s=cpu_s)
+def _start(settings: dict, cpu_s: float, kind: str = "workbook") -> _Worker:
+    return _Worker(settings, cpu_s=cpu_s, kind=kind)
 
 
-# ---- the three ways in -----------------------------------------------------------------------
+# ---- the ways in ----------------------------------------------------------------------------
 
 def _package(source) -> bytes:
     """The package bytes of a request: ``source`` itself, or what the reader
@@ -837,26 +887,26 @@ def probe_then(source, mode: str, load: Callable[[bool], object], *,
 
 
 def _one_request(op: str, source, request: dict, frame_limit: int,
-                 accept: Callable[[dict, "_Worker"], object], *, max_unpacked_bytes: int,
-                 max_cells: int, queue_key=None,
+                 accept: Callable[[dict, "_Worker"], object], *, kind: str = "workbook",
+                 queue_key=None,
                  after: Optional[Callable[["_Worker", object], object]] = None,
-                 unanswered: Optional[Callable[[], None]] = None):
-    """One worker, one request of ``op`` on ``data``, inside one admission: what ``accept``
-    makes of the answer, which it checks (raising ``worker.out_of_protocol()`` for anything
-    else). The worker's ``no_sheet`` answer raises KeyError. ``after(worker, accepted)``, when
-    given, runs before the worker ends and reads what follows the answer (`raw_frame`); its
-    result is returned instead. ``unanswered()``, when given, runs once the worker has ended
+                 unanswered: Optional[Callable[[], None]] = None, **limits):
+    """One worker for a file of ``kind``, one request of ``op`` on it, inside one admission:
+    what ``accept`` makes of the answer, which it checks (raising
+    ``worker.out_of_protocol()`` for anything else). ``limits`` go into the request's header
+    (a workbook's ``max_unpacked_bytes`` and ``max_cells``). The worker's ``no_sheet`` answer
+    raises KeyError. ``after(worker, accepted)``, when given, runs before the worker ends and
+    reads what follows the answer (`raw_frame`); its result is returned instead. ``unanswered()``, when given, runs once the worker has ended
     without answering this request (killed for its time or memory, stopped, out of
     protocol); a refusal is an answer."""
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
         data = _package(source)
-        worker = _start(settings, settings["timeout_s"])
+        worker = _start(settings, settings["timeout_s"], kind)
         try:
             answer = worker.ask(_header(op, settings, data, settings["timeout_s"],
-                                        request=request, max_unpacked_bytes=max_unpacked_bytes,
-                                        max_cells=max_cells), data, frame_limit)
+                                        request=request, **limits), data, frame_limit)
             if set(answer) == {"error", "message"} and answer["error"] == "no_sheet":
                 text = answer["message"]
                 raise KeyError(text if _printable(text) else "no such sheet in this workbook")
@@ -1033,6 +1083,76 @@ def recalc_package(source, request: dict, *, max_unpacked_bytes: int, max_cells:
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
                         queue_key=queue_key, after=after,
                         unanswered=lambda: remove_container(request.get("recalc")))
+
+
+# A conversion's first frame holds four numbers and at most a few loss codes; no refusal is longer.
+_CONVERTED_MAX = 64 * 1024
+_CONVERTED_FIELDS = {"paragraphs", "tables", "slides", "losses", "size"}
+# Every "<" of the HTML must open one of the tags the renderer writes, to the letter: the
+# text between them is escaped, so any other one did not come from it. Linear: at each "<"
+# the pattern looks at no more than the longest tag.
+_FOREIGN_TAG = re.compile(rb"<(?!/?(?:h[1-3]|p|tr|td)>|/table>"
+                          rb'|table border="1" cellpadding="4" cellspacing="0">)')
+
+
+def _converted_ok(converted, kind: str, want: Optional[str], losses: bool) -> bool:
+    """The ``converted`` fields exactly as `office_convert._convert_local` makes them: the
+    counts of a document only for its text, no more of anything than a package may have tags,
+    and the loss codes of its kind, sorted, each once, only when they were asked for."""
+    if type(converted) is not dict or set(converted) != _CONVERTED_FIELDS:
+        return False
+    counted = () if want != "text" else (
+        ("slides",) if kind == "powerpoint" else ("paragraphs", "tables"))
+    for name in ("paragraphs", "tables", "slides"):
+        most = OFFICE_MAX_MARKUP if name in counted else 0
+        if type(converted[name]) is not int or not 0 <= converted[name] <= most:
+            return False
+    size, codes = converted["size"], converted["losses"]
+    if type(size) is not int or not 0 <= size <= RESULT_LIMITS.get(want, 0):
+        return False
+    if type(codes) is not list or not all(type(code) is str for code in codes):
+        return False
+    known = LOSS_CODES[kind] if losses else ()
+    return (codes == [UNREADABLE] and losses) or (
+        codes == sorted(set(codes)) and set(codes) <= set(known))
+
+
+def _result_ok(data: bytes, want: str) -> bool:
+    """A conversion's raw frame has the shape its renderer makes. A model is not parsed here:
+    that would rebuild in this process the memory the worker kept out of it."""
+    if want == "model":
+        return data.startswith(b'{"schema_version":') and data.endswith(b"}")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return want == "text" or _FOREIGN_TAG.search(data) is None
+
+
+def convert_package(source, kind: str, request: dict, *, queue_key=None) -> tuple:
+    """One Word or PowerPoint file converted in the worker: (its checked fields, the result's
+    bytes). ``request`` holds ``want`` (``text``, ``html``, ``model`` or None), ``losses``,
+    and the ``title`` and ``path`` a model names. The fields come as one frame and the result,
+    when one is wanted, as one raw frame whose length must be the ``size`` they named;
+    anything else ends the worker and raises `ReaderUnavailable`."""
+    want = request["want"]
+
+    def accept(answer: dict, worker: _Worker) -> dict:
+        if set(answer) != {"converted"} or not _converted_ok(answer["converted"], kind, want,
+                                                             request["losses"]):
+            raise worker.out_of_protocol()
+        return answer["converted"]
+
+    def after(worker: _Worker, converted: dict):
+        if want is None:
+            return converted, b""
+        data = worker.raw_frame(RESULT_LIMITS[want])
+        if len(data) != converted["size"] or not _result_ok(data, want):
+            raise worker.out_of_protocol()
+        return converted, data
+
+    return _one_request("convert", source, request, _CONVERTED_MAX, accept, kind=kind,
+                        queue_key=queue_key, after=after)
 
 
 def open_stream(source, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":

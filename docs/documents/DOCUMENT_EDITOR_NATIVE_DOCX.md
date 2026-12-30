@@ -53,7 +53,13 @@ flowchart TD
 - `vaf/core/docx_native_model.py`
   - Canonical native DOCX document model used for import, edit state, and export.
 - `vaf/core/docx_import.py`
-  - Imports `.docx` into the native model.
+  - Imports `.docx` into the native model. It bounds neither time nor memory itself, so the
+    editor's import runs in the reader's worker process.
+- `vaf/core/office_convert.py`
+  - Runs that import (`convert(..., want="model")`) in the isolated worker that also reads Excel
+    workbooks ([EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md#isolation-the-worker-process)). Opening a
+    file is one request, which returns the finished JSON and what a save would lose
+    (`X-VAF-Loss`). A style is looked up once per document, not once per paragraph and run.
 - `vaf/core/docx_export.py`
   - Exports the native model back to `.docx`.
 - `vaf/harness/web_server.py`

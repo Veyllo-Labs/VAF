@@ -282,9 +282,9 @@ Agent: [INFO] File is large (2.1 MB, max 500 KB direct read)
 The system automatically detects file types based on file extensions and uses the appropriate parser:
 
 - `.pdf` → pdfplumber, returning Markdown. Headings are inferred from font size and tables are rendered as Markdown tables. Falls back to PyPDF2 if pdfplumber fails, and to OCR for scanned/image-only PDFs - engine per `ocr_engine`: Tesseract (free, local) or the vision model (one call per page); page images come from the embedded streams or a pypdfium2 render, no poppler. Implemented in `vaf/core/pdf_extract.py` and shared by the document reader and the Web UI attachment lane.
-- `.docx` → python-docx Word reader, after the package checks (at most 256 MB unpacked, 4,000,000 elements, attributes and texts, 10,000 parts, 100,000 links)
+- `.docx` → python-docx Word reader (`vaf.document_text`, `vaf/core/office_convert.py`), in the reader's worker process and after the package checks (at most 256 MB unpacked, 4,000,000 elements, attributes and texts, 10,000 parts, 100,000 links)
 - `.xlsx`, `.xlsm` → the Excel reader: `vaf.workbook_text` (`vaf/core/workbook_model.py`), which opens the workbook from its bytes in the workbook worker and checks every part of the package first (at most 128 MB unpacked, 500,000 cells for formatted reading, 1,000,000 shared texts, 1,500,000 values, 100,000 styles and other entries, no document type), then renders every sheet as Excel shows it. A workbook over 500,000 cells (up to 2,000,000) is read streamed instead, its values without their number formats. An `.xls` file is recognised but not read: an Excel 97-2003 file is answered with the sentence to save it as `.xlsx`. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md#text-for-a-model-workbook_text).
-- `.pptx` → python-pptx PowerPoint reader, after the same package checks as Word
+- `.pptx` → python-pptx PowerPoint reader (`vaf.document_text`), in the same worker process and after the same package checks as Word
 - Others → Plain text reader (UTF-8 with error handling)
 
 ### Smart Content Limiting & Auto-Chunking
@@ -404,11 +404,13 @@ result = extract_pdf_markdown(file_path, max_pages=50, ocr_fallback=True, first_
 ### Word Reading (python-docx)
 
 ```python
-from docx import Document
-doc = Document(file_path)
-for para in doc.paragraphs:
-    text = para.text
+import vaf
+document = vaf.document_text(file_path)
+document.text, document.paragraphs, document.tables
 ```
+
+The file is opened and read in a worker process with a memory and a time limit
+([EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md#isolation-the-worker-process)); its text comes back.
 
 **Features:**
 - Extracts paragraphs in order
@@ -453,12 +455,12 @@ described in [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
 ### PowerPoint Reading (python-pptx)
 
 ```python
-from pptx import Presentation
-prs = Presentation(file_path)
-for slide in prs.slides:
-    for shape in slide.shapes:
-        text = shape.text
+import vaf
+deck = vaf.document_text(file_path)
+deck.text, deck.slides
 ```
+
+Read in the same worker process as Word.
 
 **Features:**
 - Extracts text from all text boxes
@@ -642,6 +644,32 @@ file of 10,000 parts).
 - **Over 10,000 parts, or too many links between them:** split the document, and save a fresh
   copy from Word, PowerPoint or LibreOffice, which leaves out parts nothing uses.
 
+**Problem:** "too large to open here (it needs more than 1,024 MB of memory)", "(it takes
+longer than 60 s to read)", "(the reader stopped while opening it)", "(its text is over 32 MB)",
+"(its model is over 350 MB)" or "(its structure is too deep)", for a `.docx` or
+`.pptx`
+
+**Solution:** The document passed the checks above, but reading it in its worker process needed
+more memory or time than the worker may use, gave more than VAF takes back from it, or the
+worker ended without an answer. VAF itself kept running. An ordinary document stays far from
+these limits: a table of 10,000 rows and 8 columns opens in the editor in about 12 s and
+190 MB, and the text of 2,000 pages is 4 MB. Split the document, or its largest table. The
+file reader needs less than the editor does, so a file the editor refuses for its time may
+still be read. An admin can raise `workbook_worker_memory_mb` or `workbook_worker_timeout_s`
+(see [CONFIG_SCHEMA.md](../setup/CONFIG_SCHEMA.md)), which hold for Word, PowerPoint and Excel
+alike; the numbers in the message are the ones in effect.
+
+**Problem:** "document is busy: ...", or "The document reader is busy right now" in the editor
+
+**Solution:** Word, PowerPoint and Excel files wait in one queue, and as many are being read as
+this machine's memory allows. It says nothing about the file: try again in a moment. The
+message's three forms are explained under "workbook is busy" below. Nothing was saved or changed.
+
+**Problem:** "the document reader could not start here (restart VAF; ...)"
+
+**Solution:** The same as for "the workbook reader could not start here" below, with the same
+setting `workbook_workers`.
+
 **Problem:** "not a valid Word file", "not a valid PowerPoint file" or "not a valid
 OpenDocument file"
 
@@ -651,6 +679,13 @@ other than stored or deflated, two parts with one name, a part name of more than
 or, in a Word or PowerPoint file, XML with a document type or in an unusual encoding (UTF-8,
 UTF-16, the ISO-8859 and Windows code pages and the common East Asian ones are read). Open it in
 Word, PowerPoint or LibreOffice and save a fresh copy in the format of its name.
+
+**Problem:** "a Word file with something in it that cannot be read here", or the same for
+PowerPoint
+
+**Solution:** The file opened, but one of its values is not known to the reader. The editor needs
+more of a file than the file reader does, so ask the agent to read it, or open it in Word or
+PowerPoint and save a fresh copy.
 
 **Problem:** "a password-protected Word file, which cannot be opened here", "a Word 97-2003 file
 (.doc), which cannot be opened here", or the same for PowerPoint
@@ -710,8 +745,8 @@ honest files are common here; the numbers in the message are the ones in effect.
 
 **Solution:** One of three things, and the message says which:
 
-- "no free slot after waiting 15.0 s": as many workbooks are being read as this machine's
-  memory allows. Try again in a moment; one frees up when a load finishes. If nothing else
+- "no free slot after waiting 15.0 s": as many workbooks, Word and PowerPoint files are being
+  read as this machine's memory allows. Try again in a moment; one frees up when a load finishes. If nothing else
   is being read (one person working alone), free memory on the machine itself is below
   `workbook_min_free_mb` (512 MB by default): no load starts until memory is freed (close
   other programs), and retrying at once does not help.

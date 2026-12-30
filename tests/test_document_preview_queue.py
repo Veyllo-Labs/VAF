@@ -901,14 +901,14 @@ def test_a_workbook_is_held_to_the_workbooks_size(upload, monkeypatch):
 
 def test_the_check_and_the_simple_layout_run_off_the_event_loop(upload, monkeypatch):
     """Unpacking and reading a large file takes seconds, in which every other user's stream
-    would stand still. MUTATION: call `_preview_refusal` or `_docx_to_html` directly - red."""
+    would stand still. MUTATION: call `_preview_refusal` or `_document_html` directly - red."""
     from vaf.harness import web_server as ws
 
     _config(monkeypatch, url="")
     threads = []
-    for name in ("_preview_refusal", "_docx_to_html", "_pptx_to_html"):
-        monkeypatch.setattr(ws, name, lambda *a, _real=getattr(ws, name): (
-            threads.append(threading.current_thread()) or _real(*a)))
+    for name in ("_preview_refusal", "_document_html"):
+        monkeypatch.setattr(ws, name, lambda *a, _real=getattr(ws, name), **k: (
+            threads.append(threading.current_thread()) or _real(*a, **k)))
     for name, data in (("a.docx", _docx_bytes()), ("a.pptx", _pptx_bytes())):
         (entry,) = upload["run"](name, data, DOCX_MIME)
         assert "htmlContent" in entry

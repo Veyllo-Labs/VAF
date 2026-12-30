@@ -46,7 +46,8 @@ twice is refused), the directory's extra fields (`_MAX_EXTRA_BYTES`), an entry o
 types (`_MAX_CONTENT_TYPES`), a relationship (`_MAX_LINKS`), its target (`_MAX_LINK_BYTES`), the
 parts searched for it (`_MAX_LINK_STEPS`), a tag, text or attribute (`OFFICE_MAX_MARKUP`) and a
 byte of a part (`OFFICE_MAX_UNPACKED_BYTES`). They were set by measuring, so that an accepted
-file opens with ordinary memory in a few seconds; measure again before raising one. Parts that lead to one another in a chain end as "not a valid file". For a workbook
+file stays well inside the reader process's own memory and time limits; measure again before
+raising one. Parts that lead to one another in a chain end as "not a valid file". For a workbook
 the first three hold as well; the rest is the inspection's and the worker's, below.
 
 The unpacked cap is twice the workbook's and there is no ratio rule: 2,000 pages with 60 MB
@@ -102,10 +103,10 @@ without defusedxml, which is why the document type is refused here.
 NAMED BOUNDARY, the facade: the Excel half is exported (`vaf.open_workbook`,
 `vaf.read_workbook`, `vaf.OfficeFileUnreadable`), because four in-tree readers hand-rolled an
 uncapped openpyxl opener and every embedder showing a workbook would do the same. The Word
-and PowerPoint openers stay internal: their callers are all VAF's own lanes, and what an
-embedder needs to know about them (open from bytes, answer the library's error with words of
-your own, check first what the package unpacks to and how many names, links and tags it has) is
-said where `vaf.describe_error` is
+and PowerPoint openers stay internal, because they bound the package and not what is made of
+the document afterwards: vaf/core/office_convert.py runs them and the conversion in the worker
+process, and the text it gives is the exported `vaf.document_text`. What someone reading such
+a file with a library of their own needs to know is said where `vaf.describe_error` is
 documented in docs/EMBEDDING.md.
 """
 import copy
@@ -360,6 +361,12 @@ def _is_open_file(source) -> bool:
 
 
 def _package_bytes(path, max_bytes: int) -> io.BytesIO:
+    if isinstance(path, io.BytesIO):
+        # The same bytes, not a copy: a second one would count twice in the reader process.
+        data = path.getvalue()
+        if len(data) > max_bytes:
+            raise _file_too_large(max_bytes)
+        return io.BytesIO(data)
     if _is_open_file(path):
         return io.BytesIO(_PackageFile(path, max_bytes).data())
     # Resolved first: a link to a document opens as it always did, and what it leads to must

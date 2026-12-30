@@ -34,7 +34,7 @@ bridges. Add those only if you need them, via extras:
 | `vaf[speech]` | SpeechRecognition, pyaudio, sherpa-onnx, faster-whisper, transformers | offline speech-to-text and the voice turn judge |
 | `vaf[browser]` | browser-use, playwright | browser automation tools |
 | `vaf[pdf]` | pdfplumber, pytesseract, pypdfium2 | PDF extraction / OCR |
-| `vaf[docs]` | python-docx, openpyxl, python-pptx | Office document tools; Excel workbooks through `vaf.read_workbook` / `vaf.workbook_text` / `vaf.edit_workbook` / `vaf.recalculate_workbook` / `vaf.open_workbook` |
+| `vaf[docs]` | python-docx, openpyxl, python-pptx | Office document tools; Excel workbooks through `vaf.read_workbook` / `vaf.workbook_text` / `vaf.edit_workbook` / `vaf.recalculate_workbook` / `vaf.open_workbook`, the text of Word and PowerPoint files through `vaf.document_text` |
 | `vaf[discord]` / `vaf[telegram]` | chat bridges | messaging integrations |
 | `vaf[all]` | everything above | parity with the full product |
 
@@ -1991,6 +1991,45 @@ mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
 - **Needs the `vaf[docs]` extra** at call time; without it the calls raise an
   `ImportError` naming it before touching the file. `import vaf` stays cheap.
 
+## Reading the text of a Word or PowerPoint file: `vaf.document_text`
+
+A `.docx` or `.pptx` somebody hands your agent is untrusted, and its size does not say what
+reading it costs. `vaf.document_text` checks the package and reads it in a worker process with a
+memory and a time limit, as workbooks are read, and gives the text back. It needs the `vaf[docs]` extra, and no web server:
+
+```python
+import vaf
+
+document = vaf.document_text(path, queue_key=user_scope)
+print(document.text)            # the paragraphs, then the tables
+document.paragraphs, document.tables        # how many the whole file has
+deck = vaf.document_text("deck.pptx")
+deck.slides
+```
+
+A `vaf.DocumentText` has `kind` (`"docx"` or `"pptx"`), `text`, `paragraphs`, `tables` and
+`slides`. For Word the text is every paragraph and the first five tables with ten rows each;
+for PowerPoint the number of slides and the text of the first 20. The counts are of the whole
+file. Unlike `workbook_text` the text carries no sentence that frames it as data: put one in
+front before you hand it to a model.
+
+`path` is a path or an open binary file, which needs `kind="docx"` or `kind="pptx"`. The call
+blocks for as long as the read takes, so from async code run it in a thread. What it raises:
+
+- `vaf.OfficeFileUnreadable` - about the file: over a limit (`reason` `too_large`, also for its
+  memory and its time), with a password (`encrypted`), damaged or not of its kind (`invalid`,
+  also for the format before 2007). Its text names no path.
+- `vaf.QueueBusy` - no turn came in 15 s, or too many wait already. Documents and workbooks
+  share one queue and the `workbook_*` settings. `queue_key` is the person the read is for:
+  requests that wait take turns by it. It does not cap how many reads one person has running,
+  so count them yourself where that matters. Try again later.
+- `vaf.ReaderUnavailable` - no worker could start on this host.
+- `ImportError` without the extra, before the file is touched; `ValueError` for another `kind`;
+  the `OSError` of a file that cannot be read (answer it with `vaf.describe_error`).
+
+NAMED BOUNDARY: only the text is public. What VAF's own editor makes of these files (HTML, the
+Word editor's model, what a save would lose) is not: it has that one user.
+
 ## Reviewing a code change: `vaf.code_audit`
 
 A review of a change in any git repository, with your model: findings that are proven
@@ -2504,8 +2543,13 @@ Hard limits you must respect (they are architecture, not fine print):
               return f"Error: {vaf.describe_error(e)}"
   ```
 
+  For a Word or PowerPoint file the call in the middle is
+  `vaf.document_text(fh, kind="docx", queue_key=...).text` (or `kind="pptx"`: an open file has
+  no name to tell it from); see
+  [Reading the text of a Word or PowerPoint file](#reading-the-text-of-a-word-or-powerpoint-file-vafdocument_text).
+
   `vaf.read_workbook`, `vaf.workbook_text`, `vaf.open_workbook`, `vaf.edit_workbook`,
-  `vaf.recalculate_workbook` and `vaf.extract_pdf_markdown` accept an open binary file wherever
+  `vaf.recalculate_workbook`, `vaf.document_text` and `vaf.extract_pdf_markdown` accept an open binary file wherever
   they accept a path. It must be seekable, is read from its start whatever its position, and
   stays open: you opened it, you close it. The limits (`max_bytes`, the package caps) hold the
   same way.
@@ -5128,8 +5172,11 @@ Stable public surface (safe to build on):
   something for every part, name, relationship and tag, so put a limit of your own on the
   number of members, the length of a name, the entries of the `.rels` members and the tags,
   attributes and texts of the XML, and refuse a name that occurs twice and a document type.
-  For a spreadsheet `vaf.open_workbook` does all of this for you: it checks the package and
-  answers with `vaf.OfficeFileUnreadable`, whose text names no path.
+  That bounds what the package holds, not what a library makes of it, so convert in a process
+  of its own with a limit on its memory and its time. For the text of a Word or PowerPoint file
+  `vaf.document_text` does all of this for you, and for a spreadsheet `vaf.read_workbook`,
+  `vaf.workbook_text` and `vaf.open_workbook`: they answer with `vaf.OfficeFileUnreadable`, whose
+  text names no path. The advice above is for a library of your own.
   Wrapping the caught error in an exception of your own (`raise MyError(e)`) carries its
   text past this rule as well.
 - `vaf.code_audit(root, *, scope=, base=, paths=, include_untracked=, profile=, ask=,
@@ -5184,6 +5231,15 @@ Stable public surface (safe to build on):
   (missing binary, missing language data, timeout) instead of the result
   looking like an empty document. Needs the `vaf[pdf]` extra at call time;
   `import vaf` stays cheap.
+- `vaf.document_text(path, *, kind=None, queue_key=None)` / `vaf.DocumentText` - the text of a
+  Word or PowerPoint file, read in a worker process. The promise: the signature with both
+  options keyword-only, a path or an open binary file (seekable, read from its start, left
+  open; it needs `kind`), `kind` `"docx"` or `"pptx"` and otherwise taken from the name, the
+  five fields `kind`, `text`, `paragraphs`, `tables` and `slides`, the reading isolated by
+  default under the `workbook_` settings and in the `workbook` queue, the errors named in
+  "Reading the text of a Word or PowerPoint file", and the `ImportError` naming `vaf[docs]`
+  before file access. How the text is laid out, how much of the tables and slides it shows and
+  the English wording of a refusal are not.
 - `vaf.read_workbook(path, *, sheet=None, first_row=1, first_col=1, max_rows=500,
   max_cols=50, max_bytes=, max_unpacked_bytes=, max_cells=, locale=None, queue_key=None)` /
   `vaf.WorkbookModel` /

@@ -36,7 +36,9 @@ Every workbook opens in an isolated worker process with a hard memory and time l
 (`vaf/core/workbook_pool.py`, `vaf/core/workbook_worker.py`). If a file explodes there,
 only the worker dies, the file is refused (`OfficeFileUnreadable`, reason `too_large`), and
 the VAF server keeps running. Several workers run side by side, as many as free memory
-allows. The inspection described under "The pre-filter" still runs first, in the worker:
+allows. Word and PowerPoint files are read by the same workers, in the same queue and under the
+same settings (see "Word and PowerPoint" below); what this section says of the process, the
+limits, the refusals and the admission holds for them. The inspection described under "The pre-filter" still runs first, in the worker:
 it gives cheap, clear refusals, and it is no longer the guarantee. Ten review rounds each
 found a new class of crafted file that cost more than the estimate in front of openpyxl
 admitted (the last round: 1,281 MB from rows openpyxl never frees, 2,564 MB from nesting
@@ -125,6 +127,27 @@ again inside it.
   editor's HTML view of a workbook and its `loss` operation are gone; see "The grid editor
   in the web UI".
 
+**Word and PowerPoint** (`vaf/core/office_convert.py`). A worker is started for one kind of
+file, `workbook`, `word` or `powerpoint`, and imports only what reads that kind, so a Word file
+is read without openpyxl installed. A document's worker knows one operation, `convert`:
+
+| | |
+|---|---|
+| in | the package bytes, what is wanted (`text`, `html`, the Word editor's `model`, or nothing), whether to judge what a save from the editor would lose, and the title and path a model names, as text |
+| in the worker | the package checks of Word and PowerPoint (`checked_office_bytes`), one open, and from it both the result and the losses |
+| out, first frame | the counts (paragraphs and tables, or slides), the loss codes, and the size of what follows |
+| out, second frame | the result as raw bytes: a text or HTML of at most 32 MB, a model of at most 350 MB |
+| checked before it is used | every field and its range, only the known loss codes, the size named; text and HTML are UTF-8, HTML holds no tag but the ones the renderer writes; a model has the start and end of one and is sent on as it is, since parsing it would rebuild its memory in the server |
+
+Its handshake compares the `office_package` file and python-docx's or python-pptx's file and
+version. It starts faster than a workbook's (about 0.1 s and 30 to 40 MB). Refusals name the
+kind ("not a valid Word file"), and the reader is "the document reader". One admission counts
+all three: with a queue of their own, documents and workbooks would hand out the same memory
+twice. Measured on Linux, from the request to the answer and what the worker grew by: the text
+of 10,000 paragraphs 0.6 s and 28 MB; the editor's model of a table of 10,000 rows and 8 columns
+12 s and 190 MB; the model of a 93 MB document holding 198 MB of pictures 2.2 s and 451 MB. A
+finished result is held in the server until it is sent, outside the admission.
+
 **The worker.** `sys.executable -I -c <boot>`: a fresh interpreter, not a fork (which would
 copy the server's thread locks) and not `multiprocessing` (whose spawn re-imports the
 server's `__main__`). `-I` keeps `PYTHONPATH` and the user site out, and the boot code takes
@@ -146,7 +169,8 @@ change); a host whose `core_pattern` pipes dumps to a handler that ignores the l
 still receive one. `PR_SET_DUMPABLE` is not used, because it would make the worker's
 `/proc` entry root's and blind the watchdog. Of
 VAF it imports exactly `office_package`, `workbook_model`, `workbook_edit`, `workbook_recalc`,
-`excel_numfmt`, `docx_native_model` and itself: no config, no log helper, no home folder. A worker serves
+`excel_numfmt`, `docx_native_model` and itself (for a document `office_package`,
+`office_convert`, itself and, for Word, `docx_import` and `docx_native_model`): no config, no log helper, no home folder. A worker serves
 one load and exits, so nothing of one person's workbook stays in a process that serves the
 next. Measured start: 0.23 to 0.26 s and 50 MB; a round trip for a small file 0.20 to
 0.23 s. A spare kept warm is not used: 0.25 s of start against loads of 3 to 7 s, and a
@@ -275,8 +299,8 @@ refused after the 15 s wait at place 1, with none of their own requests waiting;
 small host `auto` gives one slot. A slot is held for the worker's whole life and more: its start (bounded by the timeout of its own), each request (each bounded by the timeout, 60 s), and for `read` and `edit` the load repeated in the VAF process afterwards, which no timeout bounds. A stream holds its slot until it is closed, each request bounded by the timeout and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. A per-person share of the
 running slots is not built until a host measures the need.
 
-**`workbook_workers` 0** runs every load in the VAF process with the pre-filter as its only
-bound, as before the worker existed. That removes the guarantee: every class above is live
+**`workbook_workers` 0** runs every load, and every reading of a Word or PowerPoint file, in the
+VAF process with the pre-filter as its only bound, as before the worker existed. That removes the guarantee: every class above is live
 again in the server (up to 3.8 GB measured). It is the escape hatch for a host that cannot
 start a worker, and admin-only.
 

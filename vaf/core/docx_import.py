@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import base64
-from pathlib import Path
 from typing import Iterable
 from xml.etree.ElementTree import tostring
 
@@ -31,7 +30,6 @@ from vaf.core.docx_native_model import (
     NativeDocxDocument,
     make_warning,
 )
-from vaf.core.office_package import open_word
 
 
 _ALIGNMENT_MAP = {
@@ -50,11 +48,9 @@ _SECTION_START_MAP = {
 }
 
 
-def import_docx_to_native_model(path: str | Path) -> NativeDocxDocument:
-    target = Path(path).resolve()
-    # From its bytes: the library's own error for a package of the wrong type quotes the path
-    # it was handed (vaf/core/office_package.py).
-    doc = open_word(target)
+def _native_model(doc, title: str, path: str) -> NativeDocxDocument:
+    """The model of an open python-docx document, under the title and path it is given. It
+    bounds neither time nor memory: ``vaf.core.office_convert`` calls it in the worker."""
     body_children = list(_iter_body_blocks(doc))
 
     sections: list[DocxSection] = []
@@ -102,8 +98,8 @@ def import_docx_to_native_model(path: str | Path) -> NativeDocxDocument:
     warnings = _collect_warnings(sections)
 
     return NativeDocxDocument(
-        title=target.stem,
-        path=str(target),
+        title=title,
+        path=path,
         sections=sections,
         warnings=warnings,
     )

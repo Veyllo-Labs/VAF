@@ -99,8 +99,9 @@ Named boundaries, each with the measurement that supports it:
   login session, while a clean-start run runs alone, because its start clears the jar
   under every other run. The preview upload awaits inline in its socket's loop, as it
   did around the HTTP call, so a disconnect does not cancel it; the 15 s wait bounds it.
-- Excel workbooks open in a worker process each (vaf/core/workbook_pool.py), admitted in
-  ``workbook``: eight slots, 12 waiting, 3 of them per person, a 15 s wait, and an
+- Excel, Word and PowerPoint files are read in a worker process each
+  (vaf/core/workbook_pool.py), all admitted in ``workbook``, since they share one memory
+  budget: eight slots, 12 waiting, 3 of them per person, a 15 s wait, and an
   ``admit`` that holds the memory reservation of every running worker (the shared rule in
   vaf/core/memory_admission.py). A streamed workbook keeps its worker, and so its slot, in
   a ``lease`` until it is closed. The callers pass the person's scope as ``queue_key``;

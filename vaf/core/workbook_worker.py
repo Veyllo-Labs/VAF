@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The workbook reader process: one workbook, read under a hard memory and time limit, in a
-process of its own (started and watched by vaf/core/workbook_pool.py).
+"""The reader process: one Excel, Word or PowerPoint file, read under a hard memory and time
+limit, in a process of its own (started and watched by vaf/core/workbook_pool.py, for the one
+kind of file `main` is called with).
 
 Why a process: a cost estimate in front of openpyxl was beaten by crafted files in every
 review round, up to 3,827 MB from a 47.7 MB file, and only a process boundary bounds the
@@ -21,7 +22,8 @@ What runs here, in order, before the first byte of the file is read:
 2. The reader's modules are imported, and the handshake goes out: which ``office_package``
    and which openpyxl this process loaded, openpyxl's parser flags, its memory in use and
    its process id. The parent refuses a process that loaded other code before it sends
-   anything of the file.
+   anything of the file. Only the modules of the one kind are imported, so a Word file is
+   read without openpyxl installed.
 3. The request header arrives, and the limits are set on this process: on Linux
    ``RLIMIT_DATA`` at the data size in use now plus the cap (data grows with the resident
    size, 1.04 to 1.1 times; ``RLIMIT_AS`` would not do, virtual size grows 1.3 times as fast
@@ -39,7 +41,10 @@ the failed operation), ``recalc`` (`recalculate_workbook`, answered as its repor
 the workbook with the values as one raw frame), or ``stream`` (the read-only workbook, kept
 open to
 answer requests for dimensions and batches of rows until it is closed or a request does not
-come within the timeout). One load per process: a process never serves a second workbook.
+come within the timeout). A process started for a Word or PowerPoint file has one other
+operation, ``convert`` (`office_convert`: the counts and loss codes as its answer, then the
+text, HTML or model as one raw frame). One load per process: a process never serves a second
+file.
 
 A failure is classified by its cause (`out_of_memory`): ``MemoryError``, an lxml error of
 code 2 (libxml2's out-of-memory, which lxml reports as "unknown error", not as
@@ -54,8 +59,9 @@ strings as JSON, ``datetime``, ``date`` and ``time`` as ``{"$dt"|"$d"|"$t": isof
 value and type; a string never becomes a tagged object, whatever it looks like.
 
 Imports at module level are the standard library only; the reader's modules are imported in
-`main`. The process imports, of VAF, exactly this module, ``office_package``,
-``workbook_model``, ``workbook_edit``, ``workbook_recalc``, ``excel_numfmt`` and
+`main`. The process imports, of VAF, exactly this module, ``office_package`` and, for a
+workbook, ``workbook_model``, ``workbook_edit``, ``workbook_recalc``, ``excel_numfmt`` and
+``docx_native_model``; for a document ``office_convert`` and, for Word, ``docx_import`` and
 ``docx_native_model``: no config, no log helper, nothing that reads the home folder.
 
 A recalculation starts LibreOffice (or the docker client that runs it) as this process's
@@ -194,7 +200,14 @@ def decode_value(value):
 # ---- frames --------------------------------------------------------------------------------
 
 def write_frame(fh, payload) -> None:
-    """One frame: a message (a dict, as JSON) or raw bytes."""
+    """One frame: a message (a dict, as JSON), raw bytes, or a list of raw bytes, written one
+    after the other as one frame so that they need not be joined first."""
+    if isinstance(payload, list):
+        fh.write(sum(map(len, payload)).to_bytes(4, "big"))
+        for piece in payload:
+            fh.write(piece)
+        fh.flush()
+        return
     if isinstance(payload, (bytes, bytearray, memoryview)):
         data = bytes(payload)
     else:
@@ -299,14 +312,14 @@ def _let_go(exc) -> None:
         exc = exc.__cause__ or exc.__context__
 
 
-def _refusal(exc) -> dict:
+def _refusal(exc, label: str = "Excel") -> dict:
     from vaf.core.office_package import OfficeFileUnreadable
     if out_of_memory(exc):
         return {"refused": {"reason": "too_large", "memory": True, "message": ""}}
     if isinstance(exc, OfficeFileUnreadable):
         return {"refused": {"reason": exc.reason, "memory": False, "message": str(exc)}}
     return {"refused": {"reason": "invalid", "memory": False,
-                        "message": "not a valid Excel file"}}
+                        "message": f"not a valid {label} file"}}
 
 
 # ---- the process ---------------------------------------------------------------------------
@@ -419,7 +432,28 @@ def _no_core_dumps() -> None:
         pass
 
 
-def main() -> None:
+def _import_reader(kind: str) -> tuple:
+    """The modules that read a file of ``kind``: what the handshake says of them, and the name
+    a refusal calls such a file by."""
+    from vaf.core import office_package
+    if kind != "workbook":
+        from vaf.core import office_convert
+        library = office_convert.import_library(kind)
+        if kind == "word":
+            from vaf.core import docx_import  # noqa: F401
+        return {"vaf_file": office_package.__file__, "library_file": library.__file__,
+                "library_version": library.__version__}, office_convert.KINDS[kind][0]
+    from vaf.core import workbook_edit, workbook_model  # noqa: F401
+    import openpyxl
+    import openpyxl.xml
+    return {"vaf_file": office_package.__file__,
+            "openpyxl_version": openpyxl.__version__,
+            "openpyxl_file": openpyxl.__file__,
+            "lxml": bool(openpyxl.xml.LXML),
+            "defusedxml": bool(openpyxl.xml.DEFUSEDXML)}, "Excel"
+
+
+def main(kind: str = "workbook") -> None:
     """The worker's entry point, run by the boot code `workbook_pool` starts."""
     _no_core_dumps()
     out_fd = os.dup(1)
@@ -429,17 +463,11 @@ def main() -> None:
     out = os.fdopen(out_fd, "wb")
     inp = sys.stdin.buffer
     try:
-        from vaf.core import office_package, workbook_edit, workbook_model  # noqa: F401
-        import openpyxl
-        import openpyxl.xml
+        reader, label = _import_reader(kind)
     except BaseException:
         os._exit(2)
     write_frame(out, {"ready": {
-        "vaf_file": office_package.__file__,
-        "openpyxl_version": openpyxl.__version__,
-        "openpyxl_file": openpyxl.__file__,
-        "lxml": bool(openpyxl.xml.LXML),
-        "defusedxml": bool(openpyxl.xml.DEFUSEDXML),
+        **reader,
         "usage": _data_kb(),
         "pid": os.getpid(),
         "isolated": bool(sys.flags.isolated),
@@ -454,16 +482,23 @@ def main() -> None:
         data = read_frame(inp, int(header["max_bytes"]))
     except BaseException:
         os._exit(2)
+    held = None
     try:
-        answer = _run(header, data, out, inp, clock)
+        if kind == "workbook":
+            answer = _run(header, data, out, inp, clock)
+        else:
+            # Handed over in a list, so that the conversion lets go of the package as soon as
+            # the library has read it.
+            held, data = [data], None
+            answer = _convert(kind, header, held, out)
     except BaseException as e:
         # Memory, unless the failure can still be told apart: running out again while
         # letting go of the workbook or classifying is that answer.
         answer = _MEMORY_REFUSAL
         try:
-            del data
+            data = held = None
             _let_go(e)
-            answer = _refusal(e)
+            answer = _refusal(e, label)
         except BaseException:
             pass
         del e
@@ -489,6 +524,18 @@ def _end_group() -> None:
         os.killpg(0, signal.SIGKILL)
     except OSError:
         pass
+
+
+def _convert(kind: str, header: dict, held: list, out):
+    if header["op"] != "convert":
+        raise ValueError("an unknown request")
+    from vaf.core.office_convert import _convert_local
+    converted, pieces = _convert_local(held, kind, header["request"], in_worker=True)
+    if header["request"]["want"] is None:
+        return {"converted": converted}
+    # The fields first, then the result as one raw frame (written by main).
+    write_frame(out, {"converted": converted})
+    return pieces
 
 
 def _run(header: dict, data: bytes, out, inp, clock) -> dict:

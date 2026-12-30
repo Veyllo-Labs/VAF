@@ -16,7 +16,7 @@ import { CHIP_BG_CLASSES, INSERTION_COLOR_CLASSES } from '@/components/DocumentV
 import NativeDocxEditor from '@/components/NativeDocxEditor';
 import SpreadsheetEditor from '@/components/SpreadsheetEditor';
 import { isSpreadsheetFile } from '@/lib/workbookGrid';
-import type { SheetDraft } from '@/lib/workbookEdit';
+import { saveFailureKey, type SheetDraft } from '@/lib/workbookEdit';
 import EditorFileBanner from '@/components/EditorFileBanner';
 import { fileInfoFromResponse, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
 import type { NativeDocxDocument } from '@/lib/docxNative';
@@ -834,9 +834,9 @@ function LegacyDocumentEditor({
             const response = await fetch(url);
             let text = await response.text();
             if (!response.ok) {
-                // The server's own sentence, never its raw JSON body. No route this editor
-                // loads from runs the workbook reader (a workbook opens in the grid editor),
-                // so no reader failure is worded here.
+                // The server's own sentence, never its raw JSON body. A load route's `detail` is
+                // a string in every case, also while the document reader is busy, so no reader
+                // failure is worded here.
                 let detail = '';
                 try {
                     const parsed = JSON.parse(text);
@@ -892,7 +892,10 @@ function LegacyDocumentEditor({
             });
             if (!outcome.ok) {
                 if (outcome.conflict) { setConflict(outcome.conflict); return; }
-                throw new Error(outcome.error || 'Failed to save document');
+                // Worded by its code where the document reader refused; the table's other
+                // sentences speak of a workbook.
+                const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
+                throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || 'Failed to save document'));
             }
             setConflict(null);
             const info: EditorFileInfo = { revision: outcome.revision, loss: [], editCopy: null };

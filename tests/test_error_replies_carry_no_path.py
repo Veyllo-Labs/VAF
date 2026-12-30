@@ -866,10 +866,10 @@ def test_an_office_file_that_cannot_be_read_is_named_without_its_path(tmp_path, 
     # and a first import inside the patch kept the stand-in for every later test.
     import vaf.tools.librarian  # noqa: F401
 
-    def refused(path, max_bytes):
-        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+    def refused(self, source, max_bytes):
+        raise PermissionError(errno.EACCES, "Permission denied", getattr(source, "name", source))
 
-    monkeypatch.setattr(office_package, "_package_bytes", refused)
+    monkeypatch.setattr(office_package._PackageFile, "__init__", refused)
     target = tmp_path / "home-ab12cd34" / name
     target.parent.mkdir()
     target.write_bytes(_office_package(tmp_path, kind))

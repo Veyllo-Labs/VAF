@@ -1271,31 +1271,12 @@ For semantic analysis across many files, consider librarian_agent instead."""
             # ═══════════════════════════════════════════════════════════
             elif ext == '.docx':
                 try:
-                    from vaf.core.office_package import open_word
+                    from vaf import document_text
                     with entry.open() as fh:
-                        doc = open_word(fh)
-                    
-                    content = []
-                    
-                    # Extract paragraphs
-                    for para in doc.paragraphs:
-                        text = para.text.strip()
-                        if text:
-                            content.append(text)
-                    
-                    # Extract tables
-                    if doc.tables:
-                        content.append("\n--- Tables ---")
-                        for i, table in enumerate(doc.tables[:5], 1):
-                            content.append(f"\nTable {i}:")
-                            for row in table.rows[:10]:
-                                row_text = " | ".join([cell.text.strip() for cell in row.cells])
-                                if row_text:
-                                    content.append(row_text)
-                    
-                    full_text = "\n".join(content)
+                        document = document_text(fh, kind="docx", queue_key=kwargs.get("user_scope_id"))
+                    full_text = document.text
                     # No local cut: _cap_result is the one ceiling, and it names the facts.
-                    return f"### Word Document: {file_path.name}\n**Paragraphs:** {len(doc.paragraphs)}\n**Tables:** {len(doc.tables)}\n\n{full_text}"
+                    return f"### Word Document: {file_path.name}\n**Paragraphs:** {document.paragraphs}\n**Tables:** {document.tables}\n\n{full_text}"
                     
                 except ImportError:
                     return "Error: Word document support not installed. Run: pip install python-docx"
@@ -1344,26 +1325,9 @@ For semantic analysis across many files, consider librarian_agent instead."""
             # ═══════════════════════════════════════════════════════════
             elif ext == '.pptx':
                 try:
-                    from vaf.core.office_package import open_powerpoint
+                    from vaf import document_text
                     with entry.open() as fh:
-                        prs = open_powerpoint(fh)
-                    
-                    content = []
-                    content.append(f"**Slides:** {len(prs.slides)}\n")
-                    
-                    # Read first 20 slides
-                    for i, slide in enumerate(list(prs.slides)[:20], 1):
-                        content.append(f"\n--- Slide {i} ---")
-                        
-                        # Extract text from shapes
-                        for shape in slide.shapes:
-                            if hasattr(shape, "text") and shape.text.strip():
-                                content.append(shape.text)
-                    
-                    if len(prs.slides) > 20:
-                        content.append(f"\n... ({len(prs.slides) - 20} more slides not shown)")
-                    
-                    full_text = "\n".join(content)
+                        full_text = document_text(fh, kind="pptx", queue_key=kwargs.get("user_scope_id")).text
                     # No local cut: _cap_result is the one ceiling, and it names the facts.
                     return f"### PowerPoint: {file_path.name}\n{full_text}"
                     

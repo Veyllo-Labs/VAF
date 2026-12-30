@@ -49,7 +49,7 @@ def test_facade_exports_exactly_the_documented_surface():
     assert vaf.__version__
     assert sorted(vaf.__all__) == [
         "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
-        "ConfirmationNotice", "CoreAgent",
+        "ConfirmationNotice", "CoreAgent", "DocumentText",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
         "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RECALC_REASON_CODES", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
@@ -66,7 +66,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "add_revocation_listener", "advise_tools",
         "announce_change", "announce_document", "announce_file", "answer_confirmation",
         "build_capability_addendum", "code_audit", "contained_path", "current_work_folder",
-        "derive_peer_id", "describe_error", "describe_room_entry", "edit_workbook",
+        "derive_peer_id", "describe_error", "describe_room_entry", "document_text", "edit_workbook",
         "egress_session",
         "extract_pdf_markdown",
         "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
@@ -112,6 +112,9 @@ def test_the_newly_public_names_actually_resolve():
     # byte-identical truncations over private imports - an embedder has the
     # same need. Import must stay cheap (stdlib at module level).
     assert callable(vaf.extract_pdf_markdown)
+    # Word and PowerPoint: their text, read in the isolated worker.
+    import vaf.core.office_convert as oc
+    assert vaf.document_text is oc.document_text and vaf.DocumentText is oc.DocumentText
     # Excel: the capped opener and the model, the engine objects themselves.
     import vaf.core.office_package as op
     import vaf.core.workbook_model as wm

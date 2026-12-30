@@ -836,9 +836,10 @@ def test_every_surface_shows_the_refusal(tmp_path, monkeypatch, large, kind):
 
 
 def test_the_loss_report_reads_what_was_checked(tmp_path, monkeypatch, large):
-    """The report opens a .docx once more for its comments and tracked changes, through the
-    same checks. MUTATION: hand `ZipFile` the path again - red."""
-    from vaf.core import docx_import
+    """The report opens a .docx once more for its comments and tracked changes: the bytes that
+    were checked, so a file put in its place meanwhile is not read. Run in this process, where
+    the opens can be seen. MUTATION: hand `ZipFile` the path again - red."""
+    from vaf.core import office_convert, workbook_pool
     from vaf.harness.web_server import _office_loss_report
 
     target = tmp_path / "report.docx"
@@ -848,19 +849,22 @@ def test_the_loss_report_reads_what_was_checked(tmp_path, monkeypatch, large):
     target.write_bytes(changed)
     assert {"comments", "tracked_changes"} <= set(_office_loss_report(target))
 
-    real, opened = docx_import.import_docx_to_native_model, []
+    real, opened = office_convert._open_word, []
     package = zipfile.ZipFile
 
-    def swapped(path):
-        model = real(path)
+    def swapped(source):
+        doc = real(source)
         target.write_bytes(large["docx", False])
-        return model
+        return doc
 
-    monkeypatch.setattr(docx_import, "import_docx_to_native_model", swapped)
+    monkeypatch.setattr(workbook_pool, "isolated", lambda: False)
+    monkeypatch.setattr(office_convert, "_open_word", swapped)
     monkeypatch.setattr(zipfile, "ZipFile",
                         lambda file, *a, **k: opened.append(type(file)) or package(file, *a, **k))
-    assert _office_loss_report(target) == ["unreadable"]
+    assert {"comments", "tracked_changes"} <= set(_office_loss_report(target))
     assert opened and set(opened) == {io.BytesIO}
+    monkeypatch.setattr(office_convert, "_open_word", real)
+    assert _office_loss_report(target) == ["unreadable"]
 
 
 # ---- fuzz ------------------------------------------------------------------------------------

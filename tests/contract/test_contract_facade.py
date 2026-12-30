@@ -23,6 +23,7 @@ EXPORTED = [
     "BaseTool",
     "ConfirmationNotice",
     "CoreAgent",
+    "DocumentText",
     "EgressPolicy",
     "EgressRefused",
     "EnvironmentManager",
@@ -77,6 +78,7 @@ EXPORTED = [
     "derive_peer_id",
     "describe_error",
     "describe_room_entry",
+    "document_text",
     "edit_workbook",
     "egress_session",
     "extract_pdf_markdown",
@@ -203,6 +205,13 @@ def test_pdf_extraction_is_the_engine_function_itself():
     import vaf.core.pdf_extract as pe  # re-export source named in EMBEDDING.md
 
     assert vaf.extract_pdf_markdown is pe.extract_pdf_markdown
+
+
+def test_the_document_names_are_the_engine_objects_themselves():
+    import vaf.core.office_convert as oc  # re-export source named in EMBEDDING.md
+
+    assert vaf.document_text is oc.document_text
+    assert vaf.DocumentText is oc.DocumentText
 
 
 def test_the_workbook_names_are_the_engine_objects_themselves():

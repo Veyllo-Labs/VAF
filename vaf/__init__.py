@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from .core.git_runner import run_project_git
     from .core.rate_window import RateWindow
     from .core.scripted_backend import ScriptedBackend
+    from .core.office_convert import DocumentText, document_text
     from .core.office_package import OfficeFileUnreadable, open_workbook
     from .core.pdf_extract import extract_pdf_markdown
     from .core.session import (TurnRound, TurnStatus, list_sessions, model_text,
@@ -74,7 +75,7 @@ if TYPE_CHECKING:
     from .tools.filesystem import jail_allows, user_jail, walk_allowed
 
 __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
-           "ConfirmationNotice", "CoreAgent", "RECALC_REASON_CODES",
+           "ConfirmationNotice", "CoreAgent", "DocumentText", "RECALC_REASON_CODES",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
            "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused",
@@ -94,7 +95,7 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "announce_file", "answer_confirmation",
            "build_capability_addendum",
            "code_audit", "contained_path", "current_work_folder", "derive_peer_id", "describe_error",
-           "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
+           "describe_room_entry", "document_text", "edit_workbook", "egress_session", "extract_pdf_markdown",
            "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
            "get_environment_manager", "inspect_upload",
            "install_thread_excepthook", "invited_rooms", "is_error_reply", "is_host_config",
@@ -568,6 +569,15 @@ def __getattr__(name):
             return workbook_text
         from .core.workbook_model import WorkbookModel, read_workbook
         return {"WorkbookModel": WorkbookModel, "read_workbook": read_workbook}[name]
+    if name in ("DocumentText", "document_text"):
+        # The text of a Word or PowerPoint file, extracted in the same isolated worker process
+        # a workbook is read in. Exported because the file reader and the librarian each held
+        # a copy of both readers, byte for byte, and what an embedder was told instead (check
+        # the package first) does not bound the conversion itself. The module is stdlib at
+        # import time (python-docx and python-pptx load on call, `vaf[docs]` extra). See
+        # docs/EMBEDDING.md.
+        from .core.office_convert import DocumentText, document_text
+        return {"DocumentText": DocumentText, "document_text": document_text}[name]
     if name == "extract_pdf_markdown":
         # PDF -> Markdown with honest coverage facts (pages_read/total_pages/
         # truncated, absolute page markers, OCR reason). Exported because in-tree

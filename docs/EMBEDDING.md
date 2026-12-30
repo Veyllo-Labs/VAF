@@ -18,8 +18,7 @@ pip install --pre vaf
 ```
 
 (`--pre` because VAF is currently an alpha prerelease; the flag becomes
-unnecessary with the first stable release. To work from source instead - this
-is also what `install.sh` uses:
+unnecessary with the first stable release. To work from source instead:
 `git clone https://github.com/Veyllo-Labs/VAF.git && cd VAF && pip install -e .`)
 
 This pulls the core runtime and the LLM provider SDKs (OpenAI, Anthropic,
@@ -44,6 +43,21 @@ pip install --pre "vaf[all]"              # everything (parity with the full pro
 ```
 
 (From a source checkout the same works as `pip install -e ".[memory,server]"`.)
+
+**Exact versions.** A package on PyPI can only state ranges, so `pip install vaf` takes the
+newest releases they allow. The installers of the full product take the exact, hash-checked
+versions a VAF release was tested with instead. To get those in your own environment, for an
+application that needs nothing beside VAF, take `requirements-headless.lock` from the release's
+tag in the repository (`requirements.lock` adds the desktop window and the tray):
+
+```bash
+pip install --require-hashes -r requirements-headless.lock
+pip install --no-deps "vaf==<version>"
+```
+
+An application with packages of its own resolves them together with VAF's ranges and keeps a lock
+of its own (for example with `uv pip compile --generate-hashes`). The file does not work as a
+constraints file (`-c`): its hashes make pip demand one for every package, `vaf` included.
 
 Every install from PyPI, the slim base included, also carries VAF's web interface,
 already built (about 22 MB installed, about 5.6 MB of the download, in `vaf/web_ui`).

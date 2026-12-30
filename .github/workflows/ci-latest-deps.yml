@@ -1,10 +1,10 @@
 name: VAF CI (newest dependencies)
 
 # Every push, the nightly matrix and the release gate install requirements.lock, so they
-# test exactly what the local gate tested. Users do not get the lock: `vaf update` and the
-# installers resolve requirements.txt, which means the newest release each range allows.
-# This run installs that set and runs the same suite, so a new upstream release that breaks
-# VAF shows up here, within a day, instead of on a user's machine.
+# test exactly what the local gate tested, and the installers install it. Somebody who installs
+# VAF with pip gets the newest release each range allows, and so will the next refresh of the
+# lock. This run installs that set and runs the same suite, so a new upstream release that
+# breaks VAF shows up here, within a day.
 #
 # It never blocks anything: no push, pull request or tag starts it, it is not a required
 # check (the caller job is deliberately not called `test`, so its checks read

@@ -1,0 +1,655 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""scripts/install_lock.py, the one place that installs VAF's Python packages, and its callers.
+
+The runs here are real ones of pip, in a throwaway venv and against a package index in a folder
+that the tests write themselves (tiny wheels, and the venv's own pip packed as one). Nothing
+reaches the network: the only index pip is told about is that folder. install.sh, install.ps1 and
+the setup scripts are never run; their blocks are, or their commands are read."""
+import ast
+import base64
+import hashlib
+import importlib.util
+import os
+import random
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from command_cost import best_cpu_time
+from packaging.utils import canonicalize_name
+from test_python_ci_lock import _checker, _install_args, _shell_commands
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "install_lock.py"
+SH = (ROOT / "install.sh").read_text(encoding="utf-8")
+PS1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("install_lock", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ---------------------------------------------------------------------------------------------
+# A package index in a folder
+
+
+def _write_wheel(folder: Path, name: str, version: str, files: dict, metadata: str | None = None) -> Path:
+    info = f"{name.replace('-', '_')}-{version}.dist-info"
+    files = {**files,
+             f"{info}/METADATA": metadata or f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+             f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    record = []
+    path = folder / f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w") as zf:
+        for rel, data in files.items():
+            data = data.encode("utf-8") if isinstance(data, str) else data
+            zf.writestr(rel, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            record.append(f"{rel},sha256={digest},{len(data)}")
+        zf.writestr(f"{info}/RECORD", "\n".join([*record, f"{info}/RECORD,,"]) + "\n")
+    return path
+
+
+class World:
+    """A venv, an index folder and a VAF folder with locks, all below one temporary folder."""
+
+    def __init__(self, base: Path):
+        self.base = base
+        self.index = base / "simple"
+        self.root = base / "vaf root"  # a space, as in "Program Files"
+        self.hashes: dict = {}
+        subprocess.run([sys.executable, "-m", "venv", str(base / "venv")], check=True,
+                       capture_output=True, timeout=300)
+        scripts = base / "venv" / ("Scripts" if os.name == "nt" else "bin")
+        self.python = scripts / ("python.exe" if os.name == "nt" else "python")
+        self.site = Path(self.run_python("import sysconfig; print(sysconfig.get_path('purelib'))"))
+        self.pip_version = self.run_python("import pip; print(pip.__version__)")
+        self.pip_files = {p.relative_to(self.site).as_posix(): p.read_bytes()
+                          for p in (self.site / "pip").rglob("*") if p.is_file() and p.suffix != ".pyc"}
+        self.publish("pip", self.pip_version, self.pip_files)
+        self.publish("setuptools", "99.0", {"setuptools/__init__.py": "MARK = 'locked'\n"})
+        for version in ("0.9", "1.0"):
+            self.publish("alpha-pkg", version, {"alpha_pkg.py": f"VERSION = '{version}'\n"})
+        self.publish("qt-window", "0.9", {"qt_window.py": ""})
+        self.root.mkdir()
+        (self.root / ".github" / "requirements").mkdir(parents=True)
+        self.lock(".github/requirements/pip.lock", ("pip", self.pip_version))
+        # A build backend of its own, so that the editable step needs no real setuptools.
+        (self.root / "pyproject.toml").write_text(
+            '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "backend"\nbackend-path = ["."]\n'
+            '[project]\nname = "vaf-demo"\nversion = "1.0"\n', encoding="utf-8")
+        (self.root / "backend.py").write_text(
+            "import pathlib, zipfile, setuptools\n"
+            "def get_requires_for_build_editable(config_settings=None): return []\n"
+            "def build_editable(folder, config_settings=None, metadata_directory=None):\n"
+            "    info = 'vaf_demo-1.0.dist-info'\n"
+            "    name = 'vaf_demo-1.0-py3-none-any.whl'\n"
+            "    with zipfile.ZipFile(pathlib.Path(folder) / name, 'w') as z:\n"
+            "        z.writestr('vaf_demo_backend.py', 'BUILT_WITH = ' + repr(setuptools.MARK))\n"
+            "        z.writestr(info + '/METADATA', 'Metadata-Version: 2.1\\nName: vaf-demo\\nVersion: 1.0\\n'\n"
+            "                   'Requires-Dist: not-in-the-lock\\n')\n"
+            "        z.writestr(info + '/WHEEL', 'Wheel-Version: 1.0\\nGenerator: t\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')\n"
+            "        z.writestr(info + '/RECORD', '')\n"
+            "    return name\n", encoding="utf-8")
+
+    def run_python(self, code: str) -> str:
+        return subprocess.run([str(self.python), "-I", "-c", code], check=True, capture_output=True,
+                              text=True, timeout=120).stdout.strip()
+
+    def publish(self, name: str, version: str, files: dict) -> None:
+        folder = self.index / name
+        folder.mkdir(parents=True, exist_ok=True)
+        wheel = _write_wheel(folder, name, version, files)
+        self.hashes[name, version] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        links = "".join(f'<a href="{p.name}">{p.name}</a>\n' for p in sorted(folder.glob("*.whl")))
+        (folder / "index.html").write_text(f"<!DOCTYPE html><html><body>{links}</body></html>", encoding="utf-8")
+
+    def lock(self, name: str, *pins, wrong=()) -> None:
+        """Write a lock of (package, version) pins; a package in ``wrong`` gets a foreign hash."""
+        lines = ["# a lock"]
+        for package, version in pins:
+            digest = self.hashes.get((package, version), "a" * 64)
+            lines += [f"{package}=={version} \\", f"    --hash=sha256:{'0' * 64 if package in wrong else digest}"]
+        (self.root / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def locks(self, *desktop_only, wrong=(), shared=(("alpha-pkg", "1.0"),)) -> None:
+        shared = [*shared, ("setuptools", "99.0")]
+        self.lock("requirements-headless.lock", *shared, wrong=wrong)
+        self.lock("requirements.lock", *desktop_only, *shared, wrong=wrong)
+
+    def install(self, *options, index=None) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PIP_") and k != "PYTHONPATH"}
+        env.update(PIP_CONFIG_FILE=os.devnull, PIP_INDEX_URL=(index or self.index).as_uri())
+        return subprocess.run([str(self.python), "-I", str(SCRIPT), "--root", str(self.root), *options],
+                              capture_output=True, text=True, timeout=600, env=env, cwd=self.base,
+                              stdin=subprocess.DEVNULL)
+
+    def installed(self) -> dict:
+        return ast.literal_eval(self.run_python(
+            "import importlib.metadata as m; print({d.metadata['Name']: d.version for d in m.distributions()})"))
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    return World(tmp_path_factory.mktemp("install-lock"))
+
+
+@pytest.fixture
+def clean(world):
+    """The venv as it was made, with pip and nothing the tests install."""
+    gone = [n for n in ("alpha-pkg", "qt-window", "vaf-demo") if n in world.installed()]
+    if gone:
+        subprocess.run([str(world.python), "-I", "-m", "pip", "uninstall", "-y", *gone], check=True,
+                       capture_output=True, timeout=120)
+    return world
+
+
+def _last(done) -> str:
+    return done.stdout.strip().splitlines()[-1]
+
+
+# ---------------------------------------------------------------------------------------------
+# What a run does
+
+
+def test_the_locked_packages_and_the_project_are_installed(clean):
+    """The project's metadata asks for a package no lock names: --no-deps never looks for it, and
+    its backend finds the locked setuptools. MUTATION: drop --no-deps or --no-build-isolation from
+    the project step - red."""
+    clean.locks()
+    done = clean.install()
+    assert done.returncode == 0, done.stdout + done.stderr
+    have = clean.installed()
+    assert (have["alpha-pkg"], have["vaf-demo"], have["setuptools"]) == ("1.0", "1.0", "99.0")
+    assert clean.run_python("import vaf_demo_backend as b; print(b.BUILT_WITH)") == "locked"
+    assert _last(done) == "The packages of this VAF version are installed."
+
+
+def test_no_project_leaves_vaf_itself_out(clean):
+    clean.locks()
+    assert clean.install("--no-project").returncode == 0
+    assert "vaf-demo" not in clean.installed() and "alpha-pkg" in clean.installed()
+
+
+@pytest.mark.parametrize("options", [(), ("--check",)])
+def test_a_file_with_another_checksum_is_never_installed(clean, options):
+    """Exit 3 with the sentence as the last line, once: no second try without hashes. MUTATION:
+    drop --require-hashes; map a failed pip to exit 0; answer 1 for the mismatch - red."""
+    clean.locks(wrong=("alpha-pkg",))
+    done = clean.install(*options)
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "alpha-pkg" not in clean.installed() and "vaf-demo" not in clean.installed()
+    assert _last(done) == _module().SENTENCES[3]
+    assert done.stdout.count("DO NOT MATCH THE HASHES") == 1, "pip's own lines come before the sentence"
+
+
+def test_a_package_without_a_file_for_this_system(clean):
+    """The index knows the package, the locked version has no file: exit 4, by name. MUTATION:
+    answer 5 whenever pip finds no distribution - red."""
+    clean.locks(shared=(("alpha-pkg", "3.0"),))
+    done = clean.install("--set", "headless")
+    assert done.returncode == 4, done.stdout + done.stderr
+    assert _last(done).startswith("alpha-pkg has no file for this system")
+    assert "alpha-pkg" not in clean.installed()
+
+
+def test_an_index_that_does_not_answer(clean, tmp_path):
+    """MUTATION: answer 4 whenever pip finds no distribution - red."""
+    clean.locks()
+    done = clean.install(index=tmp_path / "gone")
+    assert done.returncode == 5, done.stdout + done.stderr
+    assert _last(done) == _module().SENTENCES[5]
+
+
+def test_an_installed_locked_version_is_kept_and_force_replaces_it(clean):
+    """MUTATION: swap the default, or drop --force-reinstall - red."""
+    clean.locks()
+    assert clean.install().returncode == 0
+    module = clean.site / "alpha_pkg.py"
+    module.write_text("VERSION = 'by hand'\n", encoding="utf-8")
+    assert clean.install().returncode == 0
+    assert "by hand" in module.read_text(encoding="utf-8")
+    assert clean.install("--force").returncode == 0
+    assert "1.0" in module.read_text(encoding="utf-8")
+
+
+def test_another_version_is_replaced_by_the_locked_one(clean):
+    clean.locks(shared=(("alpha-pkg", "0.9"),))
+    assert clean.install().returncode == 0 and clean.installed()["alpha-pkg"] == "0.9"
+    clean.locks()
+    assert clean.install().returncode == 0 and clean.installed()["alpha-pkg"] == "1.0"
+
+
+def test_check_changes_nothing(clean):
+    """Every file in the venv and in the VAF folder stays as it is. MUTATION: drop --dry-run, or
+    install the tools without --target - red."""
+    clean.locks()
+
+    def state():
+        return {p: (p.stat().st_mtime_ns, p.stat().st_size) for base in (clean.site, clean.root)
+                for p in base.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+    before = state()
+    done = clean.install("--check", "--cache-dir", str(clean.base / "cache"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert state() == before
+    assert _last(done) == "Every package is available and matches its checksum. Nothing was changed."
+
+
+@pytest.mark.parametrize("options", [(), ("--check",)])
+def test_a_system_without_the_desktop_packages_gets_the_server_set(clean, options):
+    """qt-window is only in the desktop lock and has no file here; the last line says what is
+    missing. MUTATION: drop the second run; drop its sentence - red."""
+    clean.locks(("qt-window", "2.0"))
+    done = clean.install(*options)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "VAF opens in the browser" in _last(done)
+    assert ("alpha-pkg" in clean.installed()) is (not options)
+    assert "qt-window" not in clean.installed()
+
+
+def test_a_missing_shared_package_is_not_excused_as_a_desktop_one(clean):
+    """MUTATION: fall back whenever a file is missing - red (the sentence names the package the
+    second run stopped at, after a line about the desktop)."""
+    clean.locks(("qt-window", "0.9"), shared=(("alpha-pkg", "3.0"),))
+    done = clean.install()
+    assert done.returncode == 4 and "without the desktop window" not in done.stdout, done.stdout
+
+
+def test_a_mismatch_in_a_desktop_package_is_no_reason_for_the_server_set(clean):
+    clean.locks(("qt-window", "0.9"), wrong=("qt-window",))
+    done = clean.install()
+    assert done.returncode == 3 and "alpha-pkg" not in clean.installed(), done.stdout
+
+
+def test_a_folder_without_locks_says_so(clean, tmp_path):
+    done = clean.install("--root", str(tmp_path))
+    assert done.returncode == 1 and "pip.lock is missing" in _last(done), done.stdout
+
+
+# ---------------------------------------------------------------------------------------------
+# The steps, with pip replaced
+
+
+def _steps(monkeypatch, tmp_path, *options, codes=()):
+    module = _module()
+    calls = []
+    codes = iter(codes)
+
+    def run_pip(args, pip, env=None):
+        calls.append((pip, args, env))
+        out = module.PipOutput()
+        out.status = next(codes, 0)
+        return out
+
+    monkeypatch.setattr(module, "run_pip", run_pip)
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    code = module.main([*options, "--root", str(ROOT)])
+    return code, calls
+
+
+def test_the_steps_their_order_and_their_flags(monkeypatch, tmp_path):
+    """pip by hash, the locked setuptools by hash, the lock by hash without build isolation and
+    without pip's cache, then the project. MUTATION: drop --no-build-isolation, --no-cache-dir or
+    --require-hashes; swap two steps - red."""
+    code, calls = _steps(monkeypatch, tmp_path)
+    assert code == 0
+    files = [args[args.index("-r") + 1] if "-r" in args else args[args.index("-e") + 1] for _, args, _ in calls]
+    assert [Path(f).name for f in files] == ["pip.lock", "setuptools.txt", "requirements.lock", ROOT.name]
+    for _, args, _ in calls[:3]:
+        assert "--require-hashes" in args and "--no-cache-dir" in args and "--force-reinstall" not in args
+    assert "--no-deps" in calls[1][1] and "--no-build-isolation" in calls[2][1] and "--no-deps" not in calls[2][1]
+    assert {"--no-deps", "--no-build-isolation"} <= set(calls[3][1])
+    assert all(pip == ["-m", "pip"] and env is None for pip, _, env in calls)
+
+    _, forced = _steps(monkeypatch, tmp_path, "--force", "--no-project", "--set", "headless")
+    assert len(forced) == 3 and all("--force-reinstall" in args for _, args, _ in forced)
+    assert forced[2][1][-1].endswith("requirements-headless.lock")
+
+
+def test_check_uses_the_locked_tools_and_the_given_cache(monkeypatch, tmp_path):
+    """MUTATION: check with the venv's own pip; keep --no-cache-dir beside --cache-dir - red."""
+    code, calls = _steps(monkeypatch, tmp_path, "--check", "--cache-dir", str(tmp_path / "c"))
+    assert code == 0 and len(calls) == 2
+    (_, tools, _), (pip, lock, env) = calls
+    target = tools[tools.index("--target") + 1]
+    assert pip == [str(Path(target) / "pip")] and env["PYTHONPATH"] == target
+    assert "--dry-run" in lock and "--dry-run" not in tools
+    for args in (tools, lock):
+        assert args[args.index("--cache-dir") + 1] == str((tmp_path / "c").resolve())
+        assert "--no-cache-dir" not in args and "--require-hashes" in args
+
+
+@pytest.mark.parametrize("failing", [0, 1, 2, 3])
+def test_a_failed_step_ends_the_run(monkeypatch, tmp_path, failing):
+    """MUTATION: go on after a failed pip or setuptools step - red."""
+    code, calls = _steps(monkeypatch, tmp_path, codes=[0] * failing + [3])
+    assert code == 3 and len(calls) == failing + 1
+
+
+def test_a_python_without_pip_is_named(monkeypatch, capsys):
+    module = _module()
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(module, "run_pip", lambda *a, **k: pytest.fail("pip was started"))
+    assert module.main(["--root", str(ROOT)]) == 1
+    assert "has no pip" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading pip's output and the lock
+
+_NOT_FOUND = ["ERROR: Could not find a version that satisfies the requirement pyside6==6.11.1 (from versions: {})",
+              "ERROR: No matching distribution found for pyside6==6.11.1"]
+
+
+def _code(lines, returncode=1):
+    out = _module().PipOutput()
+    for line in lines:
+        out.feed(line)
+    return out.code(returncode), out
+
+
+def test_what_a_failure_means():
+    """MUTATION: look at the network lines before the mismatch, or before the disk - red."""
+    heading = "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE."
+    retry = "WARNING: Retrying (Retry(total=4, connect=None)) after connection broken by 'NewConnectionError'"
+    known, unknown = ([line.format(v) for line in _NOT_FOUND] for v in ("6.7.0, 6.8.0", "none"))
+    disk = "ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device"
+    for lines, code in (([heading], 3), ([retry, heading], 3), ([*known, heading], 3), (known, 4),
+                        ([retry, *known], 4), (unknown, 5), ([retry, *unknown], 5), ([retry], 5),
+                        ([retry, disk], 1), ([disk], 1), (["error: subprocess-exited-with-error"], 1), ([], 1)):
+        assert _code(lines)[0] == code, lines
+        assert _code(lines, 0)[0] == 0
+    assert _code(known)[1].package == "pyside6"
+    assert _code(["ERROR: No matching distribution found for ruamel.yaml>=1"])[1].package == "ruamel.yaml"
+
+
+def test_any_output_is_classified_and_only_success_is_success():
+    """Seeded: lines of real pip output mixed, cut and lengthened. 0 only when pip returned 0,
+    3 whenever pip's mismatch heading is in it, and never more than the last lines kept."""
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "500"))
+    rng = random.Random(953)
+    module = _module()
+    corpus = [*(line.format(v) for line in _NOT_FOUND for v in ("none", "1.0, 2.0")),
+              "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE. If you have updated",
+              "    unknown package:", "        Expected sha256 " + "0" * 64, "WARNING: Retrying (Retry(total=0",
+              "[Errno 13] Permission denied", "No matching distribution found for", "\x1b[31mERROR\x1b[0m \ufffd", ""]
+    for _ in range(draws):
+        lines = []
+        for _ in range(rng.randrange(60)):
+            line = rng.choice(corpus)
+            if rng.random() < 0.3:
+                line = line[rng.randrange(len(line) + 1):][:rng.randrange(1, 90)]
+            if rng.random() < 0.05:
+                line += rng.choice("x \t(") * rng.randrange(5000)
+            lines.append(line + rng.choice(("", "\n", "\r\n")))
+        returncode = rng.choice((0, 0, 1, 2, -9))
+        out = module.PipOutput()
+        for line in lines:
+            out.feed(line)
+        code = out.code(returncode)
+        assert (code == 0) is (returncode == 0) and code in (0, 1, 3, 4, 5)
+        if returncode and any("DO NOT MATCH THE HASHES" in line for line in lines):
+            assert code == 3
+        assert len(out.tail) <= 40 and all(len(line) <= 2000 for line in out.tail)
+        if code == 4:
+            assert module.SENTENCES[4].format(package=out.package).isascii()
+
+
+def test_a_long_output_is_read_in_linear_time():
+    """10 MB, once as many lines and once as one. MUTATION: join the lines read so far for every
+    new line - red."""
+    module = _module()
+
+    def read(lines):
+        out = module.PipOutput()
+        for line in lines:
+            out.feed(line)
+
+    for lines in (["No matching distribution (from versions: 1.0) " + "x" * 54] * 100_000,
+                  ["No matching distribution found for " + "a-" * 5_000_000]):
+        assert best_cpu_time(lambda lines=lines: read(lines)) < 1.0
+
+
+@pytest.mark.parametrize("name", ["requirements.lock", "requirements-headless.lock"])
+def test_the_setuptools_block_is_the_locks_own(name):
+    """Compared with the checker's parser, with both line endings (a Windows checkout may carry
+    CRLF). MUTATION: end the block at the first hash line - red."""
+    module, check = _module(), _checker()
+    text = (ROOT / name).read_bytes().decode("utf-8").replace("\r\n", "\n")
+    wanted = [e for e in check.parse_lock(text) if e.name == "setuptools"]
+    assert len(wanted) == 1
+    for variant in (text, text.replace("\n", "\r\n")):
+        got = check.parse_lock(module.setuptools_block(variant))
+        assert [(e.name, e.version, e.hashes) for e in got] == [
+            (e.name, e.version, e.hashes) for e in wanted]
+        assert module.locked_names(variant) == {canonicalize_name(e.name) for e in check.parse_lock(text)}
+    with pytest.raises(ValueError):
+        module.setuptools_block("alpha==1.0 \\\n    --hash=sha256:00\n")
+
+
+def test_the_script_is_ascii_and_needs_only_the_standard_library():
+    """It runs before anything is installed, on a Windows console too, and is started with -I."""
+    text = SCRIPT.read_bytes().decode("ascii")
+    names = {n.name.split(".")[0] for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Import)
+             for n in node.names}
+    names |= {node.module.split(".")[0] for node in ast.walk(ast.parse(text)) if isinstance(node, ast.ImportFrom)}
+    assert names <= set(sys.stdlib_module_names), names
+
+
+# ---------------------------------------------------------------------------------------------
+# The callers
+
+_SETUP_SCRIPTS = ("install.sh", "scripts/setup_mac.sh", "vaf.sh", "run_vaf.sh", "packaging/install/bootstrap.sh")
+_POWERSHELL = ("install.ps1", "scripts/setup_win.ps1", "packaging/install/bootstrap.ps1")
+# Lists of arguments in VAF's Python code that install packages, by file, with the reason each is
+# not scripts/install_lock.py. An entry without a match fails, so the list cannot outlive its code.
+_OTHER_LANES = {
+    "vaf/api/whatsapp_bridge.py": "the bridge's own npm packages, from its own lockfile",
+    "vaf/cli/cmd/info.py": "llama-cpp-python for the graphics card, on the person's own command",
+    "vaf/cli/cmd/update.py": "the updater, pinned by tests/test_update_apply.py",
+    "vaf/core/agent.py": "llama-cpp-python for the graphics card, when the pinned engine failed",
+    "vaf/core/vllm_server.py": "the vLLM environment, from its own locks",
+    "vaf/harness/ui_bundle.py": "npm install only for a web folder without a lockfile",
+    "vaf/tools/sandbox_test_runner.py": "pytest inside the sandbox container",
+    "scripts/install_lock.py": "the script itself",
+}
+
+
+def _npm_install(words: list) -> bool:
+    return any(re.search(r"(^|[/\\])npm(\.cmd)?$", word) and after in ("install", "i")
+               for word, after in zip(words, words[1:]))
+
+
+def _shell_problems(text: str) -> list:
+    problems = []
+    for command in _shell_commands(text):
+        words = command or []
+        if words and words[0] in ("echo", "printf") or words[:1] and words[0].startswith("print_"):
+            continue
+        if words[:1] in (["if"], ["!"]):
+            words = [w for w in words if w not in ("if", "!")]
+        args = _install_args(words)
+        if args is not None and not ("--require-hashes" in args and "-r" in args):
+            problems.append(" ".join(words))
+        if _npm_install(words) or "--seed" in words:
+            problems.append(" ".join(words))
+    return problems
+
+
+def _powershell_problems(text: str) -> list:
+    problems = []
+    for line in text.splitlines():
+        code = line.strip()
+        if code.startswith(("#", "Write-")):
+            continue
+        if re.search(r"\bpip(\.exe)?\s+install\b", code) and "--require-hashes" not in code:
+            problems.append(code)
+        if re.search(r"\bnpm(\.cmd)?\s+(install|i)\b", code) or "--seed" in code:
+            problems.append(code)
+    return problems
+
+
+# PyGObject is built from source for the tray icon and optional.
+_OPTIONAL = ("pip install PyGObject<3.52", "pip install PyGObject")
+
+
+def test_every_installer_command_goes_through_the_lock():
+    """No installer or setup script resolves a range, fetches the newest pip or lets npm resolve
+    again. MUTATION: `pip install -r requirements.txt`, `pip install -e .`, `pip install --upgrade
+    pip`, `npm install` or `uv venv --seed` back into any of them - red."""
+    problems = {}
+    for name in _SETUP_SCRIPTS:
+        found = _shell_problems((ROOT / name).read_text(encoding="utf-8"))
+        if name == "install.sh":
+            assert set(_OPTIONAL) <= set(found), "the tray icon's step has changed: update _OPTIONAL"
+            found = [c for c in found if c not in _OPTIONAL]
+        problems[name] = found
+    for name in _POWERSHELL:
+        problems[name] = _powershell_problems((ROOT / name).read_text(encoding="utf-8"))
+    assert not any(problems.values()), problems
+    for name in ("install.sh", "scripts/setup_mac.sh", "install.ps1", "scripts/setup_win.ps1"):
+        calls = re.findall(r"python3?(?:\.exe)?\"?\s+-I\s+\S*scripts[/\\]install_lock\.py",
+                           "\n".join(line for line in (ROOT / name).read_text(encoding="utf-8").splitlines()
+                                     if not line.strip().startswith(("#", "Write-"))))
+        assert len(calls) == 1, (name, calls)
+
+
+@pytest.mark.parametrize("command", [
+    "pip install -r requirements.txt", "python3 -m pip install -e . --quiet", "npm install --silent",
+    "python -m pip install --upgrade pip", "uv venv venv --python 3.12 --seed",
+    "if ! pip install -r requirements.txt; then"])
+def test_the_scan_sees_each_way_past_the_lock(command):
+    assert _shell_problems(command + "\n") and (command.startswith("if") or _powershell_problems("& " + command))
+
+
+def test_python_code_installs_packages_only_in_named_places():
+    """MUTATION: a pip call back into bootstrap() or scripts/fix_venv.py - red."""
+    found = set()
+    for path in [*(ROOT / "vaf").rglob("*.py"), *(ROOT / "scripts").glob("*.py")]:
+        if "node_modules" in path.parts:
+            continue
+        source = path.read_bytes()
+        if b"install" not in source or not (b"pip" in source or b"npm" in source):
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, (ast.List, ast.Tuple)):
+                continue
+            words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+            system_package = words[:1] and words[0] in ("winget", "choco", "brew", "sudo")
+            if "install" in words and not system_package:
+                found.add(path.relative_to(ROOT).as_posix())
+    assert found == set(_OTHER_LANES)
+
+
+def test_one_sentence_for_a_checksum_everywhere():
+    """MUTATION: change a word of it in one installer - red."""
+    sentence = _module().SENTENCES[3]
+    assert f'CHECKSUM_MESSAGE="{sentence}"' in SH
+    assert f'Write-Err "{sentence}"' in PS1
+
+
+_needs_bash = pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="runs the installer's bash")
+_SAY = 'print_step() { :; }; print_info() { :; }; print_success() { :; }; print_error() { echo "ERROR $1"; }'
+
+
+def _bash(script: str, cwd: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, "TMPDIR": str(cwd)}
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60, cwd=cwd, env=env)
+
+
+@_needs_bash
+@pytest.mark.parametrize("output, code, says", [
+    ("", 0, ""),
+    ("npm error code EINTEGRITY\nnpm error sha512-x integrity checksum failed", 1, "did not match the checksum"),
+    ("npm error code ENOTFOUND", 1, "Web UI packages could not be installed"),
+])
+def test_install_sh_takes_the_web_packages_from_the_lockfile(tmp_path, output, code, says):
+    """The installer's own block with npm replaced. MUTATION: `npm install` as a second try; the
+    checksum sentence for every failure; go on after a failure - red."""
+    start = SH.index('if [[ "$NODE_INSTALLED" == "true" ]]; then\n    print_step "Setting up Web UI')
+    block = SH[start:SH.index("\nfi\n", start) + 4]
+    message = re.search(r"^CHECKSUM_MESSAGE=.*$", SH, re.M).group(0)
+    (tmp_path / "web").mkdir()
+    done = _bash("\n".join(["set -e", "NODE_INSTALLED=true", 'PROJECT_ROOT="$PWD"', _SAY, message,
+                            f"npm() {{ echo \"$*\" >> \"$PROJECT_ROOT/calls\"; echo {shlex.quote(output)}; return {code}; }}",
+                            block, "echo DONE"]), tmp_path)
+    assert done.returncode == code, done.stderr
+    assert (tmp_path / "calls").read_text(encoding="utf-8").split("\n")[:-1] == ["ci --no-fund --no-audit"]
+    assert says in done.stdout and ("DONE" in done.stdout) is (code == 0), done.stdout
+    assert not list(tmp_path.glob("vaf-npm.*"))
+
+
+@_needs_bash
+@pytest.mark.parametrize("code", [0, 3])
+@pytest.mark.parametrize("mode, package_set", [("server", "headless"), ("desktop", "desktop"), ("", "desktop")])
+def test_install_sh_stops_when_the_packages_are_not_installed(tmp_path, mode, package_set, code):
+    """The installer's own block, with a venv whose python writes down its arguments. MUTATION:
+    a warning instead of the exit; the desktop set on a server - red."""
+    start = SH.index("# pip, the packages of this VAF version and VAF itself")
+    block = SH[start:SH.index("\nfi\n", start) + 4]
+    fn = SH[SH.index("python_package_set() {"):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    python = tmp_path / "venv" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/args"\nexit {code}\n', encoding="utf-8")
+    python.chmod(0o755)
+    done = _bash("\n".join(["set -e", 'PROJECT_ROOT="$PWD"', f'INSTALL_MODE="{mode}"', _SAY, fn, block, "echo DONE"]),
+                 tmp_path)
+    assert done.returncode == (1 if code else 0), done.stderr
+    assert ("DONE" in done.stdout) is (code == 0)
+    assert (tmp_path / "args").read_text(encoding="utf-8").splitlines() == [
+        "-I", f"{tmp_path}/scripts/install_lock.py", "--set", package_set]
+
+
+@_needs_bash
+@pytest.mark.parametrize("code", [0, 1])
+def test_install_sh_gives_a_uv_venv_the_locked_pip(tmp_path, code):
+    """uv makes the venv without pip and installs it by hash; without it the half-made venv goes.
+    MUTATION: --seed; keep the venv after a failure - red."""
+    start = SH.index("    uv venv venv --python 3.12\n")
+    block = SH[start:SH.index("\n    fi\n", start) + 8]
+    done = _bash("\n".join(["set -e", _SAY,
+                            f'uv() {{ echo "$*" >> calls; if [ "$1" = venv ]; then mkdir venv; else return {code}; fi; }}',
+                            block]), tmp_path)
+    assert done.returncode == code, done.stderr
+    assert (tmp_path / "calls").read_text(encoding="utf-8").splitlines() == [
+        "venv venv --python 3.12",
+        "pip install --python venv/bin/python --require-hashes -r .github/requirements/pip.lock"]
+    assert (tmp_path / "venv").exists() is (code == 0)
+
+
+def test_install_ps1_stops_on_a_failure_and_names_the_command():
+    """MUTATION: drop the exit after the package step or after the checksum sentence - red."""
+    step = PS1[PS1.index("$pipExit = -1"):PS1.index("Packages installed (")]
+    assert "if ($pipExit -ne 0) {" in step and step.rstrip().rsplit("}", 1)[0].rstrip().endswith("exit 1")
+    assert r".\venv\Scripts\python.exe -I scripts\install_lock.py" in step
+    web = PS1[PS1.index("} elseif ($npmChecksum) {"):]
+    assert web[:web.index("} else {")].rstrip().endswith("exit 1")
+    assert "& npm ci --no-fund --no-audit" in PS1
+
+
+@pytest.mark.parametrize("name", ["install.ps1", "scripts/setup_win.ps1"])
+def test_the_windows_scripts_are_ascii_and_parse(name):
+    """Windows PowerShell 5.1 reads a file without a byte order mark in the legacy code page. The
+    parser runs where a PowerShell exists (the GitHub runners have one)."""
+    path = ROOT / name
+    path.read_bytes().decode("ascii")
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        pytest.skip("no PowerShell on this machine")
+    script = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("
+              f"'{path}', [ref]$null, [ref]$e); $e | ForEach-Object {{ $_.ToString() }}; exit $e.Count")
+    done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                          capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, done.stdout + done.stderr

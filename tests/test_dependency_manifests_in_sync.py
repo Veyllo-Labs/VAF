@@ -245,15 +245,12 @@ def test_requirements_txt_is_the_headless_set_plus_the_desktop_only_packages():
     assert _requirements_txt_names() == headless | set(own)
 
 
-@pytest.mark.parametrize("server_mode, expected", [
-    (True, HEADLESS_REQUIREMENTS),
-    (False, "requirements.txt"),
-])
-def test_the_bootstrap_installs_the_requirements_file_of_this_installation(
+@pytest.mark.parametrize("server_mode, expected", [(True, "headless"), (False, "desktop")])
+def test_the_bootstrap_installs_the_locked_set_of_this_installation(
         monkeypatch, server_mode, expected):
-    """A server's dependency prompt installs the headless set, not the full list that
-    would bring the desktop packages back. MUTATION: hardcode requirements.txt in the
-    auto-install - the server case goes red."""
+    """A server's dependency prompt installs the headless lock, not the full one that would
+    bring the desktop packages back. MUTATION: hardcode the desktop set in the auto-install -
+    the server case goes red."""
     import builtins
     import importlib.util
 
@@ -282,13 +279,16 @@ def test_the_bootstrap_installs_the_requirements_file_of_this_installation(
     vaf_main.bootstrap()
 
     assert len(calls) == 1, calls
-    cmd = calls[0]
+    python, isolated, script, *options = calls[0]
+    assert (python, isolated) == (sys.executable, "-I")
     # bootstrap() builds the path with os.path.abspath, ROOT is resolve()d: compare the files.
-    assert Path(cmd[cmd.index("-r") + 1]).resolve() == (ROOT / expected).resolve(), cmd
+    assert Path(script).resolve() == (ROOT / "scripts" / "install_lock.py").resolve(), script
+    assert options == ["--set", expected, "--no-project"]
 
 
 def test_the_lock_check_regenerates_from_both_requirement_files():
-    """uv reads the include and its settings file, so the local lock check must copy both
+    """uv reads the include and its settings file, and the server's lock is made from the main one,
+    so the local lock check must copy them
     and count a change to either. MUTATION: drop requirements-headless.txt from REQ_FILES,
     copy only requirements.txt again, or leave requirements-lock.toml out of the copy - red."""
     sh = (ROOT / "scripts" / "ci_check.sh").read_text(encoding="utf-8")
@@ -297,7 +297,8 @@ def test_the_lock_check_regenerates_from_both_requirement_files():
     assert 'LOCK_CONFIG="requirements-lock.toml"' in stage
     assert "git diff --name-only origin/main...HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS" in stage
     assert "git diff --name-only HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS)" in stage
-    assert 'cp $REQ_FILES $LOCK_CONFIG requirements.lock "$LOCK_TMP/"' in stage
+    assert 'PACKAGE_LOCKS="requirements.lock requirements-headless.lock"' in stage
+    assert 'cp $REQ_FILES $LOCK_CONFIG $PACKAGE_LOCKS "$LOCK_TMP/"' in stage
     assert "cp requirements.txt requirements.lock" not in stage
 
 

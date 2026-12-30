@@ -305,6 +305,24 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 > and macOS VAF builds it anew at its next start, which needs a minute and the network when
 > packages are missing.
 
+> **What exactly is installed?** The Python packages and the web interface's packages in exactly
+> the versions this VAF version was tested with, and every download is compared with a checksum
+> that comes with VAF. A package in another version is moved to that one, packages you added
+> yourself stay. The step can be run alone, too:
+> `venv/bin/python -I scripts/install_lock.py` (Windows:
+> `.\venv\Scripts\python.exe -I scripts\install_lock.py`, server: add `--set headless`).
+>
+> - **"A package did not match the checksum recorded for this VAF version"** - the file that
+>   arrived is not the one VAF was tested with, so it was not installed. Often a proxy, a
+>   package mirror or a virus scanner changed the download. Run the installer again later or on
+>   another network. If it stays, please report it.
+> - **"... has no file for this system"** - this package does not exist for your system and
+>   Python version. On a Linux that is too old for the desktop window only the window and the
+>   tray icon are left out; VAF then opens in the browser.
+> - **Start over:** packages that are already installed in the right version are kept and not
+>   checked again. To download and check everything, stop VAF, delete the `venv` folder and run
+>   the installer. Settings, chats and memory are kept elsewhere.
+
 > **Stuck on an old version (0.1.0a7 - 0.1.0a13)?** Those updaters could
 > deadlock on a lockfile their own npm step had rewritten: `vaf update`
 > aborts with "local changes to tracked files: web/package-lock.json".

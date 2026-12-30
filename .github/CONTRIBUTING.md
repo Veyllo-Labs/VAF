@@ -17,11 +17,11 @@ For anything beyond a small fix, please open an issue first to discuss the chang
     ```bash
     git clone https://github.com/YOUR-USERNAME/VAF.git
     cd VAF
-    pip install --require-hashes -r requirements.lock  # Python runtime deps, exactly as CI installs them
-    pip install --no-deps -e .                          # the vaf package + the `vaf` CLI entry point
+    python -m venv venv
+    venv/bin/python -I scripts/install_lock.py          # the locked packages and the `vaf` command
     ```
-    `requirements.txt` gives you the newest versions its ranges allow instead, which is what
-    `vaf update` and the installers do (see [Dependencies and the lock](#dependencies-and-the-lock)).
+    On Windows the second command is `venv\Scripts\python.exe -I scripts\install_lock.py`. It
+    installs what the installers install (see [Dependencies and the lock](#dependencies-and-the-lock)).
     For the **full runtime** (Docker memory stack + Web UI + tray), run `./install.sh` instead - it
     provisions Python, Node, Docker and the Web UI for you.
 
@@ -112,43 +112,55 @@ bridge the one in `vaf/whatsapp_node/`.
 
 `requirements.txt` (which includes `requirements-headless.txt`) states the ranges VAF
 supports. `requirements.lock` is one hash-pinned resolution of it for every operating system
-and Python version CI tests (Linux, macOS and Windows, Python 3.10 to 3.13). Every push, the
-nightly full matrix, the release gate and `scripts/ci_check.sh` install the lock with
-`pip install --require-hashes`, so a new upstream release cannot turn a push red that your
-local checks passed. `scripts/ci_check.sh` builds a venv of its own from the lock, one per
+and Python version VAF supports (Linux, macOS and Windows, Python 3.10 to 3.13).
+`requirements-headless.lock` is what a server installs: the same for `requirements-headless.txt`,
+made from the first one (`-c requirements.lock`), so both name the same releases. The
+installers, every push, the nightly full matrix, the release gate and `scripts/ci_check.sh`
+install a lock with `pip install --require-hashes`, so a new upstream release cannot turn a push
+red that your local checks passed. `scripts/ci_check.sh` builds a venv of its own from the lock, one per
 checkout (cached under `~/.cache/vaf-ci/`, about 1.6 GB and a minute or two the first time;
 the venv of a removed checkout or an older lock is cleaned up by the next run) and never
 installs into your `venv/`. Each new checkout or worktree downloads the whole lock again,
 about 0.5 GB on Linux: the lock is installed without pip's cache (see below). Its small pip
 cache in `~/.cache/vaf-ci/pip` (the wheels of pip, setuptools and uv) is not pruned.
 
-**When you change a requirements file**, regenerate the lock in the same commit, from the
-repository root, with the committed lock present (uv then keeps every pin that still fits),
-in a throwaway venv with the uv the `lock-sync` job installs:
+**When you change a requirements file**, regenerate both locks in the same commit, the main one
+first, from the repository root, with the committed locks present (uv then keeps every pin that
+still fits), in a throwaway venv with the uv the `lock-sync` job installs:
 
 ```bash
 python -m pip install --require-hashes --force-reinstall -r .github/requirements/pip.lock
 python -m pip install --require-hashes --force-reinstall -r .github/requirements/uv.lock
 uv pip compile requirements.txt --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements.lock
-venv/bin/python scripts/check_requirements_lock.py   # every CI target must report 0 problems
+uv pip compile requirements-headless.txt -c requirements.lock --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements-headless.lock
+venv/bin/python scripts/check_requirements_lock.py   # every target must report 0 problems
+venv/bin/python scripts/check_requirements_lock.py --requirements requirements-headless.txt requirements-headless.lock
 ```
+
+The targets are the CI matrices and the systems VAF is installed on that no runner stands for:
+Intel Macs, older macOS versions, Linux with an older C library and Linux on ARM64
+(`USER_TARGETS` in the checker). A release without a wheel for one of them is a problem, because
+the installer brings no compiler: keep an older release there with a line in
+`requirements-lock.toml`. Only the Qt window may be missing on two Linux targets
+(`WITHOUT_A_FILE`); the installer takes the server's lock there.
 
 The checker needs the `packaging` library, which the throwaway venv does not have; the
 repository's `venv/` (or any Python with `packaging`) runs it. On Windows that venv's Python
 is `venv\Scripts\python.exe` (`venv/Scripts/python.exe` in Git Bash).
 
-The `lock-sync` job runs the same command and fails when the result differs from the
+The `lock-sync` job runs the same commands and fails when a result differs from the
 committed lock. A diff cannot see a hand-edited hash (uv keeps the hashes a committed lock
 already has for a pin it keeps), so the checker also compares every hash with what PyPI
-publishes. `requirements-lock.toml` carries uv's settings: today one override for a package
-whose wheels declare their requirements inconsistently (the comment there explains it).
+publishes. `requirements-lock.toml` carries uv's settings: the releases for older and Intel Macs,
+and one override for a package whose wheels declare their requirements inconsistently (the
+comments there explain them).
 
-Every lane installs the lock through `scripts/install_lock.sh`, which also says why each of
-its steps is there: pip comes by hash, the one release without a wheel is built with the
-locked setuptools instead of one fetched unpinned, every step reinstalls even a version that
-is already there (pip checks no hash for a requirement it calls satisfied), and the lock is
-installed without pip's cache (pip trusts a wheel it built and cached past
-`--require-hashes`). Each CI lane first makes a fresh venv with `scripts/ci_venv.py` and
+The installers and every lane install a lock through `scripts/install_lock.py`, which also says
+why each of its steps is there: pip comes by hash, the one release without a wheel is built with
+the locked setuptools instead of one fetched unpinned, and the lock is installed without pip's
+cache (pip trusts a wheel it built and cached past `--require-hashes`). With `--force`, as CI
+runs it, every step reinstalls even a version that is already there (pip checks no hash for a
+requirement it calls satisfied). Each CI lane first makes a fresh venv with `scripts/ci_venv.py` and
 installs into that, never into the runner's own Python: a runner image ships packages of its
 own there (pipx on the Windows runner), which the suite would run beside and the drift check
 would report. `check_requirements_lock.py --drift` refuses a Python that is not such an
@@ -164,12 +176,12 @@ Dependabot does not raise these: its pip support covers `.txt` files, and these 
 (docs/setup/RELEASING.md).
 
 **Moving a pin on purpose** (a security fix, a feature you need): add
-`--upgrade-package <name>` to the command above, or `--upgrade` for everything, and review
-the diff.
+`--upgrade-package <name>` to the first compile command above, or `--upgrade` for everything, run
+the second one as it is, and review the diff.
 
 **The newest versions** are tested daily by "VAF CI (newest dependencies)"
-(`.github/workflows/ci-latest-deps.yml`): it installs `requirements.txt` the way `vaf update`
-does and runs the same suite. It never blocks a push. When it is red, its job summary lists
+(`.github/workflows/ci-latest-deps.yml`): it installs what the ranges in `requirements.txt` allow
+and runs the same suite, so you know what the next refresh of the lock will bring. It never blocks a push. When it is red, its job summary lists
 the installed versions that differ from the lock: reproduce with the newer version, then fix
 the code or cap the range (in `requirements*.txt`, `pyproject.toml` and
 `docs/legal/THIRD_PARTY.md` alike), and refresh the lock as above. Every local gate installs

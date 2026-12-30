@@ -46,7 +46,7 @@ jobs:
         # No pip cache, deliberately. The cache key holds neither the workflow nor the install
         # mode, so an entry the newest-versions run saved (unpinned releases) would be restored
         # by a push or the release gate, and pip trusts a wheel it built and cached past
-        # --require-hashes. scripts/install_lock.sh also installs the lock with --no-cache-dir.
+        # --require-hashes. scripts/install_lock.py also installs the lock with --no-cache-dir.
 
     # Both deps modes install into a fresh venv, never into the runner's own Python: the image
     # ships tools of its own there (measured: pipx, argcomplete and userpath on windows-latest
@@ -76,7 +76,7 @@ jobs:
     # gate (scripts/ci_check.sh) tested. Installing requirements.txt here resolved the
     # newest releases instead, so an upstream release the afternoon before turned a push
     # red that every local check had passed. The newest versions are tested on their own,
-    # daily, by ci-latest-deps.yml. scripts/install_lock.sh says why each of its steps is
+    # daily, by ci-latest-deps.yml. scripts/install_lock.py says why each of its steps is
     # there (pip by hash, the locked setuptools for the one sdist, no cached built wheel).
     # --no-build-isolation builds the editable install with the locked setuptools instead
     # of whatever PyPI serves that minute. The drift check proves the runner really holds
@@ -88,7 +88,7 @@ jobs:
       if: inputs.deps == 'lock'
       shell: bash
       run: |
-        bash scripts/install_lock.sh
+        python -I scripts/install_lock.py --force --no-project
         python -m pip install --no-deps --no-build-isolation -e .
         python scripts/check_requirements_lock.py --drift
 

@@ -41,6 +41,7 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github" / "workflows"
 LOCK = ROOT / "requirements.lock"
+HEADLESS_LOCK = ROOT / "requirements-headless.lock"
 
 # The branch ruleset requires these contexts by name: "test / build-and-test (<os>, <py>)" and
 # "lock-sync". Changing them strands the ruleset until it is edited too.
@@ -87,6 +88,11 @@ def _lock_command() -> str:
             f"--generate-hashes --python-version {_oldest_ci_python()} -o requirements.lock")
 
 
+def _headless_command() -> str:
+    return _lock_command().replace("requirements.txt", "requirements-headless.txt -c requirements.lock").replace(
+        "-o requirements.lock", "-o requirements-headless.lock")
+
+
 def _runs(job: dict) -> str:
     return "\n".join(step.get("run", "") for step in job.get("steps", []))
 
@@ -109,6 +115,110 @@ def test_the_lock_is_universal_from_the_oldest_ci_python():
     gate = (ROOT / "scripts" / "ci_check.sh").read_text(encoding="utf-8")
     stage = gate[gate.index("=== 5/9"):gate.index("=== 6/9")]
     assert '/uv" ' + _lock_command()[len("uv "):] in stage
+
+
+def test_the_servers_lock_is_regenerated_after_the_main_one():
+    """Its command is in its header, and lock-sync and stage 5 of the local gate run it after the
+    main lock's, whose pins it takes (-c), and compare the result. MUTATION: drop the command, or
+    its diff, from stage 5 or lock-sync; put it before the main lock's - red."""
+    head = HEADLESS_LOCK.read_bytes().decode("utf-8").splitlines()[1]
+    assert head == "#    " + _headless_command()
+    lock_sync = _runs(_wf("ci.yml")["jobs"]["lock-sync"])
+    assert 0 < lock_sync.index(_lock_command() + "\n") < lock_sync.index(_headless_command())
+    gate = _gate()
+    stage = gate[gate.index("=== 5/9"):gate.index("=== 6/9")]
+    commands = [stage.index('/uv" ' + c[len("uv "):] + " ") for c in (_lock_command(), _headless_command())]
+    assert commands == sorted(commands)
+    assert 'diff -u requirements-headless.lock "$LOCK_TMP/requirements-headless.lock"' in stage
+    check = "check_requirements_lock.py --requirements requirements-headless.txt requirements-headless.lock"
+    assert check in stage and check in lock_sync
+
+
+def test_a_server_gets_the_releases_everyone_gets():
+    """On every system and Python, each package of requirements-headless.lock is in
+    requirements.lock with the same version and the same hashes, and every line of
+    requirements-headless.txt is satisfied. The markers may be spelled differently, so what
+    applies is compared, not the text. MUTATION: change one hash or one version in the server's
+    lock; drop one entry from it - red."""
+    check = _checker()
+    full = check.parse_lock(LOCK.read_bytes().decode("utf-8"))
+    headless = check.parse_lock(HEADLESS_LOCK.read_bytes().decode("utf-8"))
+    pinned = {(e.name, e.version): e.hashes for e in full}
+    assert [str(e) for e in headless if pinned.get((e.name, e.version)) != e.hashes] == []
+    wanted = check.top_level(ROOT / "requirements-headless.txt")
+    for target in check.matrix_targets() + check.USER_TARGETS:
+        env = target.env()
+        have = {e.name: e.version for e in full if e.applies(env)}
+        mine = {e.name: e.version for e in headless if e.applies(env)}
+        assert mine.items() <= have.items(), (target.label, mine.items() - have.items())
+        for req in wanted:
+            if req.marker is None or req.marker.evaluate({**env, "extra": ""}):
+                assert req.specifier.contains(mine[canonicalize_name(req.name)], prereleases=True), req
+
+
+def test_an_older_or_intel_mac_gets_releases_it_has_files_of():
+    """onnxruntime 1.24 and later have no file for an Intel Mac or macOS 13, cryptography 49 and
+    later no wheel for an Intel Mac; every other machine keeps the current ones. MUTATION: drop a
+    line of constraint-dependencies in requirements-lock.toml and regenerate - red."""
+    from packaging.version import Version
+
+    check = _checker()
+    entries = check.parse_lock(LOCK.read_bytes().decode("utf-8"))
+    seen = set()
+    for target in check.USER_TARGETS + check.matrix_targets():
+        env = target.env()
+        pins = {e.name: Version(e.version) for e in entries if e.applies(env)}
+        intel = target.runner.startswith("macos") and target.runner.endswith("x86_64")
+        old_mac = intel or target.runner == "macos-13-arm64"
+        seen.add((intel, old_mac))
+        assert (pins["cryptography"] < Version("49")) is intel, (target.label, pins["cryptography"])
+        assert (pins["onnxruntime"] < Version("1.24")) is (old_mac or target.python == (3, 10)), target.label
+    assert seen == {(True, True), (False, True), (False, False)}
+
+
+def test_the_systems_users_run_are_checked():
+    """The checker's default run covers them on every supported Python, with no value of the host
+    in their markers. Only the Qt window may lack a file, and only where the server's lock covers
+    the rest. MUTATION: drop USER_TARGETS from main(); name another package in WITHOUT_A_FILE - red."""
+    import inspect
+
+    check = _checker()
+    assert len(check.USER_TARGETS) == 9 * 4
+    assert {t.python for t in check.USER_TARGETS} == {t.python for t in check.matrix_targets()}
+    assert "matrix_targets() + USER_TARGETS" in inspect.getsource(check.main)
+    server = {e.name for e in check.parse_lock(HEADLESS_LOCK.read_bytes().decode("utf-8"))}
+    for machine, packages in check.WITHOUT_A_FILE.items():
+        assert machine in {t.runner for t in check.USER_TARGETS} and not packages & server
+    keys = set(_t("ubuntu-latest", "3.12").env())
+    assert all(set(t.env()) == keys for t in check.USER_TARGETS)
+
+
+def test_a_file_for_a_newer_system_does_not_count_on_an_older_one():
+    """The wheel platforms of the user targets: the C library's version, the processor and the
+    macOS version all decide. A release that must be built from source is a problem unless the
+    install brings its build tool, and a file that appears for a package named in WITHOUT_A_FILE is
+    reported. MUTATION: use the runner's glibc for every Linux; list a source build as a note
+    only; drop the check for a stale WITHOUT_A_FILE entry - red."""
+    pyside = {"pyside6==1.0": [("pyside6-1.0-cp310-abi3-manylinux_2_34_x86_64.whl", None, []),
+                               ("pyside6-1.0-cp310-abi3-manylinux_2_39_aarch64.whl", None, [])]}
+    old, new = _t("linux-glibc-2.28-x86_64", "3.12"), _t("linux-glibc-2.34-x86_64", "3.12")
+    arm = _t("linux-glibc-2.36-aarch64", "3.12")
+    assert _run(_lock("pyside6==1.0"), pyside, [old, new, arm, _t("linux-glibc-2.39-aarch64", "3.12")])[0] == []
+    other = {"app==1.0": [("app-1.0-cp310-abi3-manylinux_2_34_x86_64.whl", None, [])]}
+    problems, _ = _run(_lock("app==1.0"), other, [old, new, arm])
+    assert problems == [f"[{t.label}] app==1.0: no wheel or sdist installs there" for t in (old, arm)], problems
+    everywhere = {"pyside6==1.0": [("pyside6-1.0-py3-none-any.whl", None, [])]}
+    problems, _ = _run(_lock("pyside6==1.0"), everywhere, [old, new])
+    assert len(problems) == 1 and "WITHOUT_A_FILE must not name it" in problems[0], problems
+
+    mac = {"app==1.0": [("app-1.0-cp312-cp312-macosx_14_0_arm64.whl", None, []), ("app-1.0.tar.gz", None, [])]}
+    problems, _ = _run(_lock("app==1.0"), mac, [_t("macos-14-arm64", "3.12"), _t("macos-13-arm64", "3.12"),
+                                               _t("macos-15-x86_64", "3.12")])
+    assert problems == [f"[{m} 3.12] app==1.0: no wheel, and BUILT_FROM_SOURCE does not name it"
+                        for m in ("macos-13-arm64", "macos-15-x86_64")], problems
+    built = {"proxy-tools==0.1.0": [("proxy_tools-0.1.0.tar.gz", None, [])]}
+    problems, notes = _run(_lock("proxy-tools==0.1.0"), built, [old])
+    assert problems == [] and "built from its sdist" in notes[0]
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib requires Python 3.11+")
@@ -178,18 +288,19 @@ def test_the_checker_names_the_project_it_ignores():
 TOOLS = ROOT / ".github" / "requirements"
 
 
-def _install_script() -> str:
-    return (ROOT / "scripts" / "install_lock.sh").read_text(encoding="utf-8")
+# Every package reinstalled (a lane proves the files, not what a venv already held), and the
+# project left to the lane's own editable step.
+_LOCK_INSTALL = "python -I scripts/install_lock.py --force --no-project"
 
 
 def _assert_lock_install(text: str, where: str) -> None:
-    assert "bash scripts/install_lock.sh" in text, f"{where}: does not install the lock"
+    assert _LOCK_INSTALL + "\n" in text, f"{where}: does not install the lock"
     editable = re.search(r"pip install (--[a-z-]+ )*-e \.", text)
     assert editable and "--no-deps" in editable.group(0), (
         f"{where}: the editable install must not resolve dependencies past the lock")
     assert "--no-build-isolation" in editable.group(0), (
         f"{where}: the editable install must build with the locked setuptools")
-    assert text.index("bash scripts/install_lock.sh") < editable.start()
+    assert text.index(_LOCK_INSTALL) < editable.start()
     drift = text.find("check_requirements_lock.py --drift")
     assert drift > editable.start(), f"{where}: no drift check after the install"
     assert "--drift --report" not in text, f"{where}: a report never fails, the check must"
@@ -198,7 +309,7 @@ def _assert_lock_install(text: str, where: str) -> None:
 
 
 def test_push_and_tag_lanes_install_only_the_lock():
-    """Every gating lane installs the lock through scripts/install_lock.sh, the project with
+    """Every gating lane installs the lock through scripts/install_lock.py, the project with
     --no-deps, and proves it with --drift. Only lock-sync (installs the resolver) and the
     publish jobs (build the artefact, from their own hash-pinned tools) install anything
     else. MUTATION: -r requirements.txt back into _test.yml's lock step, narrow-console or the
@@ -253,34 +364,6 @@ def test_the_locked_playwright_knows_the_runners_ubuntu():
     assert locked, "requirements.lock pins no playwright"
     assert all(Version(v) >= Version("1.61.0") for v in locked), (
         f"requirements.lock pins playwright {locked}, which has no build for Ubuntu 26.04")
-
-
-def test_the_install_script_checks_every_file_it_installs():
-    """scripts/install_lock.sh, in this order: pip by hash, the locked setuptools by hash, then
-    the lock by hash, built WITHOUT isolation (an isolated build of the one sdist fetched an
-    unpinned setuptools, measured 84.2.1 against the locked 81.0.0) and without pip's cache (a
-    cached built wheel is trusted past --require-hashes, measured). Every step forces the
-    reinstall: pip checks no hash for a version it finds installed (measured). No step may
-    swallow a failure. MUTATION: drop --no-build-isolation, --no-cache-dir or a
-    --force-reinstall; drop the setuptools step; append `|| true` to the setuptools step - red."""
-    sh = _install_script()
-    steps = [
-        '-m pip install --disable-pip-version-check --require-hashes --force-reinstall \\\n'
-        '    -r "$ROOT/.github/requirements/pip.lock"',
-        'mktemp "${TMPDIR:-/tmp}/setuptools-lock.XXXXXX"',
-        "awk '/^setuptools==/{p=1; print; next} p && /^[^ ]/{exit} p{print}' \"$LOCK\"",
-        '-m pip install --disable-pip-version-check --require-hashes --force-reinstall --no-deps \\\n'
-        '    -r "$SETUPTOOLS"',
-        '-m pip install --disable-pip-version-check --require-hashes --force-reinstall --no-cache-dir \\\n'
-        '    --no-build-isolation -r "$LOCK"',
-    ]
-    at = [sh.find(step) for step in steps]
-    assert -1 not in at, [s for s, i in zip(steps, at) if i == -1]
-    assert at == sorted(at), "the steps are out of order"
-    assert "set -euo pipefail" in sh
-    assert "requirements.txt" not in sh
-    code = "\n".join(line.split("#", 1)[0] for line in sh.splitlines())
-    assert not re.search(r"\|\|\s*(true|:)", code), "a step swallows its failure"
 
 
 def _joined_lines(text: str) -> list:
@@ -366,7 +449,7 @@ def _install_args(command: list):
 
 
 def test_every_tool_install_is_hash_pinned():
-    """No workflow and neither script installs a tool by version alone: pip, uv and the publish
+    """No workflow and not the local gate installs a tool by version alone: pip, uv and the publish
     tools come from .github/requirements/*.lock with --require-hashes and --force-reinstall.
     The only installs without hashes are the editable project (--no-deps, nothing else) and,
     in the one step of the newest-versions lane (id install-latest) and nowhere else,
@@ -379,7 +462,7 @@ def test_every_tool_install_is_hash_pinned():
     comment; `echo go && pip install twine`; `pip3 install`; `uvx twine` - red."""
     latest_where = ("_test.yml", "jobs", "build-and-test", "steps", _latest_install_step()[0], "run")
     sources = [blk for p in sorted(WF.glob("*.yml")) for blk in _run_blocks(p.name)]
-    sources += [(("ci_check.sh",), _gate()), (("install_lock.sh",), _install_script())]
+    sources += [(("ci_check.sh",), _gate())]
     unpinned, unforced, latest_seen, hashed_files = [], [], [], set()
     for where, text in sources:
         for command in _shell_commands(text):
@@ -406,11 +489,10 @@ def test_every_tool_install_is_hash_pinned():
                 continue
             unpinned.append(f"{where}: {' '.join(command)}")
     assert latest_seen == [["-r", "requirements.txt"], ["-e", "."]], latest_seen
-    # The tokenizer reaches every known install: continued (install_lock.sh), chained with
-    # && (stage 5 of ci_check.sh) and plain (the workflows).
+    # The tokenizer reaches every known install: chained with && (stage 5 of ci_check.sh) and
+    # plain (the workflows). scripts/install_lock.py is Python: tests/test_install_lock.py.
     assert {".github/requirements/pip.lock", ".github/requirements/uv.lock",
-            ".github/requirements/publish.lock", "$ROOT/.github/requirements/pip.lock",
-            "$SETUPTOOLS", "$LOCK", "$TOOL_LOCKS/pip.lock", "$TOOL_LOCKS/uv.lock",
+            ".github/requirements/publish.lock", "$TOOL_LOCKS/pip.lock", "$TOOL_LOCKS/uv.lock",
             "$RUNNER_TEMP/packaging.txt"} <= hashed_files, hashed_files
     assert not unpinned, unpinned
     assert not unforced, unforced
@@ -447,7 +529,8 @@ def test_the_tool_locks_are_generated_and_checked_like_the_main_lock():
         pinned = {e.name for e in check.parse_lock(text)}
         assert wanted <= pinned, (name, pinned)
         assert (TOOLS / f"{name}.in").is_file()
-    assert 'OUT_OF_SYNC="$(git status --porcelain -- requirements.lock .github/requirements/)"' in lock_sync
+    assert ('OUT_OF_SYNC="$(git status --porcelain -- requirements.lock requirements-headless.lock '
+            '.github/requirements/)"') in lock_sync
     assert "git diff --exit-code" not in lock_sync
     assert 'diff -u "$TOOL_LOCKS/$TOOL.lock" "$LOCK_TMP/$TOOL_LOCKS/$TOOL.lock"' in stage
     assert "diff -ru" not in stage
@@ -547,7 +630,9 @@ def test_the_contributing_lock_commands_are_the_ones_lock_sync_runs():
     installs = [line for line in job_lines if "-r .github/requirements/" in line and "pip install" in line]
     assert len(installs) == 2, installs
     assert _lock_command() in job_lines
-    assert commands == installs + [_lock_command(), "venv/bin/python scripts/check_requirements_lock.py"], commands
+    assert _headless_command() in job_lines
+    checks = [line for line in job_lines if line.startswith("python scripts/check_requirements_lock.py")][:2]
+    assert commands == installs + [_lock_command(), _headless_command()] + ["venv/bin/" + c for c in checks], commands
 
 
 # ---------------------------------------------------------------------------------------------
@@ -565,7 +650,7 @@ def _venv_block() -> str:
 
 def test_the_local_gate_runs_on_the_lock():
     """scripts/ci_check.sh builds a venv per lock, Python and checkout through
-    scripts/install_lock.sh (with the gate's own pip cache), marks it complete only at the end,
+    scripts/install_lock.py, marks it complete only at the end,
     proves it with --drift, and runs stages 1-8 in it; it never installs into the runtime venv;
     VAF_CI_USE_RUNTIME_VENV=1 is the advisory way out; stage 5 installs pip and uv by hash and
     needs no python3.13. The venv key covers the lock AND pip.lock, both files the venv is
@@ -576,20 +661,19 @@ def test_the_local_gate_runs_on_the_lock():
     config copy in stage 5; compare the working tree to the index only in stage 5 - red."""
     gate = _gate()
     block = _venv_block()
-    assert 'bash scripts/install_lock.sh "$LOCK_VENV/bin/python"' in block
+    assert '"$LOCK_VENV/bin/python" -I scripts/install_lock.py --force --no-project' in block
     assert 'PIP_CACHE_DIR="$GATE_PIP_CACHE"' in block
     assert 'LOCK_VENV="$CI_CACHE/lock-$PYVER-$LOCK_HASH-$CHECKOUT_KEY"' in block
     key_line = next(line for line in block.splitlines() if line.strip().startswith("LOCK_HASH="))
     assert key_line.rstrip().endswith("requirements.lock .github/requirements/pip.lock)\""), key_line
     # BSD mktemp (macOS) replaces only trailing X's: a suffix after them names one fixed file.
     assert 'BUILD_LOG="$(mktemp "$CI_CACHE/build-log.XXXXXX")"' in block
-    for text in (_gate(), _install_script()):
-        assert not re.search(r"mktemp[^\n]*X{3,}[^X\s\"]", text), "a mktemp template must end in X's"
+    assert not re.search(r"mktemp[^\n]*X{3,}[^X\s\"]", gate), "a mktemp template must end in X's"
     assert 'build.log"' not in block
     assert "sha256(sys.argv[1].encode())" in block and '"$ROOT")"' in block
     assert 'if [ ! -f "$LOCK_VENV/.complete" ]; then' in block
-    assert block.index('> "$LOCK_VENV/.checkout"') < block.index("bash scripts/install_lock.sh")
-    assert block.index("bash scripts/install_lock.sh") < block.index('touch "$LOCK_VENV/.complete"')
+    assert block.index('> "$LOCK_VENV/.checkout"') < block.index("-I scripts/install_lock.py")
+    assert block.index("-I scripts/install_lock.py") < block.index('touch "$LOCK_VENV/.complete"')
     assert "check_requirements_lock.py --drift" in block
     assert 'source "$LOCK_VENV/bin/activate"' in block
     assert "--no-deps --no-build-isolation -e \"$ROOT\"" in block
@@ -603,13 +687,13 @@ def test_the_local_gate_runs_on_the_lock():
     stage = gate[gate.index("=== 5/9"):gate.index("=== 6/9")]
     assert "python3.13" not in stage
     assert 'LOCK_CONFIG="requirements-lock.toml"' in stage
-    assert 'cp $REQ_FILES $LOCK_CONFIG requirements.lock "$LOCK_TMP/"' in stage
+    assert 'cp $REQ_FILES $LOCK_CONFIG $PACKAGE_LOCKS "$LOCK_TMP/"' in stage
     assert '-m pip install -q --require-hashes --force-reinstall -r "$TOOL_LOCKS/pip.lock"' in stage
     assert '-m pip install -q --require-hashes --force-reinstall -r "$TOOL_LOCKS/uv.lock"' in stage
     assert "python scripts/check_requirements_lock.py" in stage
     # Against HEAD, not the index: a staged edit of an input counts as a change too.
     assert "git diff --name-only HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS)" in stage
-    assert "git diff --name-only HEAD -- requirements.lock)" in stage
+    assert "git diff --name-only HEAD -- $PACKAGE_LOCKS)" in stage
     assert "git diff --name-only -- " not in stage
 
 
@@ -863,12 +947,13 @@ def test_extras_are_resolved_per_macos_view():
                         "not in the lock for this target"], problems
 
 
-def test_an_sdist_is_checked_by_its_own_requirements():
+def test_an_sdist_is_checked_by_its_own_requirements(monkeypatch):
     """A view that builds the sdist is checked against that sdist's requirements, not another
     file of the release (PyPI's release-level metadata comes from the first upload, here a
     Windows wheel without core[gui]). An sdist whose requirements cannot be read is named in a
     note, not passed silently. MUTATION: hand the checker the release's first file instead of
     the selected sdist; drop the note - red."""
+    monkeypatch.setattr(_checker(), "BUILT_FROM_SOURCE", {"app"})
     releases = {
         "app==1.0": [("app-1.0-cp312-cp312-win_amd64.whl", None, ["core>=1"]),
                      ("app-1.0.tar.gz", None, ["core[gui]>=1"]),

@@ -119,7 +119,7 @@ jobs:
       # The lock, the same way as the test matrix (_test.yml explains each line).
       - name: Install dependencies (requirements.lock)
         run: |
-          bash scripts/install_lock.sh
+          python -I scripts/install_lock.py --force --no-project
           python -m pip install --no-deps --no-build-isolation -e .
           python scripts/check_requirements_lock.py --drift
       # The browser build the locked Playwright names, with the system packages it needs. Only the
@@ -189,7 +189,7 @@ jobs:
       # The lock, the same way as the test matrix (_test.yml explains each line).
       - name: Install dependencies (requirements.lock)
         run: |
-          bash scripts/install_lock.sh
+          python -I scripts/install_lock.py --force --no-project
           python -m pip install --no-deps --no-build-isolation -e .
           python scripts/check_requirements_lock.py --drift
       - uses: actions/setup-node@v4
@@ -212,7 +212,10 @@ jobs:
     # it. This job regenerates it and fails if it differs from the committed lock - so a
     # dependency bump that changes requirements.txt without refreshing the lock (e.g. a
     # Dependabot PR) is caught instead of letting the hash pins silently drift - and then
-    # checks it for every OS and Python of the CI matrices.
+    # checks it for every OS and Python of the CI matrices and for the systems users run that
+    # no runner stands for (an Intel Mac, an older macOS or C library, Linux on ARM64).
+    # requirements-headless.lock, what a server installs, is made from it (-c) right after, so
+    # the two never name different releases.
     #
     # One universal lock (uv pip compile --universal), not pip-compile: pip-compile resolves
     # for the interpreter it runs on, and its Linux/3.13 lock installed on 1 of the 12 CI
@@ -248,15 +251,16 @@ jobs:
       - name: Verify the locks are in sync with their inputs
         run: |
           uv pip compile requirements.txt --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements.lock
+          uv pip compile requirements-headless.txt -c requirements.lock --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements-headless.lock
           uv pip compile .github/requirements/pip.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/pip.lock
           uv pip compile .github/requirements/uv.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/uv.lock
           uv pip compile .github/requirements/publish.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/publish.lock
           # git status, not git diff: a lock that was never committed is generated here as an
           # untracked file, which a diff does not show.
-          OUT_OF_SYNC="$(git status --porcelain -- requirements.lock .github/requirements/)"
+          OUT_OF_SYNC="$(git status --porcelain -- requirements.lock requirements-headless.lock .github/requirements/)"
           if [ -n "$OUT_OF_SYNC" ]; then
             echo "$OUT_OF_SYNC"
-            git diff -- requirements.lock .github/requirements/ | head -80
+            git diff -- requirements.lock requirements-headless.lock .github/requirements/ | head -80
             echo "::error::a lock is out of sync with its input, or was never committed."
             echo "Fix locally (uv from .github/requirements/uv.lock, from the repository root) with"
             echo "the command in the lock's header, then commit the lock (.github/CONTRIBUTING.md)."
@@ -265,12 +269,13 @@ jobs:
       # The checker needs `packaging`; it is taken from the lock itself, hash-checked, so no
       # version is written down twice. It also compares every hash with PyPI in both
       # directions: uv keeps the hashes a committed lock already has for a pin it keeps
-      # (measured), so the diff above cannot see a hand-edited hash, in any of the four locks.
-      - name: Check the locks for every OS and Python of the CI matrices
+      # (measured), so the diff above cannot see a hand-edited hash, in any of the locks.
+      - name: Check the locks for every supported system and Python
         run: |
           awk '/^packaging==/{p=1; print; next} p && /^[^ ]/{exit} p{print}' requirements.lock > "$RUNNER_TEMP/packaging.txt"
           python -m pip install --require-hashes --force-reinstall --no-deps -r "$RUNNER_TEMP/packaging.txt"
           python scripts/check_requirements_lock.py
+          python scripts/check_requirements_lock.py --requirements requirements-headless.txt requirements-headless.lock
           for tool in pip uv publish; do
             python scripts/check_requirements_lock.py --requirements ".github/requirements/$tool.in" ".github/requirements/$tool.lock"
           done
@@ -317,7 +322,7 @@ jobs:
       # The lock, the same way as the test matrix (_test.yml explains each line).
       - name: Install dependencies (requirements.lock)
         run: |
-          bash scripts/install_lock.sh
+          python -I scripts/install_lock.py --force --no-project
           python -m pip install --no-deps --no-build-isolation -e .
           python scripts/check_requirements_lock.py --drift
       - name: Run the suite with a narrow output encoding

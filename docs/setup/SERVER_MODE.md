@@ -67,8 +67,9 @@ terminal microphone. A server install therefore leaves out what only those use:
   icon themes and video drivers along. ffmpeg itself stays (voice replies to messengers are
   converted to OGG/Opus), and so do git, tesseract (OCR) and the compiler with the Python
   headers (pip builds a package that has no wheel for this machine).
-- **Python packages:** PyGObject, and `requirements-headless.txt` instead of
-  `requirements.txt`: no PySide6, pywebview, pystray or qtpy (the window and the tray), and no
+- **Python packages:** PyGObject, and the server's list instead of the full one
+  (`requirements-headless.lock`, made from `requirements-headless.txt`: exact versions, every
+  file checked against its checksum): no PySide6, pywebview, pystray or qtpy (the window and the tray), and no
   SpeechRecognition (the terminal microphone; its wheel bundles a 38 MB pocketsphinx model).
   Speech in the web UI goes through the speech services and is unaffected.
 

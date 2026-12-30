@@ -58,6 +58,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The installer installs the exact package versions each VAF release was tested with, for Python
+  and for the web interface, and checks every file against its checksum. If one does not match, it
+  stops and says so. On a Linux without files for the desktop window it installs the rest, and VAF
+  opens in the browser.
 - For applications built on VAF: an object passed as `on_token` can carry `clear(keep="")`.
   `Agent.run` calls it when the agent takes a reply back and before the text that follows a tool
   call, so a transcript you store starts again from the answers given so far. Only a `clear` with

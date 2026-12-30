@@ -1,23 +1,24 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Check requirements.lock for every operating system and Python the CI installs it on.
+"""Check requirements.lock for every operating system and Python it is installed on.
 
 requirements.lock is one universal, hash-pinned resolution of requirements.txt (``uv pip
 compile --universal``, the command is in its header): an entry can carry an environment
 marker, and one package can appear twice under markers that exclude each other (numpy for
 Python 3.10 and for 3.11 and later). The CI installs it with ``pip install --require-hashes``
 on Linux, macOS and Windows with every Python of the matrices in .github/workflows/ci.yml and
-ci-nightly.yml. pip cannot prove a foreign target from this machine: a dry run with
+ci-nightly.yml. The installers put it on machines no runner stands for: an Intel Mac, an older
+macOS, a Linux with an older C library, Linux on ARM64 (USER_TARGETS). pip cannot prove a foreign target from this machine: a dry run with
 ``--platform``/``--python-version`` evaluates the lock's markers against the running
 interpreter (measured: a 3.10 dry run tried an entry marked for 3.13 and later). So the proof is
 read from metadata.
 
-Default mode (network, metadata only): for every target of the matrices it selects the entries
+Default mode (network, metadata only): for every target of the matrices and of USER_TARGETS it selects the entries
 whose markers apply, and reports
   - two entries of one package that apply at once;
   - an entry with no wheel pip would install there, or one whose Requires-Python excludes the
-    target (a release with only an sdist is listed as built on install, not as a problem; its
+    target, unless WITHOUT_A_FILE names that package for that system (a release with only an sdist is listed as built on install, not as a problem; its
     requirements are read from that sdist's own PKG-INFO when they are static there, and
     listed as not checked when they are not);
   - a requirement of the wheel pip would pick there (its PEP 658 metadata, read per wheel, since
@@ -42,10 +43,14 @@ retried on a network error or a 5xx answer. Its target model is
 not shared: those targets are Linux glibc floors, this lock also needs macOS and Windows tags,
 and its parser keeps one entry per name, which cannot hold a forked entry.
 
+Not covered: Windows with a Python built for ARM64. Several locked releases have no wheel for
+it, and no runner here tests it. A Python for x64 runs on such a machine and is covered.
+
     venv/bin/python scripts/check_requirements_lock.py [--requirements FILE] [path/to/a.lock]
     python scripts/check_requirements_lock.py --drift [--report]
 
-The lock defaults to requirements.lock and its input to requirements.txt; the small locks of
+The lock defaults to requirements.lock and its input to requirements.txt; the server's lock
+(``--requirements requirements-headless.txt requirements-headless.lock``) and the small locks of
 the CI tools are checked with their own input (``--requirements .github/requirements/pip.in
 .github/requirements/pip.lock``). The hash check runs both ways: every file PyPI publishes for
 a pinned release must be in the lock, and every hash in the lock must be one of them.
@@ -223,6 +228,42 @@ _RUNNERS = {
                        "platform_machine": "AMD64", "platform_release": "10"},
 }
 _GLIBC = (2, 43)
+
+# Machines VAF is installed on that no runner stands for: {name: (marker values, wheel platform)}.
+# The wheel platform is ("macos", version, architecture) or ("glibc", version, architecture).
+# glibc 2.28 is RHEL, Rocky and Alma 8, 2.34 the same at 9, 2.35 Ubuntu 22.04, 2.36 Debian 12 and
+# 2.39 Ubuntu 24.04; Darwin 22 is macOS 13, 23 is 14 and 24 is 15.
+def _mac(darwin: str, version: tuple, arch: str) -> tuple:
+    return ({"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
+             "platform_machine": arch, "platform_release": darwin}, ("macos", version, arch))
+
+
+def _linux(glibc: tuple, arch: str) -> tuple:
+    return ({"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix",
+             "platform_machine": arch, "platform_release": "6.8.0-45-generic"}, ("glibc", glibc, arch))
+
+
+_USER_MACHINES = {
+    "macos-13-x86_64": _mac("22.6.0", (13, 0), "x86_64"),
+    "macos-15-x86_64": _mac("24.6.0", (15, 0), "x86_64"),
+    "macos-13-arm64": _mac("22.6.0", (13, 0), "arm64"),
+    "macos-14-arm64": _mac("23.6.0", (14, 0), "arm64"),
+    "linux-glibc-2.28-x86_64": _linux((2, 28), "x86_64"),
+    "linux-glibc-2.34-x86_64": _linux((2, 34), "x86_64"),
+    "linux-glibc-2.35-x86_64": _linux((2, 35), "x86_64"),
+    "linux-glibc-2.36-aarch64": _linux((2, 36), "aarch64"),
+    "linux-glibc-2.39-aarch64": _linux((2, 39), "aarch64"),
+}
+_USER_PYTHONS = ((3, 10), (3, 11), (3, 12), (3, 13))
+# {machine: packages with no file there}. Only what the desktop window needs may be listed:
+# scripts/install_lock.py then installs the server's lock, which must be complete everywhere. An
+# entry that is no longer missing is reported, so this list cannot outlive its reason.
+_QT = frozenset({"pyside6", "pyside6-addons", "pyside6-essentials", "shiboken6"})
+# The releases that may be built from source during an install: scripts/install_lock.py brings the
+# locked setuptools and no other build tool. Any other release without a wheel for a target (one
+# that needs a Rust or C++ toolchain there) is a problem, not a note.
+BUILT_FROM_SOURCE = frozenset({"proxy-tools"})
+WITHOUT_A_FILE = {"linux-glibc-2.28-x86_64": _QT, "linux-glibc-2.36-aarch64": _QT}
 # The two macOS versions pip can see on macos-latest. macOS 26 reports itself as 16.0 to a
 # program built against an older SDK, and pip's tag code maps only the older 10.16
 # compatibility value back to the real version, so pip under such a Python accepts wheels up
@@ -236,16 +277,24 @@ _MACOS_VIEWS = ((16, 0), (26, 0))
 _LEGACY_MANYLINUX = {(2, 17): "manylinux2014", (2, 12): "manylinux2010", (2, 5): "manylinux1"}
 
 
+def _glibc_platforms(glibc: tuple, arch: str) -> list:
+    out = []
+    # The first glibc of each architecture: 2.5 on x86_64, 2.17 on ARM64 (PEP 600).
+    for minor in range(glibc[1], 4 if arch == "x86_64" else 16, -1):
+        out.append(f"manylinux_2_{minor}_{arch}")
+        if (2, minor) in _LEGACY_MANYLINUX:
+            out.append(f"{_LEGACY_MANYLINUX[(2, minor)]}_{arch}")
+    return out + [f"linux_{arch}"]
+
+
 def _platforms(runner: str, view: int = 0) -> list:
     """The platform tags pip accepts on ``runner``, under the ``view``-th way it can see the
-    machine (only macOS has two, _MACOS_VIEWS)."""
+    machine (only the macOS runner has two, _MACOS_VIEWS)."""
+    if runner in _USER_MACHINES:
+        kind, version, arch = _USER_MACHINES[runner][1]
+        return list(tags.mac_platforms(version, arch)) if kind == "macos" else _glibc_platforms(version, arch)
     if runner == "ubuntu-latest":
-        out = []
-        for minor in range(_GLIBC[1], 4, -1):
-            out.append(f"manylinux_2_{minor}_x86_64")
-            if (2, minor) in _LEGACY_MANYLINUX:
-                out.append(f"{_LEGACY_MANYLINUX[(2, minor)]}_x86_64")
-        return out + ["linux_x86_64"]
+        return _glibc_platforms(_GLIBC, "x86_64")
     if runner == "macos-latest":
         return list(tags.mac_platforms(_MACOS_VIEWS[view], "arm64"))
     if runner == "windows-latest":
@@ -267,7 +316,7 @@ class Target:
         (Marker.evaluate fills missing keys from the running interpreter)."""
         full = f"{self.python[0]}.{self.python[1]}.{_PATCH}"
         return {
-            **{k: v for k, v in _RUNNERS[self.runner].items()},
+            **(_USER_MACHINES[self.runner][0] if self.runner in _USER_MACHINES else _RUNNERS[self.runner]),
             "implementation_name": "cpython", "implementation_version": full,
             "platform_python_implementation": "CPython", "platform_version": "",
             "python_version": f"{self.python[0]}.{self.python[1]}", "python_full_version": full,
@@ -289,6 +338,9 @@ class Target:
         """One tag_priority per way pip can see the machine: two on macOS, one elsewhere."""
         count = len(_MACOS_VIEWS) if self.runner == "macos-latest" else 1
         return [self.tag_priority(view) for view in range(count)]
+
+
+USER_TARGETS = [Target(machine, python) for machine in _USER_MACHINES for python in _USER_PYTHONS]
 
 
 def matrix_targets(workflows=WORKFLOWS) -> list:
@@ -546,12 +598,20 @@ def check(entries: list, requirements: list, targets: list, source, workers: int
             # Installable under every view, and each view's wheel is checked below.
             results = [pick(files[(e.name, e.version)], target, rank) for rank in views]
             why = next((w for f, w in results if f is None), None)
+            if name in WITHOUT_A_FILE.get(target.runner, ()):
+                if why is None:
+                    problems.add(f"[{target.label}] {e}: has a file there, so WITHOUT_A_FILE must "
+                                 "not name it")
+                continue
             if why is not None:
                 problems.add(f"[{target.label}] {e}: {why}")
                 continue
             picked[name] = [f for f, _ in results]
             for f in {f["filename"]: f for f in picked[name]}.values():
                 if _is_sdist(f["filename"]):
+                    if name not in BUILT_FROM_SOURCE:
+                        problems.add(f"[{target.label}] {e}: no wheel, and BUILT_FROM_SOURCE does "
+                                     "not name it")
                     if target.label not in sdist_targets[str(e)]:
                         sdist_targets[str(e)].append(target.label)
                 else:
@@ -705,7 +765,7 @@ def _drift_main(lock: Path, report: bool) -> int:
     print(f"{len(rows)} difference(s) between requirements.lock and {where}.")
     if any(locked == "-" for _name, locked, _have in rows):
         print("A package marked 'locked -' is installed in this interpreter but not in the "
-              "lock: a dependency, or a step outside scripts/install_lock.sh, installed it past "
+              "lock: a dependency, or a step outside scripts/install_lock.py, installed it past "
               "the lock.")
     if problem:
         print(f"{problem} {_USE_A_VENV}")
@@ -736,7 +796,7 @@ def main(argv=None) -> int:
     if "--drift" in flags:
         return _drift_main(lock, "--report" in flags)
     entries = parse_lock(lock.read_bytes().decode("utf-8"))
-    targets = matrix_targets()
+    targets = matrix_targets() + USER_TARGETS
     problems, notes = check(entries, top_level(requirements), targets, PyPI())
     for line in notes:
         print(f"note: {line}")

@@ -2,9 +2,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 #
-# uv settings for regenerating requirements.lock (the command is in the lock's header and in
-# the lock-sync job of .github/workflows/ci.yml). Run it from the repository root: uv writes the
-# command into the header verbatim, so this path must stay relative.
+# uv settings for regenerating requirements.lock and then requirements-headless.lock (each
+# command is in its lock's header and in the lock-sync job of .github/workflows/ci.yml). Run
+# them from the repository root: uv writes the command into the header verbatim, so this path
+# must stay relative.
+
+# Releases that some Macs have no file of. The ranges in the manifests stay free: this is about
+# which release the lock names there, not about what VAF works with.
+# scripts/check_requirements_lock.py reports a locked release that a supported machine has no
+# wheel for, so a new case shows up there.
+#
+# onnxruntime 1.24 and later publish no wheel for an Intel Mac and none for macOS 13 (Darwin 22),
+# and there is no sdist, so a lock with one release for every Mac cannot be installed there.
+# 1.23 has wheels for both, for every supported Python. cryptography 49 and later publish no
+# wheel for an Intel Mac, and building it needs a Rust toolchain.
+# The third line keeps every other machine on the current cryptography: without it uv names one
+# release for all of them, the older one.
+constraint-dependencies = [
+    "onnxruntime<1.24 ; sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_release < '23')",
+    "cryptography<49 ; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "cryptography>=50 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
 
 # sherpa-onnx publishes linux_armv7l wheels whose metadata has no Requires-Dist, while every
 # other wheel of the same release requires sherpa-onnx-core at the same version. A universal

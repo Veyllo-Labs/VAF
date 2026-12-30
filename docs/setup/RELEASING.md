@@ -144,11 +144,19 @@ update. The check belongs to the version that is installed when the update start
 ## Cutting a release
 
 1. Make sure `main` is green in CI and everything intended for the release is merged.
-   CI and the release gate install `requirements.lock`, so they test the locked versions.
-   What `vaf update` and the installers give users is the newest `requirements.txt`
-   allows, and that is tested by the daily "VAF CI (newest dependencies)" run
-   (`.github/workflows/ci-latest-deps.yml`): its last run should be green, or its red
-   understood (its job summary lists the versions that moved), before you tag.
+   CI, the release gate and the installers install `requirements.lock`, so what is tested is
+   what users get, and a package's fix reaches them only with a release that carries it.
+   **Refresh the lock as part of every release**: run the two compile commands of
+   [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#dependencies-and-the-lock), the first with
+   `--upgrade-package <name>` for every package that has a security release (or `--upgrade`),
+   run the checker on both locks, and let CI test the result. The daily "VAF CI (newest
+   dependencies)" run (`.github/workflows/ci-latest-deps.yml`) shows what such a refresh will
+   bring, and it tests what somebody who installs VAF with pip gets: its last run should be
+   green, or its red understood (its job summary lists the versions that moved), before you
+   tag.
+   A security release of a package that cannot wait for the next version is a patch release
+   of its own: the same two commands with only that `--upgrade-package`, the checker, a
+   `CHANGELOG.md` line, then this list from the top.
    The CI tool locks in `.github/requirements/` (pip, uv, and the build and upload tools
    of the publish jobs) are refreshed here, by whoever cuts the release: Dependabot's pip
    support covers `.txt` files and does not read uv's `.in`/`.lock` pairs, so nothing else
@@ -159,10 +167,10 @@ update. The check belongs to the version that is installed when the update start
      regenerate `pip.lock` and `uv.lock` with the command in each header.
    - Install pip and uv from the new locks with the two `pip install` lines of
      [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#dependencies-and-the-lock).
-   - With that uv, regenerate all four locks: `requirements.lock` with the command from
-     CONTRIBUTING, `pip.lock` and `uv.lock` again (the new uv may write them differently),
-     and `publish.lock` with `--upgrade` added to the command in its header. Run the
-     checker, review the diff and commit it.
+   - With that uv, regenerate all five locks: `requirements.lock` and then
+     `requirements-headless.lock` with the commands from CONTRIBUTING, `pip.lock` and `uv.lock`
+     again (the new uv may write them differently), and `publish.lock` with `--upgrade` added to
+     the command in its header. Run the checker, review the diff and commit it.
    - Tag only once `lock-sync` is green on that commit. The green check at the start of
      this step speaks for the commit before it.
 2. Bump `vaf/version.py` (the single source of truth) to the new version, and bump

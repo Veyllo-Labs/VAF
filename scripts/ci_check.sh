@@ -62,10 +62,10 @@ echo "=== The venv the checks run in: requirements.lock ==="
 # lock does not name (measured), so a green here said little about CI. And this script
 # used to install ruff and pytest into it, under the app that runs from it.
 CI_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/vaf-ci"
-# The gate's own pip cache, apart from the user's, for the small hash-checked installs (pip,
-# setuptools, uv); install_lock.sh installs the lock itself with --no-cache-dir, because pip
-# trusts a wheel it built and cached past --require-hashes. Nothing prunes this cache: it
-# holds only those few wheels.
+# The gate's own pip cache, apart from the user's, for the small hash-checked installs of stage 5
+# (pip, uv); install_lock.py installs the lock without a cache, because pip trusts a wheel it
+# built and cached past --require-hashes. Nothing prunes this cache: it holds only those few
+# wheels.
 GATE_PIP_CACHE="$CI_CACHE/pip"
 if [ "${VAF_CI_USE_RUNTIME_VENV:-}" = "1" ]; then
     echo "    WARNING: VAF_CI_USE_RUNTIME_VENV=1 - the checks run in $RUNTIME_VENV/, whose"
@@ -97,7 +97,7 @@ else
         BUILD_LOG="$(mktemp "$CI_CACHE/build-log.XXXXXX")"
         if ! { "$BASE_PY" -m venv "$LOCK_VENV" \
                && printf '%s\n' "$ROOT" > "$LOCK_VENV/.checkout" \
-               && PIP_CACHE_DIR="$GATE_PIP_CACHE" bash scripts/install_lock.sh "$LOCK_VENV/bin/python"; } \
+               && "$LOCK_VENV/bin/python" -I scripts/install_lock.py --force --no-project; } \
                >"$BUILD_LOG" 2>&1; then
             echo "ERROR: installing requirements.lock into the check venv failed; last lines:" >&2
             tail -5 "$BUILD_LOG" >&2
@@ -179,27 +179,29 @@ echo "=== 5/9  Lock file freshness ==="
 # never copied) in a throwaway venv, the committed locks present so no pin moves
 # by itself, and the same commands as the job and the locks' headers. A universal
 # resolution does not depend on the interpreter it runs on, so any Python of the
-# runtime venv does. Then requirements.lock is checked for every OS and Python of
-# the CI matrices.
+# runtime venv does. The server's lock comes after the main one, whose pins it takes (-c).
+# Then the locks are checked for every OS and Python of the CI matrices and the
+# systems users run that no runner stands for.
 # requirements.txt includes requirements-headless.txt (-r), so the included
 # file is an input of the lock like requirements.txt itself, and so are uv's
 # settings in requirements-lock.toml. The small locks of the CI tools (pip, uv,
 # the publish tools) live in .github/requirements/ with their inputs.
 REQ_FILES="requirements.txt requirements-headless.txt"
 LOCK_CONFIG="requirements-lock.toml"
+PACKAGE_LOCKS="requirements.lock requirements-headless.lock"
 TOOL_LOCKS=".github/requirements"
 TOOL_NAMES="pip uv publish"
 if git rev-parse --verify -q origin/main >/dev/null; then
     # shellcheck disable=SC2086  # separate path arguments
     REQ_CHANGED=$(git diff --name-only origin/main...HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS; git diff --name-only HEAD -- $REQ_FILES $LOCK_CONFIG $TOOL_LOCKS)
-    LOCK_CHANGED=$(git diff --name-only origin/main...HEAD -- requirements.lock; git diff --name-only HEAD -- requirements.lock)
+    LOCK_CHANGED=$(git diff --name-only origin/main...HEAD -- $PACKAGE_LOCKS; git diff --name-only HEAD -- $PACKAGE_LOCKS)
     if [ -z "$REQ_CHANGED" ] && [ -z "$LOCK_CHANGED" ]; then
         echo "    OK (no lock and no input of one changed)"
     else
         LOCK_TMP="$(mktemp -d)"
         mkdir -p "$LOCK_TMP/$TOOL_LOCKS"
         # shellcheck disable=SC2086  # separate path arguments
-        cp $REQ_FILES $LOCK_CONFIG requirements.lock "$LOCK_TMP/"
+        cp $REQ_FILES $LOCK_CONFIG $PACKAGE_LOCKS "$LOCK_TMP/"
         for TOOL in $TOOL_NAMES; do
             cp "$TOOL_LOCKS/$TOOL.in" "$TOOL_LOCKS/$TOOL.lock" "$LOCK_TMP/$TOOL_LOCKS/"
         done
@@ -209,6 +211,7 @@ if git rev-parse --verify -q origin/main >/dev/null; then
                && PIP_CACHE_DIR="$GATE_PIP_CACHE" "$LOCK_TMP/venv/bin/python" -m pip install -q --require-hashes --force-reinstall -r "$TOOL_LOCKS/uv.lock" \
                && (cd "$LOCK_TMP" \
                    && "$LOCK_TMP/venv/bin/uv" pip compile requirements.txt --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements.lock \
+                   && "$LOCK_TMP/venv/bin/uv" pip compile requirements-headless.txt -c requirements.lock --config-file requirements-lock.toml --universal --generate-hashes --python-version 3.10 -o requirements-headless.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile .github/requirements/pip.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/pip.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile .github/requirements/uv.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/uv.lock \
                    && "$LOCK_TMP/venv/bin/uv" pip compile .github/requirements/publish.in --universal --generate-hashes --python-version 3.10 -o .github/requirements/publish.lock); } \
@@ -219,6 +222,7 @@ if git rev-parse --verify -q origin/main >/dev/null; then
             exit 1
         fi
         if ! { diff -u requirements.lock "$LOCK_TMP/requirements.lock" \
+               && diff -u requirements-headless.lock "$LOCK_TMP/requirements-headless.lock" \
                && (for TOOL in $TOOL_NAMES; do
                        diff -u "$TOOL_LOCKS/$TOOL.lock" "$LOCK_TMP/$TOOL_LOCKS/$TOOL.lock" || exit 1
                    done); } >"$LOCK_TMP/lock.diff"; then
@@ -232,9 +236,13 @@ if git rev-parse --verify -q origin/main >/dev/null; then
         echo "    OK (regenerated locks are identical)"
         # The diff cannot see a hand-edited hash (uv keeps the hashes a committed lock has
         # for a pin it keeps, measured); the checker compares every hash with PyPI.
-        echo "    checking the locks for every OS and Python of the CI matrices (network)"
+        echo "    checking the locks for every supported system and Python (network)"
         if ! python scripts/check_requirements_lock.py; then
-            echo "ERROR: requirements.lock does not install on every CI target (above)." >&2
+            echo "ERROR: requirements.lock does not install on every supported system (above)." >&2
+            exit 1
+        fi
+        if ! python scripts/check_requirements_lock.py --requirements requirements-headless.txt requirements-headless.lock; then
+            echo "ERROR: requirements-headless.lock does not install on every supported system (above)." >&2
             exit 1
         fi
         for TOOL in $TOOL_NAMES; do

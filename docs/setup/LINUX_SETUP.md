@@ -86,12 +86,12 @@ rm -rf venv
 python3 -m venv venv
 source venv/bin/activate
 
-# Python dependencies
-pip install -r requirements.txt
-pip install -e .
+# Python packages and VAF itself, exactly the versions of this VAF release, every file
+# checked against its checksum (add --set headless on a server)
+python -I scripts/install_lock.py
 
 # Web UI
-cd web && npm install && cd ..
+cd web && npm ci && cd ..
 ```
 
 > **Note:** If a Windows venv exists (identified by `venv/Scripts/` instead of `venv/bin/`), it must be recreated. `install.sh` detects this automatically.
@@ -236,5 +236,5 @@ The Windows venv (`venv/Scripts/`) is not usable on Linux. Recreate it:
 rm -rf venv
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt && pip install -e .
+python -I scripts/install_lock.py
 ```

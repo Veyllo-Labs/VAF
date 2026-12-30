@@ -111,46 +111,29 @@ fi
 source venv/bin/activate
 echo "Python Version: $(python3 --version)"
 
-# 3. Critical Dependencies First (Ensure Agent runs even if AI fails)
+# 3. Python packages
 if [ "$VAF_SKIP_PIP_INSTALL" = "1" ]; then
     echo "ℹ️ Skipping dependency installation (managed by the outer installer)..."
 else
-    echo "⬇️ Installing Core Audio Components..."
-    export LDFLAGS="-L$(brew --prefix portaudio)/lib"
-    export CFLAGS="-I$(brew --prefix portaudio)/include"
-
-    pip install --upgrade pip
-    # Explicitly install core libs so they are guaranteed present
-    # pyttsx3 removed — caused RAM explosion on Windows. TTS is via Docker (Piper).
-    pip install SpeechRecognition pyaudio requests beautifulsoup4 rich typer prompt_toolkit
-
-    # Install the project itself in editable mode (Creates 'vaf' command)
-    pip install -e .
-
-    # 4. Attempt Full Installation
-    echo "⬇️ Installing remaining requirements..."
-    # Try to install onnxruntime specifically for Mac if needed
-    # (Sometimes just 'onnxruntime' fails on new Pythons/M1 without specific pip version)
-    pip install "onnxruntime>=1.16.0" 2>/dev/null || echo "⚠️  Standard ONNX Runtime install failed. Skipping for now (Wake Word might not work)."
-
-    # Install requirements but ignore errors to ensure setup finishes
-    pip install -r requirements.txt || echo "⚠️  Some optional requirements failed to install (likely onnxruntime). Core functionality should still work."
+    # pip, the packages of this VAF version and VAF itself (the 'vaf' command), every download
+    # checked against the lock. The script says why it stopped.
+    venv/bin/python -I "$PROJECT_ROOT/scripts/install_lock.py" || exit 1
 fi
 
-# 5. Verification
+# 4. Verification
 echo "🔍 Verifying Installation..."
 
 # TTS: pyttsx3 removed — TTS is now via Docker (Piper). No local install check needed.
 # See docs/web-ui/SPEECH_FEATURES.md and docker-compose.memory.yml (vaf-tts service).
 
-# Audio Check
+# PyAudio is optional (the vaf[speech] extra): only the terminal microphone uses it.
 if python3 -c "import pyaudio" &> /dev/null; then
     echo "✅ Audio Engine (PyAudio) installed."
 else
-    echo "❌ Audio Engine failed to install."
+    echo "ℹ️ No microphone in the terminal (PyAudio is optional and not installed)."
 fi
 
-# 6. Global Shortcut (Alias)
+# 5. Global Shortcut (Alias)
 echo "🔗 Creating 'vaf' shortcut..."
 SHELL_CONFIG="$HOME/.zshrc"
 # Get absolute path to run_vaf.sh
@@ -169,11 +152,11 @@ else
     echo "✅ Shortcut added to $SHELL_CONFIG"
 fi
 
-# 7. Create Application Bundle
+# 6. Create Application Bundle
 echo "📱 Creating Application Bundle..."
 python3 scripts/create_app_shortcut.py
 
-# 8. Microphone for WebUI voice input in the desktop window: WKWebView only exposes
+# 7. Microphone for WebUI voice input in the desktop window: WKWebView only exposes
 # navigator.mediaDevices when the host Python.app declares NSMicrophoneUsageDescription.
 # Idempotent; a brew upgrade of python@X.Y reverts it (re-run this setup then).
 echo "Enabling microphone for the desktop window (WKWebView)..."

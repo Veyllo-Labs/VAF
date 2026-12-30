@@ -307,18 +307,18 @@ def test_the_unknown_manager_hint_names_no_portaudio_on_a_server():
 
 @_needs_bash
 def test_a_server_installs_the_headless_python_set():
-    """install.sh and `vaf update` name the same file for a server. MUTATION: let
-    python_requirements_file print requirements.txt for server - red."""
+    """install.sh asks for the set whose lock is made from the file update_check names for a
+    server. MUTATION: let python_package_set print desktop for server - red."""
     from vaf.core.update_check import HEADLESS_REQUIREMENTS
 
-    fn = _function("python_requirements_file")
-    assert _bash(fn + "\npython_requirements_file server\n").strip() == HEADLESS_REQUIREMENTS
-    assert (ROOT / HEADLESS_REQUIREMENTS).is_file()
+    fn = _function("python_package_set")
+    assert _bash(fn + "\npython_package_set server\n").strip() == "headless"
     for mode in ("desktop", ""):
-        assert _bash(fn + f'\npython_requirements_file "{mode}"\n').strip() == "requirements.txt"
-    assert 'REQUIREMENTS_FILE="$(python_requirements_file "$INSTALL_MODE")"' in SH
-    assert 'python3 -m pip install -r "$REQUIREMENTS_FILE" --quiet' in SH
-    assert "pip install -r requirements.txt" not in SH
+        assert _bash(fn + f'\npython_package_set "{mode}"\n').strip() == "desktop"
+    assert 'scripts/install_lock.py" --set "$(python_package_set "$INSTALL_MODE")"' in SH
+    lock = (ROOT / "requirements-headless.lock").read_text(encoding="utf-8")
+    assert f"uv pip compile {HEADLESS_REQUIREMENTS} " in lock.splitlines()[1]
+    assert "pip install -r requirements" not in SH
 
 
 def _installer_flag_labels() -> set:

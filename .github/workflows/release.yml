@@ -99,7 +99,7 @@ jobs:
       # ci-latest-deps.yml run's job (docs/setup/RELEASING.md). ruff and pytest are in it.
       - name: Install dependencies (requirements.lock)
         run: |
-          bash scripts/install_lock.sh
+          python -I scripts/install_lock.py --force --no-project
           python -m pip install --no-deps --no-build-isolation -e .
           python scripts/check_requirements_lock.py --drift
 

@@ -17,6 +17,7 @@ else:
 import subprocess
 import importlib.util
 import os
+import shlex
 
 # CRITICAL: Patch stdout/stderr/stdin for pythonw (no console) - must be before any print/input
 if sys.stdout is None:
@@ -85,7 +86,7 @@ def bootstrap():
         # pyaudio is NOT required here: it moved to the optional vaf[speech] extra (no wheels
         # for brand-new Pythons; source build needs portaudio headers). Requiring it would
         # recreate the infinite prompt documented in the rumps NOTE below, because the
-        # auto-install runs `pip install -r` on a requirements file that does not contain it.
+        # auto-install installs a lock that does not contain it.
         # "onnxruntime": "onnxruntime",   # Optional/Unstable on Mac
         # Document Processing (PDF, Word, Excel, PowerPoint)
         "PyPDF2": "PyPDF2",
@@ -101,8 +102,8 @@ def bootstrap():
     # NOTE: do NOT special-case macOS to require rumps. rumps was removed (it conflicts with
     # pywebview for macOS main-thread ownership); the tray uses pystray on every platform, and
     # pystray + pyobjc-framework-Cocoa are in requirements.txt for darwin. Demanding rumps here
-    # caused an infinite "missing rumps" prompt, since `pip install -r requirements.txt` never
-    # installs it. pystray itself is not probed either (desktop only, see the map above).
+    # caused an infinite "missing rumps" prompt, since the installed set never contains it.
+    # pystray itself is not probed either (desktop only, see the map above).
     
     missing = []
     for pip_name, import_name in DEPENDENCIES.items():
@@ -126,17 +127,22 @@ def bootstrap():
     if not missing and not optional_extras:
         return  # All good!
     
-    # The file this installation installs: the headless set on a server, the full list
-    # elsewhere. Imported only on this path and guarded: bootstrap runs before anything
-    # else, and a missing dependency of that module falls back to the full list.
-    req_file = os.path.join(base_dir, "requirements.txt")
+    # The locked set of this installation: headless on a server, desktop elsewhere. Imported
+    # only on this path and guarded: bootstrap runs before anything else, and a missing
+    # dependency of that module falls back to the desktop set.
+    package_set = "desktop"
     try:
         from pathlib import Path
-        from vaf.core.update_check import requirements_file
-        req_file = str(requirements_file(Path(base_dir)))
+        from vaf.core.update_check import HEADLESS_REQUIREMENTS, requirements_file
+        if requirements_file(Path(base_dir)).name == HEADLESS_REQUIREMENTS:
+            package_set = "headless"
     except Exception:
         pass
-    req_name = os.path.basename(req_file)
+    # --no-project: VAF itself is installed, it is running (and Windows would refuse to replace
+    # the vaf.exe that started this process).
+    install_cmd = [sys.executable, "-I", os.path.join(base_dir, "scripts", "install_lock.py"),
+                   "--set", package_set, "--no-project"]
+    by_hand = subprocess.list2cmdline(install_cmd) if os.name == "nt" else shlex.join(install_cmd)
     
     print(f"\n{'='*60}")
     print("  VAF - Dependency Check")
@@ -165,8 +171,8 @@ def bootstrap():
     except Exception:
         _interactive = False
     if not _interactive:
-        print("  Non-interactive environment — skipping auto-install.")
-        print(f"  To install manually: pip install -r {req_name}")
+        print("  Non-interactive environment - skipping auto-install.")
+        print(f"  To install manually: {by_hand}")
         return
     try:
         response = input("  Auto-install via pip? [Y/n]: ").strip().lower()
@@ -175,47 +181,20 @@ def bootstrap():
         return
 
     if response in ('', 'y', 'yes', 'j', 'ja'):
-        print("\n  Installing dependencies...")
+        # install_lock.py says what it does and, on a failure, why it stopped.
+        print()
         try:
-            if os.path.exists(req_file):
-                # Install the requirements file (includes all packages and extras)
-                subprocess.check_call(
-                    [sys.executable, "-m", "pip", "install", "-r", req_file, "-q"],
-                    stdout=subprocess.DEVNULL, cwd=neutral_folder()
-                )
-            else:
-                # Fallback: install missing packages directly
-                packages_to_install = missing + optional_extras
-                if packages_to_install:
-                    cmd = [sys.executable, "-m", "pip", "install"] + packages_to_install
-                    if sys.platform == "darwin":
-                        cmd.append("--break-system-packages")
-                    
-                    subprocess.check_call(cmd, cwd=neutral_folder())
-            print("  ✓ Installation complete!\n")
+            subprocess.check_call(install_cmd, cwd=neutral_folder())
             importlib.invalidate_caches()
-        except subprocess.CalledProcessError as e:
-            # Check for externally managed environment error in specific valid cases
-            # (Note: stdout is devnull, so we blindly guess or need to capture it. 
-            #  Given we are in interactive TUI, capturing stderr is tricky impacting UI)
-            print(f"  ✗ Install failed (Exit Code: {e.returncode})")
-            
-            # Suggest --break-system-packages for macOS users
-            if sys.platform == "darwin" and "externally-managed-environment" in str(e): # Popen/run would be needed to capture this
-                 pass # We can't see the output with check_call(..., stdout=DEVNULL)
-            
-            print(f"  Run manually: pip install -r {req_name}")
-            if sys.platform == "darwin":
-                 print(f"  Note: On macOS, you may need: pip install --break-system-packages -r {req_name}")
+        except subprocess.CalledProcessError:
+            print(f"\n  To try again: {by_hand}")
             sys.exit(1)
         except Exception as e:
-            print(f"  ✗ Install failed: {e}")
+            print(f"  Install failed: {e}")
             sys.exit(1)
     else:
-        print("\n  Please install manually:")
-        print(f"    pip install -r {req_name}")
-        print("  or:")
-        print(f"    pip install {' '.join(missing)}")
+        print("\n  To install them yourself:")
+        print(f"    {by_hand}")
         sys.exit(1)
 
     # Check for Piper TTS if enabled

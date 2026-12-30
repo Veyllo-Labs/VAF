@@ -26,13 +26,9 @@ def fix_pywin32():
             print(f"   Failed to patch pywin32: {e}")
             return False
     else:
-        print("   Could not find pywin32_postinstall.py. Attempting reinstall...")
-        try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--force-reinstall", "pywin32"])
-            return True
-        except Exception as e:
-            print(f"   pywin32 reinstall failed: {e}")
-            return False
+        print("   Could not find pywin32_postinstall.py: pywin32 is not installed here. FAILED.")
+        print("   Run the installer (install.bat) again, it installs the packages of this VAF version.")
+        return False
 
 
 def check_imports():

@@ -132,16 +132,18 @@ install_linux_packages() {
     done
 }
 
-# The Python requirements file of an installation mode. A server installs the headless set;
-# it must name the same file as HEADLESS_REQUIREMENTS in vaf/core/update_check.py, which
-# `vaf update` installs on a server (tests/test_installer_server_mode.py pins both).
-python_requirements_file() {
+# The set of locked Python packages of an installation mode, as scripts/install_lock.py names
+# it: a server leaves out what only a desktop session uses.
+python_package_set() {
     if [[ "$1" == "server" ]]; then
-        echo "requirements-headless.txt"
+        echo "headless"
     else
-        echo "requirements.txt"
+        echo "desktop"
     fi
 }
+
+# The same sentence as scripts/install_lock.py prints (tests/test_install_lock.py pins it).
+CHECKSUM_MESSAGE="A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it."
 
 # Flags
 SKIP_DOCKER=false
@@ -855,9 +857,15 @@ fi
 if [[ -d "venv/bin" ]]; then
     print_success "Virtual environment already exists"
 elif [[ "$USE_UV" == "true" ]]; then
-    # uv creates the venv (and downloads Python 3.12 if needed). --seed adds pip so the
-    # `python3 -m pip install` steps below keep working inside a uv venv.
-    uv venv venv --python 3.12 --seed
+    # uv creates the venv (and downloads Python 3.12 if needed), without pip. The steps below
+    # need one: the locked pip, by hash (--seed would fetch whichever is newest, unchecked).
+    uv venv venv --python 3.12
+    if ! uv pip install --python venv/bin/python --require-hashes -r .github/requirements/pip.lock; then
+        # Without pip the next run would take this venv for a finished one.
+        rm -rf venv
+        print_error "pip could not be installed into the virtual environment (above). Run the installer again."
+        exit 1
+    fi
     print_success "Virtual environment created (uv, Python 3.12)"
 else
     $PYTHON_CMD -m venv venv
@@ -898,20 +906,12 @@ fi
 # never re-runs platform setup (brew/venv/alias/.app) mid-install.
 export VAF_SKIP_POSTINSTALL=1
 
-# Upgrade pip
-print_info "Upgrading pip..."
-python3 -m pip install --upgrade pip --quiet
-
-# Install core dependencies
-print_info "Installing core dependencies..."
-python3 -m pip install -e . --quiet 2>/dev/null || python3 -m pip install -e .
-
-# Install the requirements: the full list, or the headless set on a server
-REQUIREMENTS_FILE="$(python_requirements_file "$INSTALL_MODE")"
-print_info "Installing the requirements from $REQUIREMENTS_FILE (this may take a few minutes)..."
-python3 -m pip install -r "$REQUIREMENTS_FILE" --quiet 2>/dev/null || {
-    print_warning "Some optional dependencies failed - core functionality should work"
-}
+# pip, the packages of this VAF version and VAF itself, every download checked against the
+# lock. A missing package stops here: VAF would start and fail later, somewhere else.
+if ! "$PROJECT_ROOT/venv/bin/python3" -I "$PROJECT_ROOT/scripts/install_lock.py" --set "$(python_package_set "$INSTALL_MODE")"; then
+    print_error "The installation stopped, for the reason above. Run the installer again once it is solved."
+    exit 1
+fi
 
 print_success "Python dependencies installed"
 
@@ -934,8 +934,20 @@ if [[ "$NODE_INSTALLED" == "true" ]]; then
     
     if [[ -d "web" ]]; then
         cd web
-        print_info "Installing/updating npm packages (Web UI dependencies from web/package.json)..."
-        npm install --silent 2>/dev/null || npm install
+        print_info "Installing the npm packages of the Web UI (web/package-lock.json, this may take a few minutes)..."
+        # npm ci: exactly the lockfile, every package checked against its checksum there.
+        NPM_LOG="$(mktemp "${TMPDIR:-/tmp}/vaf-npm.XXXXXX")"
+        if ! npm ci --no-fund --no-audit >"$NPM_LOG" 2>&1; then
+            tail -n 20 "$NPM_LOG"
+            if grep -q "EINTEGRITY" "$NPM_LOG"; then
+                print_error "$CHECKSUM_MESSAGE"
+            else
+                print_error "The Web UI packages could not be installed. The lines above say why; run the installer again once it is solved."
+            fi
+            rm -f "$NPM_LOG"
+            exit 1
+        fi
+        rm -f "$NPM_LOG"
         # VAF builds the interface only when web/out holds none (vaf/harness/ui_bundle.py): a
         # build of the version that was here before would be served with the new server.
         rm -rf out

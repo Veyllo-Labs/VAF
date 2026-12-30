@@ -25,16 +25,10 @@ if ($env:VAF_SKIP_PIP_INSTALL -eq "1") {
     $env:VIRTUAL_ENV = "$ProjectRoot\venv"
     $env:Path = "$ProjectRoot\venv\Scripts;$env:Path"
 
-    python -m pip install --upgrade pip
-    # pyttsx3 removed - caused 1-4GB RAM explosion via Windows SAPI/comtypes. TTS is via Docker (Piper).
-    python -m pip install pywin32 requests beautifulsoup4 rich typer prompt_toolkit SpeechRecognition pyaudio
-    python -m pip install -e .
-
-    try {
-        python -m pip install -r requirements.txt
-    } catch {
-        Write-Host "Some optional requirements failed, but core should work."
-    }
+    # pip, the packages of this VAF version and VAF itself, every download checked against the
+    # lock. The script says why it stopped.
+    & "$ProjectRoot\venv\Scripts\python.exe" -I scripts\install_lock.py
+    if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
 # 4. Create Shortcuts

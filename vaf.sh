@@ -234,7 +234,7 @@ cmd_start() {
     # Check venv
     if [ ! -f "$PYTHON" ]; then
         err "Virtual environment not found: $PYTHON"
-        err "Please run: python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt && pip install -e ."
+        err "Please run: ./install.sh"
         exit 1
     fi
 

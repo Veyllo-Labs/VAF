@@ -777,14 +777,21 @@ if ($venvVersion) {
 }
 
 if ($useUv) {
-    # uv creates the venv (and downloads Python 3.12 if needed). --seed adds pip so the
-    # existing `python -m pip install` steps below keep working inside a uv venv.
+    # uv creates the venv (and downloads Python 3.12 if needed), without pip. The steps below
+    # need one: the locked pip, by hash (--seed would fetch whichever is newest, unchecked).
     if ((Test-Path $venvPath) -and $Force) { Remove-Item -Recurse -Force $venvPath }
     if (Test-Path $venvPath) {
         Write-Success "Virtual environment already exists"
     } else {
-        & uv venv $venvPath --python 3.12 --seed
+        & uv venv $venvPath --python 3.12
         Assert-Venv $LASTEXITCODE "uv venv (download CPython 3.12 + create venv)"
+        & uv pip install --python (Join-Path $venvPath "Scripts\python.exe") --require-hashes -r (Join-Path $PROJECT_ROOT ".github\requirements\pip.lock")
+        if ($LASTEXITCODE -ne 0) {
+            # Without pip the next run would take this venv for a finished one.
+            Remove-Item -Recurse -Force $venvPath
+            Write-Err "pip could not be installed into the virtual environment (above). Run the installer again."
+            exit 1
+        }
         Write-Success "Virtual environment created (uv, Python 3.12)"
     }
 } elseif ((Test-Path $venvPath) -and -not $Force) {
@@ -818,94 +825,15 @@ Write-Host "  (This may take 2-5 minutes depending on your internet connection)"
 # Start-Job (below) inherits this env var. install.ps1 already handles setup.
 $env:VAF_SKIP_POSTINSTALL = "1"
 
-# Upgrade pip
-Write-Info "Upgrading pip..."
+# pip, the packages of this VAF version and VAF itself, every download checked against the lock
+# (scripts\install_lock.py).
+Write-Host -NoNewline "  [" -ForegroundColor Gray
 $pipStart = Get-Date
-& python -m pip install --upgrade pip --no-cache-dir --quiet 2>&1 | Out-Null
-$pipTime = [math]::Round(((Get-Date) - $pipStart).TotalSeconds, 1)
-if ($LASTEXITCODE -eq 0) { Write-Success "pip upgraded (${pipTime}s)" }
-else { Write-Warn "pip self-upgrade failed (exit $LASTEXITCODE) - continuing with the bundled pip" }
-
-# Install pywin32 first (Windows-specific). Required for the tray/COM + shortcut creation.
-Write-Info "Installing Windows-specific packages..."
-$pywinOut = & python -m pip install pywin32 --no-cache-dir --quiet 2>&1
-if ($LASTEXITCODE -eq 0) {
-    Write-Success "Windows packages installed"
-} else {
-    Write-Warn "pywin32 install failed (exit $LASTEXITCODE) - tray/COM + shortcuts may not work; fix_venv.py will try to repair it."
-    $pywinOut | Select-Object -Last 12 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-}
-
-# Install core dependencies with progress
-Write-Host -NoNewline "  [" -ForegroundColor Gray
-$coreStart = Get-Date
-$job = Start-Job -ScriptBlock { 
-    Set-Location $using:PROJECT_ROOT
-    $env:VIRTUAL_ENV = $using:venvPath
-    $env:Path = "$using:venvPath\Scripts;$env:Path"
-    & "$using:venvPath\Scripts\python.exe" -m pip install -e . --no-cache-dir --quiet 2>&1
-    "VAF_PIP_EXIT=$LASTEXITCODE"
-}
-$spinIndex = 0
-while ($job.State -eq 'Running') {
-    Write-Host -NoNewline "`b$($spinChars[$spinIndex])" -ForegroundColor Yellow
-    $spinIndex = ($spinIndex + 1) % 4
-    Start-Sleep -Milliseconds 200
-}
-$coreResult = Receive-Job -Job $job
-Remove-Job -Job $job -Force
-$coreTime = [math]::Round(((Get-Date) - $coreStart).TotalSeconds, 1)
-
-# A finished Start-Job reports 'Completed' even when pip exited non-zero - check pip's OWN
-# exit code. The editable 'vaf' package is mandatory; a failed install must abort, not be
-# reported as success (it would only surface much later as import errors at launch).
-$coreExit = -1
-foreach ($line in $coreResult) {
-    if ("$line" -match '^VAF_PIP_EXIT=(\d+)$') { $coreExit = [int]$Matches[1] }
-}
-if ($coreExit -eq 0) {
-    Write-Host "`b] Core dependencies installed (${coreTime}s)" -ForegroundColor Green
-} else {
-    Write-Host "`b] Core install FAILED (pip exit $coreExit, ${coreTime}s)" -ForegroundColor Red
-    Write-Warn "pip could not install the editable 'vaf' package - VAF cannot import or run without it."
-    Write-Info "Last lines of pip output:"
-    $coreResult | Where-Object { "$_" -notmatch '^VAF_PIP_EXIT=' } | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-    Write-Host ""
-    $coreWheelFailed = $coreResult | Where-Object { "$_" -match 'Failed building wheel|Failed to build installable wheels|failed-wheel-build-for-install' }
-    if ($coreWheelFailed) {
-        $venvVer = Get-VenvPythonVersion
-        $venvOutOfRange = $false
-        if ($venvVer) {
-            $venvMM = [version]("$($venvVer.Major).$($venvVer.Minor)")
-            $venvOutOfRange = ($venvMM -lt $MIN_PYTHON_VERSION -or $venvMM -gt $MAX_PYTHON_VERSION)
-        }
-        if ($venvOutOfRange) {
-            Write-Warn "A package could not be BUILT from source - there is no prebuilt wheel for Python $venvVer on Windows."
-            Write-Info "VAF supports Python $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION. Delete the venv folder and re-run install.bat -"
-            Write-Info "the installer will provision a supported Python via uv automatically."
-        } else {
-            Write-Warn "A package could not be BUILT from source - usually a missing build tool (e.g. MSVC Build Tools) or a package without a prebuilt wheel."
-            Write-Info "Check the pip output above for the failing package, fix the build requirement, then re-run install.bat."
-        }
-    } else {
-        Write-Warn "Usually a transient network hiccup or a missing build tool. Fix it, then re-run:"
-        Write-Info "  cd `"$PROJECT_ROOT`""
-        Write-Info "  .\venv\Scripts\python.exe -m pip install -e ."
-    }
-    exit 1
-}
-
-# Install all requirements with progress
-Write-Host ""
-Write-Host "  [i] Installing all requirements..." -ForegroundColor Gray
-Write-Host "      (onnxruntime, cryptography, etc. - please wait)" -ForegroundColor DarkGray
-Write-Host -NoNewline "  [" -ForegroundColor Gray
-$reqStart = Get-Date
 $job = Start-Job -ScriptBlock {
     Set-Location $using:PROJECT_ROOT
     $env:VIRTUAL_ENV = $using:venvPath
     $env:Path = "$using:venvPath\Scripts;$env:Path"
-    & "$using:venvPath\Scripts\python.exe" -m pip install -r requirements.txt --no-cache-dir --quiet 2>&1
+    & "$using:venvPath\Scripts\python.exe" -I scripts\install_lock.py --set desktop 2>&1
     "VAF_PIP_EXIT=$LASTEXITCODE"
 }
 $spinIndex = 0
@@ -913,61 +841,39 @@ $lastUpdate = Get-Date
 while ($job.State -eq 'Running') {
     Write-Host -NoNewline "`b$($spinChars[$spinIndex])" -ForegroundColor Yellow
     $spinIndex = ($spinIndex + 1) % 4
-    
-    # Show elapsed time every 10 seconds
-    $elapsed = [math]::Round(((Get-Date) - $reqStart).TotalSeconds, 0)
+
+    # Show elapsed time every 15 seconds
+    $elapsed = [math]::Round(((Get-Date) - $pipStart).TotalSeconds, 0)
     if ($elapsed -gt 0 -and $elapsed % 15 -eq 0 -and ((Get-Date) - $lastUpdate).TotalSeconds -ge 14) {
         Write-Host -NoNewline "`b] ${elapsed}s... [" -ForegroundColor DarkGray
         $lastUpdate = Get-Date
     }
     Start-Sleep -Milliseconds 200
 }
-$reqResult = Receive-Job -Job $job
+$pipResult = Receive-Job -Job $job
 Remove-Job -Job $job -Force
-$reqTime = [math]::Round(((Get-Date) - $reqStart).TotalSeconds, 1)
+$pipTime = [math]::Round(((Get-Date) - $pipStart).TotalSeconds, 1)
 
-# A finished Start-Job reports 'Completed' even when pip exited non-zero (a native
-# non-zero exit is NOT a PowerShell error), so we must check pip's OWN exit code -
-# otherwise a failed or interrupted install is silently reported as success.
+# A finished Start-Job reports 'Completed' even when the program in it failed (a native
+# non-zero exit is NOT a PowerShell error), so its OWN exit code is read. Without the packages
+# VAF cannot start, so a failure ends the installation here.
 $pipExit = -1
-foreach ($line in $reqResult) {
+foreach ($line in $pipResult) {
     if ("$line" -match '^VAF_PIP_EXIT=(\d+)$') { $pipExit = [int]$Matches[1] }
 }
-
-if ($pipExit -eq 0) {
-    Write-Host "`b] All dependencies installed (${reqTime}s)" -ForegroundColor Green
-} else {
-    Write-Host "`b] Dependency installation FAILED (pip exit $pipExit, ${reqTime}s)" -ForegroundColor Red
-    Write-Warn "pip could not install the requirements - VAF cannot run without them (fastapi/uvicorn/...)."
-    Write-Info "Last lines of pip output:"
-    $reqResult | Where-Object { "$_" -notmatch '^VAF_PIP_EXIT=' } | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+$pipLines = $pipResult | Where-Object { "$_" -notmatch '^VAF_PIP_EXIT=' }
+if ($pipExit -ne 0) {
+    Write-Host "`b] Package installation FAILED (${pipTime}s)" -ForegroundColor Red
+    $pipLines | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
     Write-Host ""
-    # Classify the failure honestly: a wheel-BUILD failure is a Python-version/wheel problem,
-    # not a network problem - the old blanket "network hiccup" message sent users down the
-    # wrong path (real case: pyaudio source build on an unsupported Python 3.14).
-    $wheelBuildFailed = $reqResult | Where-Object { "$_" -match 'Failed building wheel|Failed to build installable wheels|failed-wheel-build-for-install' }
-    if ($wheelBuildFailed) {
-        $venvVer = Get-VenvPythonVersion
-        $venvOutOfRange = $false
-        if ($venvVer) {
-            $venvMM = [version]("$($venvVer.Major).$($venvVer.Minor)")
-            $venvOutOfRange = ($venvMM -lt $MIN_PYTHON_VERSION -or $venvMM -gt $MAX_PYTHON_VERSION)
-        }
-        if ($venvOutOfRange) {
-            Write-Warn "A package could not be BUILT from source - there is no prebuilt wheel for Python $venvVer on Windows."
-            Write-Info "VAF supports Python $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION. Delete the venv folder and re-run install.bat -"
-            Write-Info "the installer will provision a supported Python via uv automatically."
-        } else {
-            Write-Warn "A package could not be BUILT from source - usually a missing build tool (e.g. MSVC Build Tools) or a package without a prebuilt wheel."
-            Write-Info "Check the pip output above for the failing package, fix the build requirement, then re-run install.bat."
-        }
-    } else {
-        Write-Warn "This is usually a transient network hiccup. Fix connectivity, then re-run:"
-        Write-Info "  cd `"$PROJECT_ROOT`""
-        Write-Info "  .\venv\Scripts\python.exe -m pip install -r requirements.txt"
-    }
+    Write-Info "Once that is solved, run install.bat again, or only this step:"
+    Write-Info "  cd `"$PROJECT_ROOT`""
+    Write-Info "  .\venv\Scripts\python.exe -I scripts\install_lock.py"
     exit 1
 }
+Write-Host "`b] Packages installed (${pipTime}s)" -ForegroundColor Green
+# The last line is the script's own sentence; it names what this system has no files for.
+$pipLines | Select-Object -Last 1 | ForEach-Object { Write-Info "$_" }
 
 # The profile decides which services start below and whether models are ever downloaded,
 # so it is written before the stack comes up. Empty keeps what is set.
@@ -1014,8 +920,14 @@ if ($nodeInstalled) {
         # EAP=Continue so npm's stderr (progress/warnings) does not throw under Stop.
         $prevEAP = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        & npm install --no-fund --no-audit
+        # npm ci: exactly the lockfile, every package checked against its checksum there.
+        # The log folder is read below for the reason of a failure.
+        $npmLogs = Join-Path ([IO.Path]::GetTempPath()) "vaf-npm-$PID"
+        & npm ci --no-fund --no-audit "--logs-dir=$npmLogs"
         $npmExit = $LASTEXITCODE
+        $npmChecksum = ($npmExit -ne 0) -and (Test-Path $npmLogs) -and
+            (Get-ChildItem $npmLogs -File | Select-String -SimpleMatch "EINTEGRITY" -Quiet)
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $npmLogs
         $ErrorActionPreference = $prevEAP
         Pop-Location
         $npmTime = [math]::Round(((Get-Date) - $npmStart).TotalSeconds, 1)
@@ -1049,6 +961,10 @@ if ($nodeInstalled) {
             } else {
                 Write-Warn "Web UI production build returned exit $buildExit (${buildTime}s) - VAF will retry the build on first launch (slower)."
             }
+        } elseif ($npmChecksum) {
+            # The same sentence as scripts\install_lock.py prints.
+            Write-Err "A package did not match the checksum recorded for this VAF version, so it was not installed. Often a proxy, a package mirror or a virus scanner changed the download. Try again later or on another network. If it stays, please report it."
+            exit 1
         } else {
             Write-Warn "Web UI dependency install returned exit $npmExit (${npmTime}s) - skipping the build; the UI may rebuild on first launch."
         }
@@ -1357,7 +1273,7 @@ if ($requiredFailed) {
     Write-Host ""
     Write-Err "Core imports failed - the install is INCOMPLETE. Fix the dependency errors above and re-run install.ps1:"
     Write-Info "  cd `"$PROJECT_ROOT`""
-    Write-Info "  .\venv\Scripts\python.exe -m pip install -e . -r requirements.txt"
+    Write-Info "  .\venv\Scripts\python.exe -I scripts\install_lock.py"
     exit 1
 }
 

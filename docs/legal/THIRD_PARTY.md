@@ -2,7 +2,8 @@
 
 This document is a manually maintained inventory of VAF's direct third-party
 dependencies and their licenses. It is **generated and maintained by hand and may
-lag the lockfiles** (`requirements.lock`, `web/package-lock.json`). When in doubt,
+lag the lockfiles** (`requirements.lock`, its server part `requirements-headless.lock`,
+`web/package-lock.json`). When in doubt,
 the lockfiles and each package's own `LICENSE`/`METADATA` are authoritative.
 
 VAF itself is licensed under **AGPL-3.0-or-later** (see `LICENSE` and `LICENSING.md`).
@@ -15,7 +16,8 @@ could not be confirmed are marked `unverified`.
 Scope of this file:
 - Python runtime deps from `pyproject.toml` `[project.dependencies]` and the named
   `[project.optional-dependencies]` extras.
-- Python deps from `requirements.txt` (the canonical full installer list). It includes
+- Python deps from `requirements.txt` (the canonical full list; the installers take its
+  locked versions). It includes
   `requirements-headless.txt`, the set a server install takes; the rows below are the
   union of both files.
 - Web UI deps from `web/package.json`.

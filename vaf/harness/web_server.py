@@ -12069,7 +12069,7 @@ def _persist_attached_images_to_files(attached_images: list, session_id, user_sc
         attach_dir = None
     if not attach_dir:
         return attached_images
-    _MAX_BYTES = 25 * 1024 * 1024
+    from vaf.core.vision_infer import IMAGE_FILE_MAX_BYTES as _MAX_BYTES
     out = []
     for idx, img in enumerate(attached_images):
         data_b64 = img.get("data") or ""

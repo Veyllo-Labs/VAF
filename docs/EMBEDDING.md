@@ -4826,7 +4826,9 @@ Stable public surface (safe to build on):
   call, including `memory_context` as the seam for per-turn retrieved context (see
   "Injecting retrieved context"). The parameter NAMES and defaults are the promise;
   the section text the engine wraps `memory_context` in is not, and neither is the
-  return value beyond the contract in [CORE_AGENT.md](CORE_AGENT.md). A turn you feed
+  return value beyond the contract in [CORE_AGENT.md](CORE_AGENT.md). A picture given
+  by `path` (`images=[{"path": ..., "mime_type": ...}]`) is read only where `read_file`
+  would read it for that account, and up to 25 MB; pass its bytes in `data` otherwise. A turn you feed
   in is taken as the user speaking in their own chat - it answers whatever question
   the agent has open on that user (the ask-first latch, a background question that
   is waiting for a reply) - unless the agent was constructed with

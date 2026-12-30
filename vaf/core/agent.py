@@ -10491,7 +10491,10 @@ class Agent:
             for img in pending:
                 # Shared process-wide cache so the Image Viewer's describe endpoint reuses this
                 # (and vice versa) — the same image is never described/billed twice.
-                desc = describe_image_cached(img, max_tokens=_max)
+                desc = describe_image_cached(
+                    img, max_tokens=_max,
+                    user_scope_id=getattr(self, "_current_user_scope_id", None),
+                    user_role=getattr(self, "_current_user_role", None))
                 if desc:
                     img["base_description"] = desc
         except Exception as e:
@@ -16431,6 +16434,9 @@ class Agent:
         # reaches the main model. "inline_multimodal" restores the legacy behavior below
         # (raw image blocks straight to a multimodal main model / per-turn vision fallback).
         _legacy_inline = (Config.get("vision_mode", "description_tool") or "description_tool").strip() == "inline_multimodal"
+        # Whose chat it is: its images are read under this account's file jail.
+        _img_account = {"user_scope_id": getattr(self, "_current_user_scope_id", None),
+                        "user_role": getattr(self, "_current_user_role", None)}
         multimodal_messages: List[Dict] = []
         for msg in messages:
             if msg.get("role") == "user" and msg.get("images"):
@@ -16451,7 +16457,7 @@ class Agent:
                     _img_max_edge = int(Config.get("vision_image_max_edge", 2000) or 2000)
                     _img_quality = int(Config.get("vision_image_jpeg_quality", 85) or 85)
                     for img in imgs:
-                        _got = _img_to_b64(img)  # data (legacy) or path (current)
+                        _got = _img_to_b64(img, **_img_account)  # data (legacy) or path (current)
                         if not _got:
                             continue
                         raw, mime = _got
@@ -16489,9 +16495,9 @@ class Agent:
                         try:
                             from vaf.core.api_backend import APIBackendManager as _APIBM
                             from vaf.core.log_helper import append_domain_log as _adl
-                            _vb = _APIBM(_vision_fb_provider)
                             # Build a single-turn multimodal message for the vision backend
                             _vb_blocks: List[Dict] = []
+                            _names: List[str] = []  # the images that are sent
                             if text:
                                 _vb_blocks.append({"type": "text", "text": text})
                             from vaf.core.image_utils import downscale_image_b64 as _downscale_img
@@ -16499,41 +16505,54 @@ class Agent:
                             _img_max_edge = int(Config.get("vision_image_max_edge", 2000) or 2000)
                             _img_quality = int(Config.get("vision_image_jpeg_quality", 85) or 85)
                             for _vi in imgs:
-                                _got = _img_to_b64(_vi)  # data (legacy) or path (current)
+                                _got = _img_to_b64(_vi, **_img_account)  # data (legacy) or path (current)
                                 if not _got:
                                     continue
                                 _raw, _mime = _got
                                 _raw, _mime = _downscale_img(_raw, _mime, _img_max_edge, _img_quality)
+                                _names.append(_vi.get("name", "image"))
                                 _vb_blocks.append({
                                     "type": "image_url",
                                     "image_url": {"url": f"data:{_mime};base64,{_raw}"},
                                 })
-                            _vb_msgs = [{"role": "user", "content": _vb_blocks}]
-                            _adl("backend", f"[VISION_FALLBACK] calling {_vision_fb_provider}/{_vision_fb_model or 'default'} for {len(imgs)} image(s)")
-                            _vb_resp_parts = []
-                            for _chunk in _vb.chat_completion(
-                                _vb_msgs,
-                                model=_vision_fb_model,
-                                temperature=0.2,
-                                max_tokens=1024,
-                                stream=True,
-                                tools=None,
-                            ):
-                                if isinstance(_chunk, str):
-                                    _vb_resp_parts.append(_chunk)
-                                elif isinstance(_chunk, dict):
-                                    _vb_resp_parts.append(_chunk.get("content") or "")
-                            _vb_resp = "".join(_vb_resp_parts).strip()
-                            _adl("backend", f"[VISION_FALLBACK] response len={len(_vb_resp)} ok={bool(_vb_resp)}")
-                            if _vb_resp:
-                                _names = [_vi.get("name", "image") for _vi in imgs]
-                                _img_list = ", ".join(_names)
-                                vision_injection = (
-                                    f"[Vision ({_vision_fb_provider}/{_vision_fb_model or 'default'}): "
-                                    f"Image(s) {_img_list} analysed]\n{_vb_resp}"
+                            if not _names:
+                                # Asked without a picture, a model answers about none.
+                                _unread = ", ".join(f"`{_vi.get('name', 'image')}`" for _vi in imgs)
+                                _note = (
+                                    f"[SYSTEM NOTE: The attached image(s) {_unread} could not be read: "
+                                    f"the file is gone, too large, or not one this account may read. "
+                                    f"Ask the user to attach the image again. "
+                                    f"Do NOT attempt to guess the image content.]"
                                 )
-                                msg["content"] = (vision_injection + "\n\n" + text).strip() if text else vision_injection
+                                msg["content"] = (_note + "\n\n" + text).strip() if text else _note
                                 _vision_fb_used = True
+                            else:
+                                _vb = _APIBM(_vision_fb_provider)
+                                _vb_msgs = [{"role": "user", "content": _vb_blocks}]
+                                _adl("backend", f"[VISION_FALLBACK] calling {_vision_fb_provider}/{_vision_fb_model or 'default'} for {len(_names)} image(s)")
+                                _vb_resp_parts = []
+                                for _chunk in _vb.chat_completion(
+                                    _vb_msgs,
+                                    model=_vision_fb_model,
+                                    temperature=0.2,
+                                    max_tokens=1024,
+                                    stream=True,
+                                    tools=None,
+                                ):
+                                    if isinstance(_chunk, str):
+                                        _vb_resp_parts.append(_chunk)
+                                    elif isinstance(_chunk, dict):
+                                        _vb_resp_parts.append(_chunk.get("content") or "")
+                                _vb_resp = "".join(_vb_resp_parts).strip()
+                                _adl("backend", f"[VISION_FALLBACK] response len={len(_vb_resp)} ok={bool(_vb_resp)}")
+                                if _vb_resp:
+                                    _img_list = ", ".join(_names)
+                                    vision_injection = (
+                                        f"[Vision ({_vision_fb_provider}/{_vision_fb_model or 'default'}): "
+                                        f"Image(s) {_img_list} analysed]\n{_vb_resp}"
+                                    )
+                                    msg["content"] = (vision_injection + "\n\n" + text).strip() if text else vision_injection
+                                    _vision_fb_used = True
                         except Exception as _vfe:
                             try:
                                 from vaf.core.log_helper import append_domain_log as _adl2

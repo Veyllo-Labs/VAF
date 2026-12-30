@@ -550,6 +550,12 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   name exactly the files `read_file` may and no others. It used to be held to the chat
   workspace alone, which was safe and too narrow: a screenshot in the caller's own tree could
   be read but not looked at. Guarded by `tests/test_analyze_image_path.py`.
+  An image attached to a chat is kept there as a path, so that path is judged each time the
+  picture is read, for the account whose turn it is, and the bytes come from the file that was
+  judged (`load_image` in `vaf/core/vision_infer.py`): for `analyze_image`, for the one-time
+  description and for both ways of `vision_mode = "inline_multimodal"`. In a turn another room
+  member woke, `analyze_image` sees the room's shared folder only, like every file tool there.
+  Guarded by `tests/test_chat_image_is_judged_when_read.py`.
   `edit_spreadsheet` sits under the `write` jail (`file_access = "write"`): it reads the
   workbook it is pointed at (screened with the read rule before anything touches the disk)
   and writes the agent's own file in place or a copy into the caller's own chat workspace,

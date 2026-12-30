@@ -17,6 +17,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   an application built on VAF that calls it without `expect_folder` or `dir_fd` for a file in a
   project or chat folder that is a link, or behind a link that leads out of a chat's folder. It
   raises `vaf.WriteRefused` there. Pass the real path of your folder instead.
+- **A picture given to `CoreAgent.chat_step` by `path` is read only where `read_file` would read it
+  for that account, and up to 25 MB.** Affected: an application built on VAF that hands over paths
+  outside the account's folders. Such a picture is left out. Pass its bytes in `data` instead.
 
 ### Added
 
@@ -39,6 +42,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   workbooks already are, and share their queue. A file that needs more is refused with the
   reason, and when the reader is busy you are asked to try again. Long Word documents and large
   tables open several times faster in the editor.
+- The agent looks at image files up to 25 MB, the limit for an image attached to a chat. For a
+  larger one it says so.
 
 ### Fixed
 
@@ -56,6 +61,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   large documents open as before. A password-protected Word or PowerPoint file and one in the
   format before 2007 now say so, and what helps. An Office file attached to a chat that cannot be
   opened shows the reason instead of a preview.
+- An image in a chat is checked against what the account may read each time it is read.
 
 ## [0.1.0a40] - 2026-12-30
 

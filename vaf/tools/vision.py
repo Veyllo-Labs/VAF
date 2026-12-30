@@ -16,9 +16,11 @@ workspace, by a hand-built check; a screenshot saved anywhere else in the person
 could not be looked at at all, and `read_file` handed the model the raw bytes. The file is
 now held to the same per-user READ boundary `read_file` uses (`file_access = "read"`,
 installed around run() by BaseTool), so what the person may read, the agent may look at.
+An attached image is held to it as well, when it is read (`vision_infer.load_image`).
 """
 from __future__ import annotations
 
+import errno
 import os
 from typing import Dict, List, Optional
 
@@ -99,18 +101,7 @@ class AnalyzeImageTool(BaseTool):
         image_path = str(kwargs.get("image_path") or "").strip()
         if image_path:
             target = self._image_from_path(image_path, session_id)
-            if isinstance(target, str):
-                return target
-            from vaf.core.config import Config
-            from vaf.core.vision_infer import vision_infer
-            _max = int(Config.get("vision_description_max_tokens", 1024) or 1024)
-            result = vision_infer([target], prompt, max_tokens=_max)
-            if not result:
-                return (
-                    "Vision analysis is unavailable (no vision model configured or the call failed). "
-                    "Configure a Vision Model in Settings → AI & Model, or switch to a vision-capable provider."
-                )
-            return f"[analyze_image · `{target.get('name', 'image')}`]\n{result}"
+            return target if isinstance(target, str) else self._look(target, prompt)
 
         # Prefer the LIVE agent history: on the turn the image is uploaded it lives in
         # agent.history but is not persisted to disk until the turn ends, so a disk-only
@@ -131,9 +122,28 @@ class AnalyzeImageTool(BaseTool):
         if target is None:
             names = ", ".join(f"`{im.get('name', 'image')}`" for im in images)
             return f"Could not match image '{kwargs.get('image')}'. Available image(s): {names}."
+        return self._look(target, prompt)
 
+    @staticmethod
+    def _look(target: Dict, prompt: str) -> str:
+        """The vision model's answer about ``target``, read here under the caller's read
+        boundary (`load_image`, inside the jail BaseTool installed), wherever its path is from:
+        the chat's history, or the call, whose path `_image_from_path` has screened."""
         from vaf.core.config import Config
-        from vaf.core.vision_infer import vision_infer
+        from vaf.core.path_jail import PathEscape
+        from vaf.core.vision_infer import IMAGE_FILE_MAX_BYTES, load_image, vision_infer
+        name = target.get("name", "image")
+        try:
+            target = load_image(target)
+        except PathEscape:
+            return (f"Error: the image `{name}` was not looked at: what is stored at its place "
+                    "now is not a file this account may read. Ask the user to attach the image "
+                    "again.")
+        except (OSError, ValueError) as e:
+            if getattr(e, "errno", None) == errno.EFBIG:
+                return (f"Error: the image `{name}` was not looked at: the file is larger than "
+                        f"{IMAGE_FILE_MAX_BYTES // (1024 * 1024)} MB. Use a smaller copy of it.")
+            pass    # gone or unreadable: vision_infer has nothing to look at and says so
         _max = int(Config.get("vision_description_max_tokens", 1024) or 1024)
         result = vision_infer([target], prompt, max_tokens=_max)
         if not result:
@@ -141,7 +151,6 @@ class AnalyzeImageTool(BaseTool):
                 "Vision analysis is unavailable (no vision model configured or the call failed). "
                 "Configure a Vision Model in Settings → AI & Model, or switch to a vision-capable provider."
             )
-        name = target.get("name", "image")
         return f"[analyze_image · `{name}`]\n{result}"
 
     @classmethod

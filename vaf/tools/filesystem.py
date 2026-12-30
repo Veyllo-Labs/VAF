@@ -6,7 +6,8 @@ import io
 import os
 import shutil
 import tempfile
-from vaf.core.path_jail import JudgedWalk, PathEscape, describe_error
+from vaf.core.path_jail import (JudgedWalk, PathEscape, describe_error, is_overlong_path,
+                                links_without_end)
 from vaf.core.work_folder import in_work_folder
 from vaf.core.workspace_guard import WEB_UI_FOLDER, WEB_UI_WAY_OUT
 from vaf.tools.base import BaseTool
@@ -888,6 +889,56 @@ def open_allowed(path):
     if not entry.is_file:
         raise PathEscape(f"{path} is not a file")
     return entry.open()
+
+
+def _below_projects(path: str) -> str:
+    """What of the absolute ``path`` lies below ``VAF_Projects``, or "" for any other path. Read
+    from the text alone, as `Platform.documents_dir` or its real path spells the folder, so
+    nothing is asked of a share somebody else named."""
+    from vaf.core.data_stores import projects_dir
+    for base in (os.path.abspath(projects_dir()), os.path.realpath(projects_dir())):
+        if path != base and _root_within(path, base):
+            return path[len(base):].strip(os.sep)
+    return ""
+
+
+def _stored_refusal(path: str) -> str:
+    """`_read_refusal`, without the screens for where a path lies when it is below
+    ``VAF_Projects``: that folder is VAF's own, and it may be on a share (a profile on a server)
+    or below ``/var`` (a system whose ``/home`` is a link to ``/var/home``). What is left there
+    is asked as always: the protected names, VAF's data and code, the account's jail."""
+    below = "" if is_overlong_path(path) else _below_projects(path)
+    if not below or links_without_end(path) or not all(map(_plain_name, below.split(os.sep))):
+        return _read_refusal(path)
+    from vaf.core.data_stores import is_vaf_state
+    from vaf.core.workspace_guard import in_vaf_code
+    if is_vaf_state(path, mode="read"):
+        return VAF_STATE_READ_REFUSAL
+    if in_vaf_code(path):
+        return "Access denied: VAF program directory is protected"
+    return "" if _librarian_jail_ok(path) else "Access denied: outside your own data"
+
+
+def open_stored(path):
+    """`open_allowed` for a path VAF wrote down itself, such as an image kept with a chat: the
+    same rule for the caller, and the file that was judged is the one that is opened. Only
+    where ``VAF_Projects`` lies is not held against a file in it (`_stored_refusal`).
+    ``FileNotFoundError`` when nothing is there any more.
+
+    A path from a model, a request or a peer comes here only after its own screen
+    (`is_safe_path`, the file routes' `_allowed_file_path`); one that was not screened is
+    `open_allowed`'s.
+
+    NAMED BOUNDARY, the facade: not there. Its one caller is `vaf.core.vision_infer.load_image`;
+    an application reads a file on an account's behalf through ``vaf.walk_allowed``."""
+    path = os.fspath(path)
+    entry = (JudgedWalk(path, _stored_refusal) if _below_projects(path)
+             else walk_allowed(path)).start()
+    if entry.is_file:
+        return entry.open()
+    if is_missing(entry):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    raise PathEscape(f"{path} is not a file")
 
 
 def is_missing(entry) -> bool:

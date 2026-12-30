@@ -94,6 +94,8 @@ _BELOW = "the layer below a scripted model is the subject: "
 _NO_SEAM = "a lane that builds its own manager from the configuration and has no seam: "
 
 CLASS_PATCHED_KEPT = {
+    "tests/test_chat_image_is_judged_when_read.py": (
+        1, _NO_SEAM + "the pictures the vision model is sent"),
     "tests/test_completion_conversions.py": (
         2, _BELOW + "the one-shot chunk collector and the RAG stream (metadata frames, the "
                     "failure sentinel mid-stream)"),

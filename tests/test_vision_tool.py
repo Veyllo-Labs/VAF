@@ -170,7 +170,7 @@ def test_vision_infer_reads_path_image(monkeypatch, tmp_path):
     assert vinfer.vision_infer([{"path": str(f), "mime_type": "image/png", "name": "img.png"}], "describe") == "a path-based view"
 
 
-def test_describe_image_cached_memoizes_by_path(monkeypatch):
+def test_describe_image_cached_memoizes_a_stored_image(monkeypatch, tmp_path):
     calls = {"n": 0}
 
     def fake_infer(images, prompt, **kw):
@@ -181,13 +181,15 @@ def test_describe_image_cached_memoizes_by_path(monkeypatch):
     _patch_config(monkeypatch, {"vision_description_max_tokens": 1024})
     vinfer._DESC_CACHE.clear()
 
-    img = {"path": "/tmp/vaf-x/shot.png", "mime_type": "image/png", "name": "shot.png"}
+    for name in ("shot.png", "other.png"):
+        (tmp_path / name).write_bytes(name.encode())
+    img = {"path": str(tmp_path / "shot.png"), "mime_type": "image/png", "name": "shot.png"}
     d1 = vinfer.describe_image_cached(img)
     d2 = vinfer.describe_image_cached(dict(img))  # same path, different dict instance
     assert d1 == d2 and calls["n"] == 1, "the same image must be described only once"
 
     # A different image triggers a fresh (billed) call.
-    vinfer.describe_image_cached({"path": "/tmp/vaf-x/other.png", "mime_type": "image/png", "name": "other.png"})
+    vinfer.describe_image_cached({"path": str(tmp_path / "other.png"), "mime_type": "image/png", "name": "other.png"})
     assert calls["n"] == 2
 
 

@@ -23,12 +23,17 @@ on any problem it returns ``None`` so callers degrade gracefully.
 """
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import threading
 from vaf.core.cost import usage_lane
 from typing import Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
+
+# The largest image kept with a chat as a file, and the largest one read back from a file.
+IMAGE_FILE_MAX_BYTES = 25 * 1024 * 1024
 
 # Comprehensive, deliberately NEUTRAL prompt for the one-time base description. Kept
 # question-agnostic so every later turn (and the analyze_image tool) shares a stable,
@@ -69,14 +74,42 @@ def vision_available() -> bool:
         return False
 
 
-def image_to_b64(img: Dict) -> Optional[Tuple[str, str]]:
+def load_image(img: Dict, *, user_scope_id=None, user_role=None) -> Dict:
+    """``img`` with its bytes in ``data``. An image that already has them, or names no file,
+    comes back as it is. Bytes are final, also when there are none: an empty file's image is
+    never read from its path again, which outside this call would be a read for no account.
+
+    Judged here, at the moment of the read, and not only when the image was stored: a chat
+    keeps the path, and whoever works in the account's folder can put something else at it. The
+    file is held to what the account may read (`user_jail`, then the file jail of a running
+    tool if there is one, so a tool passes no account), and the bytes are those of the file
+    that was judged (`vaf.tools.filesystem.open_stored`). No account means a direct consumer,
+    as for `read_file`.
+
+    Raises `vaf.PathEscape` for a file the account may not read, ``OSError`` for one that is
+    gone, cannot be read or is larger than `IMAGE_FILE_MAX_BYTES` (``errno.EFBIG``)."""
+    path, data = img.get("path"), img.get("data")
+    if data or isinstance(data, (bytes, bytearray)) or not path:
+        return img
+    from vaf.core.office_package import read_at_most
+    from vaf.tools.filesystem import open_stored, user_jail
+    with user_jail(user_scope_id, user_role, mode="read"), open_stored(path) as fh:
+        # Asked of the open file, and the read is bounded as well: a file can grow meanwhile.
+        if (os.fstat(fh.fileno()).st_size > IMAGE_FILE_MAX_BYTES
+                or len(data := read_at_most(fh, IMAGE_FILE_MAX_BYTES)) > IMAGE_FILE_MAX_BYTES):
+            raise OSError(errno.EFBIG, os.strerror(errno.EFBIG))
+        return {**img, "data": data}
+
+
+def image_to_b64(img: Dict, *, user_scope_id=None, user_role=None) -> Optional[Tuple[str, str]]:
     """Return ``(base64_without_prefix, mime_type)`` for an image dict, or ``None``.
 
     Source order: inline ``img["data"]`` (raw ``bytes``, or base64 with an optional
     ``data:...;base64,`` prefix), else the file at ``img["path"]`` (the current on-disk
-    storage). Never raises - returns ``None`` if neither is usable (e.g. the file was
-    removed), so callers degrade gracefully. This is the single accessor every byte
-    consumer should use.
+    storage), read for the account in ``user_scope_id`` and ``user_role`` (`load_image`).
+    Never raises - returns ``None`` if neither is usable (the file was removed, is too
+    large, or this account may not read it), so callers degrade gracefully. This is the
+    single accessor every byte consumer should use.
 
     Two shapes are accepted that callers used to convert by hand:
 
@@ -95,6 +128,12 @@ def image_to_b64(img: Dict) -> Optional[Tuple[str, str]]:
         return None
     import base64
 
+    try:
+        img = load_image(img, user_scope_id=user_scope_id, user_role=user_role)
+    except Exception as e:
+        # The kind of failure only: its text may name a file of another account.
+        _log.debug("image_to_b64: cannot read the image: %s", type(e).__name__)
+        return None
     mime = img.get("mime_type") or ""
     raw = img.get("data")
     if isinstance(raw, (bytes, bytearray)):
@@ -109,15 +148,6 @@ def image_to_b64(img: Dict) -> Optional[Tuple[str, str]]:
                 mime = header.split(":", 1)[1].split(";", 1)[0]
             raw = rest if sep else raw
         return raw, (mime or "image/jpeg")
-    path = img.get("path")
-    if path:
-        try:
-            from pathlib import Path
-            data = Path(path).read_bytes()
-            if data:
-                return base64.b64encode(data).decode("ascii"), (mime or "image/jpeg")
-        except Exception as e:
-            _log.debug("image_to_b64: cannot read %s: %s", path, e)
     return None
 
 
@@ -207,8 +237,8 @@ def vision_infer(
         return None
 
 
-# Process-wide memo of one-time image descriptions, keyed by image identity (resolved file
-# path, else a hash of the inline bytes). Shared by the chat-upload base-description path
+# Process-wide memo of one-time image descriptions, keyed by the image's bytes, so a description
+# is only ever given for the image that was read. Shared by the chat-upload base-description path
 # (agent._ensure_image_base_descriptions) and the Image Viewer's /api/image/describe — both run
 # in the same process (the headless agent is a thread inside the web server) — so the SAME image
 # is described only ONCE, even in the race where the viewer is opened mid-turn. Bounded; lost on
@@ -223,27 +253,29 @@ _DESC_GUARD = threading.Lock()
 def _desc_cache_key(image: Dict) -> Optional[str]:
     if not isinstance(image, dict):
         return None
-    path = image.get("path")
-    if path:
-        try:
-            from pathlib import Path
-            return "p:" + str(Path(path).resolve())
-        except Exception:
-            return "p:" + str(path)
     data = image.get("data") or ""
     if data:
         import hashlib
-        return "d:" + hashlib.sha1(data[:4096].encode("utf-8", "ignore")).hexdigest()
+        if isinstance(data, str):
+            data = data.encode("utf-8", "ignore")
+        return hashlib.sha256(data).hexdigest()
     return None
 
 
-def describe_image_cached(image: Dict, *, max_tokens: Optional[int] = None) -> Optional[str]:
+def describe_image_cached(image: Dict, *, max_tokens: Optional[int] = None,
+                          user_scope_id=None, user_role=None) -> Optional[str]:
     """One-time base description of a single image, memoised process-wide by image identity.
 
     Use this (instead of calling vision_infer directly) wherever the *base description* is
     needed — the chat-upload path and the Image Viewer share this cache, so the same image is
-    never described (and billed) twice. Returns None if no vision backend / the call fails.
+    never described (and billed) twice. The file is read for the account in ``user_scope_id``
+    and ``user_role`` before the memo is asked (`load_image`). Returns None if it cannot or may
+    not be read, if there is no vision backend, or if the call fails.
     """
+    try:
+        image = load_image(image, user_scope_id=user_scope_id, user_role=user_role)
+    except Exception:
+        return None     # and never on to vision_infer with the path: it knows no account
     if max_tokens is None:
         try:
             from vaf.core.config import Config

@@ -1405,10 +1405,10 @@ class JudgedWalk:
     was resolved again and compared, so what is swapped in between those two calls is not seen.
     NAMED BOUNDARY: a hard link is the same file under a second name, as for `open_for_read`.
     NAMED BOUNDARY, the facade: ``vaf.walk_allowed`` is the public form, with the file tools'
-    own rule as the judge. A judge of one's own is used by two places in VAF: the web server's
-    lists of a workspace, whose rule is "inside this folder", and a sandbox environment's
-    ``copy_in`` without a walk. An application that needs one has not come up; the rule a tool
-    must follow is the file tools'."""
+    own rule as the judge. A judge of one's own is used by three places in VAF: the web server's
+    lists of a workspace, whose rule is "inside this folder", a sandbox environment's
+    ``copy_in`` without a walk, and `vaf.tools.filesystem.open_stored`. An application that
+    needs one has not come up; the rule a tool must follow is the file tools'."""
 
     def __init__(self, root, judge, *, clear=None, plain=None, skip=None, wanted=None,
                  stats: bool = False, onerror=None):

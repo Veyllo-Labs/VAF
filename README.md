@@ -289,7 +289,7 @@ Switch provider or model at runtime: press `C` in the chat, or use `/model <name
 
 **Memory**
 - Persistent long-term memory with semantic search (pgvector + Redis)
-- Auto-compression when context fills up; the chat keeps every message, and `/restore` gives them back to the agent
+- Auto-compression when context fills up; the chat keeps every message, and `/restore` in the terminal gives them back to the agent
 - Memory graph visualization in the web UI
 
 **Sessions & History**

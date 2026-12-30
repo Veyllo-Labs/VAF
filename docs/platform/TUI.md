@@ -567,8 +567,9 @@ shortened or, in a terminal that runs its own agent, after `/clear`. It says "Th
 stored chat again. What does not fit its context is shortened again." Nothing in the stored chat
 changes, and it reads this chat only. A chat keeps what you typed, not the text of the files you
 named with `@`, so that text does not come back; the chat of a terminal that runs its own agent holds
-no tool results either (the service stores them). Attached, the goal and the summary come from the
-stored chat too. While a reply is being written it is refused when attached; a
+no tool results either (the service stores them, or a short note of them once the context was full).
+When attached, the goal the agent noted and its summary of older messages are read from the stored
+chat too. While a reply is being written it is refused when attached; a
 terminal that runs its own agent does it after the reply. With a service that does not know the
 request it says "The running VAF service is too old for this. Restart VAF.", and with one that does
 not answer within ten seconds, or a connection lost meanwhile, "The VAF service did not answer. Try

@@ -62,8 +62,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `Agent.run` calls it when the agent takes a reply back and before the text that follows a tool
   call, so a transcript you store starts again from the answers given so far. Only a `clear` with
   a parameter named `keep` is called; any other stays untouched.
-- Documents, reports, workbooks, pictures and downloads that VAF saves into a chat's folder need an
-  ordinary folder there, for administrators too. If the folder of a single account or chat below
+- Documents, reports, workbooks, pictures and downloads that the agent saves into a chat's folder
+  need an ordinary folder there, for administrators too. If the folder of a single account or chat below
   `VAF_Projects` is a link, no file is saved behind it, no new chat folder is made in it, and the
   answer says why. A workflow run has no project folder there, and a step that names a file without
   a full path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead;

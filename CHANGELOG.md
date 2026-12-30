@@ -114,8 +114,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   when you open its chat, and tells you when VAF starts and finishes setting up vLLM or migrating the
   memory database. There, after `clear` and in a new chat, the context display no longer keeps the
   old chat's value. The command palette (ctrl+p) fits a narrow window.
-- After a lost connection that terminal shows every answer once: an answer to a waiting question is no
-  longer missing, and none is shown twice or below the text of another one.
+- After a lost connection that terminal also shows the answer to a question that was still waiting.
 - `/restore` brings back only the messages of the chat you are in.
 - A text that ends in a backslash, such as a Windows folder, is shown right in the terminal app.
 - PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`

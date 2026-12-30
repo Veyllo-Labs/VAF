@@ -201,6 +201,94 @@ def test_a_reply_that_left_while_the_chat_was_sent_is_whole(link):  # noqa: F811
     assert drawn(events)[ONE] == 1 and not link.notes() and not bridge.turn_running
 
 
+@pytest.mark.parametrize("same", [True, False])
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("then", ["nothing", "the next answer"])
+def test_a_reply_the_chat_does_not_keep_stays_on_the_screen(link, same, own, then):  # noqa: F811
+    """Its question is stored without an answer, and the replay has nothing of it. What was shown stays,
+    with a note, and what the chat got since stands below. MUTATION: draw the chat anew; leave the
+    reply running - red."""
+    service, waits = link.service, then != "nothing"
+    service.chats[CHAT] = []
+    if own:
+        bridge, events = link.opened()
+        assert bridge.submit_turn("asked")
+        assert _until(lambda: None not in bridge._unfinished[CHAT].values())
+        turn = service.turns[CHAT][0]
+        if waits:
+            assert bridge.submit_turn("asked too")
+            assert _until(lambda: len(service.turns[CHAT]) == 2
+                          and None not in bridge._unfinished[CHAT].values())
+        following = service.turns[CHAT][-1]
+        service.push(_text(ONE[:6], turn=turn))
+    else:
+        turn, following = "t-1", "t-2"
+        _runs(service, ["t-1", "t-2"] if waits else ["t-1"], [_text(ONE[:6], turn="t-1")])
+        bridge, events = link.opened()
+    _read_all(bridge, service)
+    service.chats[CHAT] = _stored(turn, "") + (_stored(following, TWO, "asked too") if waits else [])
+    after = link.lose(running=same, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([ONE[:6]] + [TWO] * waits)
+    assert [n for n in link.notes() if n != sb.ASKED_LATER_NOTE] == [sb.REPLY_CUT_OFF_NOTE]
+    assert not bridge.busy and events.of("presence")[-1] == ("idle", "")
+
+
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("comes", [True, False])
+def test_the_replay_decides_what_becomes_of_a_reply(link, own, comes):  # noqa: F811
+    """The chat has neither its question nor an answer, and it left while the chat was sent: the
+    replay has the rest, or nothing. MUTATION: call it cut off before the replay - red."""
+    service = link.service
+    service.chats[CHAT] = []
+    if own:
+        bridge, events = link.opened()
+        assert bridge.submit_turn("asked")
+        assert _until(lambda: None not in bridge._unfinished[CHAT].values())
+        turn = service.turns[CHAT][0]
+        service.push(_text(ONE[:6], turn=turn))
+    else:
+        turn = "t-1"
+        _runs(service, [turn], [_text(ONE[:6], turn=turn)])
+        bridge, events = link.opened()
+    _read_all(bridge, service)
+    after = link.lose(running=True, turns={}, live={
+        CHAT: [_text(ONE, turn=turn), _end("", turn=turn)] if comes else []})
+    assert link.again()
+    _read_all(bridge, after)
+    assert drawn(events) == Counter([ONE if comes else ONE[:6]]) and not bridge.busy
+    assert link.notes() == ([] if comes else [sb.CUT_OFF_NOTE if own else sb.REPLY_CUT_OFF_NOTE])
+
+
+def test_words_cut_off_hide_no_answer_behind_them(link):  # noqa: F811
+    """A question waits behind VAF's own words, so it counts as what runs when they are cut off. Its
+    answer comes with the replay. MUTATION: close the bubble under any turn - red."""
+    link.service.chats[CHAT] = _stored("t-1", "")
+    _runs(link.service, ["t-1"], [])
+    bridge, events = link.opened()
+    _push(bridge, link.service, _own(NOTICE))
+    link.service.chats[CHAT] = []
+    after = link.lose(running=True, turns={}, live={CHAT: [_text(TWO, turn="t-1")]})
+    assert link.again()
+    _read_all(bridge, after)
+    assert _said(events) == [NOTICE, TWO] and link.notes() == [sb.REPLY_CUT_OFF_NOTE]
+
+
+def test_an_answer_on_the_screen_does_not_draw_the_chat_anew(link):  # noqa: F811
+    """Its question was open when the chat was opened, and it ended live. MUTATION: take every
+    question for one that still waits - red."""
+    _runs(link.service, ["t-1"], [_text(ONE[:6], turn="t-1")])
+    bridge, events = link.opened()
+    _push(bridge, link.service, _end(ONE, turn="t-1"))
+    before = len(events.of("transcript_replay"))
+    link.service.chats[CHAT] = _stored("t-1", ONE)
+    after = link.lose(running=True, turns={}, live={})
+    assert link.again()
+    _read_all(bridge, after)
+    assert len(events.of("transcript_replay")) == before and "".join(_said(events)) == ONE
+
+
 # ── the frames of VAF's own service ─────────────────────────────────────────────────
 
 class Notice(Words):
@@ -244,8 +332,12 @@ def _gone(world, connection):
         manager.active_connections.remove(connection)
 
 
+def _at(frames):
+    return next(n for n, f in enumerate(frames) if f["type"] == "history_update")
+
+
 def _split(frames):
-    at = next(n for n, f in enumerate(frames) if f["type"] == "history_update")
+    at = _at(frames)
     replay = frames[at + 1]
     assert replay["type"] == "live_replay"
     return frames[at], replay["events"], frames[at + 2:]
@@ -325,8 +417,9 @@ def draw(rng, make, link):  # noqa: F811
     if rng.random() < 0.6:
         run(rng.randint(0, len(world.todo)))
         first = _frames(one)
-        lost_at = rng.randint(0, len(first) - 2)
-        heard = one.times[lost_at + 1]
+        behind = _at(first) + 2             # the first live frame, behind the history and its replay
+        lost_at = rng.randint(0, len(first) - behind)
+        heard = one.times[behind + lost_at - 1]
         _gone(world, one)
         run(rng.randint(0, 3))
         two = world.open(plan())
@@ -341,8 +434,16 @@ def draw(rng, make, link):  # noqa: F811
     stamps = {m.content: datetime.fromisoformat(m.timestamp).timestamp()
               for m in SessionManager.load(world.store, SID).messages}
     lost = split = False
+    # What the terminal was sent and nothing has taken off the screen since.
+    last = second or first
+    came = [(f.get("turnId"), f.get("content")) for f in _split(last)[1] + _split(last)[2]]
+    if second and not any(fresh for _entries, fresh in seen.of("transcript_replay")):
+        came += [(f.get("turnId"), f.get("content"))
+                 for f in _split(first)[1] + _split(first)[2][:lost_at]]
     for job in program:
         n = got[job.answer]
+        if (getattr(job, "id", None), job.answer) in came and not any(job.answer in t for t in got):
+            bad.append(f"{job.answer}: came and is not shown")
         # Never stored: gone with the connection. Named boundaries of the terminal: words stored
         # before the last frame it got, words behind a turn that vanished, and words that ended
         # between the second history and its replay, which show twice.
@@ -355,6 +456,9 @@ def draw(rng, make, link):  # noqa: F811
         if n != 1 and not (n == 0 and may_lack) and not (n == 2 and between):
             bad.append(f"{job.answer}: {n}")
     notes = [n for (n,) in seen.of("system_note") if "Waiting" not in n]
+    parts = [t for t in got if any(j.answer != t and j.answer.startswith(t) for j in program)]
+    if parts and not notes:
+        bad.append(f"{parts} without a note")
     if notes and not split and not any(isinstance(j, (Notice, Vanished)) for j in program):
         bad.append(f"notes {notes}")
     if bridge.turn_running or bridge._feed.any_bubble:

@@ -25,6 +25,7 @@ Reflows are counted on `Transcript.arrange`: every full reflow arranges each
 container once, and an idle app does no scroll-only reflow.
 """
 import asyncio
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -114,6 +115,41 @@ def _of(calls, widget) -> list:
     return [(layout, content) for w, layout, content in calls if w is widget]
 
 
+async def _settled(arranges, turn) -> None:
+    """Until one ``turn`` (a coroutine function) passes without a reflow: a slow runner is still
+    laying out the replies, which is no animation's doing. What reflows with every turn never
+    settles, and the count that follows says so."""
+    for _ in range(SETTLE_ROUNDS):
+        arranges["n"] = 0
+        await turn()
+        if not arranges["n"]:
+            break
+    arranges["n"] = 0
+
+
+def test_a_layout_that_is_still_going_on_is_not_counted(arranges) -> None:
+    """Two reflows of a slow runner, then rest; and one with every turn, which stays counted.
+    MUTATION: count from the first turn in `_settled` - red; a test that reads `arranges` without
+    settling first - red, naming it."""
+    late = iter([1, 1])
+
+    async def turn():
+        arranges["n"] += next(late, 0)
+    asyncio.run(_settled(arranges, turn))
+    assert arranges["n"] == 0 and next(late, None) is None
+
+    async def always():
+        arranges["n"] += 1
+        turns.append(1)
+    turns = []
+    asyncio.run(_settled(arranges, always))
+    assert len(turns) == SETTLE_ROUNDS
+    unsettled = [name for name, test in globals().items() if name.startswith("test_")
+                 and "arranges" in inspect.signature(test).parameters
+                 and "_settled(" not in inspect.getsource(test)]
+    assert unsettled == []
+
+
 def test_idle_app_does_not_reflow_the_transcript(arranges) -> None:
     """The headline. As shipped the transcript was arranged about once per
     avatar tick (10 a second) plus once per top-bar pulse."""
@@ -123,14 +159,12 @@ def test_idle_app_does_not_reflow_the_transcript(arranges) -> None:
             async with app.run_test(size=(140, 45)) as pilot:
                 msgs = _fill(app, REPLIES)
                 await pilot.pause()
-                for _ in range(SETTLE_ROUNDS):      # a slow runner is still laying out the replies
+
+                async def turn():
                     census.reset()
-                    arranges["n"] = 0
                     await _run_until(census, msgs[-1], QUIET_TICKS)
-                    if not arranges["n"]:
-                        break
+                await _settled(arranges, turn)
                 census.reset()
-                arranges["n"] = 0
                 reached = await _run_until(census, msgs[-1], AVATAR_TICKS)
                 assert reached, (
                     f"the visible avatar delivered only {census.ticks(msgs[-1])} "
@@ -359,8 +393,12 @@ def test_running_tool_card_spinner_does_not_reflow(monkeypatch, arranges) -> Non
             card = W.ToolCard("web_search", "query=x")
             app.query_one("#transcript", W.Transcript).mount(card)
             await pilot.pause()
+
+            async def turn():
+                spins["n"] = 0
+                await async_wait_until(lambda: spins["n"] >= QUIET_TICKS, timeout=DEADLINE)
+            await _settled(arranges, turn)
             spins["n"] = 0
-            arranges["n"] = 0
             reached = await async_wait_until(
                 lambda: spins["n"] >= SPINNER_TICKS, timeout=DEADLINE)
             assert reached, (

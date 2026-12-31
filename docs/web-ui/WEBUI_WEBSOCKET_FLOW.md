@@ -1647,8 +1647,9 @@ name the snapshot's digest.
   with others and without what `account_allows_tool` refuses. Sent on connect and in answer to
   `get_tools`, to the asking socket; after a custom tool or MCP server change and when the
   server's agent becomes ready, to every connection its own (`_broadcast_tools_update`). A
-  connection opened before the agent was ready has the list of the tool modules until then. The page
-  replaces its tool list (Settings, the `/` suggestions, the sub-agent hotbar).
+  connection opened before the agent was ready has the list of the tool modules until then. While
+  the account's permissions cannot be read the list is empty, and the right one is sent as soon as
+  they can. The page replaces its tool list (Settings, the `/` suggestions, the sub-agent hotbar).
 - **Custom tools (admin only):** `custom_tool_created`, `custom_tool_updated` and
   `custom_tool_deleted` (`{ name }`) and `custom_tool_permissions_updated` (`{ name,
   shared_with }`) confirm the matching command to the asking socket, followed by the

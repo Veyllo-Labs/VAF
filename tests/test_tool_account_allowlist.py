@@ -29,11 +29,9 @@ guard must not quietly become no guard.
 HARNESS SEMANTICS, pinned one layer down in `vaf.auth.permissions` (each choice has a
 failure mode on the other side): the stored list is an ALLOWLIST; absent row / absent key /
 EMPTY stored list = unrestricted, because `[]` is the API model's creation default and
-would otherwise lock out every route-created user; admins are never restricted; an
-unreachable DB resolves unrestricted - the harness resolver catches its own DB errors and
-returns None, because on the desktop the auth DB being down also means no tenant can
-authenticate, so the only person present is the owner. That fail-open trade lives INSIDE
-the harness resolver now, not in the funnel.
+would otherwise lock out every route-created user; the reserved entry "!none" alone, and any
+value that is no list of names, allow nothing; admins are never restricted; an auth DB that
+cannot be asked raises, which the funnel refuses (tests/test_permissions_unreadable.py).
 """
 import pytest
 
@@ -140,9 +138,7 @@ def test_admins_and_scopeless_callers_never_consult_the_resolver():
 
 def test_a_raising_registered_resolver_fails_closed():
     """The authorizer's polarity, not the event sink's: a registered guard that crashed
-    must refuse, because a crash is indistinguishable from a guard that never ran. The
-    fail-open trade for an unreachable backend lives INSIDE the harness resolver, which
-    catches its own DB errors - pinned by test_the_harness_resolver_never_raises."""
+    must refuse, because a crash is indistinguishable from a guard that never ran."""
     _resolver(RuntimeError("backend exploded"))
 
     out = _caller(user_scope_id=SCOPE, user_role="user").execute("probe", {})
@@ -151,18 +147,19 @@ def test_a_raising_registered_resolver_fails_closed():
     assert "resolver failed" in out
 
 
-def test_the_harness_resolver_never_raises(monkeypatch):
-    """The lever must not become a tripwire: the harness resolver resolves an unreachable
-    DB to None (unrestricted), because on the desktop a stopped auth DB also means no
-    tenant can authenticate. Under the fail-closed funnel this catch is what keeps the
-    product's behavior identical - deleting it would take every tool down with the DB."""
+def test_the_harness_resolver_raises_what_it_cannot_read(monkeypatch):
+    """An unreachable DB is no answer, and above all not "no restriction": an account's
+    sign-in, its automations and its running turns outlive the database.
+    MUTATION: answer None in the `except` of `_resolve_cached` - red."""
     import vaf.auth.permissions as perms
 
     def _boom(scope):
         raise RuntimeError("db exploded")
 
     monkeypatch.setattr(perms, "_lookup_allowed_tools", _boom)
-    assert perms.resolve_allowed_tools(SCOPE) is None
+    with pytest.raises(perms.PermissionsUnreadable) as raised:
+        perms.resolve_allowed_tools(SCOPE)
+    assert str(raised.value.__cause__) == "db exploded"
 
 
 def test_the_ban_cannot_be_overridden_by_an_authorizer_allow():
@@ -242,6 +239,27 @@ def test_a_real_list_becomes_the_allowlist(monkeypatch):
                         lambda scope: perms._tools_from_permissions({"tools": ["a", "b", ""]}))
 
     assert perms.resolve_allowed_tools(SCOPE) == frozenset({"a", "b"})
+
+
+@pytest.mark.parametrize("stored, allowed", [
+    ({"tools": ["!none"]}, set()),
+    ({"tools": ["!none", "a"]}, {"a"}),         # names win over the reserved entry
+    ({"tools": "web_search"}, set()),
+    ({"tools": {"web_search": True}}, set()),
+    ({"tools": [""]}, set()),
+    ({"tools": [None, 7]}, set()),
+    ({"tools": 0}, set()),
+    (["web_search"], set()),
+    ("", set()),
+])
+def test_a_limit_nobody_can_read_allows_nothing(stored, allowed):
+    """MUTATION: read the reserved entry as a list without names = None; read a value that is
+    no list as None - red."""
+    import vaf.auth.permissions as perms
+    for read, key in ((perms._tools_from_permissions, "tools"),
+                      (perms._workflows_from_permissions, "workflows")):
+        value = {key: stored["tools"]} if isinstance(stored, dict) else stored
+        assert read(value) == frozenset(allowed)
 
 
 def test_a_revocation_beats_the_cache(monkeypatch):

@@ -403,20 +403,112 @@ def test_a_connection_that_ends_during_the_handshake_is_forgotten(monkeypatch, a
     assert joined == [True]
 
 
-def test_the_listing_fails_closed(resolver_slot, monkeypatch, tmp_path):
-    """A crashed resolver must not turn a restricted account into a full menu, with an agent
-    or without one. MUTATION: answer True in the `except` - red."""
+class _Sockets:
+    """A manager with one recording connection per account."""
+
+    def __init__(self, agent, **accounts):
+        self.agent_instance = agent
+        self.frames = {name: [] for name in accounts}
+        self._who = {}
+        for name, who in accounts.items():
+            async def send_json(frame, name=name):
+                self.frames[name].append({tool["name"] for tool in frame["tools"]})
+            self._who[name] = (SimpleNamespace(send_json=send_json), *who)
+        self.active_connections = [ws for ws, _, _ in self._who.values()]
+
+    def _of(self, ws):
+        return next(who for who in self._who.values() if who[0] is ws)
+
+    def get_connection_user(self, ws):
+        return self._of(ws)[1]
+
+    def get_connection_user_role(self, ws):
+        return self._of(ws)[2]
+
+
+@pytest.fixture
+def listing(monkeypatch, tmp_path):
+    """The real sender over the real permission lookup, with a store that can be down; the
+    later try comes after 0.02 s instead of the pause of the outage memory."""
+    from account_store import install
+    from vaf.auth import permissions
     from vaf.core import custom_tools_registry as registry
     from vaf.harness import web_server
-
-    def boom(scope):
-        raise RuntimeError("backend down")
     monkeypatch.setattr(registry, "get_custom_tools_dir", lambda: tmp_path)
     monkeypatch.setattr(web_server, "_scan_tool_modules", lambda: [{"name": "read_file"}])
-    td.set_account_allowlist_resolver(boom)
+    monkeypatch.setattr(web_server, "_tools_retry", None)
+    waited = []
+    sleep = asyncio.sleep
+
+    async def soon(seconds):
+        waited.append(seconds)
+        while store.hold:
+            await sleep(0.005)
+        permissions._store_down.forget()        # the pause is over
+        await sleep(0.02)
+    monkeypatch.setattr(web_server, "asyncio", SimpleNamespace(
+        **{name: getattr(asyncio, name) for name in ("to_thread", "create_task", "get_running_loop")},
+        sleep=soon))
+    store = install(monkeypatch)
+    store.waited, store.hold = waited, False
+    return store
+
+
+def test_the_listing_fails_closed(listing):
+    """Permissions that cannot be read must not turn a restricted account into a full menu,
+    with an agent or without one. MUTATION: answer True in the `except` of `allowed` - red."""
+    from vaf.harness import web_server
+    listing.down = True
+
+    async def go(agent):
+        sockets = _Sockets(agent, alice=(_ALICE, "user"), root=(_ROOT, "admin"))
+        for ws in sockets.active_connections:
+            await web_server._send_tools_list(sockets, ws)
+        return sockets.frames
+
     for agent in (_agent(), None):
-        assert web_server._tools_list_for(agent, _SCOPE, "user") == []
-        assert web_server._tools_list_for(agent, _SCOPE, "admin"), "an admin is never restricted"
+        frames = asyncio.run(go(agent))
+        assert frames["alice"] == [set()]
+        assert frames["root"][0], "an admin is never restricted"
+
+
+def test_the_list_follows_when_the_store_answers(listing):
+    """Two members connect while the store is down: each gets an empty list, and once the
+    store answers its own, without asking. MUTATIONS: drop `_send_tools_again_later` from
+    `_send_tools_list`; start one task per failed list - red."""
+    import timing
+    from vaf.auth import permissions
+    from vaf.harness import web_server
+    listing.permissions[_ALICE] = {"tools": ["read_file"]}
+    listing.permissions[_BOB] = {"tools": ["write_file", "coding_agent"]}
+    listing.down = listing.hold = True
+
+    async def until(condition):
+        assert await timing.async_wait_until(condition)
+
+    async def go():
+        sockets = _Sockets(_agent(), alice=(_ALICE, "user"), bob=(_BOB, "user"))
+        for ws in sockets.active_connections:
+            await web_server._send_tools_list(sockets, ws)
+        await until(lambda: listing.waited)
+        await timing.settle_async(0.05)
+        assert len(listing.waited) == 1, "one try for all of them"
+        listing.hold = False
+        # Still down at the next try: empty again, and one more try follows.
+        await until(lambda: len(listing.waited) >= 2)
+        assert all(frame == set() for got in sockets.frames.values() for frame in got)
+        listing.down = False
+        await until(lambda: all(got[-1] for got in sockets.frames.values()))
+        tries = len(listing.waited)
+        await timing.settle_async(0.1)
+        assert web_server._tools_retry is None and len(listing.waited) == tries
+        assert all(len(got) == tries + 1 for got in sockets.frames.values())
+        return sockets.frames
+
+    frames = asyncio.run(go())
+    assert frames["alice"][-1] == {"read_file"}
+    assert frames["bob"][-1] == {"write_file", "coding_agent"}
+    assert set(listing.waited) == {permissions._STORE_DOWN_S + 1.0}
 
 
 def test_one_place_sends_a_filled_tools_list():

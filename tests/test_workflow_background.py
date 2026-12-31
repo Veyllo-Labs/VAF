@@ -15,6 +15,7 @@ two tools did not. vaf/workflows/background.py is the one launcher now, and thes
 - the router lane lost its hand-built copy of the spawn.
 """
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,8 @@ from vaf.core.python_start import vaf_command
 from vaf.core.subagent_spawn import SpawnRefused, spawn_subagent
 
 ROOT = Path(__file__).resolve().parents[1]
+ALICE = "ab12cd34-0000-4000-8000-00000000000a"
+OWNER = "ab12cd34-0000-4000-8000-0000000000aa"
 
 
 class _FakeIpc:
@@ -161,7 +164,8 @@ def test_only_the_childs_tools_go_to_the_background():
 def test_a_saved_workflow_starts_as_its_own_process(rig):
     ipc, opened = rig
     out = bg.start_saved("deep_research", {"topic": "Solar"}, name="Deep Research",
-                         session_id="green123456", language="de")
+                         session_id="green123456", user_scope_id=ALICE, user_role="user",
+                         language="de")
     assert out.startswith("[SUBAGENT_ASYNC:tid1:workflow:deep_research] ")
     assert "do not start it again" in out
     assert opened["calls"][0]["argv"] == vaf_command(
@@ -177,15 +181,148 @@ def test_a_twin_holds_the_slot_and_nothing_starts(rig):
     nothing, cancels its task, and is NOT run inline either. MUTATION: drop the claim - red."""
     ipc, opened = rig
     ipc.win = False
-    out = bg.start_saved("deep_research", {}, name="Deep Research", session_id="green123456")
+    out = bg.start_saved("deep_research", {}, name="Deep Research", session_id="green123456",
+                         user_scope_id=ALICE, user_role="user")
     assert "ALREADY RUNNING" in out
     assert opened["calls"] == [] and ipc.cancelled == ["tid1"]
+
+
+# ---- who the child runs as --------------------------------------------------------
+
+def _starts(scope, role, monkeypatch):
+    """The environment of the child, for the three places that start one."""
+    import vaf.workflows.templates as templates_mod
+    from vaf.tools.agent_workflow_builder import AgentWorkflowBuilderTool
+    from vaf.tools.workflow_executor import ExecuteWorkflowTool
+    monkeypatch.setattr(bg, "enabled", lambda config_get=None, authorizer=None: True)
+    template = {"name": "Deep Research", "variables": {"topic": "t"}, "defaults": {},
+                "steps": [{"tool": "web_search", "input": "{topic}"}]}
+    monkeypatch.setattr(templates_mod, "get_template", lambda wid: template)
+    agent = SimpleNamespace(current_session_id="green123456", tools={}, prompt_manager=None,
+                            _current_user_scope_id=scope, _current_user_role=role)
+    yield lambda: ExecuteWorkflowTool().run(workflow_id="deep_research",
+                                            variables={"topic": "Solar"}, _agent=agent)
+    tool = AgentWorkflowBuilderTool()
+    monkeypatch.setattr(tool, "_collect_tools", lambda: {"web_search": object()})
+    yield lambda: tool.run(action="run_temp", name="Suche", _agent=agent,
+                           steps=[{"tool": "web_search", "input": "x"},
+                                  {"tool": "web_search", "input": "y"}])
+    yield lambda: _router_lane(agent, monkeypatch)
+
+
+def _router_lane(agent, monkeypatch):
+    """The call `Agent._try_workflow` makes, evaluated with this agent as `self`."""
+    import ast
+    tree = ast.parse((ROOT / "vaf" / "core" / "agent.py").read_bytes())
+    [call] = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+              and isinstance(n.func, ast.Attribute) and n.func.attr == "spawn_saved"]
+    values = {"self": agent, "_wf_bg": bg, "workflow_id": "deep_research", "_lang": None,
+              "result": SimpleNamespace(variables={}), "template": {"name": "Deep Research"},
+              "get_current_session_id": lambda: "green123456", "route_input": "go"}
+    return eval(compile(ast.Expression(call), "agent.py", "eval"), values)
+
+
+@pytest.mark.parametrize("scope, role, handed", [
+    (ALICE, "user", {"VAF_USER_SCOPE_ID": ALICE, "VAF_USER_ROLE": "user"}),
+    (ALICE, "admin", {"VAF_USER_SCOPE_ID": ALICE, "VAF_USER_ROLE": "admin"}),
+    (ALICE, None, {"VAF_USER_SCOPE_ID": ALICE}),
+    (None, None, {"VAF_WORKFLOW_UNSCOPED": "1"}),
+])
+def test_every_start_hands_over_who_started_it(rig, monkeypatch, scope, role, handed):
+    """MUTATION: drop `_caller_env` from a start, or the role from a caller - red."""
+    _, opened = rig
+    names = ("VAF_USER_SCOPE_ID", "VAF_USER_ROLE", "VAF_WORKFLOW_UNSCOPED")
+    for start in _starts(scope, role, monkeypatch):
+        opened["calls"].clear()
+        assert start() is not None
+        [call] = opened["calls"]
+        assert {k: v for k, v in call["env"].items() if k in names} == handed
+
+
+@pytest.fixture
+def chats(monkeypatch):
+    """The stored chats of this test: id -> metadata, or an exception for a broken file."""
+    import vaf.core.config as config
+    import vaf.core.session as session_mod
+    stored = {"alices": {"user_scope_id": ALICE, "username": "alice"}, "nobodys": {},
+              "broken": ValueError("unreadable")}
+
+    def load(self, sid, *a, **k):
+        if sid not in stored:
+            raise FileNotFoundError(sid)
+        if isinstance(stored[sid], Exception):
+            raise stored[sid]
+        return SimpleNamespace(metadata=stored[sid])
+    monkeypatch.setattr(session_mod.SessionManager, "load", load)
+    monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: OWNER)
+    for name in ("VAF_USER_SCOPE_ID", "VAF_USER_ROLE", "VAF_WORKFLOW_UNSCOPED"):
+        monkeypatch.delenv(name, raising=False)
+    return stored
+
+
+def test_the_child_runs_as_the_account_that_started_it(chats, monkeypatch):
+    """Told who it is, it asks no chat, and it has the role a chat does not carry.
+    MUTATION: read the chat before the environment - red."""
+    monkeypatch.setenv("VAF_USER_SCOPE_ID", ALICE)
+    monkeypatch.setenv("VAF_USER_ROLE", "admin")
+    alone = {"user_scope_id": ALICE, "user_role": "admin"}
+    assert bg.identity_for_child("alices") == {**alone, "username": "alice"}
+    for chat in ("not-saved-yet", "nobodys", "broken", None):
+        assert bg.identity_for_child(chat) == alone, chat
+    # A name belongs to its account: another account's chat does not lend it.
+    chats["bobs"] = {"user_scope_id": OWNER, "username": "bob"}
+    assert bg.identity_for_child("bobs") == alone
+
+
+def test_the_owners_own_lanes_keep_running_as_the_owner(chats, monkeypatch):
+    """A starter without an account: the chat's owner, else the machine owner."""
+    assert bg.identity_for_child(None) == bg.identity_for_child("") == {}      # a terminal
+    monkeypatch.setenv("VAF_WORKFLOW_UNSCOPED", "1")
+    assert bg.identity_for_child("alices")["user_scope_id"] == ALICE
+    for chat in ("not-saved-yet", "nobodys", "broken", None):
+        assert bg.identity_for_child(chat) == {}, chat
+
+
+def test_a_child_that_cannot_tell_for_whom_does_not_run(chats, rig, monkeypatch):
+    """A chat and nobody who handed over an account: the chat's owner, or nothing runs, and
+    the chat hears why. MUTATION: return {} instead of raising - the run goes on as the
+    machine owner, red."""
+    from typer.testing import CliRunner
+
+    import vaf.cli.cmd.workflow as wf_cmd
+    import vaf.workflows.engine as engine_mod
+    assert bg.identity_for_child("alices") == {"user_scope_id": ALICE, "username": "alice"}
+    for chat in ("not-saved-yet", "nobodys", "broken"):
+        with pytest.raises(PermissionError, match="cannot tell whose chat"):
+            bg.identity_for_child(chat)
+
+    ipc, _ = rig
+    ran = []
+    monkeypatch.setattr(engine_mod.WorkflowEngine, "execute", lambda self, *a, **k: ran.append(self))
+    monkeypatch.setattr("vaf.workflows.tool_overlay.workflow_primitives", lambda: {"web_search": object()})
+    monkeypatch.setattr("vaf.cli.web_listener.install_web_listener", lambda: None)
+    monkeypatch.setattr(wf_cmd, "finish_terminal", lambda **kw: None)
+    # What the command sets for its own process stays in this test.
+    monkeypatch.setattr("vaf.core.subagent_ipc.set_current_session_id", lambda sid: None)
+    monkeypatch.setattr(wf_cmd, "MirroredStdout", lambda stream, callback, **k: stream)
+    for key in ("VAF_TASK_ID", "VAF_AGENT_TYPE", "VAF_IN_SUBAGENT_TERMINAL", "VAF_IN_WORKFLOW_TERMINAL",
+                "VAF_PARENT_CWD"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    monkeypatch.setenv("VAF_SESSION_ID", "nobodys")
+    ipc.payloads["tidX"] = json.dumps({"name": "Suche", "steps": [
+        {"input": "x", "tool": "web_search", "output": "a"}]})
+    CliRunner().invoke(wf_cmd.app, ["run", "temp", "--plan-from-task", "--task-id", "tidX"])
+    assert ran == [] and ipc.completed == []
+    assert ipc.failed == [("tidX", bg.UNKNOWN_CALLER)]
 
 
 def test_a_process_that_cannot_start_falls_back_inline(rig):
     ipc, opened = rig
     opened["ok"] = False
-    assert bg.start_saved("deep_research", {}, name="Deep Research", session_id="green123456") is None
+    assert bg.start_saved("deep_research", {}, name="Deep Research", session_id="green123456",
+                         user_scope_id=ALICE, user_role="user") is None
     assert ipc.cancelled == ["tid1"], "no task waits for a run that never started"
 
 
@@ -196,6 +333,7 @@ def test_a_temporary_plan_travels_as_the_payload(rig):
     steps = [{"input": "search {topic}", "tool": "web_search", "output": "hits"},
              {"input": "write it", "tool": "document_agent", "output": "doc", "validate": True}]
     out = bg.start_temp("-rf report", steps, {"topic": "x"}, session_id="green123456",
+                        user_scope_id=ALICE, user_role="user",
                         keep_files=["/tmp/keep.docx"], user_intent="Bericht über x")
     assert out.startswith("[SUBAGENT_ASYNC:tid1:workflow:temp:-rf report] ")
     assert opened["calls"][0]["argv"] == vaf_command(

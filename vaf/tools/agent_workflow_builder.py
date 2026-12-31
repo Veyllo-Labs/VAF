@@ -920,7 +920,9 @@ class AgentWorkflowBuilderTool(BaseTool):
             except Exception:
                 _intent = ""
             _started = _bg.start_temp(
-                name, _plan, variables, session_id=str(session_id), description=desc,
+                name, _plan, variables, session_id=str(session_id),
+                user_scope_id=getattr(agent, "_current_user_scope_id", None),
+                user_role=getattr(agent, "_current_user_role", None), description=desc,
                 keep_files=kwargs.get("keep_files") or [], user_intent=_intent or "",
                 language=getattr(getattr(agent, "prompt_manager", None), "user_language", None))
             if _started is not None:

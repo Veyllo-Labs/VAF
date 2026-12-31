@@ -106,10 +106,12 @@ def test_an_active_account_with_an_empty_list_stays_unrestricted(monkeypatch):
     assert resolve_allowed_tools(SCOPE) is None
 
 
-def test_an_unreachable_store_keeps_the_desktop_default(monkeypatch):
-    from vaf.auth.permissions import resolve_allowed_tools
+def test_an_unreachable_store_is_no_answer(monkeypatch):
+    """MUTATION: answer None (no restriction) in the `except` of `_resolve_cached` - red."""
+    from vaf.auth.permissions import PermissionsUnreadable, resolve_allowed_tools
     _fake_store(monkeypatch, fail=True)
-    assert resolve_allowed_tools(SCOPE) is None
+    with pytest.raises(PermissionsUnreadable):
+        resolve_allowed_tools(SCOPE)
 
 
 @pytest.mark.parametrize("standing,token_role,expected", [
@@ -117,7 +119,7 @@ def test_an_unreachable_store_keeps_the_desktop_default(monkeypatch):
     (("inactive", "user"), "user", False),
     (("missing", ""), "user", False),
     (("active", "user"), "admin", False),     # demoted since the token was issued
-    (("unknown", ""), "admin", True),         # store unreachable: the desktop default
+    (("unknown", ""), "admin", True),         # store unreachable: the sign-in stands
 ])
 def test_a_token_stands_only_while_its_account_does(standing, token_role, expected):
     """MUTATION: drop the role comparison, and a demoted admin's token keeps admin rights."""

@@ -60,7 +60,7 @@ def store(monkeypatch):
 def test_an_unreachable_store_is_not_asked_again_for_a_while(store):
     assert permissions.list_accounts() == []
     assert store.calls == 1
-    # MUTATION: drop the down check in list_accounts and every call asks the store again.
+    # MUTATION: drop the down check in _ask_store and every call asks the store again.
     for _ in range(5):
         assert permissions.list_accounts() == []
     assert store.calls == 1
@@ -159,9 +159,9 @@ def _on_a_running_loop(fn):
 def test_a_slow_store_is_not_remembered_as_down(refuse, monkeypatch):
     """On a running loop the directory waits `_DIRECTORY_JOIN_S` for its side thread. A
     store still answering after that was reached, not refused: remembering it as down
-    would make every permission row read as an unreachable store (unrestricted) for the
-    whole pause. A refusal is still remembered. MUTATION: drop the `worker.is_alive()`
-    branch in `list_accounts` (the timeout is counted as an outage)."""
+    would make every permission row read as an unreachable store (every account refused) for
+    the whole pause. A refusal is still remembered. MUTATION: drop the `worker.is_alive()`
+    branch in `_ask_store` (the timeout is counted as an outage)."""
     import time as _time
 
     import vaf.auth.database as auth_db

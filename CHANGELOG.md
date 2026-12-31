@@ -189,6 +189,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **"Nothing" means nothing in the user manager.** A selection with nothing ticked now allows
+  nothing, and Read-only allows no workflows. Accounts saved before the update keep what they have:
+  the editor shows when no limit is set, and saving the selection again applies the new meaning.
+- **A workflow in the background runs as the person who started it.** With that person's tools and
+  role.
+- **SSH and FTP under Settings, Connections stay in place.** They no longer disappear for a moment
+  for an account that may use them.
 - The maximum number of tabs a search opens takes effect. The field stands under "Auto-open links" in
   Settings, Interface, while that is on.
 - The tab limit, the tool turn limit and the browser numbers under Advanced can be emptied and typed
@@ -389,6 +396,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- **An account's limits hold while the database cannot be asked.** When VAF cannot read what an
+  account may use, for example while its database is starting, that account's tools and workflows do
+  not run until it can. The owner of the machine and administrators are not affected.
 - Settings that hold for everybody, such as the memory, the length of answers or which links open by
   themselves, can only be changed by an administrator. Reading answers aloud is each person's own
   choice; until somebody chooses, the setting from before the update applies. The Settings page

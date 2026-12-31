@@ -9442,7 +9442,10 @@ class Agent:
                 try:
                     _spawned = _wf_bg.spawn_saved(
                         workflow_id, result.variables, name=template["name"],
-                        session_id=get_current_session_id(), task=route_input, language=_lang)
+                        session_id=get_current_session_id(),
+                        user_scope_id=getattr(self, "_current_user_scope_id", None),
+                        user_role=getattr(self, "_current_user_role", None),
+                        task=route_input, language=_lang)
                 except SpawnRefused:
                     return _wf_bg.ALREADY_RUNNING.format(name=workflow_id)
                 if _spawned is not None:

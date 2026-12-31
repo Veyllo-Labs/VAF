@@ -49,8 +49,9 @@ Named boundaries:
 - The terminal has no sign-in: VAF has no `vaf mcp` command at all. The functions take the
   redirect address from their caller, so a terminal could offer a loopback address.
 - A call without a scope is the local admin's, as everywhere (`account_key`). Under the workflow
-  rollback modes (`workflow_identity_injection` = legacy/off) a workflow passes none, and its MCP
-  calls therefore run as the local admin, like everything else in those modes.
+  rollback modes (`workflow_identity_injection` = legacy/off) a workflow of the machine owner or of an
+  administrator passes none, and its MCP calls therefore run as the local admin. Any other
+  account's workflow passes its own scope in every mode.
 """
 from __future__ import annotations
 

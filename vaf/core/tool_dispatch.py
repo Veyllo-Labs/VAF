@@ -1203,6 +1203,12 @@ def consult_authorizer(authorize, request: "ToolRequest") -> "ToolRequest":
 # afterwards.
 _account_allowlist_resolver = None
 
+# What a refused person can do about a resolver that raised. Both gates say it: the tool
+# funnel here and the workflow engine's start gate.
+PERMISSIONS_UNREADABLE_HINT = (
+    "What this account may use could not be read just now. Try again in a moment; if it keeps "
+    "happening, an administrator has to look at it.")
+
 
 def set_account_allowlist_resolver(resolver) -> None:
     """Register the application's answer to "which tools may this ACCOUNT use?".
@@ -1223,9 +1229,9 @@ def set_account_allowlist_resolver(resolver) -> None:
     - Callers with no scope and admin identities are exempt in the funnel and never reach
       the resolver: it only answers "which list for this scope", never "who is exempt".
     - A RAISING resolver is a refusal (the authorizer's polarity, not the event sink's):
-      a broken guard must not quietly become no guard. A resolver that must fail open
-      catches its own errors and returns ``None`` - VAF's product resolver does exactly
-      that for an unreachable auth DB.
+      a broken guard must not quietly become no guard. VAF's product resolver raises when
+      its auth DB cannot be asked, so a limit an admin set holds during an outage. A
+      resolver that must fail open catches its own errors and returns ``None``.
     - Consulted per call, not cached here: revocation latency is the resolver's own
       business, so cache inside it if lookups are expensive.
 
@@ -2127,15 +2133,15 @@ class ToolCaller:
         exists to constrain AUTHENTICATED tenants, and only they carry a scope. The list
         itself comes from the registered resolver (set_account_allowlist_resolver above);
         a RAISING resolver refuses, because a registered guard that crashed must not
-        quietly become no guard - the fail-open trade for an unreachable backend belongs
-        INSIDE the resolver that knows its backend, and VAF's own resolver makes it there.
+        quietly become no guard. VAF's own resolver raises when its backend cannot be asked;
+        the owner and the admins are exempt before it, so an outage never stops them.
         """
         try:
             if account_allows_tool(name, self.user_scope_id, self.user_role, tool=tool):
                 return ""
         except Exception:
             return (f"The account allowlist resolver failed, so '{name}' is refused. "
-                    f"A broken guard must not quietly become no guard.")
+                    f"{PERMISSIONS_UNREADABLE_HINT}")
         return (f"The tool '{name}' is not enabled for your account. "
                 f"An administrator can enable it in user management.")
 

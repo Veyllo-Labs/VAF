@@ -621,6 +621,28 @@ def _no_remembered_outage():
     _forget()
 
 
+@pytest.fixture(autouse=True)
+def _no_registered_account_limits():
+    """No test meets VAF's own account resolvers because an earlier one imported `vaf.main`.
+
+    That import registers them for the process, and they ask the account store. The suite has
+    none, so from then on every call of a made-up account would be refused, depending on the
+    file order. Nothing registered is the library's state. A test about the resolvers registers
+    them itself, or runs `vaf.main` in a process of its own
+    (tests/test_account_allowlist_wiring.py)."""
+    import sys as _sys
+
+    def _forget():
+        td = _sys.modules.get("vaf.core.tool_dispatch")
+        for slot in ("_account_allowlist_resolver", "_workflow_allowlist_resolver"):
+            if getattr(getattr(td, slot, None), "__module__", "") == "vaf.auth.permissions":
+                setattr(td, slot, None)
+
+    _forget()
+    yield
+    _forget()
+
+
 # The listeners of the event port that a module registers once, at its import: VAF's web
 # interface, the Veyllo App link, the terminal's narration printer and its agent panels.
 _IMPORT_TIME_LISTENERS = (("vaf.harness.web_interface", "_deliver_agent_event"),

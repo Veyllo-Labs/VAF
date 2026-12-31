@@ -20,11 +20,15 @@ Closing it is a behaviour change by definition - that is the point - so it rolls
 is untested is a switch nobody dares to flip; a switch whose "off" position is untested is not
 a rollback.
 
+A rollback counts for the machine owner and administrators only: a run of any other account
+keeps its identity in every mode, because that identity is what an admin's limits key on.
+
 Three values, not a boolean, and the reason is in the middle column: ``off`` is NOT the old
 state. The three lanes that always passed an identity keep doing so under every setting - the
 resolver governs only the four that did not. A boolean would invite "off = as before" and
 silently demote those three, which is how a rollback turns into an incident.
 """
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -32,7 +36,9 @@ import pytest
 
 from vaf.workflows.engine import identity_for_engine
 
+ROOT = Path(__file__).resolve().parents[1]
 SCOPE = "deadbeef-0000-0000-0000-000000000000"   # synthetic; never a real scope UUID
+OWNER = "deadbeef-0000-0000-0000-0000000000aa"
 
 
 def _with_mode(mode):
@@ -43,10 +49,27 @@ def _with_mode(mode):
 # ── the switch ───────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("mode", ["legacy", "off", "LEGACY", " off "])
-def test_only_an_explicit_rollback_keeps_the_old_behaviour(mode):
-    """Rolling back is a deliberate act and has exactly two spellings."""
+def test_only_an_explicit_rollback_keeps_the_old_behaviour(mode, monkeypatch):
+    """Rolling back is a deliberate act and has exactly two spellings. It is for the machine
+    owner's and the administrators' runs. MUTATION: return {} before the account is looked
+    at - the member's identity is gone, red."""
+    monkeypatch.setattr("vaf.core.config.get_local_admin_scope_id", lambda: OWNER)
     with _with_mode(mode):
-        assert identity_for_engine(SCOPE, "tenant") == {}
+        assert identity_for_engine(OWNER, "owner") == {}
+        assert identity_for_engine(SCOPE, "second", user_role="admin") == {}
+        assert identity_for_engine(None, None) == {}
+        assert identity_for_engine(SCOPE, "tenant", user_role="user") == {
+            "user_scope_id": SCOPE, "username": "tenant", "user_role": "user"}
+
+
+@pytest.mark.parametrize("mode", ["legacy", "off"])
+def test_a_members_chat_names_the_member_under_a_rollback(mode, monkeypatch):
+    """The lane that reads the account from the chat, too."""
+    session = SimpleNamespace(metadata={"user_scope_id": SCOPE, "username": "tenant"})
+    monkeypatch.setattr("vaf.core.session.SessionManager",
+                        lambda *a, **k: SimpleNamespace(load=lambda sid: session))
+    with _with_mode(mode):
+        assert identity_for_engine(session_id="s1")["user_scope_id"] == SCOPE
 
 
 @pytest.mark.parametrize("mode", ["", None, "anything-else", "declaered"])
@@ -179,10 +202,8 @@ def test_an_unreadable_session_does_not_break_the_run(monkeypatch):
 def test_every_consumer_that_passed_nothing_now_resolves_an_identity(path):
     """The switch is worthless if a consumer never asks. Pinned per file so a failure names
     the lane that was forgotten."""
-    from pathlib import Path
-
-    src = Path(path).read_text(encoding="utf-8")
-    assert "identity_for_engine(" in src, (
+    src = (ROOT / path).read_text(encoding="utf-8")
+    assert "identity_for_engine(" in src or "identity_for_child(" in src, (
         f"{path} constructs a WorkflowEngine without resolving an identity - it will keep "
         f"running as the machine owner even with the switch on"
     )
@@ -191,11 +212,9 @@ def test_every_consumer_that_passed_nothing_now_resolves_an_identity(path):
 def test_the_three_lanes_that_always_passed_one_are_untouched():
     """They must NOT go through the resolver: their identity is unconditional, and routing
     them through a switch would let 'off' silently demote them."""
-    from pathlib import Path
-
     for path in ("vaf/tools/agent_workflow_builder.py", "vaf/core/automation.py",
                  "vaf/workflows/resume.py"):
-        src = Path(path).read_text(encoding="utf-8")
+        src = (ROOT / path).read_text(encoding="utf-8")
         assert "identity_for_engine(" not in src, (
             f"{path} already passed an identity unconditionally; putting it behind the "
             f"rollout switch means 'off' would take it away"

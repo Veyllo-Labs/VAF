@@ -178,6 +178,11 @@ these must hold, otherwise the workflow runs inline as before:
   BOUNDARY: giving the child the full registry means constructing an Agent there, and none of
   the built-in templates needs it.
 
+The process runs as the account that started it: the caller's scope and role are handed over as
+data, so the account's tool and workflow lists hold there (`background.identity_for_child`). A process that has a chat but cannot tell whose it is stops,
+and the chat hears that the workflow did not run. `vaf workflow run <id>` typed into a terminal
+has neither and runs as the machine owner.
+
 A saved workflow's values and a temporary plan reach the child the same way, as the task's stored
 text, never on the command line (`vaf workflow run <id> --variables-from-task`,
 `vaf workflow run temp --plan-from-task`). The plan arrives exactly as the chat normalised it:

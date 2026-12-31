@@ -2413,18 +2413,22 @@ def _attach_learned_states(tools_list: list) -> list:
     return tools_list
 
 
+class _ToolsUnreadable(RuntimeError):
+    """What an account may use could not be read, so there is no list to send it."""
+
+
 def _tools_list_for(agent, scope, role) -> List[dict]:
     """The tool list ONE account is offered: only what it may see and use.
 
     It feeds the '/' suggestions, the sub-agent hotbar and Settings. Left out are the custom
     tools shared with others and what the admin took away from the account; the exemptions (no
     scope, admin) live inside `account_allows_tool`, so this cannot drift from the funnel's own
-    answer. Fails CLOSED per entry, the funnel's polarity: a resolver that crashed must not turn
-    a restricted account into an unrestricted list.
+    answer. An answer that cannot be read raises `_ToolsUnreadable`: the caller sends an empty
+    list, never an unrestricted one, and asks again later (`_send_tools_list`).
 
     Without an agent (the server is starting) the tool modules answer, under the same account
-    question. Never call it on the event loop: with a loop running the account's list cannot be
-    read from the database, and an unread list counts as "no restriction" (`_send_tools_list`)."""
+    question. Never call it on the event loop: the account's list is read from the database,
+    and the loop would stand still for as long as that takes."""
     from types import SimpleNamespace
 
     from vaf import account_allows_tool
@@ -2438,8 +2442,8 @@ def _tools_list_for(agent, scope, role) -> List[dict]:
     def allowed(name: str, tool) -> bool:
         try:
             return account_allows_tool(name, scope, role, tool=tool)
-        except Exception:
-            return False
+        except Exception as exc:
+            raise _ToolsUnreadable(name) from exc
 
     if not (agent and hasattr(agent, "tools")):
         return [entry for entry in _scan_tool_modules()
@@ -2481,15 +2485,45 @@ async def _send_tools_list(manager, websocket) -> None:
 
     Built on a thread, where the account's permissions can be read from the database. When the
     tools changed meanwhile (`_broadcast_tools_update`), it is built again: sent last, the
-    older list would replace the newer one."""
+    older list would replace the newer one.
+
+    Permissions that cannot be read (the database is still starting) give an empty list, and
+    the right one follows without the client asking (`_send_tools_again_later`)."""
     scope = manager.get_connection_user(websocket)
     role = manager.get_connection_user_role(websocket)
     while True:
         change = _tools_change
-        tools_list = await asyncio.to_thread(_tools_list_for, manager.agent_instance, scope, role)
+        try:
+            tools_list = await asyncio.to_thread(_tools_list_for, manager.agent_instance, scope, role)
+        except _ToolsUnreadable:
+            tools_list = []
+            _send_tools_again_later(manager)
         if change == _tools_change:
             break
     await websocket.send_json({"type": "tools_list", "tools": tools_list})
+
+
+# The one pending `_broadcast_tools_update` after an unreadable permission. Event loop only.
+_tools_retry: Optional[asyncio.Task] = None
+
+
+def _send_tools_again_later(manager) -> None:
+    """Send every connection its list again once the auth store may be asked again. One
+    pending task however many lists failed; a list that fails then asks for the next one, and
+    with no connection left nothing does."""
+    global _tools_retry
+    if (_tools_retry is not None and not _tools_retry.done()
+            and _tools_retry.get_loop() is asyncio.get_running_loop()):
+        return
+
+    async def _later() -> None:
+        global _tools_retry
+        from vaf.auth import permissions
+        await asyncio.sleep(permissions._STORE_DOWN_S + 1.0)
+        _tools_retry = None
+        await _broadcast_tools_update(manager)
+
+    _tools_retry = asyncio.create_task(_later())
 
 
 async def _broadcast_tools_update(manager) -> None:

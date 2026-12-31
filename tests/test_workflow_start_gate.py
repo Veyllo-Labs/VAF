@@ -16,8 +16,7 @@ SEMANTICS mirror the tool allowlist, each half where it belongs: exemptions (no 
 admin via the shared policy_admin_flag rule, NO template id = ad-hoc run) live at the
 gate; the resolver only answers "which template ids for this scope"; absent/EMPTY stored
 list = unrestricted ([] is the API model's creation default); a RAISING registered
-resolver refuses; the harness resolver itself never raises (DB down = unrestricted,
-desktop-correct).
+resolver refuses, and the harness resolver raises when its DB cannot be asked.
 """
 import ast
 from pathlib import Path
@@ -172,7 +171,8 @@ def test_a_real_list_becomes_the_allowlist(monkeypatch):
     assert perms.resolve_allowed_workflows(SCOPE) == frozenset({"a", "b"})
 
 
-def test_the_harness_resolver_never_raises(monkeypatch):
+def test_the_harness_resolver_raises_what_it_cannot_read(monkeypatch):
+    """MUTATION: answer None in the `except` of `_resolve_cached` - red."""
     import vaf.auth.permissions as perms
 
     def _boom(scope):
@@ -180,7 +180,18 @@ def test_the_harness_resolver_never_raises(monkeypatch):
 
     monkeypatch.setattr(perms, "_wf_cache", {})
     monkeypatch.setattr(perms, "_lookup_allowed_workflows", _boom)
-    assert perms.resolve_allowed_workflows(SCOPE) is None
+    with pytest.raises(perms.PermissionsUnreadable):
+        perms.resolve_allowed_workflows(SCOPE)
+
+
+def test_a_list_that_allows_nothing_starts_no_saved_workflow():
+    """What Read-only stores. MUTATION: read the reserved entry as None - red."""
+    import vaf.auth.permissions as perms
+    set_workflow_allowlist_resolver(
+        lambda scope: perms._workflows_from_permissions({"workflows": ["!none"]}))
+    tool, result = _run("daily_report")
+    assert not result.success and tool.calls == []
+    assert "not enabled for your account" in str(result.error)
 
 
 def test_invalidation_clears_both_allowlists(monkeypatch):

@@ -26,20 +26,25 @@ SEMANTICS, pinned by tests because each choice has a failure mode on the other s
   UNRESTRICTED. Empty must mean unrestricted because `[]` is the API model's creation
   default - a user created through the route without the picker would otherwise be locked
   out of every tool.
+- The reserved entry `NOTHING_ALLOWED` ("!none") alone -> NOTHING. It is how the user manager
+  stores "nothing ticked", which `[]` cannot say. Names next to it win. Any other value that
+  is not a list of names -> NOTHING: it was meant as a limit, and nobody can read which.
 - Admins are never restricted (same `is_admin_identity` rule as every other gate).
-- DB unreachable -> UNRESTRICTED, and on the desktop that is CORRECT rather than merely
-  safe: the auth DB lives in the Docker stack, a stopped stack means no tenant can
-  authenticate either, so the only person present is the machine owner. In server mode the
-  DB being down takes login down with it - a user who cannot log in does not reach a tool.
+- The store cannot be asked -> `PermissionsUnreadable`, which every gate reads as a refusal.
+  Not "no restriction": what an admin took away holds during an outage too. The machine owner
+  and administrators are exempt before this module is asked, so their work goes on.
 
 RESOLUTION IS PER TURN, NOT PER LOGIN, deliberately: a revocation has to take effect
 immediately, not after the next token refresh. The auth DB is async (asyncpg) while the
 dispatch path is sync worker-thread code, so the lookup runs its own loop; a short TTL
-cache keeps it to one connect per burst and bounds revocation latency to seconds.
+cache keeps it to one connect per burst and bounds revocation latency to seconds. Called on
+a running event loop, the lookup goes to a side thread and the caller waits for it
+(`_ask_store`), so a caller on the loop should be on a thread of its own.
 """
 import asyncio
 import threading
 import time
+import uuid
 from typing import Optional
 
 from vaf.core.outage import OutageMemory
@@ -63,8 +68,18 @@ _cache_lock = threading.Lock()
 # that the store is back by at most this long.
 _STORE_DOWN_S = 30.0
 _store_down = OutageMemory(_STORE_DOWN_S)   # keyed on the database url
-# How long `list_accounts` waits for its side thread when called on a running event loop.
+# How long a lookup called on a running event loop waits for its side thread (`_ask_store`).
 _DIRECTORY_JOIN_S = 5.0
+# The one reserved entry of a stored tool or workflow list: nothing is allowed. A list that
+# names a tool nobody has reads the same way in a version that does not know the entry.
+NOTHING_ALLOWED = "!none"
+
+
+class PermissionsUnreadable(RuntimeError):
+    """What an account may use could not be asked. A gate that hears this refuses."""
+
+    def __init__(self) -> None:
+        super().__init__("what this account may use could not be read just now")
 
 
 def _store_url() -> str:
@@ -75,10 +90,59 @@ def _store_url() -> str:
         return ""
 
 
+def _ask_store(make_coro):
+    """Run one lookup against the auth store from sync code and return its answer. Raises
+    when the store could not be asked.
+
+    With no event loop running the lookup gets a loop of its own; on a running one it goes to
+    a side thread, and the caller waits up to ``_DIRECTORY_JOIN_S`` for it. A store that
+    failed is not asked again for ``_STORE_DOWN_S`` seconds (per database url). A side thread
+    still waiting raises `TimeoutError` and does NOT count as an outage: a slow store was
+    reached, and remembering it as unreachable would refuse every account for the whole
+    pause. Named boundary: a store that neither answers nor refuses costs every such call the
+    full wait, which is one more reason for a caller on the loop to use a thread."""
+    url = _store_url()
+    if _store_down.is_down(url):
+        raise ConnectionError("auth store unreachable (asked again after a pause)")
+    try:
+        asyncio.get_running_loop()
+        running = True
+    except RuntimeError:
+        running = False
+    outcome: dict = {}
+
+    def _run() -> None:
+        try:
+            outcome["answer"] = asyncio.run(make_coro())
+        except Exception as exc:                                # noqa: BLE001 - raised below
+            outcome["error"] = exc
+
+    if running:
+        worker = threading.Thread(target=_run, daemon=True, name="AuthStoreLookup")
+        worker.start()
+        worker.join(timeout=_DIRECTORY_JOIN_S)
+        if worker.is_alive():
+            raise TimeoutError("the auth store did not answer in time")
+    else:
+        _run()
+    if "answer" not in outcome:
+        _store_down.failed(url)
+        raise outcome.get("error") or RuntimeError("the auth store lookup ended without an answer")
+    _store_down.reached(url)
+    return outcome["answer"]
+
+
 def _fetch_permissions_row(user_scope_id: str):
     """One DB read: the permissions dict of the ACTIVE account with this scope, or
     `_NO_ACCOUNT` when there is none (deleted, deactivated, never existed). An unreachable
     DB raises; the caller decides what that means."""
+    try:
+        scope = uuid.UUID(str(user_scope_id))
+    except ValueError:
+        # The column holds UUIDs: no account can have this scope. Asked, the store answers
+        # with an error, which would count as an outage and refuse every other account.
+        return _NO_ACCOUNT
+
     from sqlalchemy import select
 
     from vaf.auth.database import get_auth_db
@@ -88,7 +152,7 @@ def _fetch_permissions_row(user_scope_id: str):
         from vaf.auth import account_seal
         async with get_auth_db() as session:
             result = await session.execute(
-                select(LocalUser).where(LocalUser.user_scope_id == user_scope_id)
+                select(LocalUser).where(LocalUser.user_scope_id == scope)
             )
             user = result.scalar_one_or_none()
             if user is None or not user.is_active:
@@ -99,16 +163,7 @@ def _fetch_permissions_row(user_scope_id: str):
                 return _NO_ACCOUNT
             return user.permissions
 
-    url = _store_url()
-    if _store_down.is_down(url):
-        raise ConnectionError("auth store unreachable (asked again after a pause)")
-    try:
-        row = asyncio.run(_query())
-    except Exception:
-        _store_down.failed(url)
-        raise
-    _store_down.reached(url)
-    return row
+    return _ask_store(_query)
 
 
 def _lookup_allowed_tools(user_scope_id: str) -> Optional[frozenset]:
@@ -120,8 +175,7 @@ def _lookup_confirmation_bypass(user_scope_id: str) -> bool:
     """True only when the admin explicitly granted this user the hands-off switch.
 
     Absence, a missing row, a malformed dict - everything that is not a literal
-    True - is False. The bypass fails CLOSED, the opposite polarity of the tool
-    allowlist above: an unreachable DB must widen nothing here, because this
+    True - is False. An unreachable DB must widen nothing here, because this
     flag does not restrict a user, it removes a question the machine owner
     normally gets to answer.
     """
@@ -137,20 +191,26 @@ def _lookup_allowed_workflows(user_scope_id: str) -> Optional[frozenset]:
 def _entries_from_permissions(perms, key: str) -> Optional[frozenset]:
     """The pinned semantics as a pure function, so tests hold the rules without a DB.
 
-    Identical for tools and workflows: no active account means NOTHING; for an active one,
-    non-dict, absent key, non-list or EMPTY list all mean UNRESTRICTED - `[]` is the API
-    model's creation default for BOTH keys, and a user created without the picker must not
-    be locked out of everything.
+    Identical for tools and workflows: no active account means NOTHING. For an active one no
+    permissions, no key, None and the EMPTY list mean UNRESTRICTED - `[]` is the API model's
+    creation default for BOTH keys, and a user created without the picker must not be locked
+    out of everything. A list of names allows those names. Everything else - the
+    `NOTHING_ALLOWED` entry alone, a value that is no list, a list without a name - allows
+    nothing: it was stored as a limit and cannot be read as the absence of one.
     """
     if perms is _NO_ACCOUNT:
         return frozenset()          # no active account: nothing, not everything
+    if perms is None:
+        return None
     if not isinstance(perms, dict):
-        return None
+        return frozenset()
     entries = perms.get(key)
-    if not isinstance(entries, list) or not entries:
+    if entries is None or entries == []:
         return None
-    allowed = frozenset(str(t) for t in entries if str(t).strip())
-    return allowed or None
+    if not isinstance(entries, list):
+        return frozenset()
+    return frozenset(e for e in entries
+                     if isinstance(e, str) and e.strip() and e.strip() != NOTHING_ALLOWED)
 
 
 def _tools_from_permissions(perms) -> Optional[frozenset]:
@@ -162,11 +222,12 @@ def _workflows_from_permissions(perms) -> Optional[frozenset]:
 
 
 def _resolve_cached(scope: str, cache: dict, lookup) -> Optional[frozenset]:
-    """TTL-cached, never-raising resolution shared by both allowlists.
+    """TTL-cached resolution shared by both allowlists and the hands-off switch.
 
-    A worker thread with a running event loop cannot start a second one; that case
-    answers from the cache or as unrestricted rather than crashing a turn - the
-    enforcement is a lever, not a tripwire.
+    Raises `PermissionsUnreadable` when the store could not be asked, and caches nothing then:
+    the first question after the store is back gets the real answer. An answer inside its TTL
+    still counts, an older one does not. Deliberate: a kept answer would need a limit of its
+    own, and the store is asked again after `_STORE_DOWN_S` at the latest.
     """
     now = time.monotonic()
     with _cache_lock:
@@ -175,15 +236,9 @@ def _resolve_cached(scope: str, cache: dict, lookup) -> Optional[frozenset]:
             return hit[1]
 
     try:
-        asyncio.get_running_loop()
-        return hit[1] if hit else None          # inside a loop: cached answer or open
-    except RuntimeError:
-        pass
-
-    try:
         allowed = lookup(scope)
-    except Exception:
-        allowed = None                          # DB down = desktop default; see module docstring
+    except Exception as exc:
+        raise PermissionsUnreadable() from exc
     with _cache_lock:
         cache[scope] = (now, allowed)
         if len(cache) > 256:
@@ -196,7 +251,7 @@ def _resolve_cached(scope: str, cache: dict, lookup) -> Optional[frozenset]:
 def resolve_allowed_tools(user_scope_id: Optional[str]) -> Optional[frozenset]:
     """The funnel's question: which tools may this scope use? None = unrestricted.
 
-    Never raises (see _resolve_cached).
+    Raises `PermissionsUnreadable` when that cannot be read; the funnel refuses then.
     """
     scope = str(user_scope_id or "").strip()
     if not scope:
@@ -207,7 +262,7 @@ def resolve_allowed_tools(user_scope_id: Optional[str]) -> Optional[frozenset]:
 def resolve_allowed_workflows(user_scope_id: Optional[str]) -> Optional[frozenset]:
     """The start gate's question: which saved workflow templates may this scope start?
 
-    None = unrestricted. Never raises (see _resolve_cached).
+    None = unrestricted. Raises `PermissionsUnreadable` like `resolve_allowed_tools`.
     """
     scope = str(user_scope_id or "").strip()
     if not scope:
@@ -228,7 +283,10 @@ def resolve_confirmation_bypass(user_scope_id: Optional[str]) -> bool:
     scope = str(user_scope_id or "").strip()
     if not scope:
         return False
-    return _resolve_cached(scope, _bypass_cache, _lookup_confirmation_bypass) is True
+    try:
+        return _resolve_cached(scope, _bypass_cache, _lookup_confirmation_bypass) is True
+    except PermissionsUnreadable:
+        return False
 
 
 def list_accounts() -> list:
@@ -238,19 +296,12 @@ def list_accounts() -> list:
     names as stored. Never raises: an unreachable store is an empty directory, which
     for what is built on it - finding somebody to invite, resolving the account a messenger
     number is registered for - is the safe answer.
-    Runs the async store from a sync caller the way the other resolvers here do; when
-    an event loop is already running (a WebSocket handler) the lookup goes to a side
-    thread, so callers on the loop should hand this to an executor. A store that could
-    not be reached is not asked again for ``_STORE_DOWN_S`` seconds (per database
-    url); the answer meanwhile is the same empty directory. A side thread still waiting
-    after ``_DIRECTORY_JOIN_S`` answers the empty directory too, but does NOT count as an
-    outage: a slow store was reached, and remembering it as unreachable would make every
-    permission row read as an unreachable store (unrestricted) for the whole pause. Named
-    boundary: a store that neither answers nor refuses costs every such call the full wait,
-    which is one more reason for a caller on the loop to use an executor.
+    Runs the async store from a sync caller through `_ask_store`, like the permission lookups:
+    on a running event loop (a WebSocket handler) the lookup goes to a side thread, so callers
+    on the loop should hand this to an executor. A store that could not be reached is not
+    asked again for ``_STORE_DOWN_S`` seconds, and a store that did not answer in time answers
+    the same empty directory without counting as an outage.
     """
-    import asyncio
-
     async def _lookup() -> list:
         from sqlalchemy import select
         from vaf.auth.database import get_auth_db
@@ -264,39 +315,10 @@ def list_accounts() -> list:
                  "role": str(u.role or "")}
                 for u in users if u.username and u.user_scope_id]
 
-    url = _store_url()
-    if _store_down.is_down(url):
-        return []
     try:
-        try:
-            asyncio.get_running_loop()
-            running = True
-        except RuntimeError:
-            running = False
-        if not running:
-            rows = asyncio.run(_lookup())
-        else:
-            box: list = [None]
-
-            def _run() -> None:
-                try:
-                    box[0] = asyncio.run(_lookup())
-                except Exception:
-                    box[0] = None
-
-            worker = threading.Thread(target=_run, daemon=True)
-            worker.start()
-            worker.join(timeout=_DIRECTORY_JOIN_S)
-            if worker.is_alive():
-                return []
-            if box[0] is None:
-                raise RuntimeError("account directory lookup failed")
-            rows = box[0]
+        return list(_ask_store(_lookup) or [])
     except Exception:
-        _store_down.failed(url)
         return []
-    _store_down.reached(url)
-    return list(rows or [])
 
 
 _standing_cache: dict = {}   # scope -> (monotonic_ts, (standing, role))
@@ -306,8 +328,9 @@ async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
     """Whether the account behind a token still stands, for the request path (async).
 
     Returns ``(standing, role)``: "active" with the role stored now, "inactive", "missing"
-    (deleted, or never existed), or "unknown" when the store cannot be asked - which the
-    caller treats like the permission lookup treats an unreachable DB (the desktop default).
+    (deleted, or never existed), or "unknown" when the store cannot be asked. Such a sign-in
+    stands (`token_still_stands`): refusing it would sign every device out at each restart of
+    the database. What the account may USE is refused meanwhile (`PermissionsUnreadable`).
     Cached for the same few seconds as the allowlists and cleared with them, so a
     deactivation reaches the next request at once. Never raises."""
     scope = str(user_scope_id or "").strip()
@@ -348,7 +371,7 @@ async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
 def token_still_stands(standing: tuple, token_role: Optional[str]) -> bool:
     """A valid signature is not enough: the account must still exist, be active and hold
     the role the token was issued with (a demoted admin's token would keep admin rights for
-    its whole lifetime otherwise). An unreachable store keeps the token (see above)."""
+    its whole lifetime otherwise). An unreachable store keeps the token (`account_standing_async`)."""
     state, role = standing
     if state == "unknown":
         return True

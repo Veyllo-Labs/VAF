@@ -311,9 +311,9 @@ def _identity_mode() -> str:
 
     The fallback follows the DEFAULT, and it changed when the default did. It used to be
     "legacy", which was the cautious direction while that was also the default. It no longer
-    is: under "legacy" a workflow acts as the machine owner whoever started it, so a config
-    that cannot be read would have quietly handed a non-admin's workflow the owner's files and
-    tokens. Falling back to "declared" costs nothing in the case where identity resolution is
+    is: under "legacy" a second administrator's workflow acts as the machine owner, and the
+    steps of these runs meet no policy, which a config that cannot be read must not choose.
+    Falling back to "declared" costs nothing in the case where identity resolution is
     failing too - unresolved identity is falsy, and a falsy scope takes the same no-jail
     exemption a direct caller does - and it refuses to leak in the case where it is not.
     """
@@ -588,30 +588,33 @@ def identity_for_engine(user_scope_id: Optional[str] = None, username: Optional[
       ``"declared"`` (default)  they pass the real identity
       ``"legacy"``              the four keep passing nothing, byte-for-byte as before
 
+    Both rollback modes count only for the machine owner and for administrators: a run of any
+    other account keeps its identity in every mode, and its steps go through the funnel
+    (``WorkflowEngine._declared``), or the switch would lift the limits an admin set.
+
     Three values rather than a boolean, deliberately: "off" is NOT the old state. The three
     lanes that always passed an identity keep doing so under every setting - this resolver
     only governs the four that did not, and turning it off would silently demote them too.
 
     ``session_id`` is for the one consumer with no agent object at all (the workflow CLI
-    subprocess): it resolves the scope from the session's own metadata, the same way the
-    engine already derives the project path.
+    subprocess, through ``background.identity_for_child``, when nobody handed it an account):
+    it resolves the scope from the session's own metadata, the same way the engine already
+    derives the project path.
 
     ``user_role`` is the half the file jail cannot form without, and it does not reach every
     caller. ``is_admin_identity`` says yes for an admin ROLE or for the local admin's SCOPE,
-    so the role only decides for a SECOND administrator - role yes, that scope no. TWO of the
-    seven construction sites pass it, the two holding a live agent (``execute_workflow`` and
-    the router lane). The other five resolve identity from a store that carries no role -
-    session metadata, the paused record (``PausedWorkflow`` has no such field at all, so that
-    ``getattr`` is always None), and the builder and automation lanes, which pass scope and
-    username only. A second administrator is therefore jailed to their own tree in those
-    five. Restrictive, never permissive: a missing role frees nobody.
+    so the role only decides for a SECOND administrator - role yes, that scope no. THREE of
+    the seven construction sites pass it: the two holding a live agent (``execute_workflow``
+    and the router lane) and the workflow CLI, whose starter hands it over. The other four
+    resolve identity from a store that carries no role - the two resumes read the paused
+    record (``PausedWorkflow`` has no such field at all, so that ``getattr`` is always None),
+    and the builder and automation lanes pass scope and username only. A second administrator
+    is therefore jailed to their own tree in those four. Restrictive, never permissive: a
+    missing role frees nobody.
     See docs/security/USER_ISOLATION.md.
 
     Returns kwargs to splat into ``WorkflowEngine(...)``; an empty dict means "as before".
     """
-    if not _identity_is_declared():
-        return {}
-
     if not user_scope_id and session_id:
         try:
             from vaf.core.session import SessionManager
@@ -623,6 +626,10 @@ def identity_for_engine(user_scope_id: Optional[str] = None, username: Optional[
             pass
     if not user_scope_id and not username:
         return {}
+    if not _identity_is_declared():
+        from vaf.core.tool_dispatch import policy_admin_flag
+        if policy_admin_flag(user_role, user_scope_id):
+            return {}
     out: Dict[str, Any] = {}
     if user_scope_id:
         out["user_scope_id"] = user_scope_id
@@ -793,9 +800,10 @@ def _temporal_builtins(username: Optional[str] = None) -> Dict[str, str]:
 
 def _books_to_the_runs_account(execute):
     """Every model call a workflow run makes is booked to the account it runs for. A
-    workflow started from a chat runs as its own process (`vaf workflow run`), which takes
-    its identity from the chat rather than from VAF_USER_SCOPE_ID, so its steps - the coder
-    above all - were booked to the machine owner. execute() is where every construction
+    workflow started from a chat runs as its own process (`vaf workflow run`), and one that
+    takes its identity from the chat has no VAF_USER_SCOPE_ID in its environment
+    (`background.identity_for_child`), so its steps - the coder above all - were booked to the
+    machine owner. execute() is where every construction
     site converges (the start gate below says so too), and a wrapper restores the outer
     label when the run ends, so an in-process run inside a chat turn leaves that turn's
     label as it found it."""
@@ -895,6 +903,15 @@ class WorkflowEngine:
         from vaf.core.context import ContextManager
         self.context_manager = ContextManager(max_tokens=8192)
     
+    def _declared(self) -> bool:
+        """Do this run's steps go through the funnel with the declared identity? In a rollback
+        mode only the machine owner's and an administrator's runs do not (`identity_for_engine`)."""
+        if _identity_is_declared():
+            return True
+        from vaf.core.tool_dispatch import policy_admin_flag
+        return bool(self.user_scope_id) and not policy_admin_flag(self.user_role,
+                                                                  self.user_scope_id)
+
     def _workflow_allowlist_blocks(self) -> str:
         """The account-level workflow allowlist, as a refusal reason or "".
 
@@ -904,22 +921,23 @@ class WorkflowEngine:
         scope". No template id means an ad-hoc run and is never checked - the lever for
         those is the TOOL permission of the lane that builds them. A RAISING registered
         resolver refuses, the same polarity as the tool stage: a registered guard that
-        crashed must not quietly become no guard (the harness resolver catches its own
-        DB errors and stays fail-open internally).
+        crashed must not quietly become no guard (the harness resolver raises when its
+        auth DB cannot be asked).
         """
         template_id = str(getattr(self, "_template_id", "") or "").strip()
         if not template_id:
             return ""
         if not self.user_scope_id:
             return ""
-        from vaf.core.tool_dispatch import policy_admin_flag, resolve_workflow_allowlist
+        from vaf.core.tool_dispatch import (PERMISSIONS_UNREADABLE_HINT, policy_admin_flag,
+                                            resolve_workflow_allowlist)
         if policy_admin_flag(self.user_role, self.user_scope_id):
             return ""
         try:
             allowed = resolve_workflow_allowlist(self.user_scope_id)
         except Exception:
             return ("The workflow allowlist resolver failed, so this workflow is "
-                    "refused. A broken guard must not quietly become no guard.")
+                    f"refused. {PERMISSIONS_UNREADABLE_HINT}")
         if allowed is None or template_id in allowed:
             return ""
         return ("This workflow is not enabled for your account. "
@@ -1177,11 +1195,13 @@ class WorkflowEngine:
         # callback protocol. No source: the engine has none; channel-ness rides the
         # session-id prefix.
         # Built CONDITIONALLY: under the rollback modes (workflow_identity_injection =
-        # legacy/off) the funnel is not even constructed - the rollback restores the
-        # ENTIRE pre-C2 lane, name-list identity and absence of per-step policy alike.
+        # legacy/off) the funnel is not even constructed for the machine owner's and the
+        # administrators' runs - the rollback restores the ENTIRE pre-C2 lane, name-list
+        # identity and absence of per-step policy alike. Nobody else's run takes it: what
+        # an admin took away from an account has to hold in every mode.
         # The legacy lane retires after the funnel lane has survived one released
         # version with the policy stages on and no rollback report.
-        _use_funnel = _identity_is_declared()
+        _use_funnel = self._declared()
         caller = None
         if _use_funnel:
             _sess = getattr(self, "_session_id", None)
@@ -1561,7 +1581,7 @@ class WorkflowEngine:
                     not set stays absent, as in this lane before): identity never comes from
                     a step. A tool that needs a chat then has none and says so. Kept out of
                     _inject_user_scope, whose legacy branch is the measured rollback."""
-                    if _identity_is_declared():
+                    if self._declared():
                         return
                     from vaf.core.tool_dispatch import IDENTITY_KEYS
                     _tool = self.tools.get(tool_name)
@@ -1570,7 +1590,7 @@ class WorkflowEngine:
                             a.pop(_key, None)
 
                 def _inject_user_scope(tool_name: str, a: Dict[str, Any]) -> None:
-                    if _identity_is_declared():
+                    if self._declared():
                         _inject_declared_identity(tool_name, a)
                         return
                     if self.user_scope_id is not None or self.username:

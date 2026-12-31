@@ -29,8 +29,12 @@ WHEN a workflow goes to the background, all of these hold:
   would mean constructing an Agent there, and the measured cost of the plans that need it
   (none of the built-in templates) does not earn that.
 
-The child runs with the chat's identity as data (the session id; the engine resolves the scope
-from the session's own metadata, `identity_for_engine`), never with the parent's ambient state.
+The child runs as the account that started it: the caller's scope and role cross as data
+(`VAF_USER_SCOPE_ID`, `VAF_USER_ROLE`, as for every other sub-agent), never as the parent's
+ambient state. The chat alone does not say it: it carries no role.
+A caller without an account (the machine owner's own lanes) says so (`VAF_WORKFLOW_UNSCOPED`).
+`identity_for_child` reads it on the other side, and a child that has a chat but cannot tell
+whose it is does not run.
 """
 from __future__ import annotations
 
@@ -88,8 +92,58 @@ def _language_env(language: Optional[str]) -> Dict[str, str]:
     return {"VAF_USER_LANGUAGE": str(language)} if language else {}
 
 
+#: Set for a child whose starter had no account. A marker of its own, not an empty
+#: VAF_USER_SCOPE_ID: Windows drops an empty variable, and then nobody would know.
+_UNSCOPED = "VAF_WORKFLOW_UNSCOPED"
+
+#: What the chat hears when a child cannot tell for whom it runs.
+UNKNOWN_CALLER = ("VAF cannot tell whose chat this workflow belongs to, so it did not run. "
+                  "Start it again from the chat.")
+
+
+def _caller_env(user_scope_id: Optional[str], user_role: Optional[str]) -> Dict[str, str]:
+    """Who started the run, for `identity_for_child` in the child."""
+    scope = str(user_scope_id or "").strip()
+    if not scope:
+        return {_UNSCOPED: "1"}
+    role = str(user_role or "").strip()
+    return {"VAF_USER_SCOPE_ID": scope, **({"VAF_USER_ROLE": role} if role else {})}
+
+
+def identity_for_child(session_id: Optional[str]) -> Dict[str, Any]:
+    """The identity a workflow process runs with, as kwargs for `WorkflowEngine`:
+
+    - the account and role its starter handed over;
+    - a starter without an account: the chat's owner, else the machine owner;
+    - nobody handed anything over and there is no chat (typed into a terminal): the machine
+      owner;
+    - nobody handed anything over but there is a chat: the chat's owner. A chat that is
+      missing, unreadable or has no owner raises `PermissionError`, because the engine reads
+      "no identity" as the machine owner.
+    """
+    from vaf.workflows.engine import identity_for_engine
+    session_id = str(session_id or "").strip() or None
+    meta: Dict[str, Any] = {}
+    if session_id:
+        try:
+            from vaf.core.session import SessionManager
+            meta = dict(SessionManager().load(session_id).metadata or {})
+        except Exception:
+            meta = {}
+    owner = str(meta.get("user_scope_id") or "").strip()
+    scope = str(os.environ.get("VAF_USER_SCOPE_ID") or "").strip()
+    if scope:
+        # The name is not handed over; the chat knows it when it is this account's.
+        return identity_for_engine(scope, meta.get("username") if owner == scope else None,
+                                   user_role=os.environ.get("VAF_USER_ROLE") or None)
+    if session_id and not owner and not os.environ.get(_UNSCOPED, "").strip():
+        raise PermissionError(UNKNOWN_CALLER)
+    return identity_for_engine(owner or None, meta.get("username"), user_role=meta.get("user_role"))
+
+
 def spawn_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
-                session_id: Optional[str], task: str = "", language: Optional[str] = None):
+                session_id: Optional[str], user_scope_id: Optional[str],
+                user_role: Optional[str], task: str = "", language: Optional[str] = None):
     """Start a SAVED template as its own process: the SpawnedSubagent, or None when the
     process could not be started (its IPC task is cancelled, if there is one). Raises
     SpawnRefused when a twin of this workflow already holds this chat's slot. For a caller that words its own
@@ -101,12 +155,13 @@ def spawn_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
         args=("--variables-from-task",),
         payload=json.dumps(variables or {}, ensure_ascii=False),
         session_id=session_id, exclusive=True,
-        extra_env=_language_env(language),
+        extra_env={**_language_env(language), **_caller_env(user_scope_id, user_role)},
         title=f"VAF Workflow: {workflow_id}", marker_note=_note(name))
 
 
 def start_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
-                session_id: Optional[str], task: str = "",
+                session_id: Optional[str], user_scope_id: Optional[str],
+                user_role: Optional[str], task: str = "",
                 language: Optional[str] = None) -> Optional[str]:
     """Start a SAVED template in the background. Returns the tool result to hand back, the
     already-running message when a twin holds the slot, or None when the process could not be
@@ -115,6 +170,7 @@ def start_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
     from vaf.core.subagent_spawn import SpawnRefused
     try:
         spawned = spawn_saved(workflow_id, variables, name=name, session_id=session_id,
+                              user_scope_id=user_scope_id, user_role=user_role,
                               task=task, language=language)
     except SpawnRefused:
         return ALREADY_RUNNING.format(name=workflow_id)
@@ -124,7 +180,8 @@ def start_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
 
 
 def start_temp(name: str, steps: List[Dict[str, Any]], variables: Dict[str, Any], *,
-               session_id: Optional[str], description: str = "",
+               session_id: Optional[str], user_scope_id: Optional[str],
+               user_role: Optional[str], description: str = "",
                keep_files: Iterable[str] = (), user_intent: str = "",
                language: Optional[str] = None) -> Optional[str]:
     """Start a TEMPORARY plan in the background. `steps` are the normalised step dicts the
@@ -144,7 +201,8 @@ def start_temp(name: str, steps: List[Dict[str, Any]], variables: Dict[str, Any]
             # "-" would be read as an option. The child takes it from the plan.
             command=("workflow", "run", "temp", "--plan-from-task"),
             payload=json.dumps(spec, ensure_ascii=False),
-            session_id=session_id, exclusive=True, extra_env=_language_env(language),
+            session_id=session_id, exclusive=True,
+            extra_env={**_language_env(language), **_caller_env(user_scope_id, user_role)},
             title=f"VAF Workflow: {label}", marker_note=_note(label))
     except SpawnRefused:
         return ALREADY_RUNNING.format(name=label)

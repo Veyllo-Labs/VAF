@@ -145,14 +145,16 @@ def _learn_button(text, patch, work):
 
 def _saved_workflow(text, patch, work):
     from vaf.workflows import background
-    return background.start_saved("deep_research", {"topic": text}, name="Deep Research", session_id=CHAT)
+    return background.start_saved("deep_research", {"topic": text}, name="Deep Research", session_id=CHAT,
+                                  user_scope_id=SCOPE, user_role="user")
 
 
 def _temporary_workflow(text, patch, work):
     from vaf.workflows import background
     # Its name is the title of its window, and one that starts with "-" is no option.
     return background.start_temp('-rf "R & D"\nü', [{"input": text, "tool": "web_search", "output": "a"}],
-                                 {"topic": text}, session_id=CHAT, user_intent=text)
+                                 {"topic": text}, session_id=CHAT, user_scope_id=SCOPE,
+                                 user_role="user", user_intent=text)
 
 
 #: name -> (the source file that starts it, the call)

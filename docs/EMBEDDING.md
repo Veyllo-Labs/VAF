@@ -4112,7 +4112,9 @@ The contract, each choice against its failure mode:
 - **A raising resolver is a refusal** - the authorizer's polarity, not the
   event sink's: a broken guard must not quietly become no guard. If you want
   fail-open for an unreachable backend, catch inside your resolver and return
-  `None`; VAF's own product resolver does exactly that for its auth database.
+  `None`. VAF's own product resolver does not: it raises while its auth database
+  cannot be asked, so a limit an administrator set holds during an outage, and
+  the refusal tells the person to try again in a moment.
 - **Consulted per call, not cached.** How fast a changed answer reaches the NEXT
   call is your resolver's own business - cache inside it if lookups are expensive.
   Work ALREADY running is not your resolver's to reach: a turn that started before

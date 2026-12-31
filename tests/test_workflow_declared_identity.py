@@ -33,6 +33,7 @@ import pytest
 from vaf.workflows.engine import WorkflowEngine, WorkflowStep
 
 SCOPE = "deadbeef-0000-0000-0000-000000000000"   # synthetic; never a real scope UUID
+OWNER = "deadbeef-0000-0000-0000-0000000000aa"
 IDENTITY = ("user_scope_id", "username", "user_role")
 
 
@@ -41,7 +42,12 @@ def _mode(mode):
                  side_effect=lambda k, d=None: mode if k == "workflow_identity_injection" else d)
 
 
-def _step(tool_name, declares, mode, *, args_template=None, role="user"):
+@pytest.fixture(autouse=True)
+def _the_machine_owner(monkeypatch):
+    monkeypatch.setattr("vaf.core.config.get_local_admin_scope_id", lambda: OWNER)
+
+
+def _step(tool_name, declares, mode, *, args_template=None, role="user", scope=SCOPE):
     """Run one real workflow step and report the identity the tool received."""
     seen = {}
 
@@ -56,7 +62,7 @@ def _step(tool_name, declares, mode, *, args_template=None, role="user"):
     with _mode(mode):
         engine = WorkflowEngine(
             tools={tool_name: _Recording()}, callback=lambda *a, **k: None,
-            user_scope_id=SCOPE, username="tenant", user_role=role,
+            user_scope_id=scope, username="tenant", user_role=role,
         )
         engine.execute(
             [WorkflowStep(tool=tool_name, input_template="x", output_name="o",
@@ -70,17 +76,24 @@ def _step(tool_name, declares, mode, *, args_template=None, role="user"):
 
 def test_a_tool_off_the_name_list_gets_nothing_under_legacy():
     """The old behaviour, stated plainly: read_file ran in a workflow with no identity at
-    all, which is why write_file was never jailed there."""
-    assert _step("read_file", ("user_role", "user_scope_id"), "legacy") == {}
+    all, which is why write_file was never jailed there. It is left for the machine owner."""
+    assert _step("read_file", ("user_role", "user_scope_id"), "legacy", scope=OWNER) == {}
+
+
+@pytest.mark.parametrize("mode", ["legacy", "off"])
+def test_a_members_step_is_declared_in_every_mode(mode):
+    """MUTATION: ask `_identity_is_declared()` in `execute` again - red."""
+    assert _step("read_file", ("user_role", "user_scope_id"), mode) == {
+        "user_role": "user", "user_scope_id": SCOPE}
 
 
 def test_a_tool_on_the_name_list_is_unchanged_under_legacy():
-    assert _step("memory_save", ("user_scope_id",), "legacy") == {"user_scope_id": SCOPE}
+    assert _step("memory_save", ("user_scope_id",), "legacy", scope=OWNER) == {"user_scope_id": OWNER}
 
 
 @pytest.mark.parametrize("mode", ["legacy", "off", "LEGACY", " off "])
 def test_an_explicit_rollback_keeps_the_name_list(mode):
-    assert _step("read_file", ("user_role", "user_scope_id"), mode) == {}
+    assert _step("read_file", ("user_role", "user_scope_id"), mode, scope=OWNER) == {}
 
 
 @pytest.mark.parametrize("mode", ["", None, "something-else", "declaered"])
@@ -102,7 +115,7 @@ def test_the_role_arrives_for_the_first_time():
     """The name list has no branch that sets user_role - grep it. So a workflow step could
     not be role-aware, and send_mail's jail decided admin-ness from the scope half alone
     while the same tool in chat had both."""
-    legacy = _step("send_mail", ("user_role", "user_scope_id", "username"), "legacy")
+    legacy = _step("send_mail", ("user_role", "user_scope_id", "username"), "legacy", scope=OWNER)
     declared = _step("send_mail", ("user_role", "user_scope_id", "username"), "declared")
     assert "user_role" not in legacy
     assert declared["user_role"] == "user"
@@ -118,7 +131,7 @@ def test_agreement_stays_agreement():
     """Where the list and the declaration already agreed, nothing moves - that is 41 of the
     132 classes, and a difference there would mean the measurement was wrong."""
     for mode in ("legacy", "declared"):
-        assert _step("memory_save", ("user_scope_id",), mode) == {"user_scope_id": SCOPE}
+        assert _step("memory_save", ("user_scope_id",), mode, scope=OWNER) == {"user_scope_id": OWNER}
 
 
 def test_a_model_authored_step_arg_cannot_spoof_the_identity():

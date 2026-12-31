@@ -16,8 +16,9 @@ repair, declared identity). The confirmation gate stays OFF for this lane
 and taking that away is a separate decision), which also means an authorizer's `ask()`
 degrades to no opinion here - only `deny()` binds. The spawn branch stays off the
 funnel (spawn + IPC wait is not a tool run). The rollback modes
-(`workflow_identity_injection` = legacy/off) restore the ENTIRE pre-C2 lane: name-list
-identity AND absence of per-step policy - under rollback the funnel is not even built.
+(`workflow_identity_injection` = legacy/off) restore the ENTIRE pre-C2 lane for the machine
+owner and administrators: name-list identity AND absence of per-step policy - the funnel is
+not even built for their runs. Any other account's steps meet it in every mode.
 """
 from unittest.mock import patch
 
@@ -27,6 +28,12 @@ from vaf.core.tool_dispatch import set_account_allowlist_resolver
 from vaf.workflows.engine import WorkflowEngine, WorkflowStep
 
 SCOPE = "ab12cd34-0000-4000-8000-000000000001"
+OWNER = "ab12cd34-0000-4000-8000-0000000000aa"
+
+
+@pytest.fixture(autouse=True)
+def _the_machine_owner(monkeypatch):
+    monkeypatch.setattr("vaf.core.config.get_local_admin_scope_id", lambda: OWNER)
 
 
 @pytest.fixture(autouse=True)
@@ -166,8 +173,8 @@ def test_an_authorizer_deny_refuses_the_step():
 # ── the rollback restores the ENTIRE pre-C2 lane ─────────────────────────────────────
 
 def test_rollback_restores_the_entire_pre_c2_lane():
-    """Under legacy the funnel is not even entered: an admin_only tool runs again for a
-    non-admin (the pre-C2 absence of policy), proven with a bomb on ToolCaller.execute."""
+    """Under legacy the funnel is not even entered for the machine owner's run: proven with a
+    bomb on ToolCaller.execute."""
     import vaf.core.tool_dispatch as td
 
     tool = _AdminOnly()
@@ -175,10 +182,34 @@ def test_rollback_restores_the_entire_pre_c2_lane():
         td.ToolCaller, "execute",
         side_effect=AssertionError("funnel entered under rollback"),
     ):
-        _, result = _run_step(tool, engine_kwargs={"user_scope_id": SCOPE, "user_role": "user"})
+        for who in ({"user_scope_id": OWNER}, {"user_scope_id": SCOPE, "user_role": "admin"}, {}):
+            tool.calls.clear()
+            _, result = _run_step(tool, engine_kwargs=who)
+            assert result.success, result.error
+            assert len(tool.calls) == 1, "legacy mode no longer restores the pre-C2 dispatch"
 
-    assert result.success, result.error
-    assert len(tool.calls) == 1, "legacy mode no longer restores the pre-C2 dispatch"
+
+@pytest.mark.parametrize("mode", ["legacy", "off", "declared"])
+def test_a_members_limits_hold_in_every_mode(mode):
+    """The rollback is no way around what an admin took away, and the tool a member may use
+    is told who calls. MUTATION: `_use_funnel = _identity_is_declared()` - red."""
+    class _Declares(_Probe):
+        identity_kwargs = ("user_scope_id", "user_role")
+
+    member = {"user_scope_id": SCOPE, "user_role": "user"}
+    set_account_allowlist_resolver(lambda scope: {"probe"})
+    with _mode(mode):
+        refused = _AdminOnly()
+        _, result = _run_step(refused, engine_kwargs=member)
+        assert not result.success and refused.calls == []
+        allowed = _Declares()
+        _, result = _run_step(allowed, engine_kwargs=member)
+        assert result.success and allowed.calls[0]["user_scope_id"] == SCOPE
+        set_account_allowlist_resolver(lambda scope: frozenset())
+        refused = _Probe()
+        _, result = _run_step(refused, engine_kwargs=member)
+        assert not result.success and refused.calls == []
+        assert "not enabled for your account" in str(result.error)
 
 
 # ── the funnel is configured for THIS lane ───────────────────────────────────────────
@@ -312,11 +343,10 @@ def test_rollback_lane_takes_no_identity_from_a_step():
                                        "session_id": "chat-of-someone-else",
                                        "user_role": "admin", "username": "root"})
     with _mode("legacy"):
-        _, result = _run_step(tool, engine_kwargs={"user_scope_id": SCOPE, "user_role": "user",
-                                                   "username": "alice"},
+        _, result = _run_step(tool, engine_kwargs={"user_scope_id": OWNER, "username": "alice"},
                               steps=[step])
     assert result.success, result.error
     [seen] = tool.calls
     assert not {"session_id", "user_role", "username"} & set(seen), seen
-    assert seen["user_scope_id"] == SCOPE, "what the name list assigns still arrives"
+    assert seen["user_scope_id"] == OWNER, "what the name list assigns still arrives"
     assert seen["code"] == "print(1)"

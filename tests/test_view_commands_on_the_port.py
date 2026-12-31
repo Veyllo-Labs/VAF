@@ -469,7 +469,7 @@ def workflow_cli(monkeypatch):
                            validate=False)
     monkeypatch.setattr("vaf.workflows.engine.create_workflow", lambda template: [step])
     monkeypatch.setattr("vaf.workflows.tool_overlay.workflow_primitives", lambda: {"t": 1})
-    monkeypatch.setattr("vaf.workflows.engine.identity_for_engine", lambda **k: {})
+    monkeypatch.setattr("vaf.workflows.background.identity_for_child", lambda sid: {})
     outcome = {}
 
     class _Engine:

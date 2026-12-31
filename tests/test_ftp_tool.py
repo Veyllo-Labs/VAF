@@ -190,12 +190,16 @@ def test_the_terminal_lists_and_forgets_a_server(lab, monkeypatch):
 
 # -- Settings, Connections, FTP -----------------------------------------------------
 
+_REAL = object()      # the resolver a test registered itself
+
+
 def _routes_client(role, scope, allowed):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from vaf.api.ftp_routes import router
     from vaf.core.tool_dispatch import set_account_allowlist_resolver
-    set_account_allowlist_resolver(lambda s: allowed)
+    if allowed is not _REAL:
+        set_account_allowlist_resolver(lambda s: allowed)
     app = FastAPI()
 
     @app.middleware("http")
@@ -222,6 +226,32 @@ def test_the_settings_route_is_closed_to_an_account_without_ftp(lab, _resolver_r
     client = _routes_client("user", ALICE, None)
     assert client.get("/api/ftp").status_code == 403
     assert client.delete("/api/ftp/servers/ftps://x").status_code == 403
+
+
+def test_the_settings_routes_ask_the_account_store(lab, _resolver_restored, monkeypatch):
+    """Every route with nothing cached, over VAF's own permission lookup: open for an account
+    that may use ftp, 403 for one that may not, 503 while that cannot be read.
+    MUTATIONS: answer None while an event loop runs and call `_caller` on it; map the error to
+    403 - red."""
+    import account_store
+    from vaf.auth import permissions
+    store = account_store.install(monkeypatch)
+    member = "ab12cd34-0000-4000-8000-00000000a11c"
+    client = _routes_client("user", member, _REAL)
+
+    def answers():
+        got = []
+        for ask in (lambda: client.get("/api/ftp"), lambda: client.delete("/api/ftp/servers/ftps://x")):
+            permissions.invalidate_permissions_cache()
+            got.append(ask().status_code)
+        return got
+
+    store.permissions[member] = {"tools": ["ftp"]}
+    assert answers() == [200, 404]
+    store.permissions[member] = {"tools": ["web_search"]}
+    assert answers() == [403] * 2
+    store.down = True
+    assert answers() == [503] * 2
 
 
 def test_the_settings_route_lists_and_removes_a_server(lab, _resolver_restored):

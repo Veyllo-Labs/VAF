@@ -326,15 +326,16 @@ def run_workflow(
 
         # Create engine and execute
         # The only consumer with no agent object at all - this runs as its own subprocess and
-        # builds its tools from workflow_primitives(). The identity therefore comes from the
-        # session's own metadata, the way the engine already derives the project path.
+        # builds its tools from workflow_primitives(). The identity therefore comes from
+        # whoever started it, handed over as data, else from the chat (identity_for_child,
+        # which raises when there is a chat and nobody can say whose it is).
         # No authorize= here, for the same reason: a callable cannot cross a process
         # boundary. The account allowlist still holds in this lane - its answer comes from
         # the resolver this process registers itself at vaf.main import.
-        from vaf.workflows.engine import identity_for_engine
+        from vaf.workflows.background import identity_for_child
         engine = WorkflowEngine(
             tools, callback=progress_callback,
-            **identity_for_engine(session_id=session_id),
+            **identity_for_child(session_id),
         )
         engine._workflow_defaults = template.get("defaults", {})
         engine._workflow_name = template["name"] if plan else workflow_id

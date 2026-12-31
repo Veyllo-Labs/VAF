@@ -732,12 +732,16 @@ def test_no_file_tool_can_open_the_key(lab):
 
 # ── Settings, Connections, SSH and `vaf ssh` ─────────────────────────────────
 
+_REAL = object()      # the resolver a test registered itself
+
+
 def _routes_client(role, scope, allowed):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from vaf.api.ssh_routes import router
     from vaf.core.tool_dispatch import set_account_allowlist_resolver
-    set_account_allowlist_resolver(lambda s: allowed)
+    if allowed is not _REAL:
+        set_account_allowlist_resolver(lambda s: allowed)
     app = FastAPI()
 
     @app.middleware("http")
@@ -763,6 +767,31 @@ def test_the_settings_route_is_closed_to_an_account_without_ssh(lab, _resolver_r
     client = _routes_client("user", ALICE, None)
     assert client.get("/api/ssh").status_code == 403
     assert client.post("/api/ssh/key").status_code == 403
+
+
+def test_the_settings_routes_ask_the_account_store(lab, _resolver_restored, monkeypatch):
+    """Every route with nothing cached, over VAF's own permission lookup: open for an account
+    that may use ssh, 403 for one that may not, 503 while that cannot be read.
+    MUTATIONS: answer None while an event loop runs and call `_caller` on it; map the error to
+    403 - red."""
+    import account_store
+    from vaf.auth import permissions
+    store = account_store.install(monkeypatch)
+    client = _routes_client("user", ALICE, _REAL)
+
+    def answers():
+        got = []
+        for ask in (lambda: client.get("/api/ssh"), lambda: client.post("/api/ssh/key"), lambda: client.delete("/api/ssh/hosts/x")):
+            permissions.invalidate_permissions_cache()
+            got.append(ask().status_code)
+        return got
+
+    store.permissions[ALICE] = {"tools": ["ssh"]}
+    assert answers() == [200, 200, 404]
+    store.permissions[ALICE] = {"tools": ["web_search"]}
+    assert answers() == [403] * 3
+    store.down = True
+    assert answers() == [503] * 3
 
 
 def test_the_settings_route_shows_the_key_and_the_servers(lab, _resolver_restored):

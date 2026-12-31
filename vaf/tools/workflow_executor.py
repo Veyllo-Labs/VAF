@@ -316,6 +316,8 @@ class ExecuteWorkflowTool(BaseTool):
                 _lang = getattr(getattr(_agent, "prompt_manager", None), "user_language", None)
                 _started = _bg.start_saved(workflow_id, variables, name=template.get("name", workflow_id),
                                            session_id=session_id,
+                                           user_scope_id=getattr(_agent, "_current_user_scope_id", None),
+                                           user_role=getattr(_agent, "_current_user_role", None),
                                            task=f"execute_workflow: {template.get('name', workflow_id)}",
                                            language=_lang)
                 if _started is not None:

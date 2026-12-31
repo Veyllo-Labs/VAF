@@ -72,9 +72,9 @@ def _legacy_distribution():
     body = textwrap.dedent(chr(10).join(lines[fn.lineno - 1:fn.end_lineno]))
     namespace = {
         "Dict": dict, "Any": object,
-        "self": type("_Ctx", (), {"user_scope_id": "SCOPE", "username": "USER"})(),
+        "self": type("_Ctx", (), {"user_scope_id": "SCOPE", "username": "USER",
+                               "_declared": lambda self: False})(),
         "_identity_mode": lambda: "legacy",
-        "_identity_is_declared": lambda: False,
         "_inject_declared_identity": lambda name, args: None,
         # The branch names every channel's send tool through the channel registry.
         "ALL_SEND_TOOLS": ALL_SEND_TOOLS,

@@ -408,12 +408,12 @@ class MCPClientTool(BaseTool):
         own_tool = mcp_registry.native_tool_name(name, tool_name)
         # The account allowlist names the server's own tools, so it is asked for that name:
         # a list that grants mcp_call and not mcp_<server>_delete_file must not run it here.
-        from vaf.core.tool_dispatch import caller_allows_tool
+        from vaf.core.tool_dispatch import PERMISSIONS_UNREADABLE_HINT, caller_allows_tool
         try:
             allowed = caller_allows_tool(own_tool, scope, role)
         except Exception:
             return (f"Error: the account allowlist could not be read, so {own_tool} is refused. "
-                    f"A broken guard must not quietly become no guard.")
+                    f"{PERMISSIONS_UNREADABLE_HINT}")
         if not allowed:
             return (f"Error: the tool '{own_tool}' is not enabled for your account. An "
                     f"administrator can enable it in user management.")

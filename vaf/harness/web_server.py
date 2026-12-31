@@ -10637,7 +10637,6 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                 elif type == "process_audio":
                     # Process audio for STT: Docker (HTTP) or local (faster-whisper)
-                    import base64
                     import tempfile
                     
                     temp_path = None
@@ -10829,7 +10828,6 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "tts_state", "status": "loading"})
                             lang = _detect_language_simple(text)
                             print(f"[WebSocket] Detected language: {lang}")
-                            import base64
                             # asyncio is already imported at top of file
                             loop = asyncio.get_running_loop()
                             # Local Docker TTS answers within seconds (LAN); cloud

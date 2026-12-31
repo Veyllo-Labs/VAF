@@ -438,6 +438,13 @@ text and the names of the files stay in the row, and the card and `list_drafts` 
 Nothing leaves one of the three states: every state change names the state it starts from.
 Every connection sets `PRAGMA secure_delete`, so removed content is overwritten. A VAF backup
 taken before the decision holds the message until that backup is rotated.
+
+SQLite reuses the space of what was removed but never shrinks the file. After a sweep the mail
+supervisor therefore gives it back once per 20 hours at most, for every scope with a mail account
+(`supervisor._tidy_store`, `MailStore.maybe_compact`): only from 64 MiB of unused space on
+(`COMPACT_MIN_FREE`), not while a mail is being sent, and only with twice the size of the content
+free on the disk. An attempt that fails leaves the file as it was. The supervisor runs in the VAF
+service, so a machine where only `vaf run --local` is used keeps the larger file.
 Guarded by `tests/test_mail_decided_messages.py`.
 
 The agent stamps `username` + `user_scope_id` into tool kwargs at dispatch

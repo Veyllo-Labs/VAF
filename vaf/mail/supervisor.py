@@ -171,6 +171,22 @@ def _drain_sends(scope: str, cred_username: Optional[str], acc: Dict[str, Any]) 
             _safe_logout(client)
 
 
+def _tidy_store(scope: str) -> None:
+    """Blocking: the upkeep of one scope's store. Never raises, so one damaged store does not
+    keep the others from theirs, and creates none for an account that has no mail yet."""
+    from vaf.mail.store import MailStore
+    try:
+        if not MailStore.exists(scope):
+            return
+        store = MailStore(scope)
+        try:
+            store.maybe_compact()
+        finally:
+            store.close()
+    except Exception as e:
+        logger.warning("mail store upkeep failed: %s", type(e).__name__)
+
+
 class _IdleWatcher(threading.Thread):
     """One IDLE connection pinned to INBOX. On server activity (or a dead
     socket) it requests an immediate account sync via the callback. Restarted
@@ -248,6 +264,9 @@ class MailSyncSupervisor(SyncSupervisor):
         await asyncio.gather(*[_bounded_drain(s, u, a) for s, u, a in accounts],
                              return_exceptions=True)
         self._ensure_idle_watchers(wanted)
+        # Every scope with a mail account, synced or not: its sends went through the store too.
+        for scope in dict.fromkeys(scope for scope, _user, _acc in accounts):
+            await asyncio.to_thread(_tidy_store, scope)
 
     def _ensure_idle_watchers(self, accounts) -> None:
         alive_keys = set()

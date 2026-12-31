@@ -169,6 +169,17 @@ def test_retention_evicts_bodies_keeps_envelopes(store):
     assert store.get_raw(pk) is None
 
 
+def test_retention_runs_once_a_day(store):
+    """MUTATION: drop the marker's check in `maybe_evict_old_bodies` - red."""
+    apk, fpk = _setup(store)
+    evicted = []
+    for uid in (1, 2):
+        store.ingest_message(apk, fpk, uid, _msg(f"<old{uid}@example.com>"), raw=b"Subject: Old\r\n\r\nOld body")
+        evicted.append(store.maybe_evict_old_bodies(keep_days=1))
+    store._conn().execute("UPDATE schema_meta SET value='2020-01-01T00:00:00+00:00' WHERE key='retention_last_run'")
+    assert evicted + [store.maybe_evict_old_bodies(keep_days=1)] == [1, 0, 1]
+
+
 def test_delete_account_cascades(store):
     apk, fpk = _setup(store)
     store.ingest_message(apk, fpk, 1, _msg())

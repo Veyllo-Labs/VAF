@@ -116,7 +116,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   attachments for one mail, and for the cloud folder the limit set for the sync. Documents that wait
   for a confirmation from WhatsApp may take 500 MiB together.
 - VAF no longer keeps the attachments of a mail once it was sent, discarded or undone. Recipients,
-  subject, text and the names of the files stay.
+  subject, text and the names of the files stay. Once a day VAF makes the mail database smaller when at
+  least 64 MiB in it are unused.
 - Deleting a chat discards its messages that still wait for your decision. Archiving it keeps them,
   and the automatic cleanup leaves such a chat alone.
 

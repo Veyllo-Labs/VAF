@@ -7,16 +7,20 @@ The outbox keeps the built message (`raw_b64`, attachments included) in the row 
 as long as it can still be sent. The state that ends that takes the bytes along, in one step,
 and leaves what the chat card shows. Stores live in ``tmp_path``, the sender is a fake.
 """
+import asyncio
 import base64
 import os
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
 import vaf.mail.crypto as mail_crypto
-from vaf.mail import case_token, sender
+from vaf.mail import case_token, sender, supervisor
+from vaf.mail import store as mail_store
 from vaf.mail.imap_client import NullImapClient
+from vaf.mail.parser import ParsedMessage
 from vaf.mail.service import MailService
 from vaf.mail.store import MailStore
 from vaf.mail.writeback import MAX_ATTEMPTS, OpExecutor
@@ -247,3 +251,131 @@ def test_every_connection_overwrites_what_it_deletes(tmp_path, monkeypatch):
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "factory": Recording}))
     MailStore(_SCOPE, base_dir=tmp_path).close()
     assert "PRAGMA secure_delete=ON" in said
+
+
+# ── the file gets smaller ────────────────────────────────────────────────────
+
+MIB = 1024 * 1024
+
+
+@pytest.fixture()
+def roomy(svc, monkeypatch):
+    """A store whose file is mostly unused space: a large mail that was discarded, next to one
+    that still waits."""
+    monkeypatch.setattr(mail_store, "COMPACT_MIN_FREE", MIB)
+    svc.waiting = _queue(svc, hold=True)
+    large = svc.queue_send("bob@example.com", "anna@example.com", "Bilder", "x", undo_seconds=0, hold=True,
+                           attachments=[{"filename": "a.bin", "content_type": "application/octet-stream",
+                                         "payload": os.urandom(2 * MIB)}])["op_id"]
+    account = svc.store.account_pk("bob@example.com")
+    folder = svc.store.upsert_folder(account, "INBOX", special_use="\\Inbox")
+    svc.found = svc.store.ingest_message(
+        account, folder, 1, ParsedMessage(message_id="<a@example.com>", subject="Zimtschnecken",
+                                          from_addr="anna@example.com", to_addrs="bob@example.com",
+                                          date_ts=1_700_000_000, body_text="hello"), server_flags=[])
+    assert svc.discard_draft(large)
+    return svc
+
+
+def _size(store):
+    store._conn().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    return store.db_path.stat().st_size
+
+
+def test_unused_space_goes_back_to_the_disk(roomy):
+    """And everything else stays, the search included. MUTATION: remove the ``VACUUM`` - red."""
+    store = roomy.store
+    before, waiting = _size(store), store.get_op(roomy.waiting)
+    assert before > 2 * MIB
+    assert store.maybe_compact() is True
+    assert store.db_path.stat().st_size < MIB
+    assert store.get_op(roomy.waiting) == waiting
+    assert [m["id"] for m in store.search("Zimtschnecken")] == [roomy.found]
+    assert store._conn().execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def _little_unused(svc, monkeypatch):
+    monkeypatch.setattr(mail_store, "COMPACT_MIN_FREE", 8 * MIB)
+
+
+def _a_mail_is_leaving(svc, _monkeypatch):
+    assert svc.store.claim_op(_queue(svc))
+
+
+def _full_disk(svc, monkeypatch):
+    monkeypatch.setattr(mail_store.shutil, "disk_usage", lambda _path: SimpleNamespace(free=100))
+
+
+def _done_today(svc, _monkeypatch):
+    svc.store._mark_run("compact_last_run")
+
+
+@pytest.mark.parametrize("why", [_little_unused, _a_mail_is_leaving, _full_disk, _done_today])
+def test_the_file_is_left_alone(roomy, monkeypatch, why):
+    """MUTATION: remove any one of the four conditions in `maybe_compact` - red."""
+    why(roomy, monkeypatch)
+    before = _size(roomy.store)
+    assert roomy.store.maybe_compact() is False
+    assert _size(roomy.store) == before
+    if why is not _done_today:
+        assert not roomy.store._ran_lately("compact_last_run"), "a day is used up by an attempt alone"
+
+
+def test_a_failed_attempt_is_not_repeated_the_same_day(roomy, monkeypatch):
+    """MUTATION: let the error out, or write the marker after the ``VACUUM`` - red."""
+    conn, asked = roomy.store._conn(), []
+
+    class Full:
+        def execute(self, sql, *args):
+            if sql == "VACUUM":
+                asked.append(sql)
+                raise sqlite3.OperationalError("database or disk is full")
+            return conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(conn, name)
+    monkeypatch.setattr(roomy.store, "_conn", Full)
+    assert roomy.store.maybe_compact() is False and roomy.store.maybe_compact() is False
+    assert asked == ["VACUUM"]
+    conn.execute("UPDATE schema_meta SET value='2020-01-01T00:00:00+00:00' WHERE key='compact_last_run'")
+    conn.commit()
+    monkeypatch.setattr(roomy.store, "_conn", lambda: conn)
+    assert roomy.store.maybe_compact() is True
+
+
+# ── when it runs ─────────────────────────────────────────────────────────────
+
+_OTHER, _NO_MAIL = "22222222-1234-1234-1234-123456789abc", "33333333-1234-1234-1234-123456789abc"
+
+
+@pytest.fixture()
+def sweep(tmp_path, monkeypatch):
+    """One sweep's end over two accounts of one scope, one of another, and one without a store."""
+    monkeypatch.setattr("vaf.core.platform.Platform.data_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(supervisor, "_drain_sends", lambda *_a: {"ok": True})
+    monkeypatch.setattr(supervisor.MailSyncSupervisor, "_ensure_idle_watchers", lambda _self, _wanted: None)
+    accounts = [(_SCOPE, "bob", {"account_id": "bob@example.com"}),
+                (_SCOPE, "bob", {"account_id": "second@example.com", "auto_sync_enabled": False}),
+                (_OTHER, None, {"account_id": "alice@example.com", "auto_sync_enabled": False}),
+                (_NO_MAIL, None, {"account_id": "new@example.com"})]
+    for scope in (_SCOPE, _OTHER):
+        _service(tmp_path, scope).store.close()
+
+    async def run():
+        await supervisor.MailSyncSupervisor().after_sweep(accounts, accounts[:1], [{"ok": True}])
+    return lambda: asyncio.run(run())
+
+
+def test_every_scope_with_a_store_is_tidied_once_after_a_sweep(sweep, tmp_path, monkeypatch):
+    """A damaged one does not stop the next, and none is created. MUTATION: walk ``wanted`` in
+    `after_sweep` - red; walk the accounts, not the scopes - red; drop `MailStore.exists` in
+    `_tidy_store` - red; let its error out - red."""
+    asked = []
+
+    def compact(store):
+        asked.append(store.user_scope_id)
+        raise RuntimeError("damaged")
+    monkeypatch.setattr(MailStore, "maybe_compact", compact)
+    sweep()
+    assert asked == [_SCOPE, _OTHER]
+    assert not (tmp_path / "scopes" / _NO_MAIL).exists()

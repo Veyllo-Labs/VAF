@@ -21,7 +21,9 @@ Design invariants:
 """
 import functools
 import json
+import logging
 import re
+import shutil
 import sqlite3
 import threading as _threading
 from datetime import datetime, timedelta, timezone
@@ -31,9 +33,14 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from vaf.mail.addressing import header_addresses
 from vaf.mail.parser import ParsedMessage
 
+logger = logging.getLogger("vaf.mail.store")
+
 SCHEMA_VERSION = 2
 RAW_CACHE_MAX_BYTES = 256 * 1024
 SNIPPET_CHARS = 240
+#: The unused bytes in the file from which `MailStore.maybe_compact` gives them back. Below it
+#: they stay for the next mail.
+COMPACT_MIN_FREE = 64 * 1024 * 1024
 
 # RFC 6154 special-use -> well-known localized names fallback (Office365 and
 # T-Online advertise no SPECIAL-USE; German providers use localized folders).
@@ -1817,21 +1824,55 @@ class MailStore:
     def maybe_evict_old_bodies(self, keep_days: int) -> int:
         """Run retention at most once per ~20h (marker in schema_meta); called
         from the supervisor sweep so mail_body_retention_days actually acts."""
-        conn = self._conn()
-        row = conn.execute(
-            "SELECT value FROM schema_meta WHERE key='retention_last_run'").fetchone()
-        if row:
-            try:
-                last = datetime.fromisoformat(str(row["value"]))
-                if (datetime.now(timezone.utc) - last).total_seconds() < 20 * 3600:
-                    return 0
-            except Exception:
-                pass
+        if self._ran_lately("retention_last_run"):
+            return 0
         evicted = self.evict_old_bodies(keep_days)
-        conn.execute("INSERT INTO schema_meta(key, value) VALUES('retention_last_run', ?) "
-                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_now(),))
-        conn.commit()
+        self._mark_run("retention_last_run")
         return evicted
+
+    def _ran_lately(self, key: str) -> bool:
+        """Whether the daily job with this marker in schema_meta ran in the last 20 h."""
+        row = self._conn().execute("SELECT value FROM schema_meta WHERE key=?", (key,)).fetchone()
+        try:
+            last = datetime.fromisoformat(str(row["value"])) if row else None
+            return bool(last) and (datetime.now(timezone.utc) - last).total_seconds() < 20 * 3600
+        except Exception:
+            return False
+
+    def _mark_run(self, key: str) -> None:
+        conn = self._conn()
+        conn.execute("INSERT INTO schema_meta(key, value) VALUES(?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, _now()))
+        conn.commit()
+
+    def maybe_compact(self) -> bool:
+        """Give the unused space of the file back to the disk (``VACUUM``), at most once per 20 h
+        and only from `COMPACT_MIN_FREE` on. SQLite reuses the pages of what was removed, but
+        never shrinks the file by itself. Whether it did.
+
+        Not while a mail is being sent: writers wait for the rewrite, and a send whose state
+        could not be written afterwards reads as one that may have gone out. Not without room
+        for the copies it writes. A crash or an error leaves the file as it was.
+        NAMED BOUNDARY: SQLite keeps one of the copies in the system's temp folder, whose free
+        space is not asked; when it is full, the attempt fails and the next day tries again."""
+        conn = self._conn()
+        try:
+            size, pages, unused = (int(conn.execute(f"PRAGMA {name}").fetchone()[0])
+                                   for name in ("page_size", "page_count", "freelist_count"))
+            if unused * size < COMPACT_MIN_FREE or self._ran_lately("compact_last_run"):
+                return False
+            if conn.execute("SELECT 1 FROM ops WHERE state='sending' LIMIT 1").fetchone():
+                return False
+            if shutil.disk_usage(self.db_path.parent).free < 2 * (pages - unused) * size:
+                return False
+            # Before the attempt, so that one that fails is not repeated at every sweep.
+            self._mark_run("compact_last_run")
+            conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except (sqlite3.Error, OSError) as e:
+            logger.warning("mail store not compacted: %s", type(e).__name__)
+            return False
+        return True
 
     # ── counters ────────────────────────────────────────────────────────────
 

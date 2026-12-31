@@ -6764,6 +6764,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                     workflowId={workflowCreator.workflowId}
                     initialData={workflowCreator.initialData}
                     availableTools={tools}
+                    takenIds={workflows.map(w => w.id)}
                     isSaving={isWorkflowSaving}
                     backendError={workflowBackendError}
                     onClose={() => setWorkflowCreator(null)}
@@ -6791,6 +6792,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                     skillId={skillsEditor.skillId}
                     builtin={skillsEditor.builtin === true}
                     initialData={skillsEditor.initialData}
+                    takenIds={skills.map(s => s.id)}
                     users={customToolUsers}
                     isSaving={isSkillSaving}
                     backendError={skillBackendError}

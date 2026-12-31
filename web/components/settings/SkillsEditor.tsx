@@ -6,6 +6,7 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslations } from 'next-intl';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { nameToId } from '@/lib/nameToId';
 import { X, Trash2, AlertCircle, Loader2, Sparkles, Upload } from 'lucide-react';
 
 import UserVisibilityPicker from './UserVisibilityPicker';
@@ -45,6 +46,8 @@ export interface SkillsEditorProps {
     /** Current shared_with (edit mode); undefined in create mode -> defaults to everyone. */
     shared_with?: string[];
   };
+  /** The skill IDs that exist: the ID made from the name in create mode avoids them. */
+  takenIds?: string[];
   /** Non-admin users for the visibility picker. Fetched lazily when the editor opens. */
   users?: SkillEditorUser[];
   /** Ships with VAF: saving stores an edited copy in the install's skills folder that
@@ -65,18 +68,6 @@ export interface SkillsEditorProps {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/** Convert "My Cool Skill" → "my_cool_skill" (matches backend derive_skill_id). */
-function nameToId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .trim()
-    .replace(/[\s-]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '');
-  return slug || 'my_skill';
-}
-
 /** Strip the YAML frontmatter and return the Markdown body. Name and description
  *  are deliberately NOT parsed here: the backend sends them pre-parsed by a real
  *  YAML parser, and a line regex cannot read block scalars (`description: >-`),
@@ -92,6 +83,7 @@ function skillMdBody(src: string): string {
 export default function SkillsEditor({
   skillId,
   initialData,
+  takenIds,
   users = [],
   builtin = false,
   onSave,
@@ -110,7 +102,8 @@ export default function SkillsEditor({
   useDialogFocus(dialogRef, true);
 
   const [name, setName] = useState(initialData?.name ?? '');
-  const [sId, setSId] = useState(isEdit ? skillId : nameToId(initialData?.name ?? ''));
+  const autoId = nameToId(name, { fallback: 'my_skill', digitPrefix: 's_', taken: takenIds });
+  const [sId, setSId] = useState(isEdit ? skillId : autoId);
   const [idEdited, setIdEdited] = useState(false);
   const [description, setDescription] = useState(initialData?.description ?? '');
   const [body, setBody] = useState(initialData?.source ? skillMdBody(initialData.source) : '');
@@ -131,8 +124,8 @@ export default function SkillsEditor({
 
   // Auto-generate ID from name (create mode only, until the user edits ID).
   useEffect(() => {
-    if (!isEdit && !idEdited) setSId(nameToId(name));
-  }, [name, isEdit, idEdited]);
+    if (!isEdit && !idEdited) setSId(autoId);
+  }, [autoId, isEdit, idEdited]);
 
   const handleSave = () => {
     setLocalError(null);

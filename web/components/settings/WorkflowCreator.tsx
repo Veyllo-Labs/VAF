@@ -8,6 +8,7 @@ import { useTranslations } from 'next-intl';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { X, Plus, Trash2, AlertCircle, Loader2, GitBranch, Upload, Download, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { nameToId } from '@/lib/nameToId';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -46,6 +47,8 @@ export interface WorkflowCreatorProps {
   };
   /** Full tool list from the agent: populates the tool picker */
   availableTools: Array<{ name: string; description?: string }>;
+  /** The workflow IDs that exist: the ID made from the name in create mode avoids them. */
+  takenIds?: string[];
   onSave: (data: WorkflowSaveData) => void;
   onDelete?: (id: string) => void;
   onClose: () => void;
@@ -54,16 +57,6 @@ export interface WorkflowCreatorProps {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Convert "My Cool Workflow" → "my_cool_workflow" */
-function nameToId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, '')
-    .trim()
-    .replace(/\s+/g, '_');
-  return slug || 'my_workflow';
-}
 
 /** The description stored for a step the author left without one.
  *  Deliberate: stays English in every interface language. It is written into the workflow
@@ -98,6 +91,7 @@ export default function WorkflowCreator({
   workflowId,
   initialData,
   availableTools,
+  takenIds,
   onSave,
   onDelete,
   onClose,
@@ -113,7 +107,8 @@ export default function WorkflowCreator({
 
   // ── form state ──────────────────────────────────────────────────────────────
   const [name, setName]               = useState(initialData?.name ?? '');
-  const [wfId, setWfId]               = useState(isEdit ? workflowId : nameToId(initialData?.name ?? ''));
+  const autoId = nameToId(name, { fallback: 'my_workflow', digitPrefix: 'w_', taken: takenIds });
+  const [wfId, setWfId]               = useState(isEdit ? workflowId : autoId);
   const [idEdited, setIdEdited]       = useState(false);   // did user manually change ID?
   const [description, setDescription] = useState(initialData?.description ?? '');
   const [triggers, setTriggers]       = useState<string[]>(initialData?.triggers ?? []);
@@ -148,8 +143,8 @@ export default function WorkflowCreator({
 
   // Auto-generate ID from name (create mode only, until user edits ID manually)
   useEffect(() => {
-    if (!isEdit && !idEdited) setWfId(nameToId(name));
-  }, [name, isEdit, idEdited]);
+    if (!isEdit && !idEdited) setWfId(autoId);
+  }, [autoId, isEdit, idEdited]);
 
   // ── tool list ────────────────────────────────────────────────────────────────
   const toolNames = useMemo(() => {

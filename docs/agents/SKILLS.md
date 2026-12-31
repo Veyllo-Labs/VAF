@@ -443,7 +443,9 @@ Settings → Advanced → **Skills** (directly under Workflows). The grid lists 
 user's visible skills with a risk badge for scanned medium/high skills and a
 "broken" badge for skills that fail to parse. Admins can:
 
-- **Create** a skill (name, description, Markdown instructions).
+- **Create** a skill (name, description, Markdown instructions). Its ID is made from the name by
+  the rule the workflow editor uses
+  ([WORKFLOW_UI_COMPONENTS.md](../web-ui/WORKFLOW_UI_COMPONENTS.md)) and can be typed instead.
 - **Upload** a `.zip` folder bundle.
 - **Edit** or **delete** an existing skill.
 - **Override** a high-risk scan via a checkbox shown after a block.

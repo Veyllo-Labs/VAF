@@ -313,6 +313,7 @@ const stubs = {
   'lucide-react': new Proxy({}, {get: (_, name) => (name === '__esModule' ? undefined : () => null)}),
   '@/lib/utils': {cn: (...a) => a.filter(Boolean).join(' ')},
   '@/hooks/useDialogFocus': {useDialogFocus: () => {}},
+  '@/lib/nameToId': load('lib/nameToId.ts', {}),
   '@/hooks/useEditShortcuts': {useEditShortcuts: () => ({undo: 'Ctrl+Z', redo: 'Ctrl+Y'})},
   '@/components/MonacoEditor': {__esModule: true, default: () => null},
   '@/lib/toolBundles': {TOOL_BUNDLE_ORDER: ['github', 'custom', 'general']},

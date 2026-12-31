@@ -64,8 +64,8 @@ def _needs_node():
 # The only literal text left in the two editors, each with the reason it is not copy.
 _ALLOWED = {
     SKILLS: {
-        # The ID format the editor accepts, as the ID field's placeholder and the fallback of
-        # `nameToId`; the reader types it as is.
+        # The ID format the editor accepts, as the ID field's placeholder and the ID
+        # of a name without Latin letters; the reader types it as is.
         "my_skill",
     },
     WORKFLOWS: {
@@ -337,6 +337,7 @@ const stubs = {
   'lucide-react': new Proxy({}, {get: (_, name) => (name === '__esModule' ? undefined : () => null)}),
   '@/lib/utils': {cn: (...a) => a.filter(Boolean).join(' ')},
   '@/hooks/useDialogFocus': {useDialogFocus: () => {}},
+  '@/lib/nameToId': load('lib/nameToId.ts', {}),
   './UserVisibilityPicker': {__esModule: true, default: () => null},
 };
 const skills = load('components/settings/SkillsEditor.tsx', stubs).default;

@@ -388,3 +388,46 @@ def test_the_interrupt_handler_re_raises():
     delivered = [n for n in body if isinstance(n, ast.If) and ast.unparse(n.test) == "delivered"]
     assert len(delivered) == 1
     assert ast.unparse(delivered[0].body[-1]).startswith("finish_terminal(success=True")
+
+
+_WINDOW = _PRELUDE + r'''
+from vaf.cli.cmd import subagent as window
+from vaf.core.helper_answer import HelperAnswer
+import vaf.tools.browser_agent, vaf.tools.document_agent, vaf.tools.learn_job
+import vaf.tools.librarian, vaf.tools.research_agent
+
+answer = HelperAnswer("TAG7Q call7q()", "Built it.")
+handed = []
+_Ipc.complete_task = lambda self, task_id, result: handed.append(
+    [str(result), getattr(result, "person", None)])
+for cls in (CodingAgentTool, vaf.tools.librarian.LibrarianTool,
+            vaf.tools.research_agent.ResearchAgentTool, vaf.tools.document_agent.DocumentAgentTool,
+            vaf.tools.browser_agent.BrowserAgentTool):
+    cls.run = lambda self, **kwargs: answer
+vaf.tools.learn_job.run_learn_job = lambda task: answer
+for agent_type in ("coding_agent", "librarian_agent", "research_agent", "document_agent",
+                   "browser_agent", "learn_agent"):
+    print("WINDOW", agent_type)
+    try:
+        window.run_subagent(agent_type, task="x", task_id="t-" + agent_type, project_path=None,
+                            environment=None, deploy_to=None, resume=False, topic=None,
+                            format="html", max_results=5, no_auto_close=True)
+    except SystemExit:
+        pass
+print("REPORT " + json.dumps(handed))
+'''
+
+
+def test_the_childs_window_shows_the_persons_text(tmp_path):
+    """Its output is also the lines of the web Sub-Agent window. MUTATION: print the result
+    itself in one of the six branches."""
+    out = subprocess.run([sys.executable, "-c", _WINDOW], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", env=_scratch_env(tmp_path),
+                         timeout=180, cwd=str(tmp_path))
+    shown, _, report = out.stdout.partition("REPORT ")
+    assert report, (out.returncode, out.stdout[-2000:], out.stderr[-3000:])
+    windows = shown.split("WINDOW ")[1:]
+    assert len(windows) == 6
+    for text in windows:
+        assert "Built it." in text and "7q" not in text.lower(), text
+    assert json.loads(report.splitlines()[0]) == [["TAG7Q call7q()", "Built it."]] * 6

@@ -136,9 +136,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (wire contract `8ff577b2bdf1`). When the agent opens a document, `sidebar_documents_set` carries
   `data` for that document only. This affects an interface that drew the earlier documents from this
   message: keep what you hold by `id`, or load them from their `path`.
-- For interfaces built on VAF: `POST /api/file/save-docx-native` changes the opened file, which the
-  model of `GET /api/file/docx-model` now carries as `source`. Send the model back with it. Without
-  it, a save over an existing file goes to a copy.
 
 ### Fixed
 

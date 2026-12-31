@@ -258,6 +258,9 @@ that account's dialog only and change only its memories. When an account links t
 **Creation:**
 - Via UI: "Link Tags" button in the memory header, enter two tags and click Link
 - Via API: `POST /api/memory/tag-links` with `{"tag_a": "...", "tag_b": "..."}`
+- A linked tag has at most 128 characters and an account at most 500 links; more is refused with a
+  reason (400). All accounts' links are in one file that every save of a memory reads, so its size is
+  everybody's cost. Links from before the limits stay.
 
 The graph renderer has no draw-an-edge gesture: linking runs through the Link
 Tags dialog or the API.

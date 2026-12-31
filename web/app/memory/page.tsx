@@ -13,7 +13,7 @@
  * - Real-time graph updates
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useMemoryStore } from '@/components/memory/stores/memoryStore';
 import MemoryGraph from '@/components/memory/MemoryGraph';
 import MemoryDetailPanel from '@/components/memory/MemoryDetailPanel';
@@ -183,6 +183,7 @@ function TagLinksModal({
     isOpen,
     onClose,
     tagLinks,
+    error,
     onRefresh,
     onCreate,
     onRemove,
@@ -190,6 +191,7 @@ function TagLinksModal({
     isOpen: boolean;
     onClose: () => void;
     tagLinks: { tag_a: string; tag_b: string }[];
+    error: string | null;
     onRefresh: () => Promise<void>;
     onCreate: (tagA: string, tagB: string) => Promise<{ memories_synced: number } | null>;
     onRemove: (tagA: string, tagB: string) => Promise<boolean>;
@@ -197,8 +199,11 @@ function TagLinksModal({
     const [tagA, setTagA] = useState('');
     const [tagB, setTagB] = useState('');
     const [isCreating, setIsCreating] = useState(false);
+    // The page's own error line lies behind this dialog, so a refused link says why in here.
+    const [refused, setRefused] = useState(false);
 
     useEffect(() => {
+        setRefused(false);
         if (isOpen) onRefresh();
     }, [isOpen, onRefresh]);
 
@@ -210,6 +215,7 @@ function TagLinksModal({
         setIsCreating(true);
         const result = await onCreate(a, b);
         setIsCreating(false);
+        setRefused(!result);
         if (result) {
             setTagA('');
             setTagB('');
@@ -221,7 +227,7 @@ function TagLinksModal({
 
     return (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 max-md:p-0">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-gray-200 max-md:max-w-none max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden border border-gray-200 max-md:max-w-none max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0">
                 <div className="flex items-center justify-between p-4 border-b border-gray-200 bg-gray-50">
                     <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded-xl bg-purple-100 flex items-center justify-center">
@@ -236,14 +242,14 @@ function TagLinksModal({
                         <X className="w-5 h-5 text-gray-500" />
                     </button>
                 </div>
-                <div className="p-4 space-y-4 max-md:overflow-y-auto max-md:flex-1">
+                <div className="p-4 space-y-4 overflow-y-auto max-md:flex-1">
                     <form onSubmit={handleCreate} className="flex gap-2">
                         <input
                             type="text"
                             value={tagA}
                             onChange={(e) => setTagA(e.target.value)}
                             placeholder="Tag A"
-                            className="flex-1 px-3 py-2 rounded-lg border border-gray-300 text-sm"
+                            className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-300 text-sm"
                         />
                         <span className="self-center text-gray-400">↔</span>
                         <input
@@ -251,7 +257,7 @@ function TagLinksModal({
                             value={tagB}
                             onChange={(e) => setTagB(e.target.value)}
                             placeholder="Tag B"
-                            className="flex-1 px-3 py-2 rounded-lg border border-gray-300 text-sm"
+                            className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-300 text-sm"
                         />
                         <button
                             type="submit"
@@ -261,6 +267,9 @@ function TagLinksModal({
                             Link
                         </button>
                     </form>
+                    {refused && error && (
+                        <p role="alert" className="text-sm text-red-600">{error}</p>
+                    )}
                     <p className="text-xs text-gray-500">
                         Or drag from one tag node to another in the graph.
                     </p>
@@ -272,11 +281,11 @@ function TagLinksModal({
                             <ul className="space-y-1">
                                 {tagLinks.map((l, i) => (
                                     <li key={i} className="flex items-center justify-between py-1.5 px-2 rounded hover:bg-gray-50">
-                                        <span className="text-sm">#{l.tag_a} ↔ #{l.tag_b}</span>
+                                        <span className="text-sm min-w-0 break-words">#{l.tag_a} ↔ #{l.tag_b}</span>
                                         <button
                                             type="button"
                                             onClick={() => onRemove(l.tag_a, l.tag_b)}
-                                            className="text-xs text-red-600 hover:text-red-800"
+                                            className="ml-2 shrink-0 text-xs text-red-600 hover:text-red-800"
                                         >
                                             Remove
                                         </button>
@@ -321,6 +330,9 @@ export default function MemoryPage() {
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [showTagLinksModal, setShowTagLinksModal] = useState(false);
     const [tagLinks, setTagLinks] = useState<{ tag_a: string; tag_b: string }[]>([]);
+    // One function for the page's lifetime: the open dialog loads the links again whenever it gets a
+    // new one, and every load draws the page anew.
+    const refreshTagLinks = useCallback(async () => setTagLinks(await fetchTagLinks()), [fetchTagLinks]);
     const [isInitialized, setIsInitialized] = useState(false);
     const [detailsExpanded, setDetailsExpanded] = useState(true);
     const [showTagConnections, setShowTagConnections] = useState(true);
@@ -508,10 +520,8 @@ export default function MemoryPage() {
                 isOpen={showTagLinksModal}
                 onClose={() => setShowTagLinksModal(false)}
                 tagLinks={tagLinks}
-                onRefresh={async () => {
-                    const links = await fetchTagLinks();
-                    setTagLinks(links);
-                }}
+                error={error}
+                onRefresh={refreshTagLinks}
                 onCreate={async (a, b) => {
                     const r = await createTagLink(a, b);
                     return r;

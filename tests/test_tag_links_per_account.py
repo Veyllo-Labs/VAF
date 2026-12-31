@@ -171,3 +171,45 @@ def test_linking_updates_the_accounts_own_memories_only(monkeypatch):
     monkeypatch.setattr(tag_link_sync, "get_db", db)
     assert asyncio.run(tag_link_sync.sync_memories_for_tag_link("a", "b", ALICE)) == 2
     assert {who for _, who in seen} == {ALICE} and {what for what, _ in seen} == {"list", "update"}
+
+
+def test_a_link_is_bounded_and_one_accounts_limit_is_not_anothers(file, monkeypatch):
+    """All accounts' links are in one file that every save of a memory reads. MUTATIONS: no length
+    limit; look at one tag only; no limit of links; count the links of everybody - each red."""
+    alice, bob = _client(monkeypatch, ALICE), _client(monkeypatch, BOB)
+    url, longest = "/api/memory/tag-links", "x" * tag_links.MAX_TAG_LENGTH
+    assert alice.post(url, json={"tag_a": longest, "tag_b": "a"}).status_code == 200
+    before = file.read_bytes()
+    for a, b in ((longest + "x", "a"), ("a", longest + "x")):
+        answer = alice.post(url, json={"tag_a": a, "tag_b": b})
+        assert answer.status_code == 400 and "128 characters" in answer.json()["detail"]
+    assert file.read_bytes() == before
+    monkeypatch.setattr(tag_links, "MAX_LINKS_PER_ACCOUNT", 2)
+    assert alice.post(url, json={"tag_a": "a", "tag_b": "b"}).status_code == 200
+    answer = alice.post(url, json={"tag_a": "a", "tag_b": "c"})
+    assert answer.status_code == 400 and "at most 2 tag links" in answer.json()["detail"]
+    # The link that is there is still said to be there, and room made is room again.
+    assert alice.post(url, json={"tag_a": "a", "tag_b": "b"}).status_code == 409
+    assert bob.post(url, json={"tag_a": "a", "tag_b": "c"}).status_code == 200
+    assert alice.delete(url, params={"tag_a": "a", "tag_b": "b"}).status_code == 200
+    assert alice.post(url, json={"tag_a": "a", "tag_b": "c"}).status_code == 200
+
+
+def test_links_from_before_the_limits_stay_and_can_be_removed(file, monkeypatch):
+    """MUTATION: drop them at the read - red."""
+    old = "y" * 300
+    file.write_text(json.dumps({"links": [[old, "home"], ["garden", "home"]]}), encoding="utf-8")
+    monkeypatch.setattr(tag_links, "MAX_LINKS_PER_ACCOUNT", 1)
+    assert len(tag_links.list_links(OWNER)) == 2
+    assert tag_links.remove_link(old, "home", OWNER) and tag_links.list_links(OWNER) == [("garden", "home")]
+
+
+def test_the_dialog_loads_once_and_says_why_a_link_was_refused():
+    """A function made anew at every drawing made the open dialog load the links without a pause
+    (288 requests in 2 s, measured in a browser), and wiped the reason away. The page's own error
+    line lies behind the dialog. MUTATIONS: hand over a new function; drop the line - each red."""
+    from pathlib import Path
+    page = (Path(__file__).resolve().parents[1] / "web/app/memory/page.tsx").read_text(encoding="utf-8")
+    assert "onRefresh={refreshTagLinks}" in page and "const refreshTagLinks = useCallback(" in page
+    dialog = page[page.index("function TagLinksModal("):page.index("// Stats Badge Component")]
+    assert '{refused && error && (' in dialog and 'role="alert"' in dialog

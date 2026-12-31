@@ -20,7 +20,7 @@ from vaf.memory.database import get_db, check_db_connection, get_db_stats
 from vaf.memory.rag import RagPipeline, RagSource
 from vaf.memory.graph import GraphManager
 from vaf.memory.cache import get_cache
-from vaf.memory.tag_links import get_linked_tags, add_link, remove_link, list_links
+from vaf.memory.tag_links import TagLinkLimit, get_linked_tags, add_link, remove_link, list_links
 from vaf.memory.tag_link_sync import sync_memories_for_tag_link
 from vaf.core.config import Config
 import json
@@ -299,7 +299,11 @@ async def create_tag_link(
     a, b = request.tag_a.strip().lower(), request.tag_b.strip().lower()
     if not a or not b or a == b:
         raise HTTPException(status_code=400, detail="Invalid tags: must be two different non-empty tags")
-    if not add_link(a, b, user_scope_id):
+    try:
+        added = add_link(a, b, user_scope_id)
+    except TagLinkLimit as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not added:
         raise HTTPException(status_code=409, detail="Tag link already exists")
     updated = await sync_memories_for_tag_link(a, b, user_scope_id=user_scope_id)
     await get_cache().invalidate_graph()

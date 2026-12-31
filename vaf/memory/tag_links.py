@@ -11,6 +11,8 @@ When tags A and B are linked:
 
 Tags are personal, so links are too: each account links its own tags, and only its own memories
 follow. Every function takes the account as `user_scope_id`; None (nobody known) has no links.
+All accounts share one file, read at every save of a memory, so a new link is bounded: its tags in
+length, an account's links in number (`TagLinkLimit`).
 """
 
 from pathlib import Path
@@ -26,6 +28,12 @@ logger = logging.getLogger(__name__)
 
 _TAG_LINKS_FILE = "tag_links.json"
 _lock = threading.Lock()
+MAX_TAG_LENGTH = 128
+MAX_LINKS_PER_ACCOUNT = 500
+
+
+class TagLinkLimit(ValueError):
+    """A link that is not added because it is too large or one too many. The text is for the person."""
 
 
 def _path() -> Path:
@@ -128,13 +136,24 @@ def add_link(tag_a: str, tag_b: str, user_scope_id: Any) -> bool:
     """
     Add a bidirectional link between two tags for one account.
 
-    Returns True if link was added, False if already existed.
+    Returns True if link was added, False if already existed. Raises TagLinkLimit past a limit;
+    links from before there was one stay.
     """
     a, b = (tag_a or "").strip().lower(), (tag_b or "").strip().lower()
     if not a or not b or a == b:
         return False
+    if max(len(a), len(b)) > MAX_TAG_LENGTH:
+        raise TagLinkLimit(f"A linked tag can have at most {MAX_TAG_LENGTH} characters.")
     pair = (a, b) if a < b else (b, a)
-    added = _change(user_scope_id, lambda links: pair not in links and (links.append(pair) or True))
+
+    def add(links: List[Tuple[str, str]]) -> bool:
+        if pair in links:
+            return False
+        if len(links) >= MAX_LINKS_PER_ACCOUNT:
+            raise TagLinkLimit(f"You can have at most {MAX_LINKS_PER_ACCOUNT} tag links. Remove one first.")
+        links.append(pair)
+        return True
+    added = _change(user_scope_id, add)
     if added:
         logger.info("Tag link added: %s <-> %s", a, b)
     return added

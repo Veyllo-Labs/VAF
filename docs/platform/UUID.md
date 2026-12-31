@@ -151,7 +151,7 @@ request.state.user = {
 
 **Rules:**
 - Routes ask `vaf/auth/caller.py` (`request_account`, `caller_is_admin`) whose request it is. None reads `request.state.user` or parses the JWT itself; the token has one reader too, `vaf/auth/access_token.py`.
-- A token that does not name its account by `user_scope_id` and `username` is refused with `400`, from this machine too.
+- A token that does not name its account by `user_scope_id` and `username` is refused with `400` while Local Network is on, from this machine too. With it off the routes read no token.
 - A presented valid access JWT is honored regardless of the peer IP. The integrated HTTPS proxy forwards LAN clients to the loopback-bound backend, so a "localhost" peer may actually be a remote user - a valid token therefore always sets `request.state.user` to the real identity, including for a LAN user proxied over loopback. Only a **tokenless** localhost request leaves `request.state.user` unset (internal loopback IPC and the single-user desktop, which carry no user-data identity).
 - When `request.state.user` is unset, the request came from this machine and `request_account` answers its owner (`local_admin_scope_id` and `local_admin_username`). The memory routes keep one exception: in server mode they fail closed (`None`, no admin fallback) rather than leaking another user's data.
 - Never trust `username` from the request body or query params for scoping. Always use `request_account`.

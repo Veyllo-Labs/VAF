@@ -171,7 +171,7 @@ One module reads the token of a request, `vaf/auth/access_token.py`, for this mi
 
 | Request | Token taken |
 |---|---|
-| `Authorization: bearer T`, cookie `C` | `T` (`/api/auth/me` tries `C` after it, a logout ends both) |
+| `Authorization: bearer T`, cookie `C` | `T` (`/api/auth/me` tries `C` after it, except for another device with Local Network on; a logout ends both) |
 | `Authorization: Bearer` with nothing after it, cookie `C` | `C` |
 | `Authorization: Basic x`, cookie `C` | `C` |
 | `Authorization: T` without a scheme | none |
@@ -183,7 +183,7 @@ What lets somebody in is asked there too (`access_claims`): signed by this VAF, 
 | The routes, Local Network on | another device: 401, its cookie is deleted; this machine: as without a token | another device: 403; this machine: as without a token | 400 from everywhere, its cookie is deleted |
 | The routes, Local Network off | not read: only this machine gets in, as its owner | not read | not read |
 | Page gate | to `/login`, the cookie is deleted | the same | the same |
-| `/api/auth/me` | the next token of the request, else 401 | the same | with Local Network on 400 (the first row), else 401 |
+| `/api/auth/me` (another device with Local Network on is answered by the door, as in the first row) | the next token of the request, else 401 | the same | with Local Network on 400 (the first row), else 401 |
 | Room door | refused | refused | refused |
 | `/ws`, Local Network on | 4001; an expired one from this machine: the owner | 4003; an admin on this machine: accepted if the session stands | 4001 |
 | `/ws`, Local Network off | 4001 | 4003 | 4001 |

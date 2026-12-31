@@ -61,8 +61,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   saved for that account. An administrator's `tts_auto_speak` is also only their own: it no longer
   changes the value of the other accounts.
 - **A sign-in that names no account is refused everywhere.** Affected: a script of your own that
-  signs its tokens itself without `user_scope_id` or `username`. The routes under `/api` answer 400
-  and `/ws` closes with 4001. Sign in through VAF, or make a token for programs in Settings.
+  signs its tokens itself without `user_scope_id` or `username`. With Local Network on the routes
+  under `/api` answer 400, and `/ws` always closes with 4001. Sign in through VAF, or make a token for programs in Settings.
   `POST /api/auth/setup-2fa` takes the token of a header only as `Authorization: Bearer <token>`.
 - **`tts_auto_speak` in `config_update` and `save_config` is the asking account's own value.** Affected:
   an interface of your own that reads or saves it as one value for the whole installation. Show it as the

@@ -780,6 +780,35 @@ for text in ("a, b = f(c, d)", "{k: v for k, v in p}", "x[a, b]", "x[(*a, b)]", 
             in capsys.readouterr().out)
 
 
+def test_the_old_resolve_axis_keeps_the_realpath_found_at_import(tmp_path, monkeypatch, capsys):
+    """A realpath replaced later is not the one Path.resolve asks, as on a real 3.10.22, and
+    an ordinary path is resolved as before. MUTATION: look os.path.realpath up at every call;
+    leave pathlib out of _AGED - red; drop its line from the announcement - red."""
+    snippet = tmp_path / "sitecustomize_snippet.py"
+    snippet.write_text(_blocker(), encoding="utf-8")
+    child = """
+import os, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+from pathlib import Path
+here, real = Path(sys.argv[1]).parent, os.path.realpath
+assert (here / "x" / "..").resolve() == Path(real(here))
+assert type(here.resolve()) is type(here)
+try:
+    (here / "missing").resolve(strict=True)
+except FileNotFoundError:
+    print("strict")
+os.path.realpath = lambda path, **kwargs: "/replaced"
+print(here.resolve() == Path(real(here)))
+"""
+    out = subprocess.run([sys.executable, "-c", child, str(snippet)],
+                         capture_output=True, text=True, timeout=60, env=_clean_env())
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == ["strict", "True"]
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert "  old resolve     Path.resolve keeps the realpath" in capsys.readouterr().out
+
+
 def test_the_forced_colour_axis_sets_what_every_runner_sets(monkeypatch, capsys):
     """MUTATION: drop GITHUB_ACTIONS from the child's environment - red; drop its line from the
     announcement - red."""

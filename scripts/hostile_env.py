@@ -104,6 +104,14 @@ locally, in the time the suite already takes:
                   axis, all three a CJK character newer Unicode tables print and
                   3.10 escapes. Named boundary: Python 3.14 moved the unparser
                   out of ast; there the axis does nothing and says so.
+  OLD RESOLVE     Path.resolve keeps the os.path.realpath it found at import, as
+                  Python 3.10's pathlib does, where later versions look it up at
+                  every call. A test that replaced os.path.realpath then had both
+                  spellings of one folder at once, and six cases of
+                  test_workspace_folder_carried.py failed on the 3.10 runner
+                  alone. Replace Path.resolve as well. Applied when pathlib is
+                  first imported. Named boundary: the binding only, not 3.10's
+                  RuntimeError for a loop of links.
   FOREIGN OS      platform.system() reports Darwin and platform.machine() arm64,
                   on a Linux host only; a real macOS or Windows host has nothing
                   to add here. Code that detects its host reads these two, and a
@@ -695,6 +703,16 @@ def _age_ast(ast):
     unparser.visit_Subscript = visit_Subscript
 
 
+def _age_pathlib(pathlib):
+    """Path.resolve as 3.10 binds it: to the realpath that was there at import."""
+    realpath = _os.path.realpath
+
+    def resolve(self, strict=False):
+        return type(self)(realpath(self, strict=strict))
+
+    pathlib.Path.resolve = resolve
+
+
 def _cap_command_line(subprocess):
     """CreateProcess takes 32767 characters with the NUL that ends them, and Popen reports a
     longer line as WinError 206, a FileNotFoundError."""
@@ -731,7 +749,7 @@ def _delay_the_worker(textual_app):
     textual_app.App.call_from_thread = call_from_thread
 
 
-_AGED = dict(tarfile=_age_tarfile, ast=_age_ast)
+_AGED = dict(tarfile=_age_tarfile, ast=_age_ast, pathlib=_age_pathlib)
 _AGED["textual.app"] = _delay_the_worker
 if _os.name != "nt":
     _AGED["subprocess"] = _cap_command_line
@@ -1568,6 +1586,7 @@ def main() -> int:
         print(f"  old unparse     " + ("ast.unparse writes tuples as Python 3.10 does"
                                      if hasattr(ast, "_Unparser")
                                      else "not available here (Python 3.14's unparser)"))
+        print(f"  old resolve     Path.resolve keeps the realpath found at import (3.10)")
         print(f"  foreign os      " + ("platform.system() reports Darwin (arm64)"
                                      if sys.platform.startswith("linux")
                                      else "real host, not faked"))

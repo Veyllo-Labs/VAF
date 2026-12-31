@@ -367,6 +367,9 @@ def test_a_home_that_resolves_to_a_share_takes_writes(chat, monkeypatch, route, 
         found = real(path, **kwargs)
         return "/" + found if found.startswith(home) else found
     monkeypatch.setattr(os.path, "realpath", realpath)
+    # Python 3.10's pathlib keeps the realpath it found at import.
+    monkeypatch.setattr(Path, "resolve",
+                        lambda self, strict=False: Path(realpath(self, strict=strict)))
     assert "'ok': True" in _answer(WRITES[route](_request_as(role)))
 
 

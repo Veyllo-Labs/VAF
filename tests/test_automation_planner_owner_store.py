@@ -19,12 +19,19 @@ OTHER = "ab12cd34-0000-4000-8000-0000000000bb"
 FILES = ("notes.json", "todos.json")
 
 
+def _accounts(monkeypatch, *scopes):
+    from vaf.core import tool_dispatch
+    monkeypatch.setattr(tool_dispatch, "resolve_account_directory",
+                        lambda: [{"user_scope_id": scope} for scope in scopes])
+
+
 @pytest.fixture
 def base(tmp_path, monkeypatch):
     from vaf.core.platform import Platform
     monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER)
     monkeypatch.setattr(ap, "_reported", set())
+    _accounts(monkeypatch, OWNER, OTHER)
     return tmp_path / "automation_planner"
 
 
@@ -198,6 +205,18 @@ def test_a_change_and_the_merge_exclude_each_other(base, monkeypatch):
     adder.join(5)
     reader.join(5)
     assert _contents(OWNER) == ["A", "B", "added"]
+
+
+@pytest.mark.parametrize("known", [(), (OWNER, cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID)])
+def test_an_earlier_scope_that_may_be_an_accounts_keeps_its_notes(base, monkeypatch, known):
+    """The accounts cannot be asked, or one of them has the scope: its notes stay where they are,
+    and the owner's other names are merged all the same. MUTATION: ask `former_owner_scopes`
+    instead of `claimable_owner_scopes` for what is merged - red."""
+    _accounts(monkeypatch, *known)
+    theirs = _put(base, cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID, [_note("a1", "theirs")])
+    _put(base, "_default", [_note("b1", "B")])
+    assert _contents(OWNER) == ["B"]
+    assert _get(theirs) == [_note("a1", "theirs")]
 
 
 def test_a_note_that_cannot_be_saved_keeps_the_old_file(base, monkeypatch):

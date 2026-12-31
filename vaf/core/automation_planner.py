@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 from datetime import datetime
-from typing import List, Optional, Any, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
 
 from vaf.core.platform import Platform
 
@@ -151,22 +151,28 @@ def _placeholder_is_the_owner() -> bool:
 
 def _locate(user_scope_id: Optional[str], name: str) -> Tuple[Path, List[Path]]:
     """The caller's file called `name`, and the files under the machine owner's other names that
-    belong into it: entries without a scope, the alias "default", and the placeholder scope that
-    stands for the owner until the first admin account exists. None of those for every other
-    account and when it is not certain who the owner is.
+    belong into it: entries without a scope, the alias "default", and the scopes the owner worked
+    under before (`claimable_owner_scopes`, asked only when such a file is there). None of those
+    for every other account and when it is not certain who the owner is.
 
     Both from one answer about who the owner is, which every caller passes on: the settings can
     change between two questions, and the file in use would then count as one to merge away."""
-    from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID
+    from vaf.core.config import (LEGACY_LOCAL_ADMIN_SCOPE_ID, claimable_owner_scopes,
+                                 former_owner_scopes)
     from vaf.core.thinking_mode import scope_data_id, scope_storage_key
     is_owner = scope_storage_key(user_scope_id) == "default"
     own = scope_data_id(user_scope_id)
     path = _base_dir() / (own or _NO_SCOPE_DIR) / name
     if not is_owner or not own:
         return path, []
-    strays = [_base_dir() / folder / name
-              for folder in (_NO_SCOPE_DIR, "default", LEGACY_LOCAL_ADMIN_SCOPE_ID) if folder != own]
-    strays = [p for p in strays if _is_another_file(p, path)]
+
+    def _others(folders: Iterable[str]) -> List[Path]:
+        found = [_base_dir() / folder / name for folder in folders if folder != own]
+        return [p for p in found if _is_another_file(p, path)]
+
+    strays = _others((_NO_SCOPE_DIR, "default"))
+    if _others(former_owner_scopes()):
+        strays += _others(claimable_owner_scopes(own))
     if strays and own == LEGACY_LOCAL_ADMIN_SCOPE_ID and not _placeholder_is_the_owner():
         return path, []
     return path, strays

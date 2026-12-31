@@ -199,7 +199,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   running, and calendar, reminders, memories, paired devices, your profile and the WhatsApp link stay.
   The set-up suggests the name your agent has already, and the user name "Local Admin" is reserved.
   Other interfaces ask for that name with `GET /api/auth/needs-setup?present_name=true`
-  (wire contract `ac76c7bab586`).
+  (wire contract `fde2e2913a79`).
 - When the administrator is not called "admin", the agent on Discord knows their profile, their time
   zone and their Front Office rules, and the Discord chats from before are all in one list. If your
   administrator account got its present name with an earlier version and you use Discord, check your

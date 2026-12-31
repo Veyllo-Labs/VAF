@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (400 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (401 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`): there is one `config.json`, so every key on this page holds for the whole

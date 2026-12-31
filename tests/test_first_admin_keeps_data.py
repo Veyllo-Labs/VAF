@@ -1366,13 +1366,12 @@ def test_a_database_that_boots_later_is_asked_again(h, monkeypatch):
     assert whatsapp_auth.whatsapp_auth_exists("dana")
 
 
-def test_the_planner_asks_who_the_owner_was(h):
-    """A planner that merges the owner's earlier folders into the present one must ask
-    `former_owner_scopes`: with the placeholder constant alone it hands a former owner's notes to
-    the next one. MUTATION: put the constant back into its `_locate`."""
-    from vaf.core import automation_planner
-    if not hasattr(automation_planner, "_locate"):
-        pytest.skip("this planner looks into one folder only and merges nothing")
+def test_the_planner_asks_who_the_owner_was(h, monkeypatch):
+    """The planner merges the owner's earlier folders into the present one and asks
+    `claimable_owner_scopes` which those are: with the placeholder constant alone it hands a
+    former owner's notes to the next one. MUTATION: put the constant back into its `_locate`."""
+    from vaf.core import automation_planner, tool_dispatch
+    monkeypatch.setattr(tool_dispatch, "resolve_account_directory", lambda: [{"user_scope_id": REAL}])
     automation_planner.add_note(PLACEHOLDER, "the first owner's")
     Config.set("local_admin_scope_id", REAL)
     Config.set("local_admin_former", {"placeholder_taken": True})

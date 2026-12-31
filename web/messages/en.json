@@ -3613,6 +3613,7 @@
     "loss_image_data_missing": "pictures",
     "loss_comments": "comments",
     "loss_tracked_changes": "tracked changes",
+    "loss_content_left_out": "text or pictures the editor does not take over, for example in links, fields such as page numbers, text boxes or footnotes",
     "loss_first_or_even_headers": "separate headers and footers for the first or even pages",
     "loss_unreadable": "content that could not be read",
     "copySavedTitle": "Saved as a copy",

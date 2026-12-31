@@ -676,8 +676,8 @@ def test_the_routes_send_the_result_as_before(put, files):
         assert _without_ids(answer.body.decode("utf-8")) == _without_ids(
             _old_model(open_word(letter), real.stem, str(real)))
         assert answer.headers["X-VAF-Revision"]
-        assert json.loads(answer.headers["X-VAF-Loss"]) == ["tracked_changes",
-                                                            "unsupported_block"]
+        assert json.loads(answer.headers["X-VAF-Loss"]) == [
+            "content_left_out", "tracked_changes", "unsupported_block"]
 
 
 def test_a_large_table_opens_in_the_editor_within_the_limits(put, monkeypatch):
@@ -808,13 +808,14 @@ def test_a_copy_the_person_asked_for_is_written_while_the_reader_is_down(put, do
 # ---- what a save would lose ------------------------------------------------------------------
 
 def test_the_loss_report_names_what_is_lost(put, files):
-    """An unsupported block and a picture without its data by their own names; only what cannot
-    be read is "unreadable". MUTATION: read a warning's ``kind`` - red."""
+    """An unsupported block and a picture without its data by their own names, a table in a table
+    cell by that of what the model leaves out; only what cannot be read is "unreadable". MUTATION: read a warning's ``kind`` - red."""
     d = docx.Document()
     d.add_picture(io.BytesIO(_png(3)))
     no_data = rewrite(saved(d), {"word/media/image1.png": lambda data: b""})
     assert _losses(put("picture.docx", no_data)) == "image_data_missing"
-    assert _losses(put("letter.docx")) == "tracked_changes,unsupported_block"
+    assert _losses(put("letter.docx")) == (
+        "content_left_out,tracked_changes,unsupported_block")
     commented = rewrite(files["empty.docx"], {}, add={"word/comments.xml": b"<c/>"})
     assert _losses(put("commented.docx", commented)) == "comments"
     assert _losses(put("broken.docx", b"nothing")) == "unreadable"
@@ -951,6 +952,208 @@ def test_a_save_that_would_drop_a_header_goes_to_a_copy(put, data):
         path=str(original), document=json.loads(loaded.body),
         base_revision=loaded.headers["X-VAF-Revision"]), _request(TENANT)))
     assert out["redirected"] is True and original.read_bytes() == data
+
+
+_NS = (W_NS + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+       ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+       ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+       ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+       ' xmlns:v="urn:schemas-microsoft-com:vml"')
+# A paragraph's children the model does not take, each around `{0}`.
+_OUTSIDE = {
+    "link": '<w:hyperlink r:id="rId900">{0}</w:hyperlink>',
+    "content_control": "<w:sdt><w:sdtContent>{0}</w:sdtContent></w:sdt>",
+    "simple_field": '<w:fldSimple w:instr=" DATE ">{0}</w:fldSimple>',
+    "smart_tag": '<w:smartTag w:element="place">{0}</w:smartTag>',
+    "text_box": "<w:r><w:drawing><w:txbxContent><w:p>{0}</w:p></w:txbxContent></w:drawing></w:r>",
+    "alternative": "<w:r><mc:AlternateContent><mc:Choice><w:p>{0}</w:p></mc:Choice></mc:AlternateContent></w:r>",
+    "old_shape": "<w:r><w:pict><v:textbox><w:txbxContent><w:p>{0}</w:p></w:txbxContent></v:textbox></w:pict></w:r>",
+}
+_WORDLESS = {
+    "page_number": '<w:fldSimple w:instr=" PAGE "/>',
+    "field_in_runs": '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText>'
+                     '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>',
+    "footnote": '<w:r><w:footnoteReference w:id="2"/></w:r>',
+    "symbol": '<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>',
+    "formula": "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>",
+    "shape": "<w:r><w:drawing/></w:r>",
+}
+_NESTED = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{0}</w:tc></w:tr></w:tbl>"
+
+
+def _document(body: str = "", header: str = "", footer: str = "", pictures: tuple = ()) -> bytes:
+    """A document with this XML in its body and its ordinary header and footer. ``pictures`` of
+    seeds are there as rId101, rId102 and so on, for the body and for the header."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import parse_xml
+    d = docx.Document()
+    section = d.sections[0]
+    for part, xml in ((section.header, header), (section.footer, footer)):
+        if xml:
+            part.is_linked_to_previous = False
+            for child in list(part._element):
+                part._element.remove(child)
+            part._element.extend(parse_xml(f"<w:x {_NS}>{xml}</w:x>"))
+    for block in list(parse_xml(f"<w:x {_NS}>{body}</w:x>")):
+        d.element.body.insert(len(d.element.body) - 1, block)
+    for place in [d.part] + ([section.header.part] if header else []):
+        for n, seed in enumerate(pictures, 1):
+            image = d.part.package.get_or_add_image_part(io.BytesIO(_png(seed)))
+            place.rels.add_relationship(RT.IMAGE, image, f"rId{100 + n}")
+    return saved(d)
+
+
+def _picture(number: int) -> str:
+    return f'<w:r><w:drawing><a:blip r:embed="rId{100 + number}"/></w:drawing></w:r>'
+
+
+def _cell(xml: str, props: str = "") -> str:
+    return _NESTED.format(f"<w:tcPr>{props}</w:tcPr>{xml}<w:p/>")
+
+
+_PLACE = {"body": lambda xml: {"body": f"<w:p>{_RUN}{xml}</w:p>"},
+          "cell": lambda xml: {"body": _cell(f"<w:p>{_RUN}{xml}</w:p>")},
+          "header": lambda xml: {"header": f"<w:p>{_RUN}{xml}</w:p>"},
+          "footer": lambda xml: {"footer": f"<w:p>{_RUN}{xml}</w:p>"}}
+
+
+@pytest.mark.parametrize("place", list(_PLACE))
+@pytest.mark.parametrize("name", [*_OUTSIDE, *_WORDLESS])
+def test_what_the_model_leaves_out_of_a_paragraph_counts_as_lost(place, name):
+    """MUTATIONS: ask the text only - red; the header only - red; leave out the cells - red;
+    count only the runs of a paragraph - red."""
+    xml = _OUTSIDE[name].format(_RUN) if name in _OUTSIDE else _WORDLESS[name]
+    assert _word_losses(_document(**_PLACE[place](xml))) == ["content_left_out"]
+
+
+@pytest.mark.parametrize("content", [
+    {"header": _cell(f"<w:p>{_RUN}</w:p>")}, {"footer": _cell(f"<w:p>{_RUN}</w:p>")},
+    {"body": _cell(_cell(f"<w:p>{_RUN}</w:p>"))},
+    {"body": _cell(f"<w:p>{_RUN}</w:p>", '<w:gridSpan w:val="0"/>')},
+    {"body": "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>" + "".join(
+        f"<w:tr><w:tc><w:tcPr>{merge}</w:tcPr><w:p>{_RUN}</w:p></w:tc></w:tr>"
+        for merge in ('<w:vMerge w:val="restart"/>', "<w:vMerge/>")) + "</w:tbl>"},
+    {"header": f"<w:sdt><w:sdtContent><w:p>{_RUN}</w:p></w:sdtContent></w:sdt>"},
+    {"header": f"<w:p>{_picture(1)}</w:p>", "pictures": (1,)},
+    {"body": _cell(f"<w:p>{_picture(1)}</w:p>"), "pictures": (1,)},
+    {"body": f"<w:p>{_OUTSIDE['link'].format(_picture(1))}</w:p>", "pictures": (1,)},
+], ids=["table_in_a_header", "table_in_a_footer", "table_in_a_cell", "cell_of_no_width",
+        "below_a_merged_cell", "control_in_a_header", "picture_in_a_header", "picture_in_a_cell", "picture_in_a_link"])
+def test_a_table_or_picture_the_model_leaves_out_counts_as_lost(content):
+    """MUTATIONS: ask a header for its paragraphs only - red; take a picture anywhere - red."""
+    assert _word_losses(_document(**content)) == ["content_left_out"]
+
+
+def test_a_document_the_model_takes_whole_reports_nothing():
+    """Text, tabs, breaks and a hyphen in the text, a cell, the header and the footer, a merged
+    cell, a picture in the text, a bookmark, and an empty link and content control.
+    MUTATION: count any element that is not a run - red."""
+    full = ('<w:p><w:pPr><w:keepNext/></w:pPr><w:bookmarkStart w:id="1" w:name="x"/><!-- note -->'
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t><w:noBreakHyphen/><w:tab/><w:br/><w:softHyphen/>'
+            '<w:lastRenderedPageBreak/></w:r><w:bookmarkEnd w:id="1"/><w:proofErr w:type="spellEnd"/>'
+            '<w:hyperlink r:id="rId900"><w:r><w:t> </w:t></w:r></w:hyperlink>'
+            "<w:sdt><w:sdtPr/><w:sdtContent/></w:sdt></w:p>")
+    rows = "".join(f'<w:tr><w:tc><w:tcPr><w:vMerge w:val="{merge}"/></w:tcPr>{cell}</w:tc></w:tr>'
+                   for merge, cell in (("restart", full), ("continue", "<w:p/>")))
+    table = f"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}</w:tbl>"
+    data = _document(f"{full}{table}<w:p>{_picture(1)}</w:p>", full, full, (1,))
+    assert _word_losses(data) == []
+
+
+@pytest.mark.parametrize("name", ["link", "content_control", "simple_field", "table"])
+def test_a_save_that_would_drop_text_goes_to_a_copy(put, name):
+    """Through the editor's own load and save routes; the text stands in the original as before.
+    MUTATION: leave the check out - red."""
+    from vaf.harness import web_server as ws
+    data = _document(**({"header": _cell(f"<w:p>{_RUN}</w:p>")} if name == "table"
+                        else _PLACE["body"](_OUTSIDE[name].format(_RUN))))
+    original = put("linked.docx", data)
+    loaded = asyncio.run(ws.get_file_as_docx_model(_request(TENANT), str(original)))
+    assert json.loads(loaded.headers["X-VAF-Loss"]) == ["content_left_out"]
+    out = asyncio.run(ws.save_file_as_docx_native(ws.FileSaveDocxNativeRequest(
+        path=str(original), document=json.loads(loaded.body),
+        base_revision=loaded.headers["X-VAF-Revision"]), _request(TENANT)))
+    assert out["redirected"] is True and original.read_bytes() == data
+
+
+def _fuzz_words(rng) -> tuple:
+    """(a document, the words and pictures drawn into it, whether all stand where the model
+    takes them)."""
+    import base64
+    marks, whole = [], True
+
+    def word():
+        marks.append(f"W{len(marks)}Z")
+        return f"<w:r><w:t>{marks[-1]}</w:t></w:r>"
+
+    def paragraph(place, depth=0):
+        nonlocal whole
+        out = ""
+        for _ in range(rng.randrange(1, 4)):
+            draw = rng.random()
+            if draw < outside and depth < 3:
+                whole = False
+                inner = word() if rng.random() < 0.7 else paragraph("cell", depth + 1)[5:-6]
+                out += rng.choice(list(_OUTSIDE.values())).format(inner)
+            elif draw > 0.93:
+                number = rng.randrange(1, 4)
+                marks.append(base64.b64encode(pictures[number - 1]).decode())
+                whole = whole and place == "body"
+                out += _picture(number)
+            else:
+                out += word()
+        return f"<w:p>{out}</w:p>"
+
+    def table(place, depth=0):
+        nonlocal whole
+        rows, above = "", 0
+        for _ in range(rng.randrange(1, 4)):
+            cells = ""
+            for _ in range(2):
+                merge = rng.random() < 0.15 and above
+                span = 0 if rng.random() < outside / 4 else 1
+                inner = "<w:p/>" if merge and rng.random() < 0.7 else paragraph("cell")
+                whole = whole and place == "body" and not (inner != "<w:p/>" and (merge or not span))
+                if depth < 2 and rng.random() < outside / 2:
+                    whole, inner = False, table("cell", depth + 1) + inner
+                props = "<w:vMerge/>" if merge else '<w:vMerge w:val="restart"/>'
+                cells += f'<w:tc><w:tcPr><w:gridSpan w:val="{span}"/>{props}</w:tcPr>{inner}</w:tc>'
+            above, rows = 1, rows + f"<w:tr>{cells}</w:tr>"
+        grid = "<w:gridCol/><w:gridCol/>"
+        return f"<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"
+
+    outside = rng.choice([0, 0, 0.1, 0.4])
+    pictures = [_png(seed) for seed in (1, 2, 3)]
+    body = "".join(paragraph("body") if rng.random() < 0.7 else table("body")
+                   for _ in range(rng.randrange(1, 5)))
+    around = [("" if rng.random() < 0.5 else paragraph(place) if rng.random() > outside / 2
+               else table(place)) for place in ("header", "footer")]
+    return _document(body, *around, (1, 2, 3)), marks, whole
+
+
+def _fuzz_left_out(seed: int, draws: int) -> tuple:
+    rng, wrong, clean = random.Random(seed), [], 0
+    for _ in range(draws):
+        data, marks, whole = _fuzz_words(rng)
+        try:
+            fields, pieces = office_convert._convert_local([data], "word", _ask("model", True))
+        except OfficeFileUnreadable:  # a merge below a cell of no width: the editor shows nothing
+            continue
+        model = b"".join(pieces).decode("utf-8")
+        missing = [mark for mark in marks if mark not in model]
+        clean += whole
+        if (fields["losses"] == []) != whole or (missing and not fields["losses"]):
+            wrong.append((fields["losses"], whole, missing[:3], data))
+    return wrong, clean
+
+
+def test_fuzz_every_word_is_in_the_model_or_counts_as_lost():
+    """Words and pictures drawn into links, controls, fields, boxes, nested and merged tables,
+    headers and footers: none is missing from the model without a report, and a document the
+    model takes whole reports nothing."""
+    wrong, clean = _fuzz_left_out(924, 150)
+    assert not wrong, [w[:3] for w in wrong[:3]]
+    assert 30 < clean < 120
 
 
 def test_a_loss_that_cannot_be_judged_still_shows_the_file(monkeypatch, files):
@@ -1202,8 +1405,8 @@ def _shape_ok(answer, frame, kind, want, losses) -> bool:
     if codes and not losses:
         return False
     if codes != ["unreadable"]:
-        known = {"word": ["comments", "image_data_missing", "tracked_changes",
-                          "unsupported_block"],
+        known = {"word": ["comments", "content_left_out", "first_or_even_headers",
+                          "image_data_missing", "tracked_changes", "unsupported_block"],
                  "powerpoint": ["layout", "non_text_shapes", "too_large"]}[kind]
         if codes != [k for k in known if k in codes]:
             return False
@@ -1263,7 +1466,7 @@ def _own_tags_only(text: str) -> bool:
 def _fuzz_answers(rng, draws: int, monkeypatch) -> tuple:
     """(answers handed on, those the second reading of the protocol judges otherwise)."""
     odd = [None, True, -1, 1.0, "1", [], {}, 10**7, 10**12, float("nan")]
-    codes = ["comments", "image_data_missing", "tracked_changes", "unsupported_block", "layout",
+    codes = ["comments", "content_left_out", "tracked_changes", "unsupported_block", "layout",
              "non_text_shapes", "too_large", "unreadable", "other", 7, None]
     accepted, wrong = 0, []
     for _ in range(draws):

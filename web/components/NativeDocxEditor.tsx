@@ -689,6 +689,28 @@ function ensureParagraphHasRun(paragraph: NativeDocxParagraph): NativeDocxParagr
   };
 }
 
+/**
+ * `source` with the text `text` and what was changed in `edited`, the paragraph as the editor
+ * shows it: its whole text in the format of the first run. So the runs are given only what was
+ * changed in the toolbar; everything else stays their own.
+ */
+function withEditedText(source: NativeDocxParagraph, edited: NativeDocxParagraph, text: string): NativeDocxParagraph {
+  const { runs } = ensureParagraphHasRun(source);
+  const [shown] = ensureParagraphHasRun(edited).runs;
+  const format: Partial<NativeDocxRun> = {};
+  const take = <K extends keyof NativeDocxRun>(key: K) => {
+    if (shown[key] !== runs[0][key]) format[key] = shown[key];
+  };
+  (['bold', 'italic', 'underline', 'font_name', 'font_size_pt', 'color'] as const).forEach(take);
+  return {
+    ...source,
+    alignment: edited.alignment,
+    style_name: edited.style_name,
+    list_kind: edited.list_kind,
+    runs: replaceRunsText(runs, text).map((run) => ({ ...run, ...format })),
+  };
+}
+
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 
 // The document is shown in a clean serif (like the Document Viewer / a real Word print);
@@ -1160,43 +1182,23 @@ export default function NativeDocxEditor({
   const updateSelectedParagraph = (updater: (p: NativeDocxParagraph) => NativeDocxParagraph, coalesceKey?: string) => {
     if (!selectedBlock) return;
     updateDocument((d) => {
-      if (selectedBlock.kind === 'header') d.sections[selectedBlock.sectionIndex].header.paragraphs[selectedBlock.paragraphIndex] = updater(ensureParagraphHasRun(d.sections[selectedBlock.sectionIndex].header.paragraphs[selectedBlock.paragraphIndex]));
-      else if (selectedBlock.kind === 'footer') d.sections[selectedBlock.sectionIndex].footer.paragraphs[selectedBlock.paragraphIndex] = updater(ensureParagraphHasRun(d.sections[selectedBlock.sectionIndex].footer.paragraphs[selectedBlock.paragraphIndex]));
-      else {
-        const b = d.sections[selectedBlock.sectionIndex].blocks[selectedBlock.blockIndex];
-        if (b.type === 'paragraph') {
-          if (
-            selectedRenderedBlock?.block.type === 'paragraph' &&
-            typeof selectedRenderedBlock.startOffset === 'number' &&
-            typeof selectedRenderedBlock.endOffset === 'number'
-          ) {
-            const fullText = flattenParagraphText(b);
-            const updatedSlice = updater(selectedRenderedBlock.block);
-            const replacementText = flattenParagraphText(updatedSlice);
-            const nextText =
-              fullText.slice(0, selectedRenderedBlock.startOffset) +
-              replacementText +
-              fullText.slice(selectedRenderedBlock.endOffset);
-            const { runs, ...paragraph } = ensureParagraphHasRun(b);
-            const edited = ensureParagraphHasRun(updatedSlice).runs[0];
-            // The slice carries the format of the first run for the whole text. A run is given
-            // only what was changed in the toolbar; everything else stays its own.
-            const format: Partial<NativeDocxRun> = {};
-            const take = <K extends keyof NativeDocxRun>(key: K) => {
-              if (edited[key] !== runs[0][key]) format[key] = edited[key];
-            };
-            (['bold', 'italic', 'underline', 'font_name', 'font_size_pt', 'color'] as const).forEach(take);
-            d.sections[selectedBlock.sectionIndex].blocks[selectedBlock.blockIndex] = {
-              ...paragraph,
-              alignment: updatedSlice.alignment,
-              style_name: updatedSlice.style_name,
-              list_kind: updatedSlice.list_kind,
-              runs: replaceRunsText(runs, nextText).map((run) => ({ ...run, ...format })),
-            };
-          } else {
-            d.sections[selectedBlock.sectionIndex].blocks[selectedBlock.blockIndex] = updater(ensureParagraphHasRun(b));
-          }
-        }
+      const section = d.sections[selectedBlock.sectionIndex];
+      if (selectedBlock.kind !== 'block') {
+        const { paragraphs } = selectedBlock.kind === 'header' ? section.header : section.footer;
+        const p = paragraphs[selectedBlock.paragraphIndex];
+        const edited = updater(ensureParagraphHasRun(p));
+        paragraphs[selectedBlock.paragraphIndex] = withEditedText(p, edited, flattenParagraphText(edited));
+        return d;
+      }
+      const b = section.blocks[selectedBlock.blockIndex];
+      if (b.type === 'paragraph') {
+        const shown = selectedRenderedBlock?.block.type === 'paragraph' ? selectedRenderedBlock : null;
+        const edited = updater(ensureParagraphHasRun((shown?.block as NativeDocxParagraph | undefined) ?? b));
+        const fullText = flattenParagraphText(b);
+        // A page may show only a part of the paragraph: that part is put back into its place.
+        const text = fullText.slice(0, shown?.startOffset ?? 0) + flattenParagraphText(edited)
+          + fullText.slice(shown?.endOffset ?? fullText.length);
+        section.blocks[selectedBlock.blockIndex] = withEditedText(b, edited, text);
       }
       return d;
     }, coalesceKey);
@@ -1590,7 +1592,9 @@ function DocxBlockPreview({
 }) {
   const t = useTranslations('wordEditor');
   const editableSafe = editableParagraph ? ensureParagraphHasRun(editableParagraph) : null;
-  const editableRun = editableSafe?.runs[0] ?? null;
+  // The box holds the whole text in the format of the first run; `withEditedText` puts it back.
+  const editableRun = editableSafe
+    ? { ...editableSafe.runs[0], text: flattenParagraphText(editableSafe) } : null;
   const [draftText, setDraftText] = useState(editableRun?.text ?? '');
   const isFocusedRef = useRef(false);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1626,7 +1630,7 @@ function DocxBlockPreview({
         if (draftText === editableRun.text) return;
         onParagraphChange({
           ...editableSafe,
-          runs: editableSafe.runs.map((r, i) => i === 0 ? { ...r, text: draftText } : { ...r }),
+          runs: [{ ...editableRun, text: draftText }],
         });
       };
 
@@ -1645,7 +1649,7 @@ function DocxBlockPreview({
           }}
           onChange={(e) => { setDraftText(e.target.value); autosize(e.currentTarget); }}
           onBlur={() => { isFocusedRef.current = false; commitDraft(); }}
-          className="block w-full resize-none overflow-hidden rounded-lg border border-gray-200 bg-white/90 px-0 py-0 text-sm text-gray-900 focus:border-blue-400 focus:outline-none focus:ring-0"
+          className="block w-full resize-none overflow-hidden rounded-lg border-0 bg-white/90 px-0 py-0 text-sm text-gray-900 focus:outline-none focus:ring-0"
           style={{
             textAlign: editableSafe.alignment as any,
             // Match the rendered document look so editing a paragraph doesn't change it.

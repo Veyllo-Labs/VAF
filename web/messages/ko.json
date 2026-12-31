@@ -3613,6 +3613,7 @@
     "loss_image_data_missing": "그림",
     "loss_comments": "메모",
     "loss_tracked_changes": "변경 내용 추적",
+    "loss_content_left_out": "편집기가 가져오지 않는 텍스트나 그림(예: 링크, 페이지 번호 같은 필드, 텍스트 상자, 각주)",
     "loss_first_or_even_headers": "첫 페이지나 짝수 페이지에만 있는 머리글과 바닥글",
     "loss_unreadable": "읽을 수 없었던 내용",
     "copySavedTitle": "사본으로 저장했어요",

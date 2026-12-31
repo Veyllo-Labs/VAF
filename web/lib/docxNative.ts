@@ -292,38 +292,110 @@ export function replaceTextInNativeDocx(
   return next;
 }
 
+// A word, one character of a script written without spaces, or any other single character.
+const WORDS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]\p{M}*|(?:[^\P{L}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]\p{M}*)+|\p{N}+|[^]/gu;
+// More changed words than this in one edit count as one change; the effort grows with its square.
+const MAX_CHANGED_WORDS = 1000;
+
+/** What differs between two texts, word by word: `[from, to)` of the old one became `added`. */
+function changedParts(old: string, text: string): Array<{ from: number; to: number; added: string }> {
+  const a = old.match(WORDS) ?? [];
+  const b = text.match(WORDS) ?? [];
+  // Myers: how far along each diagonal (its place in `a` less its place in `b`) one gets with
+  // `d` changes. `steps` keeps every round, to read the way back.
+  const steps: Array<Map<number, number>> = [];
+  let reach = new Map<number, number>([[1, 0]]);
+  let found = false;
+  for (let d = 0; d <= Math.min(a.length + b.length, MAX_CHANGED_WORDS) && !found; d += 1) {
+    steps.push(reach);
+    const next = new Map<number, number>();
+    for (let k = -d; k <= d && !found; k += 2) {
+      const down = k === -d || (k !== d && (reach.get(k - 1) ?? -1) < (reach.get(k + 1) ?? -1));
+      let x = down ? reach.get(k + 1)! : reach.get(k - 1)! + 1;
+      while (x < a.length && x - k < b.length && a[x] === b[x - k]) x += 1;
+      next.set(k, x);
+      found = x >= a.length && x - k >= b.length;
+    }
+    reach = next;
+  }
+  if (!found) return [{ from: 0, to: old.length, added: text }];
+  const keptA = new Array<number>(a.length).fill(-1);
+  let x = a.length;
+  let y = b.length;
+  for (let d = steps.length - 1; d >= 0; d -= 1) {
+    const before = steps[d];
+    const k = x - y;
+    const down = k === -d || (k !== d && (before.get(k - 1) ?? -1) < (before.get(k + 1) ?? -1));
+    const from = d === 0 ? 0 : down ? before.get(k + 1)! : before.get(k - 1)! + 1;
+    while (x > from) { x -= 1; y -= 1; keptA[x] = y; }
+    if (d > 0) { if (down) y -= 1; else x -= 1; }
+  }
+  const parts: Array<{ from: number; to: number; added: string }> = [];
+  let at = 0;
+  let j = 0;
+  let open: { from: number; to: number; added: string } | null = null;
+  for (let i = 0; i <= a.length; i += 1) {
+    const until = i < a.length ? keptA[i] : b.length;
+    if (until > j) {
+      open = open ?? { from: at, to: at, added: '' };
+      open.added += b.slice(j, until).join('');
+      j = until;
+    }
+    if (i < a.length && until < 0) {
+      open = open ?? { from: at, to: at, added: '' };
+      open.to += a[i].length;
+    } else if (open) {
+      parts.push(open);
+      open = null;
+    }
+    if (i < a.length) { at += a[i].length; if (until >= 0) j += 1; }
+  }
+  return parts;
+}
+
 /**
- * The runs of a paragraph after its text became `text`. Only what differs from the old text
- * changes: the characters that stay keep their run, and with it their formatting. What is typed
- * over other text takes that text's formatting, and what is added that of the character before it.
+ * The runs of a paragraph after its text became `text`. The words that stay keep their run, and
+ * with it their formatting, also between two changes. What is typed over other text takes that
+ * text's formatting, and what is added that of the character before it.
  */
 export function replaceRunsText(runs: NativeDocxRun[], text: string): NativeDocxRun[] {
   if (runs.length === 0) return runs;
   const old = runs.map((run) => run.text).join('');
-  const shorter = Math.min(old.length, text.length);
-  let from = 0;
-  while (from < shorter && old[from] === text[from]) from += 1;
-  // Two different emoji can share one of their two halves: those belong to what differs.
-  if (from > 0 && /[\ud800-\udbff]/.test(old[from - 1])) from -= 1;
-  let same = 0;
-  while (same < shorter - from && old[old.length - 1 - same] === text[text.length - 1 - same]) same += 1;
-  if (same > 0 && /[\udc00-\udfff]/.test(old[old.length - same])) same -= 1;
-  const to = old.length - same;
-  const added = text.slice(from, text.length - same);
-  const anchor = to > from ? from : Math.max(0, from - 1);
-  let at = 0;
-  let placed = false;
-  const next = runs.map((run) => {
-    const start = at;
-    at += run.text.length;
-    const before = run.text.slice(0, Math.max(0, from - start));
-    const after = run.text.slice(Math.max(0, to - start));
-    const here = !placed && (anchor < at || at === old.length);
-    placed = placed || here;
-    return { ...run, text: before + (here ? added : '') + after };
-  });
-  const filled = next.filter((run) => run.text !== '');
-  return filled.length > 0 ? filled : [next[0]];
+  const ends: number[] = [];
+  runs.forEach((run) => ends.push((ends[ends.length - 1] ?? 0) + run.text.length));
+  const out = runs.map(() => '');
+  let run = 0;
+  const at = (position: number) => {
+    while (ends[run] <= position && ends[run] < old.length) run += 1;
+    return run;
+  };
+  let done = 0;
+  const keep = (until: number) => {
+    while (done < until) {
+      const here = at(done);
+      const stop = Math.min(until, ends[here]);
+      out[here] += old.slice(done, stop);
+      done = stop;
+    }
+  };
+  for (const part of changedParts(old, text)) {
+    // Within a changed word only the characters that differ, whole ones: emoji have two halves.
+    const was = Array.from(old.slice(part.from, part.to));
+    const now = Array.from(part.added);
+    let from = part.from;
+    let to = part.to;
+    while (was.length && now.length && was[0] === now[0]) { from += was.shift()!.length; now.shift(); }
+    while (was.length && now.length && was[was.length - 1] === now[now.length - 1]) {
+      to -= was.pop()!.length;
+      now.pop();
+    }
+    keep(from);
+    if (now.length > 0) out[at(to > from ? from : Math.max(0, from - 1))] += now.join('');
+    done = to;
+  }
+  keep(old.length);
+  const filled = runs.map((r, i) => ({ ...r, text: out[i] })).filter((r) => r.text !== '');
+  return filled.length > 0 ? filled : [{ ...runs[0], text: '' }];
 }
 
 function collapseRunsToText(p: NativeDocxParagraph, text: string): void {

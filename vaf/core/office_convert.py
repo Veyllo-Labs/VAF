@@ -56,8 +56,8 @@ RESULT_LIMITS = {"text": 32 * 1024 * 1024, "html": 32 * 1024 * 1024,
                  "model": 350 * 1024 * 1024}
 # What saving from the editor can lose, by kind; ``unreadable`` stands alone and means the
 # file could not be judged, which counts as a loss.
-LOSS_CODES = {"word": ("comments", "first_or_even_headers", "image_data_missing",
-                       "tracked_changes", "unsupported_block"),
+LOSS_CODES = {"word": ("comments", "content_left_out", "first_or_even_headers",
+                       "image_data_missing", "tracked_changes", "unsupported_block"),
               "powerpoint": ("layout", "non_text_shapes", "too_large")}
 UNREADABLE = "unreadable"
 # What the editor shows of a deck, and therefore all it can write back: the loss report counts
@@ -282,6 +282,7 @@ def _convert_word(held: list, request: dict, fields: dict, in_worker: bool) -> l
 # Text inserted, deleted, or moved from one place to another while changes were tracked.
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+_EMBED = _REL_ID[:-2] + "embed"
 _TRACKED = tuple(_W + name for name in ("ins", "del", "moveFrom", "moveTo"))
 
 
@@ -299,23 +300,84 @@ def _package_losses(source: io.BytesIO, doc) -> set:
                                   if isinstance(part, (HeaderPart, FooterPart))]
     if any(next(element.iter(*_TRACKED), None) is not None for element in texts):
         lost.add("tracked_changes")
+    if _content_left_out(doc):
+        lost.add("content_left_out")
     if _own_first_or_even_headers(doc):
         lost.add("first_or_even_headers")
     return lost
 
 
 # What a run may hold and still show nothing. Text is asked for its characters.
-_BLANK_IN_RUN = frozenset(_W + name for name in ("rPr", "tab", "ptab", "br", "cr",
-                                                 "lastRenderedPageBreak"))
+_BLANK_IN_RUN = frozenset(_W + name for name in (
+    "rPr", "tab", "ptab", "br", "cr", "lastRenderedPageBreak", "softHyphen",
+    "commentReference", "annotationRef"))
+_MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
+_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
 
 
 def _shows_something(element) -> bool:
-    """Whether a header or footer holds more than empty paragraphs."""
-    if next(element.iter(_W + "tbl"), None) is not None:
+    """Whether a part of a document holds more than empty paragraphs. A field counts without
+    a stored text too: Word works it out."""
+    if next(element.iter(_W + "tbl", _W + "fldSimple", _MATH_TEXT), None) is not None:
         return True
     return any((child.text or "").strip() if child.tag == _W + "t"
                else child.tag not in _BLANK_IN_RUN
-               for run in element.iter(_W + "r") for child in run)
+               for run in element.iter(_W + "r") for child in run.iterchildren("*"))
+
+
+def _content_left_out(doc) -> bool:
+    """Whether the text, a table cell, or an ordinary header or footer shows something the
+    editor's model does not take over. This follows what ``docx_import`` reads: the runs that
+    stand directly in a paragraph, their text, and in the text itself their pictures. All else
+    that shows something is left out, whatever it is: a link, a field, a text box, a footnote
+    mark, a table in a header. Tracked changes and unsupported blocks have codes of their own."""
+    parts = doc.part.related_parts
+    body = doc.part.element.body
+    if any(_block_left_out(block, parts) for block in body.iterchildren(_W + "p", _W + "tbl")):
+        return True
+    ordinary = {reference.get(_REL_ID) for section in doc.sections
+                for reference in section._sectPr.iterchildren(_W + "headerReference",
+                                                              _W + "footerReference")
+                if reference.get(_W + "type") not in ("first", "even")}
+    return any(_shows_something(block) if block.tag != _W + "p" else _block_left_out(block)
+               for rel_id in ordinary if rel_id in parts
+               for block in parts[rel_id].element.iterchildren("*"))
+
+
+def _block_left_out(block, pictures=None) -> bool:
+    """The same for one paragraph or table. ``pictures`` are the parts a picture can be read
+    from, where the model takes pictures at all."""
+    if block.tag == _W + "p":
+        for child in block.iterchildren("*"):
+            if child.tag == _W + "r":
+                if any(_run_child_left_out(piece, pictures) for piece in child.iterchildren("*")):
+                    return True
+            elif child.tag != _W + "pPr" and child.tag not in _TRACKED and _shows_something(child):
+                return True
+        return False
+    for row in block.iterchildren("*"):
+        if row.tag != _W + "tr":
+            if _shows_something(row):
+                return True
+            continue
+        for cell in row.iterchildren("*"):
+            # A cell that continues the one above is read as that one, one of no width not at all.
+            taken = cell.tag == _W + "tc" and cell.vMerge != "continue" and cell.grid_span > 0
+            for piece in cell.iterchildren("*"):
+                if (_block_left_out(piece) if taken and piece.tag == _W + "p"
+                        else _shows_something(piece)):
+                    return True
+    return False
+
+
+def _run_child_left_out(piece, pictures) -> bool:
+    if piece.tag in _BLANK_IN_RUN or piece.tag in (_W + "t", _W + "noBreakHyphen"):
+        return False
+    if not pictures or piece.tag != _W + "drawing" or _shows_something(piece):
+        return True
+    # A drawing without a picture is a shape or a chart.
+    embedded = [blip.get(_EMBED) for blip in piece.iter(_BLIP)]
+    return not embedded or any(rel_id not in pictures for rel_id in embedded)
 
 
 def _own_first_or_even_headers(doc) -> bool:

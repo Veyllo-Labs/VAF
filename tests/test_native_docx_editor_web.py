@@ -182,36 +182,109 @@ def test_the_toolbar_formats_the_whole_paragraph_and_only_what_was_pressed(tmp_p
 
 
 def test_text_that_stays_keeps_its_run():
-    """Fixed cases, then 3,000 random edits (seed 11): the text is always the one asked for, no
-    character that was not touched changes its run, and no run holds half a character.
-    MUTATION: put what is added into the first run - red."""
-    runs = [{"id": str(i), "text": t} for i, t in enumerate(("ab", "CD", "ef"))]
+    """MUTATIONS: put what is added into the first run - red; take everything between the first
+    and the last change as one - red; compare the halves of an emoji - red."""
+    def replaced(texts, text):
+        runs = [{"id": str(i), "text": t} for i, t in enumerate(texts)]
+        return _run(_LIB, f"m.replaceRunsText({json.dumps(runs)}, {json.dumps(text)}).map((r) => [r.text, +r.id])")
+
     cases = {"abCDef!": ["ab", "CD", "ef!"], "abXDef": ["ab", "XD", "ef"], "abCDxef": ["ab", "CDx", "ef"],
              "zabCDef": ["zab", "CD", "ef"], "abef": ["ab", "ef"], "aZf": ["aZ", "f"], "": [""]}
-    out = _run(_LIB, f"{json.dumps(list(cases))}.map((t) => m.replaceRunsText({json.dumps(runs)}, t).map((r) => r.text))")
-    assert out == list(cases.values())
+    for text, want in cases.items():
+        assert [t for t, _ in replaced(("ab", "CD", "ef"), text)] == want
+    # Two changes in one visit to the box: what stands between them stays as it was.
+    assert replaced(["Plain, ", "bold", " and plain."], "Plain; bold and plain!") == [
+        ["Plain; ", 0], ["bold", 1], [" and plain!", 2]]
+    assert replaced(["Note:", " the meeting is on monday"], "Notes: the meeting is on Monday") == [
+        ["Notes:", 0], [" the meeting is on Monday", 1]]
+    assert replaced(["\u4eca\u65e5\u306f", "\u6674", "\u308c\u3067\u3059"],
+                    "\u660e\u65e5\u306f\u6674\u308c\u3067\u3057") == [
+        ["\u660e\u65e5\u306f", 0], ["\u6674", 1], ["\u308c\u3067\u3057", 2]]
     # Two emoji that share their second half, in runs of their own.
-    emoji = [{"id": str(i), "text": t} for i, t in enumerate(("e", "e\U0001fa00b"))]
-    out = _run(_LIB, f"m.replaceRunsText({json.dumps(emoji)}, {json.dumps(chr(0x1F600) + 'b')}).map((r) => r.text)")
-    assert out == ["\U0001f600", "b"]
-    bad = _run(_LIB, r"""(() => {
-      let x = 11; const next = (n) => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % n; };
-      const letters = ['a', 'b', ' ', '\u00e9', '\ud83d\ude00', '\ud83d\ude01', '\ud83e\ude00'];
-      const word = (n) => Array.from({ length: next(n) }, () => letters[next(letters.length)]).join('');
-      const half = (t) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t);
-      for (let k = 0; k < 3000; k += 1) {
-        const runs = Array.from({ length: 1 + next(4) }, (_, i) => ({ id: String(i), text: word(5) }));
-        const old = Array.from(runs.map((r) => r.text).join(''));
-        const from = next(old.length + 1), to = from + next(old.length - from + 1);
-        const text = [...old.slice(0, from), word(5), ...old.slice(to)].join('');
-        const out = m.replaceRunsText(runs, text);
-        const owner = (rs) => rs.flatMap((r) => Array.from(r.text).map((c) => c + r.id));
-        const was = owner(runs), is = owner(out);
-        let a = 0; while (a < Math.min(was.length, is.length) && was[a] === is[a]) a += 1;
-        let z = 0; while (z < Math.min(was.length, is.length) - a && was[was.length - 1 - z] === is[is.length - 1 - z]) z += 1;
-        if (out.map((r) => r.text).join('') !== text || out.some((r) => half(r.text))
-            || a + z < from + (old.length - to)) return [runs, text, out];
-      }
-      return null;
-    })()""")
-    assert bad is None, bad
+    assert replaced(["e", "e\U0001fa00b"], "\U0001f600b") == [["\U0001f600", 0], ["b", 1]]
+    # A rewritten sentence has no stray letters of the bold word it had.
+    assert replaced(["we saw ", "bold", " text"], "lob dollar") == [["lob dollar", 0]]
+
+
+_FUZZ_RUNS = r"""(() => {
+  let x = SEED; const next = (n) => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % n; };
+  const bits = ['ab', 'b', 'Cd', ' ', ' ', ' ', ',', '.', '7', '\u00e9', '\u65e5', '\u0e01', '\ud83d\ude00',
+                '\ud83d\ude01', '\ud83e\ude00'];
+  const some = (n) => Array.from({ length: next(n) }, () => bits[next(bits.length)]).join('');
+  const half = (t) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t);
+  // Another reading of what a word is: letters, or digits, of a script with spaces, else one character.
+  const words = (chars) => { const out = []; let kind = null;
+    chars.forEach(([c, mark]) => { const k = /[a-z\u00e9]/i.test(c) ? 'l' : /[0-9]/.test(c) ? 'd' : null;
+      if (k && k === kind) { const w = out[out.length - 1]; w[0] += c; w[1].push(mark); } else out.push([c, [mark]]);
+      kind = k; }); return out; };
+  const common = (a, b) => { let row = new Array(b.length + 1).fill(0);
+    a.forEach((p) => { const now = [0]; b.forEach((q, j) => now.push(p === q ? row[j] + 1 : Math.max(row[j + 1], now[j]))); row = now; });
+    return row[b.length]; };
+  let kept = 0;
+  for (let k = 0; k < DRAWS; k += 1) {
+    const runs = Array.from({ length: 1 + next(4) }, (_, i) => ({ id: String(i), text: some(9) }));
+    let marked = runs.flatMap((r) => Array.from(r.text)).map((c, i) => [c, i]);
+    for (let n = 1 + next(3); n > 0; n -= 1) {
+      const from = next(marked.length + 1);
+      marked.splice(from, next(Math.min(5, marked.length - from + 1)), ...Array.from(some(4)).map((c) => [c, -1]));
+    }
+    const text = marked.map(([c]) => c).join('');
+    const out = m.replaceRunsText(runs, text);
+    // Words nothing was typed into, cut out of or joined to: that many at least keep their runs.
+    const was = words(runs.flatMap((r) => Array.from(r.text)).map((c, i) => [c, i]));
+    const whole = new Set(was.map((w) => w[1].join()));
+    const stay = words(marked).filter((w) => whole.has(w[1].join())).length;
+    const owned = (rs) => words(rs.flatMap((r) => Array.from(r.text).map((c) => [c, r.id]))).map((w) => w.join());
+    kept += stay;
+    if (out.map((r) => r.text).join('') !== text || out.some((r) => half(r.text)) || common(owned(runs), owned(out)) < stay)
+      return [runs, text, out, stay];
+  }
+  return kept;
+})()"""
+
+
+def _fuzz_runs(seed, draws):
+    return _run(_LIB, _FUZZ_RUNS.replace("SEED", str(seed)).replace("DRAWS", str(draws)))
+
+
+def test_fuzz_the_words_nobody_touched_keep_their_runs():
+    """One to three separate splices per draw. The text is always the one asked for, no run holds
+    half a character, and as many words keep their runs as were left alone."""
+    kept = _fuzz_runs(11, 3000)
+    assert isinstance(kept, int) and kept > 3000, kept
+
+
+def test_a_large_rewrite_is_bounded():
+    """10,000 other words in place of 10,000: beyond the bound the text is one change."""
+    out = _run(_LIB, "(() => { const t = Date.now(); const words = (c) => Array.from({ length: 10000 }, (_, i) => c + i).join(' ');"
+                     "const runs = m.replaceRunsText([{ text: 'x ' + words('a') }, { text: ' end' }], words('b') + ' end');"
+                     "return [runs.map((r) => r.text).join('') === words('b') + ' end', Date.now() - t]; })()")
+    assert out[0] is True and out[1] < 5000
+
+
+def test_a_heading_or_header_is_edited_whole(tmp_path):
+    """The box holds the text of every run, and a commit gives it back to them; the toolbar
+    formats a header as it does the text. MUTATIONS: show the first run only - red; keep one run
+    of a header - red."""
+    box = _SRC[_SRC.index("  const editableSafe = "):_SRC.index("  const [draftText, setDraftText]")]
+    commit = _SRC[_SRC.index("      const commitDraft = () => {"):_SRC.index("      return (\n        <textarea")]
+    doc = _document()
+    doc["sections"][0]["blocks"][0] = _paragraph("p0", "Chapter ", "One", style_name="Heading 1")
+    doc["sections"][0]["header"]["paragraphs"] = [_paragraph("h0", "Report ", "2026", " draft")]
+    setup = (_EDIT % json.dumps(doc)).replace("const type =", "const old =") + f"""
+      const ensureParagraphHasRun = (p) => p, flattenParagraphText = m.flattenParagraphText;
+      const typed = (editableParagraph, change) => {{ let out = null; const onParagraphChange = (p) => {{ out = p; }};
+        {box} const draftText = change(editableRun.text); {commit} commitDraft(); return [editableRun.text, out]; }};
+      const runs = (p) => p.runs.map((r) => [r.text, r.bold, r.italic]);
+      const header = {{ kind: 'header', sectionIndex: 0, paragraphIndex: 0 }};"""
+    out = _editor(tmp_path, """(() => {
+      const h = shown(0)[0]; const [title, edited] = typed(h.block, (t) => t + ' and Two');
+      const [head, again] = typed(s.header.paragraphs[0], (t) => t.replace('Report', 'Letter').replace('draft', 'final'));
+      const italic = (p) => ({ ...p, runs: p.runs.map((r, i) => i === 0 ? { ...r, italic: true } : r) });
+      return [title, runs(m.edit(doc, m.click(s, h), () => edited).sections[0].blocks[0]),
+              head, runs(m.edit(doc, header, () => again).sections[0].header.paragraphs[0]),
+              runs(m.edit(doc, header, italic).sections[0].header.paragraphs[0])]; })()""", setup)
+    assert out == ["Chapter One", [["Chapter ", False, False], ["One and Two", True, False]],
+                   "Report 2026 draft",
+                   [["Letter ", False, False], ["2026", True, False], [" final", False, False]],
+                   [["Report ", False, True], ["2026", True, True], [" draft", False, True]]]

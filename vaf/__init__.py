@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     # No runtime import here — `import vaf` stays cheap (the real loading is in
     # __getattr__ below). Paired with the vaf/py.typed marker (PEP 561).
     from .core.log_helper import install_thread_excepthook
+    from .core.account_end import (AccountEndError, add_account_end_step, begin_account_end,
+                                   ended_accounts, resume_account_ends)
     from .core.agent_events import (UI_EVENT_TYPES, AgentEvent, add_event_listener,
                                     announce_change, announce_document, announce_file,
                                     remove_event_listener)
@@ -74,7 +76,8 @@ if TYPE_CHECKING:
     from .tools.base import BaseTool
     from .tools.filesystem import jail_allows, user_jail, walk_allowed
 
-__all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
+__all__ = ["__version__", "AccountEndError", "Agent", "AgentEvent",
+           "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
            "ConfirmationNotice", "CoreAgent", "DocumentText", "RECALC_REASON_CODES",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
@@ -90,12 +93,14 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
            "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream",
            "WriteRefused",
-           "account_allows_tool", "add_confirmation_listener", "add_event_listener",
+           "account_allows_tool", "add_account_end_step", "add_confirmation_listener",
+           "add_event_listener",
            "add_revocation_listener", "advise_tools", "announce_change", "announce_document",
            "announce_file", "answer_confirmation",
-           "build_capability_addendum",
+           "begin_account_end", "build_capability_addendum",
            "code_audit", "contained_path", "current_work_folder", "derive_peer_id", "describe_error",
-           "describe_room_entry", "document_text", "edit_workbook", "egress_session", "extract_pdf_markdown",
+           "describe_room_entry", "document_text", "edit_workbook", "egress_session", "ended_accounts",
+           "extract_pdf_markdown",
            "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
            "get_environment_manager", "inspect_upload",
            "install_thread_excepthook", "invited_rooms", "is_error_reply", "is_host_config",
@@ -107,7 +112,8 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "read_workbook", "recalculate_workbook", "record_threat",
            "remove_confirmation_listener", "remove_event_listener",
            "remove_revocation_listener",
-           "resource_queue", "restore_account", "returned_turn_copy", "revoke_account",
+           "resource_queue", "restore_account", "resume_account_ends",
+           "returned_turn_copy", "revoke_account",
            "revoke_standing_grants",
            "room_invitation",
            "run_project_git", "safe_entry_name", "session_context",
@@ -471,6 +477,15 @@ def __getattr__(name):
         # cheap. See docs/EMBEDDING.md, "Showing what the agent does in your own UI".
         from .core import agent_events
         return getattr(agent_events, name)
+    if name in ("AccountEndError", "add_account_end_step", "begin_account_end", "ended_accounts",
+                "resume_account_ends"):
+        # What becomes of an account's data when your application deletes the account: its
+        # logins, keys and grants go, and what lies under its NAME is set aside, so the next
+        # account of that name does not find it. Begun before your row goes and finished after
+        # it, so a crash in between is finished at the next start. VAF's own deletion runs on
+        # it. See docs/EMBEDDING.md, "When an account is deleted".
+        from .core import account_end
+        return getattr(account_end, name)
     if name in ("revoke_account", "restore_account", "stop_account_work", "stop_session",
                 "add_revocation_listener", "remove_revocation_listener"):
         # Taking an account's access away so that it reaches work ALREADY running: its turns

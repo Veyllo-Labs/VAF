@@ -41,9 +41,9 @@ the local admin's name has the same `path_jail.portable_name_key` (NFC, casefold
 again): the per-account folder `users/<name>/` and the WhatsApp login inside it are keyed by
 the name, and Windows and macOS open "Straße" and "strasse", or a composed and a decomposed
 "josé", as one folder. Only the first admin may carry "admin" or the owner's name. Before an
-ordinary account exists, a WhatsApp login an earlier account left under its name is moved
-aside (`whatsapp_auth.set_aside_login`): the bridge runs every linked folder whose name
-resolves to an active account. Named boundary: accounts created before this rule keep their
+ordinary account exists, everything an earlier account left under its name is set aside
+(`account_end.free_the_name`): folders, connections, chat addresses, messenger chats. Deleting
+one (`delete_account`) does the same at once. Named boundary: accounts created before this rule keep their
 names and still sign in (login compares `lower()`), twins included; only a NEW name that
 collides with one of them is refused.
 
@@ -74,7 +74,7 @@ import logging
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from sqlalchemy import func, select
 
@@ -194,10 +194,10 @@ async def create_local_user(
 
     Any account but the first admin (`first_admin`, only `create_first_admin` passes it) is
     refused a name `config.is_local_admin_name` holds ("admin" or the owner's name, in any
-    case or Unicode form), and gets a fresh WhatsApp: a login left under its name is moved
-    aside before the row exists, so no bridge start in between resolves the name to the new
-    account while the old login is in place. The first admin keeps its folder: the owner set
-    up again after a lost database is the same person.
+    case or Unicode form), and starts empty: what an earlier account left under its name is set
+    aside before the row exists (`account_end.free_the_name`), so nothing resolves the name to
+    the new account while the old data is in place. The first admin keeps its folder: the owner
+    set up again after a lost database is the same person.
 
     The mirror runs AFTER the commit, which is a deliberate change from the
     order bootstrap used. Mirroring first meant a failed insert could leave the
@@ -227,15 +227,18 @@ async def create_local_user(
             "This user name is already taken; names that differ only in capitals, accents or "
             "similar letters count as the same. Choose another user name.", 409)
     if not first_admin:
+        import asyncio
+        from vaf.core.account_end import AccountEndError, NameReserved, free_the_name
         try:
-            from vaf.core.whatsapp_auth import set_aside_login
-            for moved in set_aside_login(cleaned):
-                logger.warning("A WhatsApp login left under the user name %r was moved to "
-                               "users/%s/%s", cleaned, moved.parent.name, moved.name)
-        except OSError as e:
+            await asyncio.to_thread(free_the_name, cleaned, await _names_and_scopes(db))
+        except NameReserved as e:
+            raise UserAdminError("username_reserved",
+                                 "This user name belongs to the kept data of a deleted account. "
+                                 "Choose another user name.", 409) from e
+        except (AccountEndError, OSError) as e:
             raise UserAdminError(
                 "login_leftover",
-                "A WhatsApp login left under this user name could not be moved aside "
+                "What an earlier account left under this user name could not be set aside "
                 f"({describe_error(e)}). Choose another user name, or ask whoever runs this "
                 "server to check the folder permissions.", 500) from e
 
@@ -259,6 +262,60 @@ async def create_local_user(
     owner_password.mirror_if_owner(password_hash, username=cleaned)
 
     return user
+
+
+async def _names_and_scopes(db) -> List[Tuple[str, str]]:
+    rows = (await db.execute(select(LocalUser))).scalars().all()
+    return [(str(u.username or ""), str(u.user_scope_id or "")) for u in rows]
+
+
+async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]:
+    """Remove one account for good; its data is kept where no later account finds it
+    (vaf/core/account_end.py). The caller has decided that this account may go.
+
+    The order is the point: the record first, then the row, then everything else. Without the
+    record nothing is deleted (`UserAdminError`, 500). Once the row is gone the deletion stands,
+    whatever fails after it: what is left is in the answer and in the record, and the next start
+    tries again. ``{"data": "kept", "left": [...], "kept_id": <id in ended_accounts>}``.
+    ``by`` is who deleted it, for the security log."""
+    import asyncio
+    from vaf.core.account_end import AccountEndError, begin_account_end
+    from vaf.core.security_events import log_security_event
+    scope, username = str(user.user_scope_id or ""), str(user.username or "")
+    try:
+        end = await asyncio.to_thread(begin_account_end, scope, username)
+    except (AccountEndError, OSError) as e:
+        raise UserAdminError(
+            "end_not_recorded",
+            f"The account was not deleted: {describe_error(e)}. Try again, or ask whoever runs "
+            "this server to check the disk space and the folder permissions.", 500) from e
+    try:
+        await db.delete(user)
+        await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+            if any(row_scope == scope for _name, row_scope in await _names_and_scopes(db)):
+                await asyncio.to_thread(end.withdraw)
+        except Exception as e:                                            # noqa: BLE001
+            # The next start asks the store again and withdraws or finishes the record.
+            logger.warning("Whether an account still stands could not be checked: %s",
+                           describe_error(e))
+        raise
+    from vaf.auth.permissions import invalidate_permissions_cache
+    # After the commit: before it, a lookup could cache the old answer again.
+    invalidate_permissions_cache(scope)
+    try:
+        report = await asyncio.to_thread(end.finish, await _names_and_scopes(db))
+    except Exception as e:                                                # noqa: BLE001
+        logger.error("The end of a deleted account is not finished: %s", describe_error(e))
+        report = {"data": "kept", "left": [
+            {"what": "the end of the account", "why": f"{describe_error(e)}; the next start of "
+                                                      "VAF tries again"}]}
+    log_security_event("account_deleted", username=username,
+                       detail="data kept" + (f", by {by}" if by else "")
+                       + (f", {len(report['left'])} left over" if report["left"] else ""))
+    return {**report, "kept_id": end.id}
 
 
 def apply_terminal_reset(user: LocalUser, new_password: str) -> None:

@@ -13,17 +13,20 @@ Baileys sockets on one credential set evict each other.
 The folder is keyed by the account NAME, and the bridge runs every linked folder whose name
 resolves to an active account. So a login must not outlive its account under that name:
 deleting an account removes its login and its picture cache (`remove_login`, called by the
-bridge once no Node runs on the folder any more), and creating an account moves aside a
-login an earlier version left under a name that one of the three file systems opens as the
-new name's folder (`set_aside_login`, to `whatsapp.previous-<UTC time>` beside it, which
-`linked_usernames` never reads). Measured before: a new account named like a deleted one ran
+bridge's step at the end of an account once no Node runs on the folder any more), and creating
+an account moves aside a login that is left under a name one of the three file systems opens
+as the new name's folder (`set_aside_login_in`, to `whatsapp.previous-<UTC time>` beside it,
+which `linked_usernames` never reads), before the folder itself is set aside
+(vaf/core/account_end.py). Measured before: a new account named like a deleted one ran
 the deleted account's linked WhatsApp as its own agent number, with its `linked_phone`.
 
 Named boundaries: the folder is not re-keyed by scope. That would move every existing login on
 disk; the name is kept to one account instead (`user_admin.username_taken`). And an account
 name is not checked for its shape when the account is created (`validate_username` checks the
 length only), so `get_whatsapp_auth_dir` of a name such as "alice/", "./admin" or ".." opens
-another account's folder or one outside `users/`. Everything that REMOVES a login therefore
+another account's folder or one outside `users/`. Creating an account is refused when a folder
+answers to its name and cannot be set aside (`account_end.free_the_name`); accounts from before
+that can still carry such a name. Everything that REMOVES a login therefore
 first asks whether the name is one folder name (`is_one_folder_name`) and removes nothing
 otherwise: measured before, deleting an account named "admin/" removed the owner's login and
 one named ".." removed `APP_DIR/whatsapp`.
@@ -219,52 +222,29 @@ def remove_login(username: str, *, avatars: bool = False) -> bool:
     return drop_login_copy(get_whatsapp_auth_dir(username)) and ok
 
 
-def _login_paths_named_like(username: str) -> List[Path]:
-    """`users/<entry>/whatsapp`, there or not, of every account folder whose name has the same
-    `path_jail.portable_name_key` as `username`: the folders Windows or macOS may open as this
-    name's, and the ones the bridge resolves to it by a casefolded match
-    (`config.account_for_username`). Sorted; empty when there is no `users` folder. Any other
-    error listing it (no permission) propagates: an empty answer would let an account be
-    created next to a login nobody looked at."""
-    from vaf.core.path_jail import portable_name_key
-    key = portable_name_key(str(username or "").strip())
-    if not key:
-        return []
-    try:
-        entries = sorted((Config.APP_DIR / "users").iterdir())
-    except FileNotFoundError:
-        return []
-    return [entry / "whatsapp" for entry in entries if portable_name_key(entry.name) == key]
-
-
-def logins_named_like(username: str) -> List[Path]:
-    """Every login folder among `_login_paths_named_like`, a link in its place included."""
-    return [login for login in _login_paths_named_like(username) if os.path.lexists(login)]
-
-
-def set_aside_login(username: str) -> List[Path]:
-    """Move every login an earlier account left under this name aside, before an account of
-    that name exists: `users/<entry>/whatsapp` becomes `whatsapp.previous-<UTC
-    %Y%m%dT%H%M%SZ>` (`-2`, `-3` when taken; no colon, which Windows refuses), and the picture
-    cache beside it is removed. A copy of a login (`keep_login_copy`) is removed as well, also
-    where the login itself is gone. A link in place of the folder is moved itself, never followed.
-    Returns the new paths. An OSError propagates: the account must not be created while the
-    old login is still under its name.
+def set_aside_login_in(folder: Path) -> Optional[Path]:
+    """Move the login an earlier account left in this account folder aside: `whatsapp` becomes
+    `whatsapp.previous-<UTC %Y%m%dT%H%M%SZ>` (`-2`, `-3` when taken; no colon, which Windows
+    refuses), and the picture cache beside it is removed. A copy of a login (`keep_login_copy`)
+    is removed as well, also where the login itself is gone. A link in place of the folder is
+    moved itself, never followed. Returns the new path, None when there was no login. An OSError
+    propagates.
 
     Moved, not removed: whose login it is cannot be known here (an account deleted before
-    deletion removed its login, or a row removed outside VAF), and an admin who created the
-    same person again renames it back. `linked_usernames` reads only `whatsapp/creds.json`,
-    so a moved folder is never run and never hardened again (it keeps its 0700)."""
+    deletion removed its login, or a row removed outside VAF). `linked_usernames` reads only
+    `whatsapp/creds.json`, so a moved folder is never run and never hardened again (it keeps its
+    0700). The account folder around it is set aside right after
+    (`vaf.core.account_end.free_the_name`)."""
     from vaf.core.secure_store import set_aside
     from vaf.core.verified_download import remove_tree_or_link
-    moved = []
-    for login in logins_named_like(username):
+    login, target = folder / "whatsapp", None
+    if os.path.lexists(login):
         target = set_aside(login, "previous")
         remove_tree_or_link(os.fspath(login.with_name("whatsapp_avatars")))
-        moved.append(target)
-    for login in _login_paths_named_like(username):
-        _remove_login_copy(login)
-    return moved
+        logger.warning("A WhatsApp login left under a user name was moved to users/%s/%s",
+                       folder.name, target.name)
+    _remove_login_copy(login)
+    return target
 
 
 def harden_auth_dir(auth_dir: Path) -> int:

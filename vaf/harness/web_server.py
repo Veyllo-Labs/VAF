@@ -2785,6 +2785,7 @@ class AppSettings:
 
 _auth_db_init_task = None  # module-level ref so the background retry task is not garbage collected
 _auth_db_init_gate = threading.Lock()  # a tray restart runs a new lifespan in the same process
+_account_end_task = None  # held for the same reason (_resume_account_ends)
 _legacy_claim_done = False  # the one-time repairs run once per process, not once per lifespan
 
 
@@ -2884,6 +2885,23 @@ async def _init_auth_db(spawn_retry: bool) -> None:
                 log("WebServer", "Auth DB background retry already running - not spawning a duplicate")
 
 
+async def _resume_account_ends() -> None:
+    """Finish deletions of accounts that a crash cut short (vaf/core/account_end.py). Tried a
+    few times: the account store can still be starting, and while it answers nothing nothing is
+    decided."""
+    import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
+    from vaf import resume_account_ends
+    for wait in (0, 30, 120, 600):
+        await asyncio.sleep(wait)
+        try:
+            if not await asyncio.to_thread(resume_account_ends):
+                return
+        except Exception as e:
+            log("WebServer", f"Unfinished account deletions not resumed: {e}")
+            return
+    log("WebServer", "An account deletion is still not finished; the next start tries again")
+
+
 async def _claim_for_the_owner(move_login: bool) -> None:
     """The machine owner's chats and what is kept under the owner's former name. A repeat finds
     nothing to do."""
@@ -2911,7 +2929,7 @@ async def _claim_for_the_owner(move_login: bool) -> None:
 async def _run_one_time_repairs() -> None:
     """The repairs that run once per process: a tray restart runs a new lifespan in the same
     process, and `start_maintenance_broadcast` starts a new thread on every call."""
-    global _legacy_claim_done
+    global _legacy_claim_done, _account_end_task
     with _auth_db_init_gate:
         run_claim = not _legacy_claim_done
         _legacy_claim_done = True
@@ -2937,6 +2955,7 @@ async def _run_one_time_repairs() -> None:
         ensure_embedding_model_current()
     except Exception as e:
         log("WebServer", f"Embedding-model reconcile skipped: {e}")
+    _account_end_task = asyncio.create_task(_resume_account_ends())
     # Progress lane for machine-level maintenance jobs (re-embed today):
     # polls the shared state, frames go out only while a job is active.
     try:

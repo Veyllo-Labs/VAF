@@ -673,6 +673,7 @@
     "ovEvLoginNewAddress": "Yeni bir adresten giriş",
     "ovEvAccountSeal": "Hesap kaydı VAF dışında değiştirildi",
     "ovEvPasswordChanged": "Parola yeniden belirlendi",
+    "ovEvAccountDeleted": "Hesap silindi",
     "ovEvProgramToken": "Programlar için belirteç oluşturuldu",
     "ovEvBackupRestored": "Yedek geri yüklendi",
     "ovEvBackupRestoreFailed": "Yedekten geri yükleme tamamlanmadı",

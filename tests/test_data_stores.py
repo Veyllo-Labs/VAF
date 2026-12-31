@@ -326,3 +326,16 @@ def test_the_at_rest_doc_names_every_sealed_store():
     missing = [f"{roots[s.root]}/{s.pattern}" for s in ds.STORES
                if s.sealed and f"{roots[s.root]}/{s.pattern}" not in table]
     assert not missing, "sealed stores the doc's table does not name: " + ", ".join(missing)
+
+
+def test_every_store_says_whose_it_is():
+    """What the end of an account has to do about a store is decided where the store is listed
+    (`Store.account`). MUTATION: give a row another word - red; leave it out - the module does
+    not load."""
+    for row in ds.STORES:
+        assert row.account in ds.ACCOUNT_KINDS, (row.root, row.pattern)
+    for name, _what, account in ds.EXTERNAL:
+        assert account in ds.ACCOUNT_KINDS, name
+    # Everything named after an account's name lies in the two folders the end sets aside.
+    assert {(r.root, r.pattern.split("/")[0]) for r in ds.STORES if r.account == "name"} \
+        == {("app", "users"), ("data", "users")}

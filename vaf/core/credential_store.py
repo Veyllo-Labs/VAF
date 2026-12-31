@@ -12,9 +12,11 @@ keyring is unavailable. No credentials are stored in config.json.
 import json
 import logging
 import threading
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
+from vaf.core.path_jail import describe_error
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log_always
 from vaf.core.secure_store import SecureBlobStore, keyring_available
@@ -290,11 +292,9 @@ def delete_email_credentials(
         if safe_username is None: # Add legacy admin fallback for deletion
             base_keys.append((account_id, provider, "admin", safe_scope))
     else:
-        # Default providers to check. microsoft_imap is the token lane an OAuth
-        # Microsoft account gets after the IMAP re-consent/upgrade (imap_client uses
-        # it for XOAUTH2); it MUST be in this set or a deleted account leaves an
-        # orphaned IMAP token behind (fail-closed lifecycle, EMAIL_CLIENT.md).
-        for p in ("email", "imap", "gmail", "microsoft", "microsoft_imap", "outlook", "apple", "icloud"):
+        # Every lane, or a deleted account leaves an orphaned token behind
+        # (fail-closed lifecycle, EMAIL_CLIENT.md).
+        for p in _EMAIL_PROVIDERS:
             base_keys.append((account_id, p, safe_username, safe_scope))
             if safe_username is None:
                 base_keys.append((account_id, p, "admin", safe_scope))
@@ -319,6 +319,103 @@ def delete_email_credentials(
         for k in keys_to_delete:
             d.pop(k, None)
     _store().update(_drop)
+
+
+# Every provider segment a mail credential is stored under. microsoft_imap is the token lane an
+# OAuth Microsoft account gets after the IMAP re-consent (imap_client uses it for XOAUTH2).
+_EMAIL_PROVIDERS = ("email", "imap", "gmail", "microsoft", "microsoft_imap", "outlook", "apple",
+                    "icloud")
+_CLOUD_PROVIDERS = ("google_drive", "onedrive", "dropbox", "icloud",
+                    "nextcloud")
+
+
+def _identity_prefix(identity: str, by_name: bool, key: str) -> str:
+    """What `key` starts with when it is this identity's, "" when its namespace has no such
+    form. The inverse of `build_credential_key`; account ids can hold a colon, so the key is
+    compared by its beginning and never split into segments."""
+    namespace, _, rest = key.partition(":")
+    if namespace not in _KEY_PROFILES or not identity:
+        return ""
+    has_provider, _admin_form, name_prefix = _KEY_PROFILES[namespace]
+    head = [namespace] + ([rest.partition(":")[0]] if has_provider else [])
+    if by_name:
+        identity = identity.strip().lower().replace(" ", "_")
+        head += [name_prefix] if name_prefix else []
+    return ":".join([*head, identity, ""])
+
+
+def forget_identity(user_scope_id: str, username: str, connected: Set[Tuple[str, str]], *,
+                    keep: List[Tuple[str, str]]) -> None:
+    """Remove every credential stored for one account that ends (`vaf.core.account_end`): the
+    keys with its scope and, when `username` is not empty, the older ones with its name.
+    ``connected`` are the accounts it had connected, as (namespace, account id): an encrypted
+    store can be searched, an operating system's keyring only be asked for a key. ``keep`` are
+    the accounts that stand, as (scope, name): a key that is as much one of theirs stays.
+
+    Raises when a store cannot be read or a keyring entry is still there afterwards; what could
+    be removed is removed either way."""
+    from vaf.cloud import credential_cloud
+    from vaf.core import user_secrets
+    from vaf.github import credential_github
+
+    def owned_by(scope: str, name: str, key: str) -> int:
+        """The length of the identity part that matches, 0 for none."""
+        return max(len(p) for p in (_identity_prefix(scope, False, key),
+                                    _identity_prefix(name, True, key), "") if key.startswith(p))
+
+    def ends(key: str) -> bool:
+        mine = owned_by(user_scope_id, username, key)
+        return bool(mine) and all(owned_by(s, n, key) < mine for s, n in keep)
+
+    errors: List[BaseException] = []
+    gone: Dict[str, Set[str]] = {}
+
+    def unreadable(path: Path, e: BaseException) -> None:
+        # With the file's name: creating an account waits until somebody looks at that file.
+        reason = describe_error(e) or "it cannot be decrypted"
+        errors.append(RuntimeError(f"{path.name}: {reason}"))
+
+    for service, store in ((SERVICE_NAME, _store()),
+                           (credential_cloud.SERVICE_NAME, credential_cloud._store()),
+                           ("", user_secrets._store())):
+        try:
+            keys = [k for k in store.load_strict() if ends(k)]
+            if keys:
+                store.update(lambda d, drop=keys: [d.pop(k, None) for k in drop], strict=True)
+                gone[service] = set(keys)
+        except Exception as e:                                            # noqa: BLE001
+            unreadable(store.enc_path, e)
+    try:
+        gone[credential_github.SERVICE_NAME] = set(credential_github.forget_keys(ends))
+    except Exception as e:                                                # noqa: BLE001
+        unreadable(credential_github._get_fallback_path(), e)
+
+    for namespace, service, providers in (
+            ("email", SERVICE_NAME, _EMAIL_PROVIDERS),
+            ("cloud", credential_cloud.SERVICE_NAME, _CLOUD_PROVIDERS),
+            ("github", credential_github.SERVICE_NAME, (None,))):
+        for space, account_id in connected:
+            if space != namespace:
+                continue
+            for spelled in credential_cloud._normalize_google_email(account_id):
+                for provider in providers:
+                    for who in ({"user_scope_id": user_scope_id}, {"username": username}):
+                        if any(who.values()):
+                            key = build_credential_key(spelled, namespace=namespace,
+                                                       provider=provider, **who)
+                            if ends(key):
+                                gone.setdefault(service, set()).add(key)
+    if keyring_available():
+        import keyring
+        for service, keys in gone.items():
+            for key in sorted(keys) if service else ():
+                try:
+                    if keyring.get_password(service, key) is not None:
+                        keyring.delete_password(service, key)
+                except Exception as e:                                    # noqa: BLE001
+                    errors.append(e)
+    if errors:
+        raise errors[0]
 
 
 def _mask(s: str) -> str:

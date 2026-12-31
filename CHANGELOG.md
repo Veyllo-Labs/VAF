@@ -456,6 +456,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   list of tools, its own context figures and the output of its own workflows. Only an administrator
   can change the list of trusted sources, and what two administrators change at the same moment is
   both kept.
+- A new account no longer finds what a deleted account of the same name left: identity, assistant
+  instructions, front office briefing, contacts, connections, and messenger and mail chats. The
+  registered numbers, stored passwords and keys are removed when the account is deleted; its data
+  is kept. Folders from earlier deletions are set aside when the name is used again.
+  While a file of stored passwords cannot be read, no account can be created; the message names it.
+  `DELETE /api/users/{id}` now also answers `data`, `left` (what could not be ended yet) and
+  `kept_id`. An application built on VAF does the same with `vaf.begin_account_end`; see "When an
+  account is deleted" in `docs/EMBEDDING.md`. Restart a running VAF.
 
 ## [0.1.0a39] - 2026-12-29
 

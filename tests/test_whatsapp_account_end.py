@@ -229,33 +229,34 @@ def _fill_caches(name):
 
 
 def test_deleting_removes_the_login_and_the_caches(accounts):
-    """MUTATION: skip the cache drop - red; skip `forget_account_login` in the route - red."""
+    """MUTATION: skip the cache drop - red; do not register the bridge's step - red."""
     folder = _login("bob")
     proc = _register("bob", accounts.bob_scope)
     _fill_caches("bob")
-    assert _delete(accounts, accounts.bob_id) == {"message": "User deleted successfully"}
+    answer = _delete(accounts, accounts.bob_id)
+    assert answer["message"] == "User deleted successfully"
+    assert answer["data"] == "kept" and answer["left"] == []
     assert proc.returncode is not None and "bob" not in wa._processes
     assert not folder.exists() and not (folder.parent / "whatsapp_avatars").exists()
     for cache in (wa._chat_lists, wa._lid_mappings, wa._contact_names, wa._self_phone,
                   wa._connection_status, wa._contact_sync_last):
         assert "bob" not in cache
-    assert folder.parent.is_dir(), "the rest of the account folder is not this feature's"
+    (kept,) = (Config.APP_DIR / "users").iterdir()
+    assert kept.name.startswith("bob.ended-"), "the rest of the account folder is kept aside"
 
 
-def test_deleting_removes_the_files_of_waiting_messages(accounts, monkeypatch):
-    """Only the deleted account's. MUTATION: skip `_forget_held_files` in the route - red."""
+def test_deleting_keeps_the_files_of_waiting_messages(accounts, monkeypatch):
+    """They belong to the messages, which are kept as well. MUTATION: call `forget_held_files`
+    in `delete_account` - red."""
     from vaf.core import channel_message_store as store
     monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda *_a, **_k: None)
-    dana = str(accounts.user("dana").user_scope_id)
-    for name, scope in (("bob", accounts.bob_scope), ("dana", dana)):
-        store.park_held_send(name, "whatsapp", "send_whatsapp", "{}", user_scope_id=scope,
-                             file_name="f.txt", file_data=b"text")
-    assert _delete(accounts, accounts.bob_id) == {"message": "User deleted successfully"}
-    assert list(store._held_files_dir(None, accounts.bob_scope).glob("*")) == []
-    assert len(list(store._held_files_dir(None, dana).glob("*"))) == 1
+    store.park_held_send("bob", "whatsapp", "send_whatsapp", "{}", user_scope_id=accounts.bob_scope,
+                         file_name="f.txt", file_data=b"text")
+    assert _delete(accounts, accounts.bob_id)["left"] == []
+    assert len(list(store._held_files_dir(None, accounts.bob_scope).glob("*"))) == 1
 
 
-def test_every_waiting_file_is_tried_and_the_failure_said_once(accounts, monkeypatch, caplog):
+def test_every_waiting_file_is_tried(accounts, monkeypatch):
     """MUTATION: stop at the first file that stays - red."""
     from vaf.core import channel_message_store as store
     monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda *_a, **_k: None)
@@ -272,10 +273,9 @@ def test_every_waiting_file_is_tried_and_the_failure_said_once(accounts, monkeyp
                 raise PermissionError(13, "in use")
         return real(path, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", unlink)
-    caplog.set_level(logging.WARNING)
-    assert _delete(accounts, accounts.bob_id) == {"message": "User deleted successfully"}
+    with pytest.raises(OSError):
+        store.forget_held_files(accounts.bob_scope)
     assert len(set(tried)) == 3 and len(list(folder.glob("*"))) == 2
-    assert sum("waiting files were not removed" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_login_still_in_use_is_kept(accounts, caplog):
@@ -285,7 +285,8 @@ def test_a_login_still_in_use_is_kept(accounts, caplog):
     folder = _login("bob")
     _live_node_on(folder)
     caplog.set_level(logging.WARNING, logger="vaf.api.whatsapp_bridge")
-    assert _delete(accounts, accounts.bob_id) == {"message": "User deleted successfully"}
+    left = _delete(accounts, accounts.bob_id)["left"]
+    assert any(row["what"] == "the WhatsApp login" for row in left)
     assert (folder / "creds.json").is_file()
     assert any("still runs on it" in r.getMessage() for r in caplog.records)
     with Session(accounts.engine) as s:
@@ -357,16 +358,18 @@ def test_a_new_account_does_not_inherit_a_leftover_login(creating, monkeypatch, 
         await real_commit(self)
         seen.append([entry[1] for entry in wa._get_users_to_run()])
     monkeypatch.setattr(AsyncSessionShim, "commit", commit)
-    caplog.set_level(logging.WARNING, logger="vaf.auth.user_admin")
+    caplog.set_level(logging.WARNING, logger="vaf.core.whatsapp_auth")
 
     _create(creating, "carol")
 
     assert seen and all(left_under not in names for names in seen), seen
     assert not whatsapp_auth_exists("carol") and get_linked_phone("carol") is None
     assert [e[1] for e in wa._get_users_to_run()] == []
-    moved = sorted(old.parent.glob("whatsapp.previous-*"))
+    (folder,) = (Config.APP_DIR / "users").iterdir()
+    assert folder.name.startswith(f"{left_under}.previous-")
+    moved = sorted(folder.glob("whatsapp.previous-*"))
     assert len(moved) == 1 and (moved[0] / "creds.json").is_file()
-    assert not (old.parent / "whatsapp_avatars").exists()
+    assert not (folder / "whatsapp_avatars").exists()
     assert any(f"was moved to users/{left_under}/whatsapp.previous-" in r.getMessage()
                for r in caplog.records)
 
@@ -374,11 +377,11 @@ def test_a_new_account_does_not_inherit_a_leftover_login(creating, monkeypatch, 
 def test_an_unmovable_leftover_refuses_the_account(creating, monkeypatch):
     """MUTATION: swallow the OSError - red."""
     _login("carol")
-    import vaf.core.whatsapp_auth as auth
+    from vaf.core import secure_store
 
     def refuse(src, dst):
         raise PermissionError(13, "Permission denied", str(src))
-    monkeypatch.setattr(auth.os, "rename", refuse)
+    monkeypatch.setattr(secure_store.os, "rename", refuse)
     with pytest.raises(UserAdminError) as refused:
         _create(creating, "carol")
     assert refused.value.code == "login_leftover" and refused.value.http_status == 500
@@ -392,7 +395,8 @@ def test_a_second_leftover_gets_its_own_name(creating, monkeypatch):
     first = _login("carol")
     (first.parent / "whatsapp.previous-20261120T101500Z").mkdir()
     _create(creating, "carol")
-    assert (first.parent / "whatsapp.previous-20261120T101500Z-2" / "creds.json").is_file()
+    folder = Config.APP_DIR / "users" / "carol.previous-20261120T101500Z"
+    assert (folder / "whatsapp.previous-20261120T101500Z-2" / "creds.json").is_file()
 
 
 def test_the_first_admin_keeps_its_folder(creating):
@@ -613,16 +617,16 @@ def test_a_start_under_way_spawns_nothing_for_a_revoked_account(world, monkeypat
 
 def test_an_unlistable_users_folder_refuses_the_account(creating, monkeypatch):
     """Listing `users` fails (no permission): the account is refused instead of created next to
-    a login nobody looked at. MUTATION: answer no logins on every OSError - red."""
+    data nobody looked at. MUTATION: answer no entries on every OSError - red."""
     _login("carol")
-    import vaf.core.whatsapp_auth as auth
-    real = auth.Path.iterdir
+    from vaf.core import account_end
+    real = os.listdir
 
-    def refuse(self):
-        if self.name == "users":
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self)
-    monkeypatch.setattr(auth.Path, "iterdir", refuse)
+    def refuse(path="."):
+        if Path(path).name == "users":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+    monkeypatch.setattr(account_end.os, "listdir", refuse)
     with pytest.raises(UserAdminError) as refused:
         _create(creating, "carol")
     assert refused.value.code == "login_leftover"

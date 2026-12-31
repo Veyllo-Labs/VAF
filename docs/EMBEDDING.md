@@ -4277,6 +4277,56 @@ vaf.stop_session(session_id)    # your Stop button for one chat
   resolvers: an account your directory resolver no longer lists as active starts no queued
   turn and no automation there.
 
+### When an account is deleted
+
+Revoking stops an account; it does not say what becomes of its files. Most of what VAF stores
+lies under the scope, which you never give again. Some of it lies under the account NAME (the
+workspace folders, connection lists, chat addresses, messenger chats), and a later account of
+that name would find it. `vaf.begin_account_end` ends an account so that nobody does:
+
+```python
+import vaf
+
+end = vaf.begin_account_end(scope, "alice")     # 1. the record; touches nothing else
+try:
+    my_accounts.delete(scope)                    # 2. your own account row
+except Exception:
+    end.withdraw()                               #    the account stays, so does everything of it
+    raise
+report = end.finish(accounts=my_accounts.pairs())        # 3. everything else
+for row in report["left"]:
+    print(row["what"], "-", row["why"])
+
+vaf.resume_account_ends()                        # once, when your application starts
+```
+
+- **`begin_account_end(user_scope_id, username)`** raises `vaf.AccountEndError` when the record
+  cannot be written or read, or the config cannot be read. Delete nothing then.
+- **`finish(accounts=None)`** revokes the account, removes its logins, stored passwords, keys,
+  tool grants, paired devices and registered numbers, and sets aside what lies under its name
+  (`alice.ended-<UTC time>`). Its data is kept, and no later account opens it. `accounts` are the
+  accounts that still stand, as `(username, user_scope_id)` pairs; VAF needs them to leave a
+  folder alone that another account opens as well. Without it your directory resolver
+  (`set_account_directory_resolver`) is asked, and while that answers nothing, what lies under
+  the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`. A step that fails
+  is in `left` and does not raise; an account that still stands does (`AccountEndError`).
+- **`resume_account_ends()`** finishes what a crash or a failed step left, and withdraws a record
+  whose account still stands. It returns how many are still unfinished. It needs the directory
+  resolver.
+- **`add_account_end_step(name, fn)`** adds what only your application knows, as
+  `fn(user_scope_id, username, delete_data)`; `delete_data` is `False` when the data is kept.
+  Return what you could not end, as text or `{"what", "why"}` rows, or nothing. The step can run
+  again for the same account and must then find nothing to do.
+- **`ended_accounts()`** lists the entries: `id`, `name`, `user_scope_id`, `at`, `state`
+  (`"ending"` or `"kept"`), `folders`, `left`. The scope is in it, so show the list to an
+  administrator only.
+
+VAF does not decide who may delete an account, and the account of the machine owner is special:
+its data is the machine's own, so `finish` moves nothing of it. The table of what is kept and what
+goes is in "The end of an account" in
+[USER_ISOLATION.md](security/USER_ISOLATION.md#the-end-of-an-account). NAMED BOUNDARY: deleting the
+kept data for good is not on the facade.
+
 **The Veyllo App link is not on the facade (named boundary).** `vaf/core/app_link/` pairs a
 device with an account and carries its chat over the Veyllo relay or a direct WebSocket. It is
 first-party like the channel registry: the relay is Veyllo's service and the app is closed, so
@@ -5133,6 +5183,13 @@ Stable public surface (safe to build on):
   include_subagents=True)` / `vaf.add_revocation_listener(fn)` /
   `vaf.remove_revocation_listener(fn)` - making an access change reach work already
   running. See "Taking access away" above.
+- `vaf.begin_account_end(user_scope_id, username)` with `.id`, `.withdraw()` and
+  `.finish(accounts=None)` / `vaf.resume_account_ends()` / `vaf.ended_accounts()` /
+  `vaf.add_account_end_step(name, fn)` / `vaf.AccountEndError` - the end of an account. The
+  promise: the record before anything else and no change without it, the answer's keys `data` and
+  `left`, nothing of a standing account moved, a failed step named and not raised, and every call
+  safe to repeat. New keys may join the answers, and `data` may get further values. See "When an
+  account is deleted" above.
 - `vaf.mark_trusted_dir` / `vaf.set_tool_policy` / `vaf.list_standing_grants` /
   `vaf.revoke_standing_grants` - standing grants, per account, and their read and
   undo. See "Headless safety: tool confirmation" above.

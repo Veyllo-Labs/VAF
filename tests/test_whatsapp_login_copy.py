@@ -316,8 +316,8 @@ def test_a_new_account_of_that_name_inherits_no_copy(login, left):
     paths = _both(login)
     if left == "copy only":
         shutil.rmtree(login)
-    moved = whatsapp_auth.set_aside_login("Alice")
-    assert len(moved) == (left == "login and copy")
+    moved = whatsapp_auth.set_aside_login_in(login.parent)
+    assert (moved is not None) == (left == "login and copy")
     assert not any(p.exists() for p in paths)
 
 

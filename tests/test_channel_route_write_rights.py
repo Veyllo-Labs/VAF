@@ -385,6 +385,8 @@ BRIDGE_LIFECYCLE = {
     "start_bridge", "stop_bridge", "restart_bridge", "restart_bridge_result", "start_missing_accounts",
     "start_account", "stop_account", "restart_account", "stop_scope", "forget_account_login",
 }
+# Ends a bridge's process through the bridge's step at the end of an account.
+ACCOUNT_ENDERS = {"delete_account"}
 WHOLE_BRIDGE = {"start_bridge", "stop_bridge", "restart_bridge", "restart_bridge_result", "start_missing_accounts"}
 
 PROCESS_RULES = {
@@ -417,7 +419,7 @@ def _names_a_lifecycle_function(fn, names) -> bool:
 
 def process_routes(source: str, names=None):
     """The route functions of one module that drive a bridge's processes."""
-    names = BRIDGE_LIFECYCLE if names is None else names
+    names = BRIDGE_LIFECYCLE | ACCOUNT_ENDERS if names is None else names
     tree = ast.parse(source)
     funcs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     drivers = {name for name, fn in funcs.items() if _names_a_lifecycle_function(fn, names)}

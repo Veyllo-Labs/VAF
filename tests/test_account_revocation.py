@@ -274,11 +274,19 @@ def test_widening_stops_nothing(monkeypatch):
     assert calls == ["commit", "invalidate"]
 
 
-def test_deleting_an_account_revokes_it(monkeypatch):
+def test_deleting_an_account_revokes_it(monkeypatch, tmp_path):
+    """The record is written before the row goes. MUTATION: delete first - red."""
     import vaf.api.user_routes as ur
+    from vaf.core import account_end
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     calls = _fake_user_route(monkeypatch)
+    real = account_end.begin_account_end
+    monkeypatch.setattr(account_end, "begin_account_end",
+                        lambda *a: calls.append("record") or real(*a))
     asyncio.run(ur.delete_user("11111111-0000-4000-8000-000000000001", admin=ADMIN))
-    assert calls == ["delete", "commit", "invalidate", "revoke", ("forget", "testperson", SCOPE)]
+    assert calls == ["record", "delete", "commit", "invalidate", "revoke",
+                     ("forget", "testperson", SCOPE)]
 
 
 # ── work already running ─────────────────────────────────────────────────────

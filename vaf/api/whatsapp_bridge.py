@@ -43,15 +43,12 @@ The account's end. A deactivated or deleted account's process stops and its pend
 cancelled (`stop_scope`, called by this module's revocation listener only when the account is
 revoked or no longer stands; a demotion or a narrowed tool list stops nothing). Deleting an
 account also removes its login and the name's cached chat list, LID mappings, names, own
-number and connection state (`forget_account_login`, called by the delete route), once no
-Node runs on the folder any more. Measured before: a revoked account's process stayed
-registered and alive, and a new account created under a deleted account's name ran its
-login. NAMED BOUNDARY: the revocation does not tell a deletion from a deactivation, so the
-delete route calls `forget_account_login` itself; one consumer (this login) needs the
-difference, and a second store that must forget at deletion makes it a flag on the listener.
-Six such stores are measured and filed (the account workspace, contacts, mail sync, channel
-messages, the Front Office profile and the cloud folders, all keyed by the name under
-`users/<name>/` and kept at deletion): building their removal is the trigger for that flag.
+number and connection state (`forget_account_login`), once no Node runs on the folder any
+more. Measured before: a revoked account's process stayed registered and alive, and a new
+account created under a deleted account's name ran its login. The revocation does not tell a
+deletion from a deactivation, so the removal is this module's step at the end of an account
+(`_end_account`, registered with `vaf.add_account_end_step`); what else an account leaves is
+the business of vaf/core/account_end.py.
 
 One Node per login folder. `spawn_node_bridge`, the one place Node starts (the account's
 process and the QR link alike), refuses a second live Node on a folder one already runs on,
@@ -3658,6 +3655,26 @@ def forget_account_login(username: str, user_scope_id: Any) -> bool:
     return remove_login(name, avatars=True)
 
 
+def _end_account(user_scope_id: str, username: str, _delete_data: bool) -> List[Dict[str, str]]:
+    """The bridge's step at the end of an account (`vaf.add_account_end_step`). A login that is
+    kept because it is another account's folder is not something left to do."""
+    from vaf.core.whatsapp_auth import is_one_folder_name
+    if forget_account_login(username, user_scope_id) or not is_one_folder_name(username.strip()):
+        return []
+    try:
+        if _folder_of_another_account(username, _other_account_names(user_scope_id)):
+            return []
+        why = "a process still runs on it, or a file of it could not be removed"
+    except Exception:
+        why = "the list of accounts could not be read"
+    return [{"what": "the WhatsApp login", "why": why}]
+
+
+def register_account_end_step() -> None:
+    from vaf import add_account_end_step
+    add_account_end_step("whatsapp", _end_account)
+
+
 def is_bridge_running() -> bool:
     return _bridge_thread is not None and _bridge_thread.is_alive()
 
@@ -4275,3 +4292,4 @@ def get_connection_status(username: str, wait_timeout: float = 5.0, *,
 
 
 register_revocation_listener()
+register_account_end_step()

@@ -15,7 +15,7 @@ import logging
 import secrets
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -28,7 +28,6 @@ logger = logging.getLogger("vaf.github.credential")
 SERVICE_NAME = "vaf-github"
 _KEYRING_AVAILABLE: Optional[bool] = None
 _KEYRING_LOCK = threading.Lock()
-_FALLBACK_PATH: Optional[Path] = None
 _CREDENTIALS_KEY = "github_credentials_key"
 _KEY_SIZE = 32
 _NONCE_SIZE = 12
@@ -76,10 +75,7 @@ def _cred_key_scope(user_scope_id: Optional[str]) -> Optional[str]:
 
 
 def _get_fallback_path() -> Path:
-    global _FALLBACK_PATH
-    if _FALLBACK_PATH is None:
-        _FALLBACK_PATH = Platform.data_dir() / "github_credentials.enc"
-    return _FALLBACK_PATH
+    return Platform.data_dir() / "github_credentials.enc"
 
 
 def _get_or_create_encryption_key() -> bytes:
@@ -95,9 +91,10 @@ def _get_or_create_encryption_key() -> bytes:
     return get_data_key(_CREDENTIALS_KEY, legacy_config_key=_CREDENTIALS_KEY)
 
 
-def _load_fallback_data(*, to_write: bool = False) -> Dict[str, str]:
+def _load_fallback_data(*, to_write: bool = False, strict: bool = False) -> Dict[str, str]:
     """Load and decrypt fallback file. `to_write`: whoever changes and writes it gets the error
-    of a file that is there but refused now, because {} would replace every account's token."""
+    of a file that is there but refused now, because {} would replace every account's token.
+    `strict` raises for a file that cannot be decrypted as well."""
     from vaf.core.secure_store import read_past_a_writer
     path = _get_fallback_path()
     if not path.exists():
@@ -115,11 +112,13 @@ def _load_fallback_data(*, to_write: bool = False) -> Dict[str, str]:
     except FileNotFoundError:
         return {}
     except OSError:
-        if to_write:
+        if to_write or strict:
             raise
         logger.warning("The GitHub credential fallback is in use by another program")
         return {}
     except Exception as e:
+        if strict:
+            raise
         logger.warning("Failed to load GitHub credential fallback: %s", e)
         return {}
 
@@ -287,3 +286,13 @@ def delete_github_credentials(
     data = _load_fallback_data(to_write=True)
     data.pop(key, None)
     _save_fallback_data(data)
+
+
+def forget_keys(ends: Callable[[str], bool]) -> List[str]:
+    """Drop every stored token whose key `ends` answers True for from the fallback file and
+    return those keys. A file that cannot be read raises, and nothing is written."""
+    data = _load_fallback_data(strict=True)
+    gone = [key for key in data if ends(key)]
+    if gone:
+        _save_fallback_data({k: v for k, v in data.items() if k not in gone})
+    return gone

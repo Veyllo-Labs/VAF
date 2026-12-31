@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vaf.auth.models import LocalUser, UserRole
 from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
-from vaf.auth import account_seal, owner_password
+from vaf.auth import account_seal, owner_password, user_admin
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username, is_admin_identity
 
 logger = logging.getLogger(__name__)
@@ -447,32 +447,6 @@ async def _apply_access_change(scope: str, *, revoke: bool = False, restore: boo
         logger.warning(f"Applying an access change to running work failed: {e}")
 
 
-async def _forget_whatsapp_login(username: str, scope: str) -> None:
-    """A deleted account's WhatsApp ends with it: its process stops and its login and picture
-    cache are removed (`whatsapp_bridge.forget_account_login`), so an account created later
-    under the same name does not run it. Off the event loop (it waits for a process to end);
-    never raises, the deletion stands either way."""
-    if not str(username or "").strip():
-        return
-    try:
-        import asyncio
-        from vaf.api.whatsapp_bridge import forget_account_login
-        await asyncio.to_thread(forget_account_login, username, scope)
-    except Exception as e:
-        logger.warning(f"The deleted account's WhatsApp login was not removed: {describe_error(e)}")
-
-
-async def _forget_held_files(scope: str) -> None:
-    """The files kept with a deleted account's waiting messages go with it. Never raises, the
-    deletion stands either way."""
-    try:
-        import asyncio
-        from vaf.core.channel_message_store import forget_held_files
-        await asyncio.to_thread(forget_held_files, scope)
-    except Exception as e:
-        logger.warning(f"The deleted account's waiting files were not removed: {describe_error(e)}")
-
-
 @router.put("/{user_id}")
 async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = Depends(require_admin)):
     """Update a user's details (admin only)."""
@@ -704,10 +678,23 @@ async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
         )
 
 
+# Deletions under way. An event loop holds its tasks weakly, and one of these outlives a client
+# that hung up.
+_deletions: set = set()
+
+
 @router.delete("/{user_id}")
 async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admin)):
-    """Delete a user account (admin only)."""
-    try:
+    """Delete a user account (admin only). Its logins, passwords, keys and registered numbers go
+    with it; its data is kept where no later account reaches it. ``message`` as ever, ``data``
+    ("kept"), ``left`` (what could not be ended yet) and ``kept_id``.
+
+    Runs as a task of its own: a client that hangs up in the middle must not leave an account
+    half ended."""
+    import asyncio
+    import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
+
+    async def _run() -> Dict[str, Any]:
         async with get_auth_db() as db:
             result = await db.execute(
                 select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id))
@@ -738,21 +725,18 @@ async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admi
             if reason:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason)
 
-            scope = str(user.user_scope_id)
-            username = str(getattr(user, "username", "") or "")
-            await db.delete(user)
-            await db.commit()
+            report = await user_admin.delete_account(db, user, by=str(admin.get("username") or ""))
+            return {"message": "User deleted successfully", **report}
 
-            # The token, the queued turns, the sub-agents and the sockets of a deleted account
-            # end now, not when the token expires.
-            await _apply_access_change(scope, revoke=True)
-            await _forget_whatsapp_login(username, scope)
-            await _forget_held_files(scope)
-
-            return {"message": "User deleted successfully"}
-
+    try:
+        task = asyncio.create_task(_run())
+        _deletions.add(task)
+        task.add_done_callback(_deletions.discard)
+        return await asyncio.shield(task)
     except HTTPException:
         raise
+    except user_admin.UserAdminError as e:
+        raise HTTPException(status_code=e.http_status, detail=e.message)
     except Exception as e:
         logger.error(f"Failed to delete user: {e}")
         raise HTTPException(

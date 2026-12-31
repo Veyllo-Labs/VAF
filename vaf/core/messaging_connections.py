@@ -300,6 +300,30 @@ def _save_endpoints(data: Dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def forget_endpoints(scope_ends: Callable[[str], bool], name_ends: Callable[[str], bool]) -> None:
+    """Drop the stored chats of an account that ends (`vaf.core.account_end`): every entry
+    whose scope or name the two functions answer True for. Reads the file strictly:
+    `_load_endpoints` answers a file it cannot read with an empty one, and saving that would
+    drop everybody's."""
+    with _ENDPOINTS_LOCK:
+        path = _endpoints_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        if not isinstance(data, dict):
+            raise ValueError("the stored chat addresses are not readable")
+        changed = False
+        for block, ends in (("by_scope", scope_ends), ("whatsapp_by_scope", scope_ends),
+                            ("by_username", name_ends), ("whatsapp_by_username", name_ends)):
+            rows = data.get(block)
+            if isinstance(rows, dict) and any(ends(k) for k in rows):
+                data[block] = {k: v for k, v in rows.items() if not ends(k)}
+                changed = True
+        if changed:
+            _save_endpoints(data)
+
+
 def save_telegram_chat_id(
     user_scope_id: Optional[Any],
     username: Optional[str],

@@ -77,6 +77,8 @@ SECURITY_EVENT_KINDS: dict[str, str] = {
     "password_changed": "An account's password was set anew: by the account itself or by an "
                         "admin in Settings, or in a terminal on this machine (`vaf users "
                         "reset-password`, with the proof it took in `detail`)",
+    "account_deleted": "An admin deleted an account. `username` the account, `detail` what became "
+                       "of its data and who deleted it",
     "program_token_created": "A token for programs was made for an account: in Settings, "
                              "Account with the account's 2FA code, or in a terminal on this "
                              "machine (`vaf users token`) with its proof. `username` the "

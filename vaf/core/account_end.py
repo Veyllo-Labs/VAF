@@ -1,0 +1,967 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""What happens to an account's data and access when the account ends.
+
+Most of what an account stores lies under its scope, an id no later account gets. Some of it
+lies under its NAME: the folders `users/<name>/` in both roots, three connection lists in the
+config, chat endpoints, a legacy form of the credential keys, and the messenger and mail chats,
+whose ids are built from the name. A name can be given again, so all of that was found by the
+next account of that name. `vaf/core/data_stores.py` says of every store whose its entries are
+(`Store.account`); this module acts on it.
+
+The end has an order, and each step leaves something the next start can finish:
+
+1. `begin_account_end` writes the record (``<data_dir>/ended_accounts.json``). Nothing else is
+   touched. A record that cannot be read or written raises, and the caller deletes nothing.
+2. The caller deletes its account row. From here on nobody can sign in.
+3. `AccountEnd.finish`: the running work stops (`revocation.revoke_account`); logins,
+   passwords, keys, grants and registered numbers go, the credentials before the lists that
+   name them, because a keyring cannot be listed; what lies under the name is set aside
+   (``alice.ended-<UTC time>``), nothing of it is deleted. The entry is `kept`.
+
+`resume_account_ends` finishes at the next start what a crash or an unreachable account store
+left unfinished, and withdraws a record whose account still stands. `free_the_name` does the
+name half before a name is given again, also for accounts that ended without a record.
+
+Every step can run twice. A step that fails is named in `left` and the others still run.
+
+**Doubt keeps things where they are.** A folder that a standing account opens by any of its
+spellings is never moved (`_owner_of`); without an answer from the account directory nothing
+under a name is touched; a link is renamed itself, never followed.
+
+NAMED BOUNDARIES:
+- The machine owner's account: its data is the unscoped data of this machine, which the
+  desktop without a sign-in works on. Its running work and what the registered steps know of
+  end; everything else stays where it is, and `free_the_name` never sees the name, because
+  account creation refuses it.
+- The profile volume of a personal browser (``vaf-browser-profile-*``) stays. It is addressed
+  by the scope, so no other account opens it.
+- `front_office.json` and `contacts.json` are looked up under a reduced form of the name
+  ("al.ice" opens the folder "alice"), so two standing accounts can share one. Whose such a
+  file is cannot be told from the file: while a standing account opens it, it stays.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
+
+from vaf.core.path_jail import PathEscape, describe_error, portable_name_key, safe_entry_name
+
+logger = logging.getLogger("vaf.core.account_end")
+
+# The format tag of the record; a file without it is refused, not treated as empty.
+ENDED_FORMAT = "ended-accounts-1-5be3d0"
+
+ENDING, KEPT = "ending", "kept"
+_LOCK_SECONDS = 60
+
+# What `secure_store.set_aside` makes of a folder here. No account may be called like one.
+_ASIDE = re.compile(r"\.(?:ended|previous)-\d{8}T\d{6}Z(?:-\d+)?$", re.IGNORECASE)
+
+# ── Where the config holds an account's entries. tests/test_account_end.py compares this with
+# Config.DEFAULTS, so a new key per account without a remover is noticed. ──────────────────────
+CONFIG_BY_NAME = ("cloud_config_by_user", "github_config_by_user", "email_config_by_user")
+CONFIG_BY_SCOPE = ("email_config_by_scope", "connection_enabled_by_scope")
+CONFIG_NESTED_BY_SCOPE = {
+    "whatsapp_config": ("lid_to_e164_by_scope", "lid_learned_by_scope", "owner_control_by_scope")}
+CONFIG_ENTRY_LISTS = {
+    "telegram_config": ("whitelist", "relay_whitelist", "chat_activity"),
+    "whatsapp_config": ("whitelist", "chat_activity"),
+    "discord_config": ("chat_activity",)}
+
+# The folder the machine owner's data lay in before the owner had a name of its own
+# (vaf/auth/user_workspace.py still reads it).
+_OWNER_LEGACY_FOLDER = "Local Admin"
+
+
+class AccountEndError(RuntimeError):
+    """The end of an account could not be recorded, or a name could not be freed."""
+
+
+class NameReserved(AccountEndError):
+    """The name is the name of a folder kept for a deleted account."""
+
+
+class Standing(NamedTuple):
+    """An account that exists: whose things stay where they are."""
+    name: str
+    scope: str
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _same_scope(a: Any, b: Any) -> bool:
+    return bool(_text(a)) and _text(a).casefold() == _text(b).casefold()
+
+
+# ── The record ────────────────────────────────────────────────────────────────
+
+_tlock = threading.RLock()
+_holds = 0          # how often the holder of _tlock entered; the file lock is taken once
+
+
+def _record_path() -> Path:
+    from vaf.core.platform import Platform
+    return Platform.data_dir() / "ended_accounts.json"
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """One end, or one new account name, at a time, across threads and processes: a name must
+    not be given again between the look at a folder and its move."""
+    global _holds
+    from vaf.core.secure_store import _get_filelock_cls
+    busy = "another account is being deleted or created right now"
+    if not _tlock.acquire(timeout=_LOCK_SECONDS):
+        raise AccountEndError(busy)
+    lock = None
+    try:
+        cls = _get_filelock_cls() if not _holds else None
+        if cls is not None:
+            path = _record_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock = cls(str(path) + ".lock")
+                lock.acquire(timeout=_LOCK_SECONDS)
+            except TimeoutError as e:
+                lock = None
+                raise AccountEndError(busy) from e
+            except OSError as e:
+                lock = None
+                raise AccountEndError(
+                    f"the list of deleted accounts cannot be locked ({describe_error(e)})") from e
+        _holds += 1
+        try:
+            yield
+        finally:
+            _holds -= 1
+    finally:
+        if lock is not None:
+            lock.release()
+        _tlock.release()
+
+
+def _load() -> List[Dict[str, Any]]:
+    """The entries. No file is an empty list; a file that is there and cannot be read raises."""
+    from vaf.core import data_files
+    path = _record_path()
+    try:
+        raw = data_files.read_bytes(path)
+        if not raw and not os.path.lexists(path):
+            return []
+        data = json.loads(raw.decode("utf-8"))
+        if data["format"] != ENDED_FORMAT:
+            raise ValueError("another format")
+        entries = data["accounts"]
+        if not isinstance(entries, list) or not all(
+                isinstance(e, dict) and e.get("id") for e in entries):
+            raise ValueError("not a list of entries")
+        return entries
+    except Exception as e:                                                # noqa: BLE001
+        raise AccountEndError(
+            f"the list of deleted accounts cannot be read ({describe_error(e)})") from e
+
+
+def _save(entries: List[Dict[str, Any]]) -> None:
+    from vaf.core import data_files
+    try:
+        data_files.write_json_atomic(_record_path(),
+                                     {"format": ENDED_FORMAT, "accounts": entries})
+    except Exception as e:                                                # noqa: BLE001
+        raise AccountEndError(
+            f"the list of deleted accounts cannot be written ({describe_error(e)})") from e
+
+
+def _put(entry: Dict[str, Any]) -> None:
+    """Store one entry over the one of the same id, or add it."""
+    entries = [e for e in _load() if e["id"] != entry["id"]]
+    _save(entries + [entry])
+
+
+def _new_entry(scope: str, name: str) -> Dict[str, Any]:
+    return {"id": uuid.uuid4().hex[:12], "scope": scope, "name": name,
+            "at": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "choice": "keep",
+            "state": ENDING, "name_freed": False, "folders": [], "left": []}
+
+
+# ── Who stands ────────────────────────────────────────────────────────────────
+
+def _machine_owner() -> Standing:
+    """The local admin. The config is read strictly first: a file that cannot be read answers
+    with the defaults, and the owner's account would look like an ordinary one."""
+    from vaf.core.config import Config, get_local_admin_scope_id, get_local_admin_username
+    try:
+        Config._read_config_file(last_good=False)
+    except FileNotFoundError:
+        pass
+    except Exception as e:                                                # noqa: BLE001
+        raise AccountEndError(f"the configuration cannot be read ({describe_error(e)})") from e
+    return Standing(_text(get_local_admin_username()), _text(get_local_admin_scope_id()))
+
+
+def _standing(accounts: Optional[Iterable[Any]], ended: str = "") -> Optional[List[Standing]]:
+    """Every account that stands, the machine owner first; None when nobody can say. The
+    account directory is asked past its per-context cache. It answers an unreachable store with
+    an empty list, so on its own an empty answer means unknown. `accounts` is what the caller
+    knows; an account the directory names beyond that (created since) stands as well."""
+    from vaf.core.tool_dispatch import _read_account_directory
+    listed = [Standing(_text(row["username"]), _text(row["user_scope_id"]))
+              for row in _read_account_directory()]
+    if accounts is None:
+        if not listed:
+            return None
+        known = listed
+    else:
+        known = [Standing(_text(name), _text(scope)) for name, scope in accounts]
+        known += [s for s in listed if s not in known and not _same_scope(s.scope, ended)]
+    return [_machine_owner()] + known
+
+
+def _reduced(name: str) -> Set[str]:
+    """The other folder names two lanes make of an account name."""
+    from vaf.core import contacts_store, front_office_profile
+    return {form for form in (front_office_profile._safe_username(name),
+                              contacts_store._safe_username(name)) if form}
+
+
+# ── What lies under the name: the two `users` folders ─────────────────────────
+
+# Per `users` folder, the one file a lane looks up under the reduced form of the name.
+def _user_roots() -> List[Tuple[Path, str]]:
+    from vaf.core.config import Config
+    from vaf.core.platform import Platform
+    return [(Path(Config.APP_DIR) / "users", "front_office.json"),
+            (Platform.data_dir() / "users", "contacts.json")]
+
+
+def _entries(root: Path) -> List[str]:
+    try:
+        return sorted(os.listdir(root))
+    except FileNotFoundError:
+        return []
+
+
+def _is_link(path: Path) -> bool:
+    from vaf.core.path_jail import _is_linked_folder
+    return _is_linked_folder(str(path))
+
+
+class _Folders:
+    """Which entries of `users/` are nobody's any more. The keys of the standing accounts are
+    computed once, the file system is asked only about entries that could be the name's."""
+
+    def __init__(self, standing: List[Standing]):
+        self.forms = {s.name: _reduced(s.name) for s in standing if s.name}
+        self.forms.setdefault(_OWNER_LEGACY_FOLDER, set())      # a folder, not an account
+        self.names = list(self.forms)
+        self.owned = {portable_name_key(n): n for n in reversed(self.names)}
+        self.shared: Dict[str, str] = {}
+        for name, forms in self.forms.items():
+            for form in forms:
+                self.shared.setdefault(portable_name_key(form), name)
+
+    def candidates(self, root: Path, name: str) -> List[Path]:
+        keys = {portable_name_key(n) for n in {name} | _reduced(name)}
+        return [root / entry for entry in _entries(root) if portable_name_key(entry) in keys]
+
+    def owner_of(self, path: Path) -> Optional[str]:
+        """The standing account whose folder this entry is, or None: by name, and by asking
+        the file system about every spelling a standing account opens. A link that only leads
+        to somebody's folder is not that folder and may be renamed, unless somebody's own link
+        leads through it."""
+        key = portable_name_key(path.name)
+        if key in self.owned:
+            return self.owned[key]
+        link = _is_link(path)
+        for name in self.names:
+            for spelling in {name} | self.forms[name]:
+                if portable_name_key(spelling) == key:
+                    continue                    # one shared file, not the folder: `shares`
+                other = path.parent / spelling
+                try:
+                    if (_leads_through(other, path) if link else os.path.samefile(other, path)):
+                        return name
+                except (OSError, ValueError):
+                    continue
+        return None
+
+    def shares(self, path: Path) -> Optional[str]:
+        """The standing account that looks one file up in this folder through the reduced form
+        of its name."""
+        return self.shared.get(portable_name_key(path.name))
+
+
+def _leads_through(link: Path, entry: Path) -> bool:
+    """Whether following `link` passes the entry `entry`, itself a link."""
+    wanted, here = os.path.abspath(entry), os.path.abspath(link)
+    for _ in range(40):
+        try:
+            here = os.path.normpath(os.path.join(os.path.dirname(here), os.readlink(here)))
+        except OSError:
+            return False
+        if here == wanted:
+            return True
+    return True
+
+
+def _why(e: BaseException) -> str:
+    """The reason in words. An error without a text of its own (a store that does not decrypt
+    raises one) still says that something could not be read."""
+    return describe_error(e) or "it cannot be read"
+
+
+def _left(what: str, why: str) -> Dict[str, str]:
+    return {"what": what, "why": why}
+
+
+def _aside(path: Path, word: str) -> Path:
+    from vaf.core.secure_store import set_aside
+    return set_aside(path, word)
+
+
+def _move_folder(path: Path, word: str, keep: Optional[str]) -> Optional[Path]:
+    """Set one entry of `users/` aside; with `keep`, everything in it but that one file, which
+    a standing account opens under this name. None when there was nothing else in it."""
+    if keep is None or _is_link(path) or not (path / keep).exists():
+        return _aside(path, word)
+    others = [entry for entry in _entries(path) if entry != keep]
+    if not others:
+        return None
+    stem = f"{path.name}.{word}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    target, n = path.with_name(stem), 1
+    while True:
+        try:
+            target.mkdir(mode=0o700)
+            break
+        except FileExistsError:
+            n += 1
+            target = path.with_name(f"{stem}-{n}")
+    for entry in others:
+        os.rename(path / entry, target / entry)
+    return target
+
+
+def _login_is_there(path: Path) -> bool:
+    return not _is_link(path) and os.path.lexists(path / "whatsapp")
+
+
+def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str,
+                       login_may_run: bool) -> Tuple[List[Dict[str, str]], bool]:
+    """Set aside every folder that was this name's and is nobody's now. Returns what stays, and
+    whether another try can change it."""
+    left: List[Dict[str, str]] = []
+    again = False
+    key = portable_name_key(entry["name"])
+    known = set(entry["folders"])
+    for index, (root, shared_file) in enumerate(_user_roots()):
+        label = ("app", "data")[index]
+        for path in folders.candidates(root, entry["name"]):
+            what = f"the folder users/{path.name}"
+            own = portable_name_key(path.name) == key
+            sharer = folders.shares(path)
+            if folders.owner_of(path) is not None or (sharer is not None and not own):
+                if own:
+                    left.append(_left(what, "another account uses this folder"))
+                elif (path / shared_file).exists():
+                    left.append(_left(f"{shared_file} in users/{path.name}",
+                                      "another account uses this file"))
+                continue
+            if label == "app" and _login_is_there(path):
+                if login_may_run:
+                    left.append(_left(what, "its WhatsApp login could not be removed yet"))
+                    again = True
+                    continue
+                from vaf.core.whatsapp_auth import set_aside_login_in
+                set_aside_login_in(path)
+            keep = shared_file if sharer is not None else None
+            try:
+                moved = _move_folder(path, word, keep)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                left.append(_left(what, _why(e)))
+                again = True
+                continue
+            if moved is not None:
+                known.add(f"{label}/users/{moved.name}")
+                logger.warning("The folder users/%s of a deleted account was set aside as "
+                               "users/%s", path.name, moved.name)
+            if keep is not None and (path / shared_file).exists():
+                left.append(_left(f"{shared_file} in users/{path.name}",
+                                  "another account uses this file"))
+    entry["folders"] = sorted(known)
+    return left, again
+
+
+def _adopt_moved(entry: Dict[str, Any], entries: List[Dict[str, Any]], word: str) -> None:
+    """The folders a run set aside before it could write them down: of this name, not older
+    than the entry, and in nobody's record."""
+    recorded = {f for e in entries for f in e.get("folders") or []}
+    keys = {portable_name_key(n) for n in {entry["name"]} | _reduced(entry["name"])}
+    for index, (root, _file) in enumerate(_user_roots()):
+        for name in _entries(root):
+            shape = _ASIDE.search(name)
+            label = f"{('app', 'data')[index]}/users/{name}"
+            if shape is None or label in recorded or f".{word}-" not in shape.group(0) \
+                    or portable_name_key(name[:shape.start()]) not in keys:
+                continue
+            if shape.group(0).split("-", 1)[1][:16] >= entry["at"]:
+                entry["folders"] = sorted({*entry["folders"], label})
+
+
+# ── What lies under the name: chats whose id is built from it ─────────────────
+
+def _chat_prefixes() -> Tuple[str, ...]:
+    from vaf.core.channels import CHAT_SESSION_PREFIXES
+    return CHAT_SESSION_PREFIXES + ("email_",)
+
+
+def _name_prefixes(name: str) -> Tuple[str, ...]:
+    from vaf.core.messaging_connections import whatsapp_session_id
+    from vaf.mail.inbound import email_session_id
+    return tuple(portable_name_key(p) for p in (
+        whatsapp_session_id(name, "0")[:-1], email_session_id(name, "x")[:-1]))
+
+
+def _set_chats_aside(wanted: Callable[[str, Dict[str, Any]], bool]) -> List[Dict[str, str]]:
+    """Move the messenger and mail chats `wanted(id, metadata)` answers True for into their
+    owner's own archive (`SessionManager.archive_dir`), and their working memory out of its
+    place. Such a chat's id is built from the account name or the messenger's own id, so the
+    next account of that name, or the next to pair that messenger, would continue it. The files
+    are moved unchanged; an archived chat is read by its owner's scope alone."""
+    from vaf.core.main_persistence import SESSIONS_DIR, MainPersistenceManager, store_dir
+    from vaf.core.session import (InvalidSessionId, SessionManager, default_sessions_dir,
+                                  existing_session_files, note_transcript_changed)
+    base = default_sessions_dir()
+    prefixes = _chat_prefixes()
+    found: List[Tuple[str, Path]] = []
+    for sid in sorted({n.split(".json")[0] for n in _entries(base)
+                       if n.startswith(prefixes) and ".json" in n}):
+        try:
+            found += [(sid, path) for path in existing_session_files(base, sid)]
+        except InvalidSessionId:
+            continue                            # no chat opens under such an id
+    if not found:
+        return []
+    manager = SessionManager(str(base))
+    left: List[Dict[str, str]] = []
+    for sid, path in found:
+        try:
+            data = manager._read_session_file(path)
+            meta = data.get("metadata") or {}
+        except FileNotFoundError:
+            continue
+        except Exception as e:                                            # noqa: BLE001
+            # Nobody continues a chat that cannot be read, and whose it is cannot be told.
+            logger.warning("A chat could not be read and stays where it is: %s",
+                           describe_error(e))
+            continue
+        if not isinstance(meta, dict) or not wanted(sid, meta):
+            continue
+        try:
+            scope = _text(meta.get("user_scope_id"))
+            if safe_entry_name(scope) != scope:
+                raise PathEscape("not one folder name")
+            target = manager.archive_dir(scope)
+            target.mkdir(parents=True, exist_ok=True)
+            memory = store_dir() / SESSIONS_DIR / MainPersistenceManager._safe_session_dir(sid)
+            if os.path.lexists(memory):
+                _aside(memory, "ended")
+            os.rename(path, _free_chat_name(target, sid, path.name[len(sid):]))
+            note_transcript_changed(sid)
+        except (OSError, PathEscape) as e:
+            left.append(_left("a messenger or mail chat", describe_error(e)))
+    return left
+
+
+def _free_chat_name(folder: Path, sid: str, suffix: str) -> Path:
+    """A chat archived earlier under the same id stays; the later one gets a number."""
+    path, n = folder / f"{sid}{suffix}", 1
+    while os.path.lexists(path):
+        n += 1
+        path = folder / f"{sid}-{n}{suffix}"
+    return path
+
+
+# ── Config entries and endpoints ──────────────────────────────────────────────
+
+class _Whose:
+    """Whether a stored entry is the ended account's. An entry with a scope is decided by the
+    scope, one without by the name, and a name a standing account answers to never counts."""
+
+    def __init__(self, scope: str, name: str, standing: List[Standing]):
+        from vaf.core.config import is_local_admin_name
+        self.scope = scope
+        self.key = portable_name_key(name)
+        self.live = {s.scope.casefold() for s in standing if s.scope}
+        taken = {portable_name_key(s.name) for s in standing}
+        self.by_name = (bool(self.key) and self.key not in taken
+                        and not is_local_admin_name(name, standing[0].name))
+
+    def name(self, value: Any) -> bool:
+        return self.by_name and portable_name_key(_text(value)) == self.key
+
+    def entry(self, value: Any) -> bool:
+        if not isinstance(value, dict):
+            return False
+        scope = _text(value.get("user_scope_id"))
+        if scope:
+            # Also one an account of this name left that ended without a record.
+            return _same_scope(scope, self.scope) or (
+                scope.casefold() not in self.live and self.name(value.get("vaf_username")))
+        return self.name(value.get("vaf_username"))
+
+
+def _strip_config(config: Dict[str, Any], whose: _Whose) -> bool:
+    """Take the account's entries out of a loaded config. Whether anything was there."""
+    changed = False
+
+    def prune(holder: Dict[str, Any], key: str, mine: Callable[[str], bool]) -> None:
+        nonlocal changed
+        block = holder.get(key)
+        if isinstance(block, dict) and any(mine(k) for k in block):
+            holder[key] = {k: v for k, v in block.items() if not mine(k)}
+            changed = True
+
+    def scoped(k: str) -> bool:
+        return _same_scope(k, whose.scope)
+
+    for key in CONFIG_BY_NAME:
+        prune(config, key, whose.name)
+    for key in CONFIG_BY_SCOPE:
+        prune(config, key, scoped)
+    for block_name in {*CONFIG_NESTED_BY_SCOPE, *CONFIG_ENTRY_LISTS}:
+        block = config.get(block_name)
+        if not isinstance(block, dict):
+            continue
+        block = dict(block)
+        before = changed
+        changed = False
+        for key in CONFIG_NESTED_BY_SCOPE.get(block_name, ()):
+            prune(block, key, scoped)
+        for key in CONFIG_ENTRY_LISTS.get(block_name, ()):
+            rows = block.get(key)
+            if isinstance(rows, list) and any(whose.entry(r) for r in rows):
+                block[key] = [r for r in rows if not whose.entry(r)]
+                changed = True
+        if changed:
+            config[block_name] = block
+        changed = changed or before
+    return changed
+
+
+def _forget_config(whose: _Whose) -> None:
+    from vaf.core.config import Config
+    with Config._locked():
+        try:
+            # `load` answers a file that cannot be parsed with the defaults, and saving those
+            # would replace everybody's settings.
+            Config._read_config_file(last_good=False)
+        except FileNotFoundError:
+            return
+        config = Config.load()
+        if _strip_config(config, whose):
+            Config.save(config)
+
+
+def _connected_ids(scope: str, whose: _Whose) -> Set[Tuple[str, str]]:
+    """(namespace, account id) of every connection the config lists for this account: the only
+    way to its credentials in a keyring, which cannot be listed."""
+    from vaf.core.config import Config
+    found: Set[Tuple[str, str]] = set()
+    for key, namespace in (("cloud_config_by_user", "cloud"), ("github_config_by_user", "github"),
+                           ("email_config_by_user", "email"), ("email_config_by_scope", "email")):
+        block = Config.get(key)
+        if not isinstance(block, dict):
+            continue
+        for who, value in block.items():
+            mine = _same_scope(who, scope) if key.endswith("_by_scope") else whose.name(who)
+            rows = value.get("accounts") if mine and isinstance(value, dict) else None
+            for row in rows if isinstance(rows, list) else []:
+                if isinstance(row, dict):
+                    found.update((namespace, _text(row.get(k))) for k in ("account_id", "email")
+                                 if _text(row.get(k)))
+    return found
+
+
+# ── Access that is addressed by the scope ─────────────────────────────────────
+
+def _scope_folders(scope: str) -> List[Tuple[str, Path]]:
+    from vaf.core.platform import Platform
+    base = Platform.vaf_dir()
+    segment = "".join(c if c.isalnum() or c in "-_" else "_" for c in scope)
+    return [("the SSH key", base / "ssh" / scope), ("the FTP access", base / "ftp" / scope),
+            ("the browser logins", base / "browser_sessions" / segment),
+            ("the tool grants", Platform.config_dir() / "trust" / f"{scope}.json")]
+
+
+def _forget_shares(scope: str) -> None:
+    """The scope leaves the lists of whom a tool or a skill is shared with. A list that is
+    empty afterwards means the admin alone."""
+    from vaf.core import custom_tools_registry, skills_registry
+    for load, kind, store in (
+            (custom_tools_registry.load_manifest, "tools",
+             custom_tools_registry.update_tool_permissions),
+            (skills_registry.load_manifest, "skills", skills_registry.update_skill_permissions)):
+        for name, row in (load(to_write=True).get(kind) or {}).items():
+            shared = row.get("shared_with") if isinstance(row, dict) else None
+            if isinstance(shared, list) and any(_same_scope(s, scope) for s in shared):
+                store(name, [s for s in shared if not _same_scope(s, scope)])
+
+
+def _forget_mcp_sign_ins(scope: str) -> None:
+    from vaf.core import data_keyring, mcp_oauth
+    prefix, tail = "mcp_server.", f".oauth.{mcp_oauth.account_key(scope)}"
+    for name in list(data_keyring.data_secret_names(prefix)):
+        if name.endswith(tail):
+            mcp_oauth.sign_out(name[len(prefix):-len(tail)], user_scope_id=scope)
+
+
+def _end_access(scope: str, standing: List[Standing]) -> List[Dict[str, str]]:
+    """What the scope alone addresses: grants, keys, browser logins, devices, shares."""
+    from vaf.core.verified_download import remove_tree_or_link
+    left: List[Dict[str, str]] = []
+
+    def attempt(what: str, fn: Callable[[], Any]) -> None:
+        try:
+            fn()
+        except Exception as e:                                            # noqa: BLE001
+            logger.warning("%s of a deleted account could not be removed: %s", what,
+                           describe_error(e))
+            left.append(_left(what, _why(e)))
+
+    def grants() -> None:
+        from vaf.core.trust import revoke_standing_grants
+        revoke_standing_grants(scope, everything=True)
+
+    def devices() -> None:
+        from vaf.core.app_link.devices import remove_account_devices
+        remove_account_devices(scope, by="", reason="the account was deleted")
+
+    attempt("the tool grants", grants)
+    try:
+        one_name = safe_entry_name(scope) == scope and scope.casefold() != "default"
+    except PathEscape:
+        one_name = False
+    taken = {portable_name_key(path.name) for s in standing if s.scope
+             for _what, path in _scope_folders(s.scope)}
+    for what, path in _scope_folders(scope):
+        if not one_name or portable_name_key(path.name) in taken:
+            left.append(_left(what, "its folder cannot be told from another account's"))
+        else:
+            attempt(what, lambda p=path: remove_tree_or_link(os.fspath(p)))
+    attempt("the paired devices", devices)
+    attempt("the sign-ins at tool servers", lambda: _forget_mcp_sign_ins(scope))
+    attempt("the shared tools and skills", lambda: _forget_shares(scope))
+    return left
+
+
+# ── Steps of other parts of an application ────────────────────────────────────
+
+_steps: Dict[str, Callable[[str, str, bool], Any]] = {}
+_steps_lock = threading.Lock()
+
+
+def add_account_end_step(name: str, fn: Callable[[str, str, bool], Any]) -> None:
+    """Have ``fn(user_scope_id, username, delete_data)`` run at the end of every account, for
+    what only that part of an application knows (a process, a login of its own). It returns
+    what it could not end, as text or as ``{"what", "why"}`` rows; None or [] when nothing is
+    left. It can run again for the same account and must then find nothing to do. The same name
+    replaces the step. An exception is reported as left over and stops no other step."""
+    with _steps_lock:
+        _steps[str(name)] = fn
+
+
+def _run_steps(scope: str, name: str) -> List[Dict[str, str]]:
+    left: List[Dict[str, str]] = []
+    with _steps_lock:
+        steps = list(_steps.items())
+    for what, fn in steps:
+        try:
+            rows = fn(scope, name, False) or []
+        except Exception as e:                                            # noqa: BLE001
+            logger.warning("The step %r at the end of an account failed: %s", what,
+                           describe_error(e))
+            rows = [_left(what, _why(e))]
+        for row in [rows] if isinstance(rows, (str, dict)) else rows:
+            left.append(_left(_text(row.get("what")) or what, _text(row.get("why")))
+                        if isinstance(row, dict) else _left(what, _text(row)))
+    return left
+
+
+# ── The end ───────────────────────────────────────────────────────────────────
+
+def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
+               login_may_run: bool) -> Tuple[List[Dict[str, str]], bool]:
+    """Everything that is found by the name: credentials, config entries, endpoints, chats,
+    folders. Returns what stays, and whether another try can change it. The credentials come
+    first: the config names the accounts whose keyring entries are to be found."""
+    from vaf.core.credential_store import forget_identity
+    from vaf.core.messaging_connections import forget_endpoints
+    scope, name = entry["scope"], entry["name"]
+    whose = _Whose(scope, name, standing)
+    left: List[Dict[str, str]] = []
+    again = False
+
+    def failed(what: str, e: BaseException) -> None:
+        nonlocal again
+        again = True
+        logger.warning("%s of a deleted account could not be removed: %s", what, _why(e))
+        left.append(_left(what, _why(e)))
+
+    credentials_gone = False
+    try:
+        _machine_owner()                       # the lists below come from a readable config
+        forget_identity(scope, name if whose.by_name else "", _connected_ids(scope, whose),
+                        keep=[(s.scope, s.name) for s in standing])
+        credentials_gone = True
+    except Exception as e:                                                # noqa: BLE001
+        failed("stored passwords and keys", e)
+    if credentials_gone:                       # else the lists are still needed to find them
+        try:
+            _forget_config(whose)
+        except Exception as e:                                            # noqa: BLE001
+            failed("the connections in the settings", e)
+    try:
+        forget_endpoints(lambda k: _same_scope(k, scope), whose.name)
+    except Exception as e:                                                # noqa: BLE001
+        failed("the registered chat addresses", e)
+
+    prefixes = _name_prefixes(name) if whose.by_name else ()
+
+    def of_this_account(sid: str, meta: Dict[str, Any]) -> bool:
+        owner = _text(meta.get("user_scope_id"))
+        if not owner or owner.casefold() in whose.live:
+            return False
+        return _same_scope(owner, scope) or whose.name(meta.get("username")) or (
+            bool(prefixes) and portable_name_key(sid).startswith(prefixes))
+    try:
+        stuck = _set_chats_aside(of_this_account)
+        left += stuck
+        again = again or bool(stuck)
+    except OSError as e:
+        failed("the messenger and mail chats", e)
+    try:
+        stays, retry = _set_folders_aside(entry, _Folders(standing), word, login_may_run)
+        left += stays
+        again = again or retry
+    except OSError as e:
+        failed("the account's folders", e)
+    return left, again
+
+
+def _finish(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[str, Any]:
+    """Steps 3 and 4 for one entry, under the lock. Stores and returns it."""
+    entries = _load()
+    stored = next((e for e in entries if e["id"] == entry["id"]), None)
+    entry = stored or entry
+    scope, name = entry["scope"], entry["name"]
+    if entry["state"] == KEPT:
+        return entry
+    standing = _standing(accounts, scope)
+    if standing and any(_same_scope(s.scope, scope) for s in standing[1:]):
+        raise AccountEndError("the account still exists")
+    left: List[Dict[str, str]] = []
+    owner = _machine_owner()
+    if _same_scope(owner.scope, scope):
+        left += _run_steps(scope, name)
+        entry.update(state=ENDING if left else KEPT, left=left, name_freed=True)
+        _put(entry)
+        return entry
+    again = False
+    if scope:
+        left += _run_steps(scope, name)
+        left += _end_access(scope, standing or [owner])
+        again = bool(left)
+    if standing is None:
+        left.append(_left("what lies under the account's name",
+                          "the list of accounts could not be read"))
+        again = True
+    elif not entry["name_freed"]:
+        word = "ended" if scope else "previous"
+        _adopt_moved(entry, entries, word)
+        stays, retry = _free_name(entry, standing, word, login_may_run="whatsapp" in _steps)
+        left += stays
+        again = again or retry
+        entry["name_freed"] = not retry
+    entry.update(state=ENDING if again else KEPT, left=left)
+    _put(entry)
+    return entry
+
+
+class AccountEnd:
+    """The end of one account, begun with `begin_account_end`."""
+
+    def __init__(self, entry: Dict[str, Any]):
+        self._entry = entry
+
+    @property
+    def id(self) -> str:
+        """The id of the entry in `ended_accounts`."""
+        return self._entry["id"]
+
+    def withdraw(self) -> None:
+        """The account row could not be removed: the record goes, nothing else happened."""
+        with _locked():
+            entries = _load()
+            _save([e for e in entries if e["id"] != self.id])
+
+    def finish(self, accounts: Optional[Iterable[Tuple[str, str]]] = None) -> Dict[str, Any]:
+        """End the access and set the account's data aside. Call it after the account row is
+        gone. ``accounts`` are the accounts that still stand, as (username, user_scope_id);
+        without it the registered account directory is asked, and while that answers nothing,
+        what lies under the name waits for `resume_account_ends`.
+
+        ``{"data": "kept", "left": [{"what", "why"}]}``; never raises for a step that failed,
+        only when the account still stands or the record cannot be written."""
+        scope = self._entry["scope"]
+        from vaf.core import revocation
+        revocation.revoke_account(scope)
+        with _locked():
+            self._entry = _finish(self._entry, accounts)
+        return {"data": "kept", "left": [dict(row) for row in self._entry["left"]]}
+
+
+def begin_account_end(user_scope_id: Any, username: str) -> AccountEnd:
+    """Write down that this account is about to end, and touch nothing else. Raises
+    `AccountEndError` when that cannot be written: delete nothing then. Next remove the account
+    row, then call ``finish()``, or ``withdraw()`` when the row could not be removed. A process
+    that dies in between is finished by `resume_account_ends`."""
+    scope, name = _text(user_scope_id), _text(username)
+    if not scope:
+        raise AccountEndError("an account without a scope cannot be ended")
+    with _locked():
+        _machine_owner()                       # an unreadable config is found out before, not after
+        for entry in _load():
+            if entry["state"] == ENDING and _same_scope(entry["scope"], scope) \
+                    and entry["name"] == name:
+                return AccountEnd(entry)
+        entry = _new_entry(scope, name)
+        _put(entry)
+        return AccountEnd(entry)
+
+
+def ended_accounts() -> List[Dict[str, Any]]:
+    """The deleted accounts whose data is kept, or whose end is not finished: ``id``, ``name``,
+    ``at`` (UTC), ``state`` ("kept" or "ending"), ``folders`` set aside, and ``left``. An entry
+    without a scope is what an account that ended without a record left under its name."""
+    with _locked():
+        return [{"id": e["id"], "name": e.get("name", ""), "at": e.get("at", ""),
+                 "user_scope_id": e.get("scope", ""), "state": e.get("state", ENDING),
+                 "folders": list(e.get("folders") or []),
+                 "left": [dict(row) for row in e.get("left") or []]} for e in _load()]
+
+
+def resume_account_ends() -> int:
+    """Finish what a crash or an unreachable account store left unfinished. An entry whose
+    account still stands is withdrawn: the process died before the row was gone. While the
+    account directory answers nothing, nothing is decided. Call it when an application starts;
+    returns how many entries are still unfinished."""
+    if not os.path.lexists(_record_path()):
+        return 0
+    with _locked():
+        waiting = [e for e in _load() if e["state"] == ENDING]
+    unfinished = 0
+    for entry in waiting:
+        with _locked():
+            standing = _standing(None)
+            if standing is None:
+                return len(waiting)
+            if entry["scope"] and any(_same_scope(s.scope, entry["scope"]) for s in standing[1:]):
+                AccountEnd(entry).withdraw()
+                continue
+        if entry["scope"]:
+            from vaf.core import revocation
+            revocation.revoke_account(entry["scope"])
+        with _locked():
+            entry = _finish(entry, None)
+        unfinished += entry["state"] == ENDING
+    return unfinished
+
+
+def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
+    """Before an account of this name is created: nothing an earlier account left under it may
+    be found by the new one. ``accounts`` are the accounts that stand, as (username,
+    user_scope_id).
+
+    An unfinished end of that name is finished as far as the name goes. What an account that
+    ended without a record left is set aside as ``<name>.previous-<UTC time>`` and recorded
+    without a scope. Raises `NameReserved` for the name of a folder that is kept, and
+    `AccountEndError` when something under the name can be neither moved nor left to a standing
+    account; then the account must not be created.
+
+    NAMED BOUNDARY: not on the facade. An application that ends its accounts through
+    `begin_account_end` has their names freed by it; only an account store that deleted
+    accounts before this module existed has older leftovers, and VAF's is the one known."""
+    name = _text(username)
+    if _ASIDE.search(name):
+        raise NameReserved("this is the name of a folder kept for a deleted account")
+    with _locked():
+        entries = _load()
+        standing = _standing(list(accounts)) or []
+        live = {s.scope.casefold() for s in standing}
+        key = portable_name_key(name)
+        problems: List[Dict[str, str]] = []
+        for entry in entries:
+            if entry["state"] != ENDING or entry["name_freed"] or entry["scope"].casefold() in live \
+                    or portable_name_key(entry["name"]) != key:
+                continue
+            word = "ended" if entry["scope"] else "previous"
+            _adopt_moved(entry, entries, word)
+            stays, retry = _free_name(entry, standing, word, login_may_run=False)
+            entry["name_freed"] = not retry
+            entry["left"] = stays
+            _put(entry)
+            problems += stays if retry else []
+        old = _new_entry("", name)
+        folders = _Folders(standing)
+        if any(folders.owner_of(path) is None and (
+                portable_name_key(path.name) == key or folders.shares(path) is None)
+               for root, _file in _user_roots() for path in folders.candidates(root, name)):
+            # Written before the first folder moves, so a crash leaves no folder unnamed.
+            _put(old)
+        stays, retry = _free_name(old, standing, "previous", login_may_run=False)
+        problems += stays if retry else []
+        if old["folders"]:
+            old.update(state=KEPT, name_freed=True, left=stays)
+            _put(old)
+        elif any(e["id"] == old["id"] for e in _load()):
+            AccountEnd(old).withdraw()
+        problems += _still_there(name, folders)
+        if problems:
+            raise AccountEndError("; ".join(f"{p['what']}: {p['why']}" for p in problems[:3]))
+
+
+def _still_there(name: str, folders: _Folders) -> List[Dict[str, str]]:
+    """What a new account of this name would still open. The one file a standing account shares
+    through the reduced form of its name is no obstacle: the two accounts share it either way."""
+    left = []
+    for root, shared_file in _user_roots():
+        for form in _reduced(name):
+            # Kept because a link of a standing account leads there; the name reads one file of it.
+            if folders.shares(root / form) is None and form != name \
+                    and os.path.lexists(root / form / shared_file):
+                left.append(_left(f"users/{form}", "another account's folder is linked to it"))
+        path = root / name
+        try:
+            there = os.path.lexists(path)
+        except ValueError:
+            there = True
+        if not there:
+            continue
+        rest = [e for e in _entries(path) if e != shared_file] if path.is_dir() else [name]
+        if not rest and path.name == name and folders.shares(path) is not None:
+            continue
+        left.append(_left(f"users/{name}", "another folder or account answers to this name"))
+    return left

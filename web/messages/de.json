@@ -673,6 +673,7 @@
     "ovEvLoginNewAddress": "Anmeldung von einer neuen Adresse",
     "ovEvAccountSeal": "Kontodaten außerhalb von VAF verändert",
     "ovEvPasswordChanged": "Passwort neu gesetzt",
+    "ovEvAccountDeleted": "Konto gelöscht",
     "ovEvProgramToken": "Token für Programme erstellt",
     "ovEvBackupRestored": "Backup wiederhergestellt",
     "ovEvBackupRestoreFailed": "Wiederherstellung aus Backup nicht abgeschlossen",

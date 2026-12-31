@@ -480,9 +480,13 @@ the caller's own process for anybody else:
   revocation listeners of `whatsapp_bridge` and `whatsapp_routes`); a demotion or a narrowed tool
   list stops nothing, and reactivating starts nothing by itself. Deleting also removes the
   account's login (`users/<name>/whatsapp`) and picture cache and drops what the bridge cached
-  under its name (`forget_account_login`), once no Node runs on the folder. While one still does
-  (a process that survived its kill) the folder is kept and a warning logged; it is moved aside
-  when the name is used again. Measured before: a revoked account's process kept running, and a
+  under its name (`forget_account_login`), once no Node runs on the folder. The bridge registers
+  this as its step at the end of an account (`vaf.add_account_end_step`), so every way of deleting
+  an account runs it. While a Node still runs there (a process that survived its kill) the folder
+  is kept, the answer of the deletion names it in `left`, and the next start of VAF tries again.
+  The account's registered numbers and its own LID bindings leave `whatsapp_config`, and its
+  WhatsApp chats go to its own chat archive; see "The end of an account" in
+  [USER_ISOLATION.md](../security/USER_ISOLATION.md). Measured before: a revoked account's process kept running, and a
   new account under a deleted account's name ran the deleted account's login as its own agent
   number, with that account's `linked_phone`.
 - **One Node per login.** `spawn_node_bridge`, the one place Node starts, refuses a second live
@@ -540,9 +544,10 @@ the caller's own process for anybody else:
   kept when the account directory answers nothing at deletion: an unreachable account store,
   or a desktop install whose owner has no account row of its own, where deleting the last
   ordinary account leaves the directory empty. The admin sees nothing on screen in either
-  case; the server log has a WARNING ("the login of the deleted account ... is kept, the
+  case (the answer of `DELETE /api/users/{id}` names the second one in `left`); the server log has a WARNING ("the login of the deleted account ... is kept, the
   account directory could not be read"). You can leave such a login: it is moved aside when
-  the name is used again.
+  the name is used again, and a name whose folder belongs to another account is refused for a
+  new account.
   Before you remove a kept login by hand, check whose it is: (1) resolve the folder's real
   path, for example `realpath ~/.vaf/users/<name>/whatsapp`; (2) compare it with the real path
   of every other account's login folder (`realpath ~/.vaf/users/*/whatsapp`, the owner's
@@ -966,7 +971,7 @@ Best practice: if the bot does not reply, check that you see `[Python] got type=
 - **Session expired:** When an account's process needs a new QR but cannot show it, VAF stops that account's process and nobody else's, and changes no switch, the local admin's included: the window then says the connection is switched on but not running and names relinking as the way out. Without a process the reconnect worker leaves the account alone; a whole restart or a VAF start spawns it once, it asks for a QR and stops itself again. Use Reset and scan a new QR code.
 - **"WhatsApp is running on this account's login":** the setup was started while this account's WhatsApp runs, or while an earlier link has not ended. Stop WhatsApp first, or use Re-link in the WhatsApp window, which stops it before it shows a new code.
 - **The first account takes the login along:** a WhatsApp linked before any account exists lies under the name `admin`. The set-up in the browser stops the bridge, moves the login to the new account's folder and starts the bridge again; after `vaf setup` in a terminal, or when a process still used the login, it moves at the next start of VAF, before the bridge (`vaf/auth/owner_claim.py`). The messages stay in the history. A contact's chat with the agent carries the account name in its id, so their next message opens a new chat and the earlier one stays in the list.
-- **A login moved aside:** when you create an ordinary account under a name that an earlier account used, and that account's WhatsApp login is still on disk, VAF moves the old login aside before the new account exists, so the new account starts unlinked. It goes to `~/.vaf/users/<name>/whatsapp.previous-<UTC time>`, for example `~/.vaf/users/carol/whatsapp.previous-20261120T101500Z` (a `-2`, `-3` is added when that name is taken). A name that differs only in capitals, accents or similar letters counts as the same name, so the folder can be under another spelling (`Carol`). The admin who creates the account sees nothing on screen; the server log has a WARNING line "A WhatsApp login left under the user name ... was moved to users/...", and `~/.vaf/users/*/whatsapp.previous-*` lists every moved login. Restore one only if the new account is the same person: the old login gives the account that WhatsApp number and its chats. To restore, stop VAF, remove the new account's own login folder `~/.vaf/users/<new account's name>/whatsapp` if one exists, and move the moved folder there under that name (for an account "carol" whose old login was found under `Carol/`: move `~/.vaf/users/Carol/whatsapp.previous-...` to `~/.vaf/users/carol/whatsapp`; a rename inside `Carol/` restores nothing, the bridge opens `carol/whatsapp`). The first admin keeps its folder (the owner set up again after a lost database).
+- **A login moved aside:** when you create an ordinary account under a name that an earlier account used, and that account's WhatsApp login is still on disk, VAF moves the old login aside before the new account exists, so the new account starts unlinked. The login is renamed to `whatsapp.previous-<UTC time>`, and the whole folder of the earlier account is renamed as well, for example to `~/.vaf/users/carol.previous-20261120T101500Z/whatsapp.previous-20261120T101500Z` (a `-2`, `-3` is added when a name is taken; the folder is called `carol.ended-...` when it was set aside at the deletion of the account). A name that differs only in capitals, accents or similar letters counts as the same name, so the folder can be under another spelling (`Carol`). The admin who creates the account sees nothing on screen; the server log has a WARNING line "A WhatsApp login left under a user name was moved to users/...", and `~/.vaf/users/*/whatsapp.previous-*` lists every moved login. Restore one only if the new account is the same person: the old login gives the account that WhatsApp number and its chats. To restore, stop VAF, remove the new account's own login folder `~/.vaf/users/<new account's name>/whatsapp` if one exists, and move the moved folder there under that name (for an account "carol" whose old login was found under `Carol/`: move `~/.vaf/users/Carol.previous-.../whatsapp.previous-...` to `~/.vaf/users/carol/whatsapp`; a rename inside the moved folder restores nothing, the bridge opens `carol/whatsapp`). The first admin keeps its folder (the owner set up again after a lost database).
 - **Repeated `GET /api/whatsapp/qr` in the server log:** This endpoint is polled by the WhatsApp setup wizard (every ~1.5s before a QR is shown, ~2.5s after) to detect when the QR appears and when your phone finishes linking. Polling runs **only while the setup wizard is open** and stops when you close it. Seeing it continuously means the wizard is open in a browser tab; close it to stop the polling.
 
 ### Voice: STT Fails (Incoming Voice Not Transcribed)

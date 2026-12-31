@@ -48,7 +48,8 @@ def test_facade_exports_exactly_the_documented_surface():
     none of them. Unique N for a new engine method: zero."""
     assert vaf.__version__
     assert sorted(vaf.__all__) == [
-        "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
+        "AccountEndError", "Agent", "AgentEvent", "AuditFinding", "AuditReport",
+        "BOOKKEEPING_KINDS", "BaseTool",
         "ConfirmationNotice", "CoreAgent", "DocumentText",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
@@ -62,12 +63,12 @@ def test_facade_exports_exactly_the_documented_surface():
         "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
         "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "WriteRefused",
         "__version__",
-        "account_allows_tool", "add_confirmation_listener", "add_event_listener",
+        "account_allows_tool", "add_account_end_step", "add_confirmation_listener", "add_event_listener",
         "add_revocation_listener", "advise_tools",
         "announce_change", "announce_document", "announce_file", "answer_confirmation",
-        "build_capability_addendum", "code_audit", "contained_path", "current_work_folder",
+        "begin_account_end", "build_capability_addendum", "code_audit", "contained_path", "current_work_folder",
         "derive_peer_id", "describe_error", "describe_room_entry", "document_text", "edit_workbook",
-        "egress_session",
+        "egress_session", "ended_accounts",
         "extract_pdf_markdown",
         "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
         "get_environment_manager", "inspect_upload",
@@ -80,7 +81,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "queue_metrics", "read_workbook", "recalculate_workbook", "record_threat",
         "remove_confirmation_listener", "remove_event_listener", "remove_revocation_listener",
         "resource_queue",
-        "restore_account", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
+        "restore_account", "resume_account_ends", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
         "room_invitation",
         "run_project_git", "safe_entry_name", "session_context",
         "set_account_allowlist_resolver", "set_account_directory_resolver",
@@ -133,6 +134,13 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.recalculate_workbook is wr.recalculate_workbook
     assert vaf.WorkbookRecalc is wr.WorkbookRecalc
     assert vaf.ReaderUnavailable is wp.ReaderUnavailable
+    # The end of an account: what the application calls around the deletion of its own row.
+    import vaf.core.account_end as ae
+    assert vaf.begin_account_end is ae.begin_account_end
+    assert vaf.add_account_end_step is ae.add_account_end_step
+    assert vaf.ended_accounts is ae.ended_accounts
+    assert vaf.resume_account_ends is ae.resume_account_ends
+    assert issubclass(vaf.AccountEndError, RuntimeError)
     assert callable(vaf.account_allows_tool)
     assert callable(vaf.contained_path)
     assert callable(vaf.safe_entry_name)

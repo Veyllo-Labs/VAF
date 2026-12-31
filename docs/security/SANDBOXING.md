@@ -555,7 +555,10 @@ that was judged (`replacing_below` in `vaf/core/path_jail.py`, and `replace_belo
 complete already). That is how `write_file`, `edit_file`, `edit_spreadsheet`, the web editors' saves and
 the folder's display label work, and the downloads of `download_file`, `ssh` and `ftp`: the folder is
 held open for the whole transfer, the file in it is called `vaf_<16 hex>.tmp` until it is complete, and
-a transfer that fails leaves the folder as it was. The
+a transfer that fails leaves the folder as it was. `move_file` works in the same way in the two folders
+that were judged, the one it takes the entry from and the one it puts it in (`move_below`): a link is
+moved as a link, and a move to another disk copies under a temporary name first, puts the finished copy
+in place and only then removes the original, so a move that breaks off loses nothing. The
 folder is named without a link first (`place_for_write`), that text is judged, and the folder that
 is opened is compared with it. This holds for a full path and for administrators too. A file that
 is replaced keeps its permissions; a new one from `write_file` is only for the user VAF runs as
@@ -590,7 +593,8 @@ check; that check resolves the path, so a link into VAF's state removed before i
 write land there, unrefused; and the removal is best effort, so a failed one leaves an empty
 file in VAF's state while the write is still refused). A file that is put in place finished
 (`replacing_below`), a download included, has its folder judged there before the write and again right before every
-attempt to put it in place, so what is swapped in between those two is not seen. A Word export
+attempt to put it in place, so what is swapped in between those two is not seen. The same goes for both
+folders of a move, and a folder moved to another drive is copied by its path there. A Word export
 is no longer replaced atomically: it is built and checked in memory, so every failure before the first byte leaves
 the old file alone, but a failed write on a full disk can leave a partial file. A hard link is not seen, but a sandbox
 environment cannot make one to a file outside its mount, and a mount that holds VAF's state is

@@ -79,7 +79,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   answer says why. A workflow run has no project folder there, and a step that names a file without
   a full path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead;
   those may be links. This also holds for `write_file` with a full path, for saving in the web
-  editors and for new projects of the coder.
+  editors, for new projects of the coder and for `move_file`, which takes nothing out of such a folder
+  either. The link itself can be moved.
 - The same holds for links you set up yourself below `VAF_Projects`: a project folder that is a link,
   and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
   or automation output any more, for administrators too. To save where such a link leads, name that
@@ -87,6 +88,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - `download_file` makes a missing folder once the server has answered, so a download that is refused
   leaves no empty folder. While `download_file`, `ssh` or `ftp` download a file, it is called
   `vaf_...tmp`; a file of your own that ends in `.part` stays as it is.
+- `move_file` also makes a missing target folder for a single file. A folder that you may enter but not
+  list is refused as source or target; give it read permission. A move to another disk that breaks off,
+  for example because the disk is full, leaves the original whole and no half copy.
 - `write_file` and `edit_file` keep the permissions of a file they change, for example the execute
   bit of a script.
 - Word and PowerPoint files are read in a separate process with a memory and time limit, as Excel

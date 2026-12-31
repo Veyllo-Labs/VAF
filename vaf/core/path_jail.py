@@ -52,7 +52,8 @@ __all__ = ["FolderMoved", "JudgedEntry", "JudgedRoot", "JudgedWalk", "NAME_CHARS
            "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
            "contained_path", "describe_error", "discard_written", "folder_below", "folder_error",
            "is_overlong_path",
-           "is_remote_path", "is_rooted", "links_without_end", "make_folder", "open_folder", "open_for_read",
+           "is_remote_path", "is_rooted", "links_without_end", "make_folder",
+           "move_below", "open_folder", "open_for_read",
            "open_for_write", "place_for_write", "remove_below",
            "replace_below", "replacing_below", "safe_entry_name"]
 
@@ -1208,6 +1209,80 @@ def folder_error(exc: BaseException, path) -> str:
     return describe_error(exc)
 
 
+# What the writers of a finished entry share. ``fd`` is the folder's handle, or None on a host
+# without folder handles, where each of these goes by the path of a folder judged right before.
+
+@contextlib.contextmanager
+def _held(folder: str):
+    """``folder`` (a REAL path) held open for the block, and refused when it is another one."""
+    if not _DIR_FD:
+        folder_below(folder, ())
+        yield None
+        return
+    fd, _real = open_folder(folder, expect_folder=folder)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _still_held(folder: str, fd: Optional[int]) -> None:
+    """`FolderMoved` when another folder is at the path by now. What is put in place would be in
+    the judged one, and nobody would find it where the caller says it is."""
+    if fd is None:
+        return
+    with _held(folder) as now:
+        if not os.path.samestat(os.fstat(now), os.fstat(fd)):
+            raise FolderMoved(f"{folder} is another folder now")
+
+
+def _temporary_name() -> str:
+    # Not hidden: in the home folder a dot name counts as its configuration.
+    import secrets
+    return f"vaf_{secrets.token_hex(8)}.tmp"
+
+
+def _entry_stat(folder: str, fd: Optional[int], name: str) -> os.stat_result:
+    if fd is None:
+        return os.lstat(os.path.join(folder, name))
+    return os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+
+def _put_entry(folder: str, fd: Optional[int], name: str,
+               to_folder: str, to_fd: Optional[int], to_name: str) -> None:
+    """Rename one entry, replacing a file or link that is there."""
+    from vaf.core.secure_store import _retry_sharing_violation
+
+    def put() -> None:
+        if fd is not None:
+            os.replace(name, to_name, src_dir_fd=fd, dst_dir_fd=to_fd)
+        else:
+            os.replace(os.path.join(folder_below(folder, ()), name),
+                       os.path.join(folder_below(to_folder, ()), to_name))
+    _retry_sharing_violation(put)
+
+
+def _discard_entry(folder: str, fd: Optional[int], name: str) -> None:
+    """Remove a temporary file, link or folder tree. Best effort."""
+    try:
+        if fd is not None:
+            try:
+                os.unlink(name, dir_fd=fd)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:                     # a folder
+                folder = _fd_path(fd, folder)
+        remove_below(folder, name, file=not _is_folder(_entry_stat(folder, fd, name)))
+    except (OSError, PathEscape):
+        pass
+
+
+def _is_folder(info: os.stat_result) -> bool:
+    import stat as _stat
+    return _stat.S_ISDIR(info.st_mode)
+
+
 @contextlib.contextmanager
 def replacing_below(folder, name, *, create: bool = False, new_mode: Optional[int] = None,
                     judged: bool = False):
@@ -1245,76 +1320,46 @@ def replacing_below(folder, name, *, create: bool = False, new_mode: Optional[in
     for the same containment; only the replace in one step is missing there. The code audit's
     state (`vaf.core.code_audit`) keeps its own form: it holds its folder's handle across a
     comparison of the folder's identity, which a path cannot carry."""
-    import secrets
     import stat as _stat
-    from vaf.core.secure_store import _on_windows, _retry_sharing_violation
+    from vaf.core.secure_store import _on_windows
     entry = _entry_name(name)
     folder = os.path.abspath(os.fspath(folder))
     target = os.path.join(folder, entry)
     what = "" if judged else _protected(target)
     if what:
         raise WriteRefused(f"refusing to write {target}: it is {what}; choose another folder")
-    # Not hidden: in the home folder a dot name counts as its configuration.
-    temporary = f"vaf_{secrets.token_hex(8)}.tmp"
-    made, fd = make_folder(folder) if create else 0, None
-
-    def put() -> None:
-        if fd is not None:
-            # Another folder at the path by now: the file would be in the judged one, and
-            # nobody would find it where the caller says it is.
-            now, _real = open_folder(folder, expect_folder=folder)
-            try:
-                if not os.path.samestat(os.fstat(now), os.fstat(fd)):
-                    raise FolderMoved(f"{folder} is another folder now")
-            finally:
-                os.close(now)
-            os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
-            return
-        again = folder_below(folder, ())
-        os.replace(os.path.join(again, temporary), os.path.join(again, entry))
-
+    temporary = _temporary_name()
+    made = make_folder(folder) if create else 0
     try:
-        if _DIR_FD:
-            fd, real = open_folder(folder, expect_folder=folder)
-        else:
-            real = folder_below(folder, ())
-        try:
-            mode = None
-            if new_mode is not None and not _on_windows():
-                try:
-                    old = (os.stat(entry, dir_fd=fd, follow_symlinks=False) if fd is not None
-                           else os.lstat(target))
-                    mode = old.st_mode & 0o777 if _stat.S_ISREG(old.st_mode) else new_mode
-                except FileNotFoundError:
-                    mode = new_mode
-            # The folder was asked for above, with the name that counts.
-            with _open_checked(os.path.join(real, temporary), "wb", lambda _path: "",
-                               exclusive=True, expect_folder=real, dir_fd=fd,
-                               perm=0o666 if new_mode is None else 0o600) as f:
-                yield f
-                f.flush()
-                os.fsync(f.fileno())
-                if mode is not None:
-                    try:
-                        os.fchmod(f.fileno(), mode)
-                    except OSError:         # a file system without permissions
-                        pass
-            _retry_sharing_violation(put)
-        except BaseException:
+        with _held(folder) as fd:
             try:
-                if fd is not None:
-                    os.unlink(temporary, dir_fd=fd)
-                else:
-                    remove_below(folder, temporary, file=True)
-            except (OSError, PathEscape):
-                pass
-            raise
+                mode = None
+                if new_mode is not None and not _on_windows():
+                    try:
+                        old = _entry_stat(folder, fd, entry)
+                        mode = old.st_mode & 0o777 if _stat.S_ISREG(old.st_mode) else new_mode
+                    except FileNotFoundError:
+                        mode = new_mode
+                # The folder was asked for above, with the name that counts.
+                with _open_checked(os.path.join(folder, temporary), "wb", lambda _path: "",
+                                   exclusive=True, expect_folder=folder, dir_fd=fd,
+                                   perm=0o666 if new_mode is None else 0o600) as f:
+                    yield f
+                    f.flush()
+                    os.fsync(f.fileno())
+                    if mode is not None:
+                        try:
+                            os.fchmod(f.fileno(), mode)
+                        except OSError:         # a file system without permissions
+                            pass
+                _still_held(folder, fd)
+                _put_entry(folder, fd, temporary, folder, fd, entry)
+            except BaseException:
+                _discard_entry(folder, fd, temporary)
+                raise
     except BaseException:
         _drop_empty(folder, made)
         raise
-    finally:
-        if fd is not None:
-            os.close(fd)
 
 
 def replace_below(folder, name, data: bytes, *, create: bool = False,
@@ -1322,6 +1367,194 @@ def replace_below(folder, name, data: bytes, *, create: bool = False,
     """`replacing_below` for content that is complete already: ``data`` is the file."""
     with replacing_below(folder, name, create=create, new_mode=new_mode, judged=judged) as f:
         f.write(data)
+
+
+def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = True) -> None:
+    """Move the file, link or folder ``src_name`` in ``src_folder`` to ``dst_name`` in
+    ``dst_folder``, both folders REAL paths (`place_for_write`) that the caller judged. Missing
+    levels of ``dst_folder`` are made. Raises ``OSError`` or `PathEscape`; the source is then whole
+    and nothing is at the target that was not there before, but for the one case that says so
+    itself (a copy that is complete and an original that could not be removed).
+
+    For folders somebody else can change meanwhile: everything goes relative to one handle of each
+    folder, whose kernel path must be the one given. A link is moved as a link, never followed. A
+    file or a link that is at ``dst_name`` is replaced; with ``replace=False`` whatever is there is
+    a ``FileExistsError``.
+
+    To another file system the entry is copied under a temporary name in ``dst_folder`` first
+    (`_copy_entry`: links as links, permissions and times kept), put in place, and only then is the
+    source removed. What cannot be removed afterwards, a folder with entries but without the right
+    to write in it, is refused before anything is put in place. A pipe or a device is not copied.
+
+    NAMED BOUNDARIES. An entry that appears at ``dst_name`` between the look and the rename is
+    replaced in spite of ``replace=False``: Python has no rename that refuses it. A file that
+    somebody adds to a folder while it is copied to another file system may go with the source. The
+    copy is not forced to the disk file by file, as in ``shutil.move``. A tree is copied down to
+    about five hundred levels, two handles each; a deeper one is an error like any other.
+    Windows (no folder handles): both folders are judged by `folder_below` right before every
+    attempt, which goes by path, so only what is swapped in between those two is not seen, and a
+    tree for another drive is copied by its path.
+
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: one caller, ``move_file`` in
+    ``vaf/tools``. An application moves on an account's behalf by calling that tool through
+    ``ToolCaller``."""
+    entry, target = _entry_name(src_name), _entry_name(dst_name)
+    src_folder = os.path.abspath(os.fspath(src_folder))
+    dst_folder = os.path.abspath(os.fspath(dst_folder))
+    with _held(src_folder) as src:
+        source = _entry_stat(src_folder, src, entry)
+        made = make_folder(dst_folder)
+        try:
+            with _held(dst_folder) as dst:
+                if not replace:
+                    try:
+                        _entry_stat(dst_folder, dst, target)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+                try:
+                    _put_entry(src_folder, src, entry, dst_folder, dst, target)
+                    return
+                except OSError as e:
+                    if e.errno != errno.EXDEV:
+                        raise
+                temporary = _temporary_name()
+                try:
+                    if dst is None:
+                        _copy_by_path(os.path.join(src_folder, entry),
+                                      os.path.join(dst_folder, temporary))
+                    else:
+                        if not os.access(".", os.W_OK | os.X_OK, dir_fd=src):
+                            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+                        _copy_entry(src, entry, dst, temporary)
+                    _still_held(dst_folder, dst)
+                    _put_entry(dst_folder, dst, temporary, dst_folder, dst, target)
+                except BaseException:
+                    _discard_entry(dst_folder, dst, temporary)
+                    raise
+        except BaseException:
+            _drop_empty(dst_folder, made)
+            raise
+        try:
+            if not os.path.samestat(source, _entry_stat(src_folder, src, entry)):
+                raise FolderMoved("another entry is in its place")
+            remove_below(src_folder, entry, file=not _is_folder(source))
+        except (OSError, PathEscape) as e:
+            raise OSError("the copy is complete, but the original could not be removed: "
+                          + folder_error(e, os.path.join(src_folder, entry))) from None
+
+
+def _copy_entry(src: int, name: str, dst: int, to_name: str) -> None:
+    """Copy ``name`` in the folder handle ``src`` to ``to_name`` in ``dst``, with everything in it.
+    Every level is reached through the handle of the one above it and no link is followed. A loop
+    and not a recursion, so a deep tree is no `RecursionError`."""
+    import stat as _stat
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    # One row per open folder: its two handles, what its source is, and the names still to copy.
+    levels = [(src, dst, None, [(name, to_name)])]
+    try:
+        while levels:
+            here, there, info, names = levels[-1]
+            if not names:
+                if info is not None:            # after its content: writing in it sets its time
+                    _copy_attributes(here, there, info)
+                    os.close(here)
+                    os.close(there)
+                levels.pop()
+                continue
+            inner, inner_to = names.pop()
+            info = os.stat(inner, dir_fd=here, follow_symlinks=False)
+            if _stat.S_ISLNK(info.st_mode):
+                os.symlink(os.readlink(inner, dir_fd=here), inner_to, dir_fd=there)
+                try:
+                    os.utime(inner_to, ns=(info.st_atime_ns, info.st_mtime_ns), dir_fd=there,
+                             follow_symlinks=False)
+                except (OSError, NotImplementedError):
+                    pass
+            elif _stat.S_ISREG(info.st_mode):
+                _copy_file(here, inner, there, inner_to)
+            elif _stat.S_ISDIR(info.st_mode):
+                opened = os.open(inner, flags, dir_fd=here)
+                try:
+                    info, below = os.fstat(opened), sorted(os.listdir(opened))
+                    if below and not os.access(".", os.W_OK | os.X_OK, dir_fd=opened):
+                        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+                    os.mkdir(inner_to, 0o700, dir_fd=there)
+                    copy = os.open(inner_to, flags, dir_fd=there)
+                except BaseException:
+                    os.close(opened)
+                    raise
+                levels.append((opened, copy, info, [(n, n) for n in below]))
+            else:
+                raise PathEscape(f"{inner} is a pipe or a device and stays on its file system")
+    finally:
+        for here, there, info, _names in levels:
+            if info is not None:
+                os.close(here)
+                os.close(there)
+
+
+def _copy_file(src: int, name: str, dst: int, to_name: str) -> None:
+    import stat as _stat
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    # O_NONBLOCK: a pipe put in the file's place does not hold the call.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | cloexec, dir_fd=src)
+    with os.fdopen(fd, "rb") as old:
+        before = os.fstat(fd)
+        if not _stat.S_ISREG(before.st_mode):
+            raise PathEscape(f"{name} changed while it was moved; try again")
+        with os.fdopen(os.open(to_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                               | cloexec, 0o600, dir_fd=dst), "wb") as new:
+            shutil.copyfileobj(old, new, 1024 * 1024)
+            new.flush()
+            _unchanged(name, before, os.fstat(fd))
+            _copy_attributes(fd, new.fileno(), before)
+
+
+def _unchanged(name: str, before: os.stat_result, now: os.stat_result) -> None:
+    """A file somebody still writes into is not removed for a copy of its beginning."""
+    if ((before.st_size, before.st_mtime_ns) != (now.st_size, now.st_mtime_ns)
+            or not os.path.samestat(before, now)):
+        raise PathEscape(f"{name} changed while it was moved; try again")
+
+
+def _copy_attributes(src: int, dst: int, info: os.stat_result) -> None:
+    """What ``shutil.copystat`` keeps, from handle to handle: extended attributes, permissions and
+    times, as far as the file system there has them. The set-user and set-group bits only for a
+    file of this very user: the copy belongs to it, and the original's owner did not grant that."""
+    import stat as _stat
+    if hasattr(os, "listxattr"):
+        try:
+            names = os.listxattr(src)
+        except OSError:
+            names = []
+        for name in names:
+            try:
+                os.setxattr(dst, name, os.getxattr(src, name))
+            except OSError:
+                pass
+    mode = _stat.S_IMODE(info.st_mode)
+    try:
+        os.fchmod(dst, mode if info.st_uid == os.geteuid() else mode & 0o1777)
+    except OSError:                             # a file system without permissions
+        pass
+    try:
+        os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+    except OSError:
+        pass
+
+
+def _copy_by_path(src: str, dst: str) -> None:
+    """The Windows branch (see the named boundary in `move_below`)."""
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst, target_is_directory=os.path.isdir(src))
+    elif os.path.isdir(src):
+        shutil.copytree(src, dst, symlinks=True)
+    else:
+        before = os.lstat(src)
+        shutil.copy2(src, dst, follow_symlinks=False)
+        _unchanged(os.path.basename(src), before, os.lstat(src))
 
 
 def real_folder(path) -> str:

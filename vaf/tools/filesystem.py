@@ -4,12 +4,11 @@
 import errno
 import io
 import os
-import shutil
 import tempfile
 from vaf.core.outgoing_file import OutgoingFile
-from vaf.core.path_jail import (FolderMoved, JudgedWalk, PathEscape, WriteRefused, describe_error,
-                                is_overlong_path, links_without_end, place_for_write,
-                                replace_below)
+from vaf.core.path_jail import (FolderMoved, JudgedWalk, PathEscape, WriteRefused, _protected_below,
+                                _within, describe_error, folder_error, is_overlong_path,
+                                links_without_end, move_below, place_for_write, replace_below)
 from vaf.core.work_folder import in_work_folder
 from vaf.core.workspace_guard import WEB_UI_FOLDER, WEB_UI_WAY_OUT
 from vaf.tools.base import BaseTool
@@ -918,6 +917,13 @@ def place_allowed(path) -> Tuple[str, str, str]:
     if ok and answer == place:
         return folder, name, ""
     return "", "", "Invalid path" if ok else answer
+
+
+def _same_file(one: str, other: str) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
 
 
 def _below_projects(path: str) -> str:
@@ -1999,34 +2005,51 @@ class MoveFileTool(BaseTool):
         
         safe_dst, res_dst = is_safe_path(dst)
         if not safe_dst: return f"Dest Error: {res_dst}"
-        # Into an existing folder shutil.move puts the entry BELOW it, under its own name:
-        # moving a folder named "vaf" into the data directory's parent creates the data
-        # directory. That is the path the move writes, so it is the one asked about.
-        landing = res_dst
-        if os.path.isdir(res_dst):
-            landing = os.path.join(res_dst, os.path.basename(os.path.normpath(res_src)))
-            safe_in, res_in = is_safe_path(landing)
-            if not safe_in: return f"Dest Error: {res_in}"
+        # Into an existing folder the entry is put BELOW it, under its own name: moving a folder
+        # named "vaf" into the data directory's parent creates the data directory. That is the
+        # path the move writes, so it is the one asked about. The source under another spelling
+        # is no such folder: that renames it (`Notes` to `notes`, where the disk ignores case).
+        into = os.path.isdir(res_dst) and (os.path.islink(res_src) or not _same_file(res_src, res_dst))
+        landing = os.path.join(res_dst, os.path.basename(res_src)) if into else res_dst
+        # Both folders are named without a link and judged, and `move_below` works in those two
+        # or not at all: a move takes the entry away from where it lies, so the source's folder
+        # is a place to write in as well.
+        places = []
+        for where, path in (("Source", res_src), ("Dest", landing)):
+            try:
+                folder, name, refusal = place_allowed(path)
+            except OSError as e:
+                refusal = describe_error(e)
+            if refusal:
+                return f"{where} Error: {refusal}"
+            places.append((folder, name))
+        source, target = (os.path.join(*place) for place in places)
         # A FOLDER that lands where a missing parent of VAF's state belongs brings that state
         # with it (Documents/cfg holding vaf/trust/ moved to where the config folder's parent
         # belongs), and one that lands where a missing parent of the home directory's
         # configuration belongs brings that (Documents/Library holding LaunchAgents/ moved to
         # a missing ~/Library). A link that lands there counts as the folder it leads to, and a
-        # folder that holds one of them now is not moved either.
-        if os.path.isdir(res_src) or os.path.islink(res_src):
-            from vaf.core.path_jail import _protected_below
-            what = _protected_below(res_src)
-            if what:
-                return f"Source Error: Access denied: {res_src} is not moved, it holds {what}"
-            what = _protected_below(landing)
-            if what:
-                return (f"Dest Error: Access denied: the folder would become {landing}, which "
-                        f"holds {what}; move it somewhere else")
+        # folder that holds one of them now is not moved either. Asked whatever the source is: a
+        # file can be a folder by the time it is moved.
+        what = _protected_below(source)
+        if what:
+            return f"Source Error: Access denied: {res_src} is not moved, it holds {what}"
+        what = _protected_below(target)
+        if what:
+            return (f"Dest Error: Access denied: the entry would become {landing}, which "
+                    f"holds {what}; move it somewhere else")
+        if (target != source and _within(Path(target), Path(source)) and os.path.isdir(source)
+                and not os.path.islink(source)):
+            return f"Error: Cannot move a directory '{res_src}' into itself '{res_dst}'."
 
         try:
-            shutil.move(res_src, res_dst)
+            move_below(*places[0], *places[1], replace=not into)
             return f"Moved {res_src} to {res_dst}"
-        except Exception as e: return str(e)
+        except FileExistsError:
+            return f"Error: Destination path '{landing}' already exists"
+        except (OSError, PathEscape) as e:
+            return (f"Error: moving {res_src} to {res_dst} failed: "
+                    f"{folder_error(e, f'{res_src} or of {landing}')}")
 
 class TreeTool(BaseTool):
     name = "tree"

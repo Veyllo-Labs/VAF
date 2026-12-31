@@ -473,9 +473,13 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
 - **`edit_file` is jailed the same way, around its WHOLE body.** It is the other half of the main agent's file-writing surface (surgical search/replace on an existing file) and delegates the actual write to a nested `WriteFileTool()` call that carries no scope of its own - so for a while the jailed and the unjailed path sat next to each other in the same tool list, and a tenant confined to their own tree could rewrite anyone's file. Editing is the sharper end of that: the denied `write_file` could only have created a new file in a foreign tree, while `edit_file` silently changes content that is already there. It is also a **read** primitive - when a search block misses, the tool answers with a "nearest region" slice of the file to help the model retarget - so the contextvar is installed in `EditFileTool.run` before the target is opened, not merely around the delegate. Guarded by `tests/test_edit_file_jail.py`.
 - **`move_file` is jailed for all three places a move touches:** the source, the target, and
   where the entry lands when the target is an existing folder. The source is asked the `write`
-  rule too, because a move takes the file away from where it lies. It is not one of the chat's
+  rule too, because a move takes the file away from where it lies. The move then works in the
+  two folders that were judged or not at all (`move_below` in `vaf/core/path_jail.py`): a folder
+  that is a link by then is refused on either side, for administrators too, and a link below
+  `VAF_Projects` that leads out of a chat's folder is no place to move from or to. The link itself
+  can be moved. It is not one of the chat's
   own tools; the librarian and workflow steps run it, each through a funnel that hands on its
-  caller. Guarded by `tests/test_move_file_jail.py`.
+  caller. Guarded by `tests/test_move_file_jail.py` and `tests/test_move_below.py`.
 - **A tool that takes a path declares `file_access`, or is named with the reason.**
   `is_safe_path` knows the caller only while a jail is installed, so asking it is not enough on
   its own. `tests/test_file_access_declaration.py` goes over every tool in `vaf/tools` and

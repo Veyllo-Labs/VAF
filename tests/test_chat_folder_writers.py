@@ -1191,6 +1191,48 @@ def test_a_deep_path_is_asked_about_once(chat, monkeypatch, first):
     assert len(asked) <= 3 and len(looked) <= 300, (len(asked), len(looked))
 
 
+def _deep_move(chat, folder):
+    from vaf.tools.filesystem import MoveFileTool
+    (chat.folder / "a.txt").write_bytes(b"mine")
+    return MoveFileTool().run(src=str(chat.folder / "a.txt"), dst=f"{folder}/f.txt",
+                              user_scope_id=ALICE, user_role="user").startswith("Moved ")
+
+
+def _deep_download(chat, folder):
+    return _downloaded(_download_file(Path(folder, "f.txt"), "user", _transfer()))
+
+
+def _deep_project(chat, folder):
+    from vaf.tools import coder
+    choice = coder._settled(folder, None, "", "", scope=ALICE, role="user")
+    return choice.base_dir == folder and not coder._make_project_folder(folder)
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="paths are shorter there")
+@pytest.mark.parametrize("lane", [_deep_move, _deep_download, _deep_project],
+                         ids=["move", "download", "project"])
+def test_a_deep_folder_costs_no_more_questions(files, monkeypatch, lane):
+    """Seven times as many missing levels: as many questions for the folder, and work per level
+    that does not grow with the depth. Counted, not timed.
+
+    MUTATION: one question per missing level in `_from_nearest` - red."""
+    if not path_jail._DIR_FD:
+        pytest.skip("every new level is judged by its whole path there")
+    counts = []
+    for levels in (200, 1400):
+        asked, looked = [], []
+        real, lstat = session_mod.own_folder_for_write, os.lstat
+        with monkeypatch.context() as mp:
+            mp.setattr(session_mod, "own_folder_for_write",
+                       lambda folder: (asked.append(folder), real(folder))[1])
+            mp.setattr(path_jail.os, "lstat", lambda *a, **k: (looked.append(1), lstat(*a, **k))[1])
+            assert lane(files, str(files.folder / "deep") + "/a" * levels)
+        counts.append((len(asked), len(looked)))
+        path_jail.remove_below(files.folder, "deep")
+    (few, short), (many, long) = counts
+    assert many <= few + 2 and long <= short * 9, counts
+
+
 def test_missing_folders_are_made_in_one_walk(chat, monkeypatch):
     """MUTATION: one try per missing level in `make_folder` - red."""
     chat.folder.mkdir()

@@ -4021,6 +4021,9 @@
     "pageLoading": "Sayfa yükleniyor…",
     "pageLater": "Sayfa görünümü şu anda kullanılamıyor. Belgenin metni aşağıda.",
     "pageGone": "Dosya artık gösterilemiyor. Kaydedilmiş metni aşağıda.",
+    "pageStillLoading": "Sayfa hâlâ yükleniyor. O zamana kadar belgenin metni aşağıda.",
+    "pageUnavailable": "Bu belgenin sayfa görünümü oluşturulamadı. gotenberg hizmetinin çalışıp çalışmadığını bir yönetici “Güncelleme ve onarım” altında kontrol edebilir. Belgenin metni aşağıda.",
+    "pageDenied": "Bu dosya, buradan yüklenemeyen bir klasörde. Kaydedilmiş metni aşağıda.",
     "retry": "Tekrar dene"
   },
   "spreadsheet": {

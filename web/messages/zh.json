@@ -4021,6 +4021,9 @@
     "pageLoading": "正在加载页面…",
     "pageLater": "页面视图暂时不可用。下方是文档的文本。",
     "pageGone": "该文件已无法显示。下方是已保存的文本。",
+    "pageStillLoading": "页面仍在加载。在此期间，下方是文档的文本。",
+    "pageUnavailable": "无法生成此文档的页面视图。管理员可以在“更新与修复”中检查 gotenberg 服务是否在运行。下方是文档的文本。",
+    "pageDenied": "该文件所在的文件夹无法从这里加载。下方是已保存的文本。",
     "retry": "重试"
   },
   "spreadsheet": {

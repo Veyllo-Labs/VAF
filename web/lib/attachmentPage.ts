@@ -27,15 +27,22 @@ export function pageSource(doc: Omit<Attachment, 'id'>): string | null {
     return route && `${route}?${new URLSearchParams({ path })}`;
 }
 
-/** Why a page is not there. `gone`: asking again gives the same answer (deleted, refused, not a
- *  PDF, too large). `later`: the server or its converter could not answer just now. */
-export type PageFailure = 'gone' | 'later';
+/** Why a page is not there. Asking again gives the same answer: `gone` (deleted, not a PDF, too
+ *  large) and `denied` (it is in a folder whose files the server does not hand out). Asking again
+ *  can help: `later` (the server or its converter is busy) and `unavailable` (the converter gave
+ *  no PDF, which Update and Repair may change). */
+export type PageFailure = 'gone' | 'denied' | 'later' | 'unavailable';
 
 /** The PDF at an address of `pageSource`, or why there is none. */
 export async function loadPage(url: string, signal?: AbortSignal): Promise<Blob | PageFailure> {
     try {
         const res = await fetch(url, { credentials: 'include', cache: 'no-store', signal });
-        if (!res.ok) return [400, 403, 404, 413, 422].includes(res.status) ? 'gone' : 'later';
+        if (res.status === 403) return 'denied';
+        if (res.status === 503) {
+            const { detail } = await res.json();
+            return detail?.code === 'preview_unavailable' ? 'unavailable' : 'later';
+        }
+        if (!res.ok) return [400, 404, 413, 422].includes(res.status) ? 'gone' : 'later';
         if (Number(res.headers.get('Content-Length')) > PAGE_MAX_BYTES) {
             void res.body?.cancel();
             return 'gone';

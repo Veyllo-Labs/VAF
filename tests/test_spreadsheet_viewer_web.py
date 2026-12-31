@@ -996,7 +996,7 @@ def test_document_viewer_embeds_a_workbook():
     assert "setTimeout(() => setExpired(true), WORKBOOK_PENDING_MS)" in src
     # The text view after the wait is the document's own, with its identity.
     assert src.count("<WorkbookPending fallback={textView(doc)} />") == 1
-    assert "if (expired) return <>{fallback}</>;" in src
+    assert "if (expired) return <>{late}{fallback}</>;" in src
     assert src.count("textView(doc)") == 2
     assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(doc\.content \? \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
     # The placeholder is outside the selectable text.

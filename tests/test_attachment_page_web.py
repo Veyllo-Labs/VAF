@@ -23,7 +23,8 @@ DOCUMENTS = WEB / "lib" / "sidebarDocuments.ts"
 VIEWER = WEB / "components" / "DocumentViewer.tsx"
 PAGE = WEB / "app" / "page.tsx"
 NO_PATH = "Hochgeladen über Web-UI (kein lokaler Pfad)"
-KEYS = {"pageLoading", "pageLater", "pageGone", "retry"}
+KEYS = {"pageLoading", "pageStillLoading", "pageLater", "pageUnavailable", "pageDenied", "pageGone",
+        "retry"}
 
 
 # ── where a page is loaded from ─────────────────────────────────────────────
@@ -100,7 +101,7 @@ const load = async (c) => {
   global.fetch = async (url, init) => {
     asked = [url, init.credentials, init.cache];
     if (c.offline) throw new TypeError('no network');
-    const body = c.status === 200 ? new Blob([c.body, new Uint8Array(c.size || 0)]).stream() : 'no';
+    const body = c.status === 200 ? new Blob([c.body, new Uint8Array(c.size || 0)]).stream() : c.body || 'no';
     const res = new Response(body, {status: c.status || 200, headers: c.length ? {'Content-Length': String(c.length)} : {}});
     if (c.length) { const cancel = res.body.cancel.bind(res.body); res.body.cancel = () => { left = true; return cancel(); }; }
     return res;
@@ -118,21 +119,25 @@ const load = async (c) => {
 
 
 def test_every_answer_is_a_page_or_a_reason():
-    """MUTATIONS: 503 as gone - red; take a body that is no PDF - red; read a body that is too
+    """MUTATIONS: 503 as gone - red; one answer for both codes of a 503 - red; 403 as gone, though
+    the file is there - red; take a body that is no PDF - red; read a body that is too
     large - red; no limit without a Content-Length - red."""
     limit = 100 * 1024 * 1024
-    gone = [{"status": s} for s in (400, 403, 404, 413, 422)]
+    gone = [{"status": s} for s in (400, 404, 413, 422)]
     later = [{"status": s} for s in (401, 429, 500, 502, 503)] + [{"offline": True}]
-    out = _answers([*gone, *later,
+    coded = [{"status": 403}, *({"status": 503, "body": json.dumps({"detail": d})} for d in (
+        {"code": "preview_unavailable"}, {"code": "preview_busy"}, "text", None))]
+    out = _answers([*gone, *later, *coded,
                     {"status": 200, "body": "\n%PDF-1.4 pages"},
                     {"status": 200, "body": "<!doctype html>"},
                     {"status": 200, "body": " " * 1024 + "%PDF-1.4"},
                     {"status": 200, "body": "%PDF-1.4", "length": limit + 1},
                     {"status": 200, "body": "%PDF-1.4", "size": limit}])
     got = [o["got"] for o in out]
-    assert got[:5] == ["gone"] * 5 and got[5:11] == ["later"] * 6
-    assert got[11:] == [["application/pdf", 15], "gone", "gone", "gone", "gone"]
-    assert out[14]["left"] is True
+    assert got[:4] == ["gone"] * 4 and got[4:10] == ["later"] * 6
+    assert got[10:15] == ["denied", "unavailable", "later", "later", "later"]
+    assert got[15:] == [["application/pdf", 15], "gone", "gone", "gone", "gone"]
+    assert out[18]["left"] is True
     assert all(o["asked"] == ["/api/file?path=x", "include", "no-store"] for o in out)
 
 
@@ -160,6 +165,18 @@ def test_a_page_goes_to_its_own_document_only():
     assert [d.get("data") for d in out["later"]] == [None, "PDF", "NEW"]
     assert out["later"][1]["mimeType"] == "application/pdf"
     assert ["data" in d for d in out["sent"]] == [False, False, False]
+
+
+def test_the_next_document_of_the_agent_leaves_the_one_before_its_file():
+    """`sidebar_documents_set` has `data` for the new document only, and no `kept`. Also for a file
+    the page could not load again, from a folder the server does not hand out. MUTATION: without
+    `data` the file goes - red."""
+    one = {"id": "a", "name": "one.pdf", "path": "/srv/one.pdf", "content": "1", "data": "ONE"}
+    two = {"id": "b", "name": "two.pdf", "path": "/srv/two.pdf", "content": "2", "data": "TWO"}
+    first = {k: v for k, v in one.items() if k != "data"}
+    out = _run(DOCUMENTS, f"m.mergeDocuments(m.mergeDocuments([], [{json.dumps(one)}]), "
+                          f"[{json.dumps(first)}, {json.dumps(two)}])")
+    assert [d["data"] for d in out] == ["ONE", "TWO"]
 
 
 # ── the viewer ────────────────────────────────────────────────────────────────
@@ -345,8 +362,40 @@ def test_a_page_that_is_not_there_says_so_above_the_text(viewer):
     assert _pages(page) == ["id-b"]
 
 
+@pytest.mark.parametrize("status, code, text, again", [
+    (503, "preview_busy", "pageLater", True), (503, "preview_unavailable", "pageUnavailable", True),
+    (403, "", "pageDenied", False), (404, "", "pageGone", False)])
+def test_every_reason_has_its_own_sentence(viewer, status, code, text, again):
+    """The button is large enough for a finger. MUTATIONS: one sentence for two reasons - red; a
+    button where asking again cannot help - red; no `touch-target` - red."""
+    page = viewer(one=_docs("a"))
+    _waits(page, "/x/a.pdf")
+    page.evaluate("([s, code]) => answer(s, JSON.stringify({detail: {code}}))", [status, code])
+    notice = page.locator("[data-card=id-a] [role=status]")
+    notice.wait_for()
+    assert f"documentViewer.{text}" in notice.inner_text()
+    assert notice.locator("button.touch-target").count() == notice.locator("button").count() == again
+
+
+def test_a_card_that_moves_up_still_gets_its_page(viewer):
+    """The document above it is removed, then it is scrolled to. MUTATION: the place in the list
+    in the card's key - red (another element, which nothing watches)."""
+    shown = [{**d, "data": "AAAA", "mimeType": "application/pdf"} for d in _docs(*"abc")]
+    page = viewer(one=[*shown, *_docs("d")])
+    page.wait_for_function("document.querySelectorAll('.pdf').length === 3")
+    page.wait_for_timeout(200)
+    assert page.evaluate("asked.length") == 0
+    page.add_style_tag(content="[data-card]{height:2000px}")
+    page.click("[aria-label='Remove a.pdf']")
+    page.wait_for_timeout(200)
+    assert page.evaluate("asked.length") == 0
+    page.evaluate("document.querySelector('.overflow-auto').scrollTop = 1e6")
+    _waits(page, "/x/d.pdf")
+
+
 def test_a_waiting_card_shows_its_text_in_the_end_and_then_the_page(viewer):
-    """MUTATION: wait without end - red."""
+    """Meanwhile a line says that the page is still loading. MUTATIONS: wait without end - red; no
+    line - red."""
     text = VIEWER.read_text(encoding="utf-8")
     assert "WORKBOOK_PENDING_MS = 15000" in text
     page = viewer(one=_docs("a"))
@@ -354,6 +403,8 @@ def test_a_waiting_card_shows_its_text_in_the_end_and_then_the_page(viewer):
     card = page.locator("[data-card=id-a]")
     assert "text of a" not in card.inner_text()
     card.get_by_text("text of a").wait_for(timeout=20000)
+    assert card.locator("[role=status]").inner_text() == "documentViewer.pageStillLoading"
+    assert card.locator("button").count() == card.locator(".animate-spin").count() == 0
     page.evaluate("answer(200)")
     page.wait_for_function("document.querySelectorAll('.pdf').length === 1")
 
@@ -371,7 +422,7 @@ def test_the_words_are_there_in_every_language():
     words = [json.loads(f.read_text(encoding="utf-8"))["documentViewer"] for f in files]
     assert all(set(w) == KEYS and all(w.values()) for w in words)
     used = set(re.findall(r"'(page[A-Z]\w+|retry)'", _between(
-        VIEWER.read_text(encoding="utf-8"), "function PageOrText(", "/** Still waiting")))
+        VIEWER.read_text(encoding="utf-8"), "function PageNotice(", "/** Still waiting")))
     assert used == KEYS
 
 

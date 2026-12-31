@@ -36,7 +36,7 @@ export const WORKBOOK_PENDING_MS = 15000;
 /** An attached workbook between the upload and the server's answer that carries its saved
  *  path: the grid follows, so the card says so instead of flashing the extracted text. An
  *  answer that does not come in `WORKBOOK_PENDING_MS` ends the wait: the text is shown. */
-function WorkbookPending({ fallback, label }: { fallback: React.ReactNode; label?: string }) {
+function WorkbookPending({ fallback, label, late }: { fallback: React.ReactNode; label?: string; late?: React.ReactNode }) {
     const t = useTranslations('spreadsheet');
     const [expired, setExpired] = useState(false);
     useEffect(() => {
@@ -44,7 +44,7 @@ function WorkbookPending({ fallback, label }: { fallback: React.ReactNode; label
         return () => clearTimeout(timer);
     }, []);
     // The document's own text view, with its identity: selecting in it attaches to the chat.
-    if (expired) return <>{fallback}</>;
+    if (expired) return <>{late}{fallback}</>;
     return (
         <div className="flex flex-1 min-h-[200px] items-center justify-center gap-2 text-gray-500">
             <Loader2 size={18} className="animate-spin" />
@@ -53,29 +53,45 @@ function WorkbookPending({ fallback, label }: { fallback: React.ReactNode; label
     );
 }
 
+/** One line above the text of a document that says what its page is doing. */
+function PageNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
+    const t = useTranslations('documentViewer');
+    return (
+        <div role="status" className="mb-4 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700 select-none">
+            <span className="min-w-0 flex-1 basis-40">{text}</span>
+            {onRetry && (
+                <button
+                    type="button"
+                    onClick={onRetry}
+                    className="touch-target shrink-0 rounded-md border border-gray-300 bg-white px-3 py-1 text-[13px] font-medium text-gray-700 hover:bg-gray-100 transition"
+                >
+                    {t('retry')}
+                </button>
+            )}
+        </div>
+    );
+}
+
+const PAGE_FAILURE_TEXT = {
+    later: 'pageLater', unavailable: 'pageUnavailable', denied: 'pageDenied', gone: 'pageGone',
+} as const;
+
 /** The text of a document, given as `children`, around the page it has none of yet. While the
- *  page loads, the wait of a workbook (the text after `WORKBOOK_PENDING_MS`, and the page when it
- *  arrives); when it could not be loaded, one line above the text that says so. */
+ *  page loads, the wait of a workbook: after `WORKBOOK_PENDING_MS` the text, with a line that the
+ *  page is still loading, and the page when it arrives. When it could not be loaded, a line that
+ *  says why. */
 function PageOrText({ state, onRetry, children }: {
     state: 'loading' | PageFailure | null; onRetry: () => void; children: React.ReactNode;
 }) {
     const t = useTranslations('documentViewer');
     if (state === null) return <>{children}</>;
-    if (state === 'loading') return <WorkbookPending fallback={children} label={t('pageLoading')} />;
+    if (state === 'loading') {
+        return <WorkbookPending fallback={children} label={t('pageLoading')} late={<PageNotice text={t('pageStillLoading')} />} />;
+    }
+    const canRetry = state === 'later' || state === 'unavailable';
     return (
         <>
-            <div role="status" className="mb-4 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700 select-none">
-                <span className="min-w-0 flex-1 basis-40">{t(state === 'later' ? 'pageLater' : 'pageGone')}</span>
-                {state === 'later' && (
-                    <button
-                        type="button"
-                        onClick={onRetry}
-                        className="shrink-0 rounded-md border border-gray-300 bg-white px-3 py-1 text-[13px] font-medium text-gray-700 hover:bg-gray-100 transition"
-                    >
-                        {t('retry')}
-                    </button>
-                )}
-            </div>
+            <PageNotice text={t(PAGE_FAILURE_TEXT[state])} onRetry={canRetry ? onRetry : undefined} />
             {children}
         </>
     );
@@ -900,7 +916,7 @@ export default function DocumentViewer({
                                 </div>
                             ) : (
                                 <div className="min-h-full flex flex-col items-center py-4 px-2 gap-6">
-                                    {documents.map((doc, index) => {
+                                    {documents.map(doc => {
                                         // A page that is still to come wins over what its text looks like.
                                         const pageState = pageSource(doc) ? pageFailure(doc, pageFailures) ?? 'loading' : null;
                                         const isImg = doc.mimeType?.startsWith('image/') && doc.content?.startsWith('data:');
@@ -921,7 +937,7 @@ export default function DocumentViewer({
                                         const showAsDocument = !!sheetPath || showPdf || showDocx || !!displayHtml;
                                         return (
                                             <div
-                                                key={`${doc.id}-${index}`}
+                                                key={doc.id}
                                                 className={cn(
                                                     'flex justify-center',
                                                     // A workbook uses the panel's whole width, as a spreadsheet program does;
@@ -1043,9 +1059,9 @@ export default function DocumentViewer({
                                     className="hidden"
                                     onChange={handleFileChange}
                                 />
-                                {documents.map((doc, index) => (
+                                {documents.map(doc => (
                                     <div
-                                        key={`${doc.id}-${index}`}
+                                        key={doc.id}
                                         className={cn(
                                             'flex items-center gap-2 rounded-xl border px-3 py-2.5 transition cursor-pointer',
                                             selectedId === doc.id

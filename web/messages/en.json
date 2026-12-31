@@ -4021,6 +4021,9 @@
     "pageLoading": "Loading the page…",
     "pageLater": "The page view is not available right now. The text of the document is below.",
     "pageGone": "The file can no longer be shown. Its saved text is below.",
+    "pageStillLoading": "The page is still loading. Until then, the text of the document is below.",
+    "pageUnavailable": "No page view could be made of this document. An administrator can check under Update and Repair whether the gotenberg service is running. The text of the document is below.",
+    "pageDenied": "This file is in a folder it cannot be loaded from here. Its saved text is below.",
     "retry": "Try again"
   },
   "spreadsheet": {

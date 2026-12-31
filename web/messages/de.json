@@ -4021,6 +4021,9 @@
     "pageLoading": "Seite wird geladen…",
     "pageLater": "Die Seitenansicht ist gerade nicht verfügbar. Unten steht der Text des Dokuments.",
     "pageGone": "Die Datei lässt sich nicht mehr anzeigen. Unten steht der gespeicherte Text.",
+    "pageStillLoading": "Die Seite wird noch geladen. Bis dahin steht unten der Text des Dokuments.",
+    "pageUnavailable": "Für dieses Dokument kam keine Seitenansicht zustande. Ein Administrator kann unter „Update und Reparatur“ prüfen, ob der Dienst gotenberg läuft. Unten steht der Text des Dokuments.",
+    "pageDenied": "Diese Datei liegt in einem Ordner, aus dem sie hier nicht geladen werden kann. Unten steht der gespeicherte Text.",
     "retry": "Erneut versuchen"
   },
   "spreadsheet": {

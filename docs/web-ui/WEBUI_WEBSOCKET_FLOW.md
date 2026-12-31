@@ -1060,10 +1060,10 @@ name the snapshot's digest.
   not one of that chat's, whether it belongs to another chat or does not exist, so the command
   tells nothing about another account's task ids.
 - `save_config` (`{ config }`): the Settings save; it runs the same function as
-  `PATCH /api/config`, `Config.apply_settings_save`. A body that is not an object, nests too deep or holds text UTF-8 cannot
+  `PATCH /api/config`, `Config.apply_settings_save`. A body that is not an object, nests too deep, is larger than 4 MB or holds text UTF-8 cannot
   encode is answered `config_saved` with `status: "error"`. Route-owned keys are dropped for
-  everyone. For a non-admin, `split_connection_toggles` keeps only the non-global keys plus the
-  account's own channel switches; the global keys it removes go without a word and the reply
+  everyone. For a non-admin, `split_connection_toggles` stores only the account's own choices,
+  `tts_auto_speak` and its channel switches; every other key goes without a word and the reply
   still says `success`. So do the keys server mode holds, and a `telegram_config` or
   `discord_config` without a bot token while nothing is stored for that bot (a page loaded before a
   disconnect): send `bot_token` with the block when you set a bot up. API keys move into the encrypted store, and a key the key ring refuses
@@ -2010,7 +2010,7 @@ When the frontend receives `history_update`, it applies a multi-step pipeline to
 
 ## WebSocket Connection Role Storage
 
-When a WebSocket connection is established, the user's role from the JWT token is stored via `manager.set_connection_user(websocket, user_id, username=..., role=...)`. The `get_config` and `save_config` handlers use `manager.get_connection_user_role(websocket)` to determine admin status, in addition to the legacy scope-based check. `save_config` refuses a `config` that is not a JSON object (null included), nests deeper than `Config.MAX_SAVE_DEPTH` or holds text UTF-8 cannot encode with `config_saved` and `status: "error"`, as `PATCH /api/config` answers 422 (`Config.require_save_body`). This ensures that the admin role from the JWT is respected even if the scope ID does not match the local admin scope. The session ownership gate also reads this stored role, treating role `admin` (or a connection scope equal to the local-admin scope) as admin, so the desktop/admin connection is not locked out of session commands even when its connection scope is `None`.
+When a WebSocket connection is established, the user's role from the JWT token is stored via `manager.set_connection_user(websocket, user_id, username=..., role=...)`. The `get_config` and `save_config` handlers use `manager.get_connection_user_role(websocket)` to determine admin status, in addition to the legacy scope-based check. `save_config` refuses a `config` that is not a JSON object (null included), nests deeper than `Config.MAX_SAVE_DEPTH`, is larger than `Config.MAX_SAVE_BYTES` (4 MB) or holds text UTF-8 cannot encode with `config_saved` and `status: "error"`, as `PATCH /api/config` answers 422 (`Config.require_save_body`). `tts_auto_speak` in `config_update` is the connection's own account's value, and a save stores it for that account only. This ensures that the admin role from the JWT is respected even if the scope ID does not match the local admin scope. The session ownership gate also reads this stored role, treating role `admin` (or a connection scope equal to the local-admin scope) as admin, so the desktop/admin connection is not locked out of session commands even when its connection scope is `None`.
 
 ## WebSocket Frame Sizing
 

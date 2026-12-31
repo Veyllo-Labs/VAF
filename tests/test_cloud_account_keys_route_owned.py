@@ -16,6 +16,7 @@ import inspect
 import types
 
 import pytest
+from member_save import admin_only
 
 TENANT_SCOPE = "ab12cd34-0000-4000-8000-000000000001"
 OTHER_SCOPE = "ab12cd34-0000-4000-8000-000000000002"
@@ -75,7 +76,8 @@ def test_save_lanes_drop_cloud_account_keys(stored, user):
     _patch(dict(HOSTILE), user)
     assert stored["cloud_config"] == OWNER_LIST
     assert stored["cloud_config_by_user"] == BY_USER
-    assert stored["tts_auto_speak"] is True
+    from vaf.core.config import Config
+    assert Config.own_auto_speak(stored, user["user_scope_id"]) is True
 
     from vaf.harness import web_server
     source = inspect.getsource(web_server)
@@ -110,15 +112,15 @@ def test_non_admin_view_holds_only_own_cloud_accounts():
 
 
 def test_cloud_sync_keys_are_admin_only(stored):
-    """MUTATION: remove "cloud_sync_" from GLOBAL_CONFIG_KEY_PREFIXES - red."""
+    """MUTATION: let a non-admin's save keep one (in `split_connection_toggles`) - red."""
     from vaf.core.config import Config
     for key in ("cloud_sync_enabled", "cloud_sync_interval_minutes",
                 "cloud_sync_max_file_size_mb", "cloud_sync_conflict_resolution"):
-        assert Config.is_global_config_key(key), key
+        assert admin_only(key), key
     _patch({"cloud_sync_enabled": True, "tts_auto_speak": True},
            {"role": "user", "user_scope_id": TENANT_SCOPE, "username": "alice"})
     assert stored["cloud_sync_enabled"] is False
-    assert stored["tts_auto_speak"] is True
+    assert Config.own_auto_speak(stored, TENANT_SCOPE) is True
 
 
 def test_a_non_admin_save_cannot_set_the_limits_of_any_sync(stored, monkeypatch):

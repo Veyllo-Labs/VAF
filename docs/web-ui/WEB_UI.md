@@ -719,6 +719,9 @@ Under **Settings → Interface** you can set:
 - **Appearance → Dark mode** - a neutral `#181818` dark theme (default off/light). Stored in the browser only (`localStorage.vaf_theme`). For the exact colors of every surface, control and the agent avatar in each theme, see [LIGHTMODE.md](LIGHTMODE.md) and [DARKMODE.md](DARKMODE.md) (design tokens in [DESIGN.md](DESIGN.md)).
 - **Custom cursor** - VAF's custom dot cursor vs. the system pointer.
 - **Date & Time** - Timezone, date format, and time format (24h/12h). The timezone opens in the same searchable centered popup as the language (`PickerSelect` in `web/components/ui/PickerDialog.tsx`); date and time format stay native dropdowns because their lists are short and closed. Stored in your user identity and used in the system prompt and when the agent shows dates and times.
+- **Automation** (admins only, because each switch holds for every account) - Auto-open links, Auto-open outputs with **Max limit**, the most tabs one search opens (`ux_auto_open_max_tabs`, 1 to 20, default 8), and separate terminals for sub-agents.
+
+**Persona** and **Voice** follow the same rule: an ordinary account is offered only what is its own. The numbers under Long-term memory and the voice output settings are the administrator's; reading replies aloud (`tts_auto_speak`) is each person's own switch.
 
 **Tabs switch without animation, and a section that loads its own data stands behind its real title with the shared placeholder** until the data is there (see Loading states under Best Practices): Persona's identity and soul, the date and time fields, the usage figures, the installation profile and Who does what, the credentials, SSH, FTP and sandbox lists, remote access, the certificate, the LAN address, the user table, the backups, the signed-in devices, tokens and standing grants, and the archive window.
 

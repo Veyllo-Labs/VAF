@@ -53,6 +53,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **`tts_state` has no field `text`, and `state_full` always says `idle`.** Affected: an interface of
   your own that reads one of the two. The spoken text is in the chat's own messages, and a turn's
   state is in `status_update` and in `isActive` of `history_update`.
+- **A settings save by an ordinary account changes no shared setting, and a save above 4 MB is
+  refused.** Affected: an interface or script of your own that saves settings such as
+  `default_language`, `theme`, `memory_enabled` or `memory_rag_k` through `PATCH /api/config` or
+  `save_config` as an ordinary account. They are left out and the save still answers success. Save
+  them as an administrator. `tts_auto_speak` and the account's own switches under Connections are
+  saved for that account. An administrator's `tts_auto_speak` is also only their own: it no longer
+  changes the value of the other accounts.
 
 ### Added
 
@@ -169,6 +176,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The maximum number of tabs a search opens (Settings, Interface) takes effect.
 - WhatsApp setup, Re-link and Disconnect now say when something did not work, and why. The setup no
   longer offers to remove a login that was just linked, and it names the linked number again.
 - A message no longer goes missing from a chat when several arrive at the same moment in an account
@@ -349,6 +357,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- Settings that hold for everybody, such as the memory, the length of answers or which links open by
+  themselves, can only be changed by an administrator. Reading answers aloud is each person's own
+  choice; until somebody chooses, the setting from before the update applies. The Settings page
+  shows an ordinary account only what it can change. Restart a running VAF.
 - The check of commands that delete folders compares the folder a path names. It now also protects
   whole drives and, on a Mac, `/Library`, `/Applications` and the drives under `/Volumes`. Single
   apps and folders inside a project can be deleted as before when the path is written out; a

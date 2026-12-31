@@ -10,6 +10,7 @@ fail over (that would duplicate output). With failover off it is a transparent p
 
 import time
 
+from member_save import admin_only
 from vaf.core.api_backend import APIBackendManager
 
 
@@ -382,8 +383,8 @@ def test_sticky_pin_stays_permanent_when_the_recheck_is_disabled():
 
 
 def test_the_recheck_key_is_registered_and_admin_only():
-    """A failover_* key inherits admin-only from the prefix list; a key named outside
-    that prefix would be writable by any LAN user (config.py ADMIN_ONLY prefixes)."""
+    """How long a failed link is skipped holds for every account, so no LAN user writes it."""
     from vaf.core.config import Config
     assert "failover_recheck_after_s" in Config.DEFAULTS
     assert Config.DEFAULTS["failover_recheck_after_s"] == 300
+    assert admin_only("failover_recheck_after_s")

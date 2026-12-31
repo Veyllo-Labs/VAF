@@ -3,10 +3,9 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Every "Admin-only" the schema doc claims must be one the code enforces.
 
-A config key's NAME decides who may write it (`Config.is_global_config_key`,
-consulted by the HTTP and WebSocket saves through `filter_for_non_admin`). The
-documentation is where that decision is announced - and a row that says
-"Admin-only" while the key is on neither list documents a protection that does
+The step both web saves run (`Config.split_connection_toggles`) decides who may write
+a config key. The documentation is where that decision is announced - and a row that says
+"Admin-only" for a key an ordinary account's save keeps documents a protection that does
 not exist, which is worse than saying nothing.
 
 That is not hypothetical: `voice_semantic_endpoint_enabled` shipped with the
@@ -23,6 +22,7 @@ import re
 
 import pytest
 
+from member_save import admin_only
 from vaf.core.config import Config
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -39,9 +39,9 @@ def _read_with_an_inline_default(key: str) -> bool:
     CONFIG_SCHEMA.md documents them and says so in the row. They are still real
     keys, so the typo check below must accept them.
 
-    config.py itself is EXCLUDED on purpose. Its `GLOBAL_CONFIG_KEYS` entry is the
-    very thing an admin-only row claims, so counting it would make this check pass
-    on nothing but its own premise.
+    config.py itself is EXCLUDED on purpose. A name in one of its own tables
+    (`ROUTE_OWNED_KEYS`, a set of secrets) is the rule about a key, not a reader of it, so
+    counting it would make this check pass on nothing but its own premise.
     """
     literal = re.compile(r"[\"']" + re.escape(key) + r"[\"']")
     for source in (_ROOT / "vaf").rglob("*.py"):
@@ -71,13 +71,11 @@ def test_the_doc_actually_makes_admin_only_claims():
 
 @pytest.mark.parametrize("key", [k for k, _ in _admin_only_claims()])
 def test_an_admin_only_claim_is_enforced_in_code(key):
-    """MUTATION: remove a key from GLOBAL_CONFIG_KEYS (or drop its prefix) and
+    """MUTATION: let a non-admin's save keep a key (in `split_connection_toggles`) and
     its case goes red while the doc still promises the protection."""
-    assert Config.is_global_config_key(key), (
-        f"CONFIG_SCHEMA.md calls `{key}` admin-only, but "
-        f"Config.is_global_config_key says any non-admin may write it")
-    assert key not in Config.filter_for_non_admin({key: True, "theme": "dark"}), (
-        f"`{key}` survives the non-admin save filter")
+    assert admin_only(key), (
+        f"CONFIG_SCHEMA.md calls `{key}` admin-only, but any non-admin's save writes it, "
+        f"or an admin's does not")
 
 
 @pytest.mark.parametrize("key", [k for k, _ in _admin_only_claims()])

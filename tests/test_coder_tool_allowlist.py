@@ -21,6 +21,7 @@ import pathlib
 
 import pytest
 
+from member_save import admin_only
 from vaf.core.coder_tools import (
     CODER_ALLOWED_TOOLS,
     CODER_REQUIRED_TOOLS,
@@ -136,7 +137,7 @@ def test_both_keys_are_registered_and_admin_only():
     from vaf.core.config import Config
     for key in ("coder_tool_allowlist", "coder_tool_allowlist_extra"):
         assert key in Config.DEFAULTS, f"{key} missing from Config.DEFAULTS"
-        assert key in Config.GLOBAL_CONFIG_KEYS, (
+        assert admin_only(key), (
             f"{key} must be admin-only: it decides which tools a build step may reach for"
         )
 

@@ -16,6 +16,7 @@ same reason the room's vote deadline is read defensively as well as composed def
 """
 import pytest
 
+from member_save import admin_only
 from vaf.core.config import Config
 from vaf.memory.rag import profile_cache_ceiling, trim_profile_summary
 
@@ -104,6 +105,6 @@ def test_the_key_is_admin_only_and_documented():
     from pathlib import Path
 
     assert "memory_profile_cache_chars" in Config.DEFAULTS
-    assert Config.is_global_config_key("memory_profile_cache_chars"), "a user could shrink it"
+    assert admin_only("memory_profile_cache_chars"), "a user could shrink it"
     doc = (Path(__file__).resolve().parents[1] / "docs" / "setup" / "CONFIG_SCHEMA.md").read_text(encoding="utf-8")
     assert "memory_profile_cache_chars" in doc

@@ -39,7 +39,7 @@ MUTATIONS, each turns the named tests red:
 - drop without reading the file again -> the saved-since-the-scan test;
 - no lock around the repair -> the waits-for-it test;
 - the runner or a web lifespan without the repair before its first turn -> the wiring test;
-- the done flag off the admin-only list -> the admin-only test.
+- a non-admin's save keeps the done flag -> the admin-only test.
 """
 import json
 import os
@@ -48,6 +48,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only, member_save
 from vaf.core import at_rest_migration, data_files, data_stores
 from vaf.core.config import Config
 from vaf.core.platform import Platform
@@ -548,6 +549,6 @@ def test_no_turn_and_no_web_request_comes_before_the_repair():
 def test_the_done_flag_is_admin_only():
     """Set back to false by a non-admin, the next start would rewrite everyone's chats."""
     assert "context_copy_sweep_done" in Config.DEFAULTS
-    assert Config.is_global_config_key("context_copy_sweep_done")
-    assert "context_copy_sweep_done" not in Config.filter_for_non_admin(
+    assert admin_only("context_copy_sweep_done")
+    assert "context_copy_sweep_done" not in member_save(
         {"context_copy_sweep_done": False, "theme": "dark"})

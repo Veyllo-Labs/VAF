@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from fake_clock import only_on_thread
+from member_save import admin_only
 import vaf.api.mail_routes as mr
 import vaf.core.composer_lane as lane
 from vaf.core.config import Config
@@ -625,7 +626,7 @@ def test_mailbox_search_is_off_by_default():
     """It widens what untrusted mail can reach a prompt from "the thread you have
     open" to "anything matching a word you typed". That has to be chosen."""
     assert Config.DEFAULTS["mail_composer_mailbox_search_enabled"] is False
-    assert Config.is_global_config_key("mail_composer_mailbox_search_enabled") is True
+    assert admin_only("mail_composer_mailbox_search_enabled") is True
 
 
 def test_mailbox_query_is_the_users_words_not_the_mails(monkeypatch):

@@ -15,6 +15,7 @@ Guards:
 import re
 from pathlib import Path
 
+from member_save import admin_only
 from vaf.core.config import Config, get_local_admin_scope_id
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -52,7 +53,7 @@ def test_phishing_and_ssrf_keys_are_registered_and_admin_only():
         "mail_body_retention_days",
     ):
         assert key in Config.DEFAULTS, f"{key} must be registered in DEFAULTS"
-        assert Config.is_global_config_key(key), f"{key} must be admin-write-only"
+        assert admin_only(key), f"{key} must be admin-write-only"
     # The store encryption key must be protected (never overwritten from the UI)
     # and redacted for non-admin reads.
     assert "mail_store_encryption_key" in Config.PROTECTED_KEYS

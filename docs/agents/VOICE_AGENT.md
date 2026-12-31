@@ -540,7 +540,7 @@ save handler kicks a download-only prefetch via
 `voice_model.ensure_voice_model_downloaded_async`; a full HF ref is still
 accepted). Free-form model downloads live under AI & Model, not the voice
 pane. TTS/STT follow the speech stack.
-Reflex awareness (user-writable, see [VOICE_REFLEX.md](VOICE_REFLEX.md)):
+Reflex awareness (admin-only, one value for every account's calls, see [VOICE_REFLEX.md](VOICE_REFLEX.md)):
 `voice_awareness_activity` (the one quiet..active chime-in dial) and
 `voice_awareness_topics` (the owner's interest topics that ground a chime-in).
 

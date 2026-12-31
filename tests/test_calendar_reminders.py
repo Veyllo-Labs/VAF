@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only
 import vaf.core.calendar_sync as cs
 import vaf.core.user_time as ut
 from vaf.core import calendar_store as cal
@@ -170,5 +171,5 @@ def test_the_four_sync_keys_are_registered_admin_only_and_documented():
                 "calendar_sync_future_days": 365, "calendar_sync_push_enabled": True}
     for key, default in expected.items():
         assert Config.DEFAULTS[key] == default
-        assert Config.is_global_config_key(key), f"{key} must be admin-only: it is instance policy"
+        assert admin_only(key), f"{key} must be admin-only: it is instance policy"
         assert f"| `{key}` |" in doc

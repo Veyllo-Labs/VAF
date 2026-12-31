@@ -15,6 +15,7 @@ import types
 
 import pytest
 
+from member_save import admin_only
 import vaf.core.backend as backend
 
 
@@ -179,7 +180,7 @@ def test_mmproj_explicit_ref_wins(monkeypatch, tmp_path):
 
 def test_vision_local_mmproj_is_admin_only():
     from vaf.core.config import Config
-    assert Config.is_global_config_key("vision_local_mmproj")
+    assert admin_only("vision_local_mmproj")
 
 
 def test_stop_server_kills_swap_owned_server_too(monkeypatch, tmp_path):

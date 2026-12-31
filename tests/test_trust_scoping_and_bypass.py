@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only, member_save
 from vaf.core import trust
 from vaf.core.config import Config
 from vaf.core.tool_dispatch import resolve_confirmation_gate
@@ -128,8 +129,8 @@ def test_an_explicit_ask_still_wins_over_the_bypass(monkeypatch):
 
 def test_the_switch_is_admin_write_only():
     assert Config.DEFAULTS["tool_confirmation_bypass_admins"] is False
-    assert Config.is_global_config_key("tool_confirmation_bypass_admins")
-    assert Config.filter_for_non_admin({"tool_confirmation_bypass_admins": True}) == {}
+    assert admin_only("tool_confirmation_bypass_admins")
+    assert member_save({"tool_confirmation_bypass_admins": True}) == {}
 
 
 def _python_exec_fallback(monkeypatch, *, scope, allowed_scope, account_tools=None):

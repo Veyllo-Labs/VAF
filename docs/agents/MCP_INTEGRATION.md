@@ -508,7 +508,7 @@ entry to override individual tools (the rest fall back to the server level) - ma
 - `mcp_oauth_callback_base_url` (default empty) - the base of the sign-in's redirect address behind
   a reverse proxy; empty derives it like the email and cloud sign-ins.
 
-All three are admin-only (the `mcp_` prefix in `Config.GLOBAL_CONFIG_KEY_PREFIXES`): they are one
+All three are admin-only: they are one
 setting for the whole instance, and the last one decides where every account's authorization code
 is sent.
 

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only
 import vaf.core.a2a.store as store_mod
 from vaf.core.a2a.room import (NotAMember, NotPermitted, Room, RoomError, TicketInvalid,
                                derive_peer_id, invited_rooms, participant_key)
@@ -405,7 +406,7 @@ def test_the_event_and_the_config_key_are_registered():
     from vaf.core.security_events import SECURITY_EVENT_KINDS
     assert "room_account_invited" in SECURITY_EVENT_KINDS
     assert Config.DEFAULTS["a2a_room_invite_directory"] is True
-    assert "a2a_room_invite_directory" in Config.GLOBAL_CONFIG_KEYS
+    assert admin_only("a2a_room_invite_directory")
     doc = (ROOT / "docs" / "setup" / "CONFIG_SCHEMA.md").read_text(encoding="utf-8")
     assert "`a2a_room_invite_directory`" in doc
     assert f"({len(Config.DEFAULTS)} keys)" in doc

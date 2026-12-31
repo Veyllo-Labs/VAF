@@ -309,7 +309,7 @@ def test_save_lanes_drop_engine_keys(monkeypatch):
         {"local_engine": "llama", "vllm_model": "auto", "tts_auto_speak": True},
         types.SimpleNamespace(state=types.SimpleNamespace(user=user)), user))
     assert state["local_engine"] == "vllm" and state["vllm_model"] == "Qwen/Qwen3-8B-AWQ"
-    assert state["tts_auto_speak"] is True
+    assert Config.own_auto_speak(state, user["user_scope_id"]) is True
     source = inspect.getsource(web_server)
     lane = source[source.index('elif type == "save_config":'):]
     assert "Config.apply_settings_save(" in lane[:lane.index("elif type ==", 10)]

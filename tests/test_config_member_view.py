@@ -76,6 +76,7 @@ def _rich() -> dict:
             ALICE_SCOPE: {"whatsapp": True, "telegram": True, "slack": True},
             BOB_SCOPE: {"whatsapp": True, "discord": True, "veyllo_app": True},
         },
+        "tts_auto_speak_by_scope": {ALICE_SCOPE: True, BOB_SCOPE: True, ADMIN_SCOPE: True},
         "whatsapp_config": {
             "enabled": True, "inbound_to_agent": True, "reply_window_hours": 72,
             "chat_sync_interval_sec": 600,

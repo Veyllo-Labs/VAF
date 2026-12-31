@@ -13,6 +13,7 @@ multiplies LLM spend.
 import re
 from pathlib import Path
 
+from member_save import admin_only
 from vaf.core.config import Config
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -46,9 +47,9 @@ def test_spend_keys_are_admin_only():
     and how large each is - per-user writable would let a LAN user multiply
     instance spend (precedent: mail_composer_max_*)."""
     for key in _LEARN_KEYS:
-        assert Config.is_global_config_key(key), f"{key} is writable by non-admins"
+        assert admin_only(key), f"{key} is writable by non-admins"
     # librarian_ is already an admin-only PREFIX; pin that the new key rides it.
-    assert Config.is_global_config_key("librarian_ocr_fallback_for_pdf")
+    assert admin_only("librarian_ocr_fallback_for_pdf")
 
 
 def test_the_extraction_docstring_stopped_lying():

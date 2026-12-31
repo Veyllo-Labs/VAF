@@ -16,6 +16,7 @@ import pytest
 
 sys.modules.setdefault("llama_cpp", MagicMock())
 
+from member_save import admin_only, member_save
 from vaf.core.config import Config
 from vaf.core.context import (
     CONTEXT_EFFORT_MIN,
@@ -96,8 +97,8 @@ def test_effort_clamps_into_the_ladder_and_flags_local():
 
 def test_budget_is_admin_only():
     """Raising it spends the instance's API money, and there is only ONE config file."""
-    assert Config.is_global_config_key("context_compress_tokens")
-    assert "context_compress_tokens" not in Config.filter_for_non_admin(
+    assert admin_only("context_compress_tokens")
+    assert "context_compress_tokens" not in member_save(
         {"context_compress_tokens": 128_000, "theme": "dark"}
     )
 

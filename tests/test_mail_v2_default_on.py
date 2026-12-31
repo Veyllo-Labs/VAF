@@ -14,6 +14,7 @@ by exactly one.
 import re
 from pathlib import Path
 
+from member_save import admin_only
 from vaf.core.config import Config
 
 _SCHEMA = Path(__file__).resolve().parents[1] / "docs" / "setup" / "CONFIG_SCHEMA.md"
@@ -67,4 +68,4 @@ def test_key_count_line_still_matches_defaults():
 def test_the_write_flag_stays_admin_only():
     """Instance-wide resource policy: writable by the admin lane only, never from a
     per-user config write."""
-    assert Config.is_global_config_key("mail_engine_write_enabled") is True
+    assert admin_only("mail_engine_write_enabled") is True

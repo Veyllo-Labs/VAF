@@ -130,7 +130,7 @@ class Config:
         "provider": "local",
         "gpu_layers": -1,
         "auto_install_gpu": True,  # On an NVIDIA GPU without CUDA, auto-install CUDA llama-cpp-python (no terminal prompt). Set false to stay on CPU.
-        "model_health_guard_enabled": True,  # Per-chat stuck-model score (vaf/core/model_health.py): one re-run with a forced tool call when a model keeps announcing work it never does, then an honest note. Admin-only (GLOBAL_CONFIG_KEYS).
+        "model_health_guard_enabled": True,  # Per-chat stuck-model score (vaf/core/model_health.py): one re-run with a forced tool call when a model keeps announcing work it never does, then an honest note. Admin-only.
         "empty_response_retry_enabled": False,  # Local "Empty response detected -> snapshot and retry". OFF by default (noisy + false positives from messy <think>, esp. in background thinking runs). API empty-handling is unaffected.
         "action_tag_enabled": False,  # The <Action> declaration tag (model announces the tool before calling it; UI Action panel). OFF by default: not needed currently, and small local models (e.g. Qwen/Gemma 4B) tend to emit the <Action> block and then stop instead of calling the tool. Soft/optional convention -- nothing breaks when off (code + parser stay). See docs/agents/ACTION_TAG.md.
         "n_ctx": 32768,  # Minimum supported context window; load() clamps lower values up to this.
@@ -184,7 +184,7 @@ class Config:
         "api_model_openrouter": PROVIDER_MODELS["openrouter"]["default"],
 
         # Vision provider: who turns images into text (vaf/core/model_roles.py resolves it).
-        # Admin-only, like every `vision_` key (prefix in GLOBAL_CONFIG_KEY_PREFIXES).
+        # Admin-only, like every `vision_` key.
         # Empty = the main provider when it can read images, else no vision at all: nothing
         # falls back to another vendor by itself. Example: primary = deepseek (no vision)
         # -> vision_provider = google / openai / anthropic.
@@ -205,8 +205,7 @@ class Config:
         # changing what the person chats with. Vision-capable lane model =
         # the run sees screenshots (use_vision auto); otherwise the run
         # degrades gracefully: vision_provider describes screenshots on
-        # demand, and with no vision at all it continues DOM-only. Admin-only
-        # (`browser_agent_` prefix in GLOBAL_CONFIG_KEY_PREFIXES).
+        # demand, and with no vision at all it continues DOM-only. Admin-only.
         "browser_agent_provider": "",
         "browser_agent_model": "",
         # Voice-agent LLM lane (live call first layer) - vision_provider pattern:
@@ -268,8 +267,7 @@ class Config:
         # Global kill-switch for the chat-while-subagent-runs behavior (the SUB-AGENT ACTIVE
         # prompt block + UI hint). Renders only in API mode regardless (code gate: the MAIN
         # provider must not be "local" AND api_backend must be initialized — on local the
-        # single llama server would serve two inferences at once). Admin-only via the
-        # "subagent_" prefix in GLOBAL_CONFIG_KEY_PREFIXES.
+        # single llama server would serve two inferences at once). Admin-only.
         "subagent_concurrent_chat_enabled": True,
         
         # Auto-start the local engine's server (disable if only using APIs)
@@ -472,7 +470,7 @@ class Config:
 
                 # Voice / STT Settings
                 "stt_enabled": False,                  # Legacy STT toggle (kept: ORed with speech_stt_enabled in speech.py)
-                "speech_stt_enabled": False,           # Enable Speech-to-Text (canonical; admin-only via speech_stt_ prefix)
+                "speech_stt_enabled": False,           # Enable Speech-to-Text (canonical; admin-only)
                 "speech_stt_engine": "docker",         # STT engine: "docker" (default) or "local" (faster-whisper)
                 "speech_stt_docker_url": "http://localhost:5003",  # When engine=docker; STT container port 5003 (maps to 9000)
 
@@ -514,7 +512,8 @@ class Config:
                 "speech_tts_provider": "",             # "" | "elevenlabs" | "openai"
                 "speech_tts_api_model": "",            # "" = provider default (eleven_flash_v2_5 / gpt-4o-mini-tts)
                 "speech_tts_api_voice": "",            # "" = provider default (ElevenLabs Rachel / OpenAI alloy)
-                "tts_auto_speak": False,               # Auto-speak agent responses in browser
+                "tts_auto_speak": False,               # Auto-speak agent responses in browser: the default of every account that has not chosen
+                "tts_auto_speak_by_scope": None,       # { "<user_scope_id>": bool }, each account's own choice (Config.own_auto_speak)
                 
                 # Librarian Agent settings
                 "librarian_max_pdf_size_mb": 50,       # Max PDF size in MB (default: 50)
@@ -528,8 +527,7 @@ class Config:
         # Excel, Word and PowerPoint files are read in an isolated worker process each, all
         # under these four settings (vaf/core/workbook_pool.py, which holds the same defaults
         # for an embedder without a config file; a guard test pins the two together).
-        # Admin-only by the `workbook_` prefix: the count and the memory are the machine's RAM
-        # budget, and 0 removes the isolation for everyone.
+        # Admin-only: the count and the memory are the machine's RAM budget, and 0 removes the isolation for everyone.
         # Each has a VAF_WORKBOOK_* environment override.
         "workbook_workers": "auto",                                # Workers side by side ("auto" by free memory, N, or 0 = in this process, no limit)
         "workbook_worker_memory_mb": 1024,                         # Memory one load may add in its worker (at least 256)
@@ -895,17 +893,17 @@ class Config:
         "email_credentials_key": "",  # AES key (Base64) for fallback encrypted file; auto-generated if empty
         "secure_store_kek": "",  # Key-encryption-key (Base64) for credential fallback when no master passphrase is set; auto-generated. See vaf.core.secure_store
         # SSRF guard for IMAP/SMTP: when False (default), refuse mail hosts resolving to
-        # loopback/RFC-1918/link-local addresses. Admin-only (GLOBAL_CONFIG_KEYS).
+        # loopback/RFC-1918/link-local addresses. Admin-only.
         "email_allow_private_hosts": False,
         # Destination guard for the agent's own fetches (webfetch, download_file, web
         # search page reads, MCP, WebDAV): may they reach PRIVATE (LAN) addresses? On by
         # default - a home network is where a personal agent works - and every such fetch
         # is logged. Loopback and the cloud metadata service are refused regardless.
-        # Admin-only (GLOBAL_CONFIG_KEYS). See vaf/network/egress.py.
+        # Admin-only. See vaf/network/egress.py.
         "egress_allow_private_hosts": True,
         # Agent-facing phishing filter (prompt-injection defense): suspicious mail is hidden
         # from mail tools while the Web UI still shows it with a warning. Instance-global,
-        # admin-only (email_agent_ prefix in GLOBAL_CONFIG_KEY_PREFIXES). See vaf/tools/mail_utils.py.
+        # admin-only. See vaf/tools/mail_utils.py.
         "email_agent_phishing_filter_enabled": True,
         "email_agent_phishing_score_threshold": 3,  # 1-10; messages at/above are hidden from the agent
         "email_agent_trusted_sender_domains": None,  # list[str] of From-domains that bypass the filter
@@ -913,9 +911,8 @@ class Config:
         # flag and retention are instance-wide resource policy: admin-only.
         "mail_engine_write_enabled": False,  # allow server-side writes (flags/move/append) - separate switch by design
         # The mail answering lane (vaf/mail/inbound.py, FRONT_OFFICE.md): instance policy,
-        # admin-only via GLOBAL_CONFIG_KEYS. A closed case reopens on a reply inside the
-        # lock window and forks a linked new case after it; the caps bound how many
-        # automatic answers one address can draw, whatever headers an autoresponder sends.
+        # admin-only. A closed case reopens on a reply inside the lock window and forks a
+        # linked new case after it; the caps bound how many automatic answers one address can draw, whatever headers an autoresponder sends.
         "mail_case_lock_days": 30,
         "mail_auto_reply_max_per_address_per_hour": 3,
         "mail_auto_reply_max_per_address_per_day": 10,
@@ -924,7 +921,7 @@ class Config:
         # Calendar sync (vaf/core/calendar_sync.py, docs/integrations/CALENDAR_INTEGRATION.md):
         # the sweep cadence and window decide the provider request volume for the whole
         # instance and the push flag whether VAF writes into connected calendars at all,
-        # so all four are instance policy: admin-only via GLOBAL_CONFIG_KEYS.
+        # so all four are instance policy: admin-only.
         "calendar_sync_interval_minutes": 5,   # minutes between two sweeps of the calendar accounts
         "calendar_sync_past_days": 30,         # pull window: this many days back from now
         "calendar_sync_future_days": 365,      # pull window: this many days ahead
@@ -932,7 +929,7 @@ class Config:
         # Mail Composer (vaf/mail/composer.py): drafts and rewrites text in the mail
         # window's compose box. Draft only - it never sends. The budget keys bound how
         # much attacker-controlled thread text reaches a prompt, so they are policy,
-        # not preference: admin-only via GLOBAL_CONFIG_KEYS.
+        # not preference: admin-only.
         "mail_composer_enabled": True,
         "mail_composer_max_context_chars": 12000,  # total thread budget (clamped 2000-40000)
         "mail_composer_max_message_chars": 4000,   # per-message cap inside that budget
@@ -1380,308 +1377,6 @@ class Config:
         "memory_encryption_key",
     ]
 
-    # Keys (and prefixes) that only admins can change. Non-admins can change user-scoped
-    # settings (e.g. language, interface) but not backend/network/API config. Every key
-    # outside DEFAULTS is admin-only as well (`is_global_config_key`); these lists name the
-    # DEFAULTS keys that are, plus undeclared ones that must stay so if declared later.
-    # Named boundary: the web saves (PATCH /api/config, the WebSocket `save_config`) ask this
-    # list; the terminal writers (`vaf models config`, `vaf settings`, the terminal app,
-    # `vaf setup`) consult it for no key, because they run as the OS account that owns the
-    # config file and could edit it directly.
-    GLOBAL_CONFIG_KEY_PREFIXES = (
-        "local_network_",
-        "api_key_",
-        "api_model_",
-        "email_oauth_",
-        # Phishing-filter policy is instance-global prompt-injection defense: a
-        # non-admin LAN user must not be able to disable it or trust a domain
-        # for everyone's agent.
-        "email_agent_",
-        "cloud_oauth_",
-        # Background cloud sync is one loop for every account: its switch, interval, size
-        # limit and conflict policy apply to the whole instance.
-        "cloud_sync_",
-        "github_oauth_",
-        "speech_stt_",
-        "speech_tts_",
-        "speaker_id_",
-        # Voice-agent LLM lane: redirecting the call's inference (or burning the
-        # admin's API quota) must never be possible for a non-admin LAN user.
-        "voice_agent_",
-        # Vision lane: which provider and model turn images into text, and every per-image
-        # and per-call budget of that lane (output bound, downscale edge, re-encode quality,
-        # inline image mode). They run on the instance's API key and every account reads them
-        # from the one config file, so a non-admin's choice would move everyone's lane.
-        # `vision_local_mmproj` is also a llama-server LAUNCH argument.
-        "vision_",
-        # Browser-agent LLM lane: its provider and model, the same reason.
-        "browser_agent_",
-        # The OpenAI-compatible client's connect, write, read and pool bounds: one client
-        # configuration for every account's API calls (a read bound of a second cuts every
-        # reasoning stream; an hour holds a worker per hung call).
-        "api_timeout_",
-        "subagent_",
-        "thinking_",
-        "librarian_",
-        "document_conversion_",
-        # Excel workers: how many, how much memory each, how long a request may take, the
-        # free-memory floor. The machine's RAM budget, and 0 switches the isolation off.
-        "workbook_",
-        "failover_",
-        # MCP is one set of servers for the whole instance: the kill switch that turns every
-        # account's MCP tools off, the discovery deadline, and the base of the sign-in's
-        # redirect address (which decides where every account's authorization code is sent).
-        "mcp_",
-        # Sandbox environments: per-person limits, the network a person's code may reach,
-        # the hosts the registries proxy lets through. One policy for the whole instance.
-        "sandbox_env_",
-        # Backups: where every backup of the instance lands and who it is encrypted to. A
-        # per-user write would send the encrypted copy of everyone's data where they choose.
-        "backup_",
-        # The vLLM engine: every key is a launch argument of the one local model server.
-        "vllm_",
-        # The garbage collector: whether it runs, how often, and the age at which it deletes
-        # every account's session context directories and the dated logs (the timeline among
-        # them); `gc_max_age_hours` is that retention, for everyone.
-        "gc_",
-    )
-    GLOBAL_CONFIG_KEYS = frozenset([
-        "provider", "model", "n_ctx", "gpu_layers", "n_parallel", "llama_cache_ram",
-        # What the installation runs itself: switching it starts or stops containers and
-        # decides whether models are downloaded, for every account at once.
-        "inference_profile",
-        # Which engine runs the local model: a server launch for every account at once.
-        "local_engine",
-        "auto_start_local_server", "tray_autostart", "web_ui_enabled", "server_persistence_enabled",
-        # The folder the server serves as the web interface, to every account and, with Local
-        # Network on, to every admitted device without a sign-in for its assets.
-        "web_ui_dir",
-        "debug_logs_enabled", "server_idle_timeout", "telegram_idle_timeout", "telegram_debounce_seconds",
-        "redis_url", "redis_enabled", "use_docker",
-        "local_admin_scope_id", "local_admin_username",
-        "channel_ingress_policy", "channel_tools_unrestricted",
-        # Skipping the confirmation dialog is an instance-wide safety decision:
-        # a non-admin LAN user must never be able to turn it on for themselves.
-        "tool_confirmation_bypass_admins",
-        # The same decision for what LEAVES: with the outward hold off, a send the agent
-        # prepares on a chat turn goes out without anybody seeing it. There is one config
-        # file, so a non-admin write would switch it off for every account on the machine -
-        # a guard its own subject can disable is not a guard.
-        "outward_send_hold",
-        # Server-side semantic turn-end: arming it makes every call stream
-        # microphone PCM to the backend and downloads/loads a model there, for
-        # the whole instance. Documented admin-only in CONFIG_SCHEMA.md, and the
-        # doc was the only thing enforcing it (the voice_agent_ prefix does not
-        # cover this spelling).
-        "voice_semantic_endpoint_enabled",
-        # A spend cap is instance money: a LAN user must not be able to raise
-        # their own (precedent: the learn_ spend keys below).
-        "spend_budget_usd_per_day",
-        # The room report is the same kind of decision one layer out: a notice its own
-        # subject can silence is not a notice, and the thing it reports on is the
-        # instance's tokens and, from the cross-machine step on, a second machine.
-        "room_unattended_report_enabled", "room_unattended_report_every_turns",
-        # The check-in spends the instance's tokens on somebody else's idleness, and
-        # it is emitted by this machine to peers that may not be on it - the same
-        # kind of decision, one layer out.
-        "a2a_room_ping_minutes",
-        # Whether every signed-in account may see the NAMES of the other accounts in
-        # the room invite picker. A directory of who has an account on this machine
-        # is the operator's call, not a per-user preference.
-        "a2a_room_invite_directory",
-        # Loop-protection budgets: a limit its own subject can raise is not a limit.
-        "max_tool_turns_per_step", "tool_loop_unlimited",
-        # The model-health guard changes what the agent sends to the provider (a forced
-        # tool call) for every account at once: one config file serves them all.
-        "model_health_guard_enabled",
-        # Which tools the coding agent may reach for. The built-in list deliberately
-        # leaves out mail, messengers, calendars and contacts; a non-admin LAN user
-        # who could add them back would be granting a build step the ability to act
-        # in the outside world under the instance's credentials. `coder_` is not a
-        # global prefix, so both spellings need an explicit entry.
-        "coder_tool_allowlist", "coder_tool_allowlist_extra",
-        # Every audit round is model calls on the instance's account: a spend decision.
-        "coder_audit_enabled", "coder_audit_max_rounds",
-        # How long one reply may be is measured in tokens the instance pays for, so
-        # it belongs beside the other spend decisions rather than in a per-user
-        # preference (the api_ prefix carries no admin gate of its own).
-        "api_max_response_tokens",
-        # The context budget is the same decision measured in tokens: raising it
-        # makes EVERY later round-trip resend more history on the instance's API
-        # key. There is one config file, so a non-admin write would not even be
-        # "their own" budget - it would move everybody's.
-        "context_compress_tokens",
-        # The same decision measured in characters, on the other half of what is sent:
-        # `known_facts` rides in EVERY system prompt, so its ceiling moves every user's
-        # per-turn cost on the instance's key, out of the one config file.
-        "memory_profile_cache_chars",
-        # Concurrency + rate-limit resilience: system-wide, admin-only (a LAN user must not change them).
-        "parallel_main_workers", "queue_policy", "max_parallel_api_workers", "max_parallel_local_workers",
-        "api_retry_attempts", "api_retry_after_max", "api_rate_limit_wait_max",
-        # Per-user browser pool: every instance is a container with a 2 GB memory
-        # cap, so the count and the free-memory floor ARE the machine's RAM
-        # budget - a LAN user raising either (or lowering the floor to zero)
-        # could start browsers until the host swaps. The idle timeout decides how
-        # long that memory stays committed. browser_ is NOT a global prefix, so
-        # these need explicit entries (precedent: the learn_ spend keys below).
-        "browser_pool_max", "browser_pool_min_free_mb", "browser_pool_idle_seconds",
-        # Strict mode decides whether users may ever SHARE the fallback
-        # browser; only an admin weighs that isolation-vs-availability trade.
-        # The image-age budget decides how stale the browser ENGINE may run,
-        # and a rebuild costs minutes of shared startup time: admin decisions.
-        "browser_pool_strict", "browser_image_max_age_days",
-        # Legacy STT toggle: enables the shared backend STT service for everyone
-        # (soon a metered cloud lane), so it must not be user-writable. The
-        # canonical speech_stt_enabled is already covered by the prefix list.
-        "stt_enabled",
-        # SSRF guard for mail hosts: flipping it opens IMAP/SMTP connects to
-        # loopback/RFC-1918/metadata addresses for the whole instance - a LAN
-        # user must never be able to do that.
-        "email_allow_private_hosts",
-        # Same reasoning for the agent's fetches: switching the LAN off (or on) is a
-        # decision about the instance's network position, never one account's.
-        "egress_allow_private_hosts",
-        # Mail engine write flag + retention: instance-wide policy.
-        "mail_engine_write_enabled",
-        "mail_case_lock_days",
-        "mail_auto_reply_max_per_address_per_hour",
-        "mail_auto_reply_max_per_address_per_day",
-        "mail_body_retention_days",
-        # Calendar sync: cadence and window are the instance's request volume against the
-        # providers, the push flag is the kill switch for outbound calendar writes.
-        "calendar_sync_interval_minutes",
-        "calendar_sync_past_days",
-        "calendar_sync_future_days",
-        "calendar_sync_push_enabled",
-        # Mail Composer: the budget keys decide how much untrusted mail text reaches
-        # a model prompt, and the enable flag decides whether that happens at all -
-        # a per-user write would let a LAN user raise both for the instance.
-        "mail_composer_enabled",
-        "mail_composer_max_context_chars",
-        "mail_composer_max_message_chars",
-        "mail_composer_max_messages",
-        "mail_composer_max_output_tokens",
-        "mail_composer_memory_enabled",
-        "mail_composer_mailbox_search_enabled",
-        # Document-learning spend keys: pages/sections/batch size decide how many
-        # LLM calls one learn_document run makes, the token key how large each
-        # one is - a per-user write would let a LAN user multiply instance spend
-        # (precedent: the mail_composer_max_* budget keys above). learn_ is NOT
-        # a global prefix, so these need explicit entries.
-        "learn_document_max_pages",
-        "learn_max_sections",
-        "learn_batch_pages",
-        "memory_document_extraction_max_tokens",
-        # OCR spend keys: the vision engine is one model call PER PAGE, so the
-        # engine choice and its per-call budget are instance spend.
-        "ocr_engine",
-        "ocr_vision_max_pages_per_call",
-        # At-rest protection and the doors in front of it. Every one of these is
-        # instance-wide security policy, and a per-user write is a way to switch
-        # the protection off from the LAN: `file_encryption_enabled` decides
-        # whether new chats are ciphertext at all, `allow_plaintext_at_rest`
-        # whether a swapped-in plaintext record is still accepted on read,
-        # `cli_password_gate` whether the terminal asks for the password,
-        # `prompt_log_full_enabled` whether the entire assembled prompt (with
-        # decrypted memories) is written to disk, and `secure_store_kek_backend`
-        # where the next master key is placed. `context_archive_max_age_days` is
-        # the retention of conversation snapshots - raising it keeps everyone's
-        # history on disk longer. None of them is a personal preference.
-        "file_encryption_enabled",
-        "allow_plaintext_at_rest",
-        # The one-time repair's done flag: set back to false, the next start rewrites
-        # every chat that shares a saved context state with another one, everyone's.
-        "context_copy_sweep_done",
-        "cli_password_gate",
-        "prompt_log_full_enabled",
-        "secure_store_kek_backend",
-        "context_archive_max_age_days",
-        # Provider request policy. These five are read with an inline default
-        # instead of from DEFAULTS, so no prefix covers them and each needs an
-        # explicit entry (precedent: the learn_ spend keys above).
-        # `local_api_url` decides WHERE the API-backend consumers (browser agent,
-        # local vision, cloud-to-local failover) send their prompts, which makes
-        # it an egress decision rather than a preference. The three toggles change
-        # what every request on the instance sends, and therefore what everyone's
-        # requests cost: thinking tokens are billed, and the prompt cache is the
-        # difference between a cached and a full-price input token.
-        "local_api_url",
-        "anthropic_prompt_cache",
-        "anthropic_thinking",
-        "google_thinking",
-        # Same reason, one step further: `max` thinks longer than DeepSeek's default and
-        # bills the extra output tokens on every DeepSeek call of the instance.
-        "deepseek_reasoning_effort",
-        # Where every Veyllo request goes (chat, vision, the browser lane, speech, the key
-        # check), each one carrying the instance's Veyllo key as a Bearer token: whoever
-        # sets the address receives the key. Every base-URL key a provider spec names is
-        # held to this set by a test.
-        "veyllo_base_url",
-        # The config's format version: a lower value re-runs the migrations on the next
-        # load, over every key the admin set since (one of them raises the login token
-        # lifetime).
-        "config_format_version",
-        # Run-time bounds of every account's work: a tool call without its own budget, a
-        # browser run, an automation run, a workflow's generation and its agent steps, and
-        # one chat turn (`chat_step_wall_clock_seconds`, a timeout in all but name). Raised,
-        # one account's run holds a shared worker for hours; lowered, everyone's runs are
-        # cut off. The `api_timeout_` prefix covers the API client's bounds.
-        "tool_timeout_seconds",
-        "browser_timeout_seconds",
-        "automation_run_timeout_seconds",
-        "workflow_generation_timeout_seconds",
-        "workflow_agent_step_timeout_seconds",
-        "chat_step_wall_clock_seconds",
-        # Controls that defend every account. `server_mode` is the installation kind (the
-        # LAN lock, provisioning); the two upload scans check every account's files; the
-        # security log retention is how long the audit trail survives (a day, and the
-        # collector deletes it); the contact-reply approval is reserved (no reader yet) and
-        # would decide whether outward replies wait for review, so it is gated before it is
-        # wired; `memory_db_echo` writes every memory query, other accounts' among them,
-        # into the log (the bound parameters are hidden, vaf/memory/database.py, but a value
-        # written into the SQL text itself is not); `auto_install_gpu` and
-        # `update_include_prereleases` decide which code the machine installs.
-        "server_mode",
-        "upload_threat_scan_enabled",
-        "upload_scan_advisory_enabled",
-        "security_log_retention_days",
-        "front_office_contact_reply_require_approval",
-        "memory_db_echo",
-        "auto_install_gpu",
-        "update_include_prereleases",
-        # Who a workflow runs as: `legacy` or `off` makes `identity_for_engine` return
-        # nothing, so a saved template runs as the machine owner whoever started it, and the
-        # per-step funnel (hard policy, the account's tool allowlist) is not built at all.
-        "workflow_identity_injection",
-        # The agent loop's guardrails, read for every account's turns: the Security
-        # dashboard reports the first three (`collect_guardrails_status`), and the task
-        # overwrite guard and its window bounce a replace of a task list with steps still
-        # pending until it is repeated inside the window.
-        # Switched off by one account, they are off for the admin too.
-        "plan_gate_enabled",
-        "plan_gate_max_blocks",
-        "proactive_reply_mutation_gate_enabled",
-        "ask_first_drain_gate_enabled",
-        "task_overwrite_guard_enabled",
-        "task_overwrite_confirm_window_seconds",
-        # The periodic threat rescan of the installed skills: 0 switches it off for the
-        # whole instance.
-        "skills_rescan_interval_hours",
-        # Read with an inline default, outside DEFAULTS, so admin-only already by the rule
-        # in `is_global_config_key`; named here so that registering one in DEFAULTS later
-        # cannot open it. `vaf_home` is where the TLS directory lives (`ssl_utils`): pointed
-        # at an account's own folder, the tray wrote the server key and the CA key there,
-        # where that account's file tools read them. `task_stuck_guard_enabled` is a loop
-        # guard of every account's turns; `workflows_enabled` switches the workflow engine
-        # off for everyone; `force_server` and `persist_server` decide how the one local
-        # model server runs and whether it outlives the terminal.
-        "vaf_home",
-        "task_stuck_guard_enabled",
-        "workflows_enabled",
-        "force_server",
-        "persist_server",
-    ])
-
     # Keys a settings save never writes, for ANY caller, each with the one lane that does.
     # A save sends the whole page, so a page loaded before that lane ran writes the old value
     # back, and a non-admin's page holds a scoped VIEW of the per-account lists (written back
@@ -1774,6 +1469,11 @@ class Config:
     # GET /api/config; `copy.deepcopy` gives up at about 500.
     MAX_SAVE_DEPTH = 64
 
+    # How large a settings save may be, as UTF-8 JSON. A real config is about 40 KB, so this is
+    # a hundred times that. Every config read parses the whole file: with 12 MB stored in one
+    # value, each read took a quarter of a second, for every account.
+    MAX_SAVE_BYTES = 4 * 1024 * 1024
+
     @staticmethod
     def require_save_object(body) -> None:
         """Refuse a settings save that is not a JSON object (``TypeError``). Every step of
@@ -1790,26 +1490,28 @@ class Config:
     @classmethod
     def require_save_body(cls, body) -> None:
         """Refuse what a caller sends as a settings save: not a JSON object (``TypeError``,
-        ``require_save_object``), nested deeper than ``MAX_SAVE_DEPTH``, or holding text
-        UTF-8 cannot encode, or carrying ``UNREAD_KEY`` (all ``ValueError``). Both lanes call it
-        first and answer either refusal as an error; the strip calls it again before it restores
-        anything. The key is refused here because a non-admin's save drops every key it does not
+        ``require_save_object``), nested deeper than ``MAX_SAVE_DEPTH``, larger than
+        ``MAX_SAVE_BYTES``, holding text UTF-8 cannot encode, or carrying ``UNREAD_KEY`` (all
+        ``ValueError``). Both lanes call it first, for an admin's save too, and answer either
+        refusal as an error; the strip calls it again before it restores anything. The key is refused here because a non-admin's save drops every key it does not
         know, this one with them, and the defaults beside it would be saved.
 
         The depth is measured without recursion (`nesting.nesting_depth`): a value nested a
         few hundred levels deep was saved, and every account's config read failed on it
         afterwards. A lone UTF-16 surrogate (a JSON ``\\ud800`` escape) did the same, because
-        the read is sent as UTF-8; the body is encoded once to find one, after the depth
-        bound keeps that walk short."""
+        the read is sent as UTF-8; the body is encoded once to find one and to measure its
+        size, after the depth bound keeps that walk short."""
         cls.require_save_object(body)
         if cls.UNREAD_KEY in body:
             raise ValueError(cls.UNREAD_TEXT)
         if _nesting_depth(body, cls.MAX_SAVE_DEPTH) > cls.MAX_SAVE_DEPTH:
             raise ValueError(f"a settings save may nest at most {cls.MAX_SAVE_DEPTH} levels")
         try:
-            json.dumps(body, ensure_ascii=False).encode("utf-8")
+            size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
         except UnicodeEncodeError as e:
             raise ValueError("a settings save may hold only text UTF-8 can encode") from e
+        if size > cls.MAX_SAVE_BYTES:
+            raise ValueError(f"a settings save may hold at most {cls.MAX_SAVE_BYTES // (1024 * 1024)} MB")
 
     @classmethod
     def is_route_owned_key(cls, key: str) -> bool:
@@ -1867,28 +1569,9 @@ class Config:
             out[block] = restored
         return out
 
-    @classmethod
-    def is_global_config_key(cls, key: str) -> bool:
-        """True if this config key may only be written by an admin (backend/network/API).
-
-        An allowlist, not a list of forbidden names: a key outside ``DEFAULTS`` is one. Code
-        reads keys that ``DEFAULTS`` does not declare (an inline default), and a denylist let
-        every one of them through: measured, a non-admin save of ``vaf_home`` moved the TLS
-        directory into their own folder, where the tray then wrote the server key and the CA
-        key. A key a person may set is declared in ``DEFAULTS`` first.
-
-        Every secret (`is_secret_config_key`) is one too: a value nobody but an admin may
-        read is not one anybody may write. Without it the encryption keys, the KEK and the
-        memory database's address were writable by any signed-in account, which would
-        move every account's memory to a server of their choice on the next start."""
-        if (key not in cls.DEFAULTS or key in cls.GLOBAL_CONFIG_KEYS
-                or cls.is_secret_config_key(key)):
-            return True
-        return any(key.startswith(prefix) for prefix in cls.GLOBAL_CONFIG_KEY_PREFIXES)
-
     # Secret config values that must NEVER be returned to a non-admin client.
-    # This is a READ-redaction list and is intentionally NARROWER than the
-    # admin-only write set above (`is_global_config_key`): keys like api_model_* or non-secret
+    # This is a READ-redaction list and is intentionally NARROWER than what
+    # only an admin may write (every shared key, `split_connection_toggles`): keys like api_model_* or non-secret
     # local_network_* are admin-only to *write* but safe for any user to *read*
     # (the UI needs them), whereas the entries below are credentials/keys
     # (API keys, OAuth client secrets, the JWT secret, encryption keys, DB URLs
@@ -1915,17 +1598,18 @@ class Config:
     @classmethod
     def is_secret_config_key(cls, key: str) -> bool:
         """True if this config value is a credential/secret that must never be sent
-        to a non-admin client. Narrower than is_global_config_key (which also covers
-        non-secret admin-only settings the UI legitimately reads)."""
+        to a non-admin client. Narrower than what only an admin may WRITE, which is
+        every shared key: the UI legitimately reads the non-secret ones."""
         if key in cls.SECRET_CONFIG_KEYS:
             return True
         if any(key.startswith(p) for p in cls.SECRET_CONFIG_KEY_PREFIXES):
             return True
         return any(key.endswith(s) for s in cls.SECRET_CONFIG_KEY_SUFFIXES)
 
-    # Connection config keys that only admin may write (enabled/whitelist etc.). Non-admins write to connection_enabled_by_scope instead.
-    # Derived from the channel registry: a hand list missed a new channel's block, which a
-    # non-admin save could then rewrite (the Veyllo App's relay address among it).
+    # The connection blocks, one per channel for the whole installation. What an ordinary
+    # account's save says about one is only its own on/off (`connection_enabled_by_scope`).
+    # Derived from the channel registry: a hand list missed a new channel's block, and
+    # with it the account's own switch there.
     CONNECTION_CONFIG_KEYS = frozenset(f"{c}_config" for c in _KNOWN_CHANNELS)
 
     # Secrets a person MANAGES through Settings - the OAuth client secrets - as opposed to
@@ -1946,48 +1630,37 @@ class Config:
     })
 
     @classmethod
-    def filter_for_non_admin(cls, config: dict) -> dict:
-        """Return a copy of config with only keys non-admins are allowed to write (user-scoped settings)."""
-        return {k: v for k, v in config.items() if not cls.is_global_config_key(k)}
-
-    @classmethod
-    def extract_connection_toggles_for_scope(
-        cls, body: dict, user_scope_id: Optional[str]
-    ) -> tuple[dict, dict]:
-        """
-        For non-admin save: extract telegram/whatsapp/discord enabled from body into connection_enabled_by_scope entry,
-        and return (body_without_connection_configs, { scope_id: { telegram, whatsapp, discord } }).
-        The caller (`split_connection_toggles`) writes each returned switch through `set_own_channel_switch`
-        and merges body_filtered into config (so global connection configs are not overwritten).
-        """
-        # The connection blocks leave a non-admin's body in EVERY case. They used to leave
-        # only when an `enabled` toggle came with them: a block without one (or a caller
-        # without a scope) passed through untouched, and since the blocks are not
-        # admin-only keys, the save then replaced the channel's global config. Measured: a
-        # non-admin PATCH replaced the Telegram whitelist with their own entry, making them
-        # the bot's owner, and replaced the bot token. The only thing a non-admin may say
-        # about a channel is their own on/off, which is what the toggles carry.
+    def extract_connection_toggles_for_scope(cls, body: dict, user_scope_id: Optional[str]) -> dict:
+        """The channel switches an ordinary account's save carries, as
+        ``{scope_id: {channel: on}}`` (empty without one, or without a scope): the `enabled` of
+        each connection block the body sends. It is the only thing such an account may say
+        about a channel; the rest of the block is the installation's (a save that carried it
+        through made an ordinary account the bot's owner and replaced the bot token). The caller
+        (`split_connection_toggles`) writes each one through `set_own_channel_switch`."""
         cls.require_save_object(body)
         scope_str = str(user_scope_id).strip() if user_scope_id else ""
-        toggles = {}
-        body_filtered = dict(body)
-        for key in cls.CONNECTION_CONFIG_KEYS:
-            if key not in body_filtered:
-                continue
-            val = body_filtered.pop(key)
-            if scope_str and isinstance(val, dict) and "enabled" in val:
-                toggles[key[: -len("_config")]] = bool(val["enabled"])
-        return body_filtered, ({scope_str: toggles} if toggles else {})
+        if not scope_str:
+            return {}
+        toggles = {key[: -len("_config")]: bool(body[key]["enabled"])
+                   for key in cls.CONNECTION_CONFIG_KEYS
+                   if isinstance(body.get(key), dict) and "enabled" in body[key]}
+        return {scope_str: toggles} if toggles else {}
 
     @classmethod
     def split_connection_toggles(cls, existing: dict, body: dict, user_scope_id: Optional[str], *,
                                  is_admin: bool) -> dict:
         """The step of a settings save (`apply_settings_save`) before the merge: it takes out what
-        is the saving account's OWN switch, writes it into
-        `existing["connection_enabled_by_scope"]`, and returns the body to merge.
+        is the saving account's OWN, writes it into `existing`, and returns the body to merge.
 
-        - A non-admin: `extract_connection_toggles_for_scope` and `filter_for_non_admin` (the
-          connection blocks leave the body in every case, their on/off stays).
+        - Every caller: `tts_auto_speak`, the account's own choice (`set_own_auto_speak`).
+        - A non-admin: their own channel switches (`extract_connection_toggles_for_scope`), and
+          nothing to merge. Every other key is one value for the whole installation, so it is
+          the administrator's, a key nobody has declared yet too. This was a list of forbidden
+          names, and it let every name it did not know through: measured, a non-admin save of
+          `vaf_home`, a key only its reader names, moved the TLS directory into their own
+          folder, where the tray then wrote the server key and the CA key; the memory
+          database's address and one account's choice of memory or answer length for
+          everybody passed the same way.
         - An admin who is not the local admin: on a channel where every account has its own
           connection (`Channel.accounts == "each"`, WhatsApp) the global `enabled` is the local
           admin's own switch, so a second admin's `enabled` becomes their switch and the
@@ -2001,6 +1674,9 @@ class Config:
           and by the WhatsApp switch route.
 
         The two save lanes used to carry the non-admin half by hand, one copy each.
+        Named boundary: only the web saves run this; the terminal writers (`vaf models config`,
+        `vaf settings`, the terminal app, `vaf setup`) run as the OS account that owns the
+        config file and could edit it directly.
         """
         from vaf.core.channels import CHANNEL_ACCOUNTS
         cls.require_save_object(body)
@@ -2011,10 +1687,14 @@ class Config:
         # page's view, written back by every save. Merged, it replaced the switch this step
         # just wrote, and a non-admin's map turned another account's lanes on.
         body.pop("connection_enabled_by_scope", None)
+        body.pop("tts_auto_speak_by_scope", None)
+        own_auto_speak = body.pop("tts_auto_speak", None)
+        if isinstance(own_auto_speak, bool) and (scope_str or is_admin):
+            cls.set_own_auto_speak(existing, scope_str or get_local_admin_scope_id(), own_auto_speak)
         scope_toggles: dict = {}
         if not is_admin:
-            body_filtered, scope_toggles = cls.extract_connection_toggles_for_scope(body, scope_str or None)
-            body = cls.filter_for_non_admin(body_filtered)
+            scope_toggles = cls.extract_connection_toggles_for_scope(body, scope_str or None)
+            body = {}
         elif not is_local_admin_lane(scope_str or None):
             own = {}
             for channel, kind in CHANNEL_ACCOUNTS.items():
@@ -2073,6 +1753,27 @@ class Config:
         return True
 
     @classmethod
+    def own_auto_speak(cls, config: dict, user_scope_id: Optional[str]) -> bool:
+        """Whether replies are read aloud to this account: its own choice
+        (`tts_auto_speak_by_scope`), else the installation's `tts_auto_speak`. No scope reads
+        the installation's value."""
+        by_scope = config.get("tts_auto_speak_by_scope")
+        own = by_scope.get(str(user_scope_id or "").strip()) if isinstance(by_scope, dict) else None
+        return own if isinstance(own, bool) else bool(config.get("tts_auto_speak", False))
+
+    @classmethod
+    def set_own_auto_speak(cls, config: dict, user_scope_id: str, on: bool) -> None:
+        """Write one account's own choice into `config`: the write twin of `own_auto_speak`. The
+        local admin's is an entry like everybody's, never the installation's value, which is the
+        default of every account that has not chosen. A page sends its whole copy with every
+        save, so a value that is the effective one already is no choice and writes nothing."""
+        if cls.own_auto_speak(config, user_scope_id) is on:
+            return
+        by_scope = config.get("tts_auto_speak_by_scope")
+        config["tts_auto_speak_by_scope"] = {
+            **(by_scope if isinstance(by_scope, dict) else {}), str(user_scope_id).strip(): on}
+
+    @classmethod
     def config_for_user(cls, config: dict, user_scope_id: Optional[str], role: str,
                         username: Optional[str] = None) -> dict:
         """
@@ -2104,6 +1805,13 @@ class Config:
         if "inference_profile" in config:
             from vaf.core import inference_profile
             config = {**config, "inference_profile": inference_profile.current(config)}
+        # Reading replies aloud is each account's own choice: everybody, an admin too, gets their
+        # own effective value under the one name the pages read and save, and never the map.
+        own_scope = str(user_scope_id or "").strip()
+        if not own_scope and (role or "").lower() == "admin":
+            own_scope = get_local_admin_scope_id()
+        config = {**config, "tts_auto_speak": cls.own_auto_speak(config, own_scope)}
+        config.pop("tts_auto_speak_by_scope", None)
         if (role or "").lower() == "admin":
             # Full config MINUS every secret VALUE - for admins too. Secrets are WRITE-ONLY
             # through the config API: state travels as booleans and lossy hints via
@@ -2319,7 +2027,7 @@ class Config:
         First, outside the lock because it reaches the key ring: the credentials leave the body
         for the encrypted store (``api_keys.absorb_config_keys``). Then under one ``_locked()``
         from load to save, so a write in between is neither lost nor undone: the keys server
-        mode holds, the keys only their own lane writes, the account's own channel switches,
+        mode holds, the keys only their own lane writes, the account's own choices,
         the sub-agent gate, a channel without a login, the merge. A Discord admin who changed is
         recorded in the security log last, under `username`, the account that saved.
 
@@ -2337,7 +2045,7 @@ class Config:
         with cls._locked():
             cls._refuse_if_unreadable()     # load() would answer the last good read, an older one
             before = cls.load()
-            # The step that writes the account's own switches writes them into what it is
+            # The step that writes the account's own choices writes them into what it is
             # given (replacing the blocks, never changing one in place); `before` stays as loaded.
             current = dict(before)
             if before.get("server_mode", False):

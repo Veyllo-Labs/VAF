@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 from server_app import shared_app
 from ui_bundle_fixture import make_bundle
 
+from member_save import admin_only
 from vaf.cli.cmd import server as server_cmd
 from vaf.core.config import Config
 from vaf.harness import ui_bundle
@@ -253,4 +254,4 @@ def test_web_save_cannot_write_web_ui_dir(stored, user):
     assert stored[ui_bundle.CONFIG_KEY] == ""
     assert Config.ROUTE_OWNED_KEYS[ui_bundle.CONFIG_KEY] == "vaf server ui"
     assert Config.without_route_owned_keys({ui_bundle.CONFIG_KEY: "/x"}, stored={}) == {}
-    assert Config.is_global_config_key(ui_bundle.CONFIG_KEY)
+    assert admin_only(ui_bundle.CONFIG_KEY)

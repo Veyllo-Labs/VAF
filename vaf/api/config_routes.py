@@ -474,15 +474,16 @@ async def patch_config(
     request: Request,
     _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
 ) -> Dict[str, Any]:
-    """Merge provided keys into config and save. Non-admins: global keys ignored; connection toggles (Telegram/WhatsApp/Discord) stored per-user only."""
+    """Merge provided keys into config and save. Non-admins: only their own choices are stored
+    (reading replies aloud, their connection switches); every shared key is ignored."""
     # Named boundary: this path strips keys other writers own (below) and refuses a body
-    # nested too deep or holding text UTF-8 cannot encode, but checks no key's VALUE
-    # otherwise. A value only some writers check is caught at its reader instead, for
+    # nested too deep, too large or holding text UTF-8 cannot encode, but checks no shared
+    # key's VALUE otherwise (an admin's; no other account writes one). A value only some writers check is caught at its reader instead, for
     # example `deepseek_reasoning_effort`: `vaf models config` refuses a bad one, here it is
     # stored, the backend ignores it with a warning and Settings shows it as ignored.
     try:
         # A body nested deeper than any config value, or with a lone surrogate in it, would
-        # break every account's config read; FastAPI already refused a body that is not an
+        # break every account's config read, and a huge one would slow it down; FastAPI already refused a body that is not an
         # object.
         Config.require_save_body(body)
     except (TypeError, ValueError) as e:

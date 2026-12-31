@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only
 from vaf.core import model_health as mh
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -416,7 +417,7 @@ def test_deleted_guard_leaves_no_trace():
     from vaf.core.config import Config
     assert "false_promise_detection_enabled" not in Config.DEFAULTS
     assert Config.DEFAULTS["model_health_guard_enabled"] is True
-    assert "model_health_guard_enabled" in Config.GLOBAL_CONFIG_KEYS
+    assert admin_only("model_health_guard_enabled")
     schema = (ROOT / "docs/setup/CONFIG_SCHEMA.md").read_text(encoding="utf-8")
     assert "| `model_health_guard_enabled` | `True` |" in schema
 

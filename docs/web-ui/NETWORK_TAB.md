@@ -129,7 +129,7 @@ When a user logs in via the Local Network, the Settings Interface adapts dynamic
 | **General** | Visible | **Hidden** | API Keys & System-wide secrets. |
 | **AI & Model** | Visible | **Hidden** | Global LLM selection (Llama/OpenAI), plus sub-agent and thinker provider/model, set by Admin. |
 | **Local Network** | Visible | **Hidden** | Only Admin can manage users and network ports. |
-| **Interface** | Visible | **Hidden** | Global UI defaults (e.g., auto-open folders). |
+| **Persona**, **Voice**, **Interface** | Visible | **Visible** | **User-Scoped:** the person's own agent, voice profile, language, look and time. What holds for the whole installation (how many memories the agent uses, voice output, opening links and files by itself, sub-agent terminals) is offered to the Admin only. |
 | **Connections** | Visible | **Visible** | **User-Scoped:** Integrations (WhatsApp, Discord) linked here apply *only* to this user. |
 | **Automations** | Visible | **Visible** | **User-Scoped:** Users can schedule their own personal workflows. |
 | **Advanced** | Visible | **Restricted** | Users see only personal settings; system management panels (Tools, MCP, Workflows) are hidden. |

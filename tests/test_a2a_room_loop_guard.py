@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only
 import vaf.core.a2a.store as store_mod
 from vaf.core.a2a.room import Room, derive_peer_id, participant_key
 from vaf.core.config import Config
@@ -371,14 +372,14 @@ def test_the_interval_is_read_from_config(rooms, sent, monkeypatch):
 
 
 def test_both_keys_are_registered_documented_and_admin_only():
-    """Rule 2: DEFAULTS, GLOBAL_CONFIG_KEYS, the schema rows and that file's key count.
+    """Rule 2: DEFAULTS, the admin-only rule, the schema rows and that file's key count.
 
     Admin-only because a notice its own subject can silence is not a notice.
     """
     assert Config.DEFAULTS["room_unattended_report_enabled"] is True
     assert Config.DEFAULTS["room_unattended_report_every_turns"] == 20
-    assert "room_unattended_report_enabled" in Config.GLOBAL_CONFIG_KEYS
-    assert "room_unattended_report_every_turns" in Config.GLOBAL_CONFIG_KEYS
+    assert admin_only("room_unattended_report_enabled")
+    assert admin_only("room_unattended_report_every_turns")
 
     doc = (ROOT / "docs" / "setup" / "CONFIG_SCHEMA.md").read_text(encoding="utf-8")
     assert "`room_unattended_report_enabled`" in doc

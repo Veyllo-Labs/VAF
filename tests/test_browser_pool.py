@@ -20,6 +20,7 @@ import types
 import pytest
 
 from fake_clock import only_on_thread
+from member_save import admin_only
 import vaf.core.browser_interactive as bi
 import vaf.core.browser_pool as bp
 from vaf.core import containers
@@ -182,7 +183,7 @@ def test_the_pool_knobs_are_admin_only():
     from vaf.core.config import Config
     for key in ("browser_pool_max", "browser_pool_min_free_mb",
                 "browser_pool_idle_seconds", "browser_pool_strict"):
-        assert Config.is_global_config_key(key), key
+        assert admin_only(key), key
 
 
 def test_instance_is_created_with_hashed_name_and_loopback_ports(pool, monkeypatch):

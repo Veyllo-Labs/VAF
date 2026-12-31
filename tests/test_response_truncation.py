@@ -22,6 +22,7 @@ user as text. That exact defect has been fixed twice in this repo already.
 """
 import pytest
 
+from member_save import admin_only
 from vaf.core.cost import blank_request_usage, was_truncated
 
 _MSGS = [{"role": "user", "content": "hi"}]
@@ -322,9 +323,9 @@ def test_the_cap_comes_from_the_config():
 
 def test_the_cap_is_admin_only():
     """It is measured in tokens the instance pays for, so a LAN user must not be
-    able to raise their own. The api_ prefix carries no gate of its own."""
+    able to raise their own."""
     from vaf.core.config import Config
-    assert "api_max_response_tokens" in Config.GLOBAL_CONFIG_KEYS
+    assert admin_only("api_max_response_tokens")
 
 
 @pytest.mark.parametrize("err", [

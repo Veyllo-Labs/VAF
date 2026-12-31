@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from member_save import admin_only
 from vaf.core import api_backend
 from vaf.core.api_backend import (
     APIBackendManager,
@@ -187,7 +188,7 @@ def test_both_coder_request_sites_pass_the_deepseek_effort():
 
 def test_the_key_is_admin_only():
     # Thinking tokens are billed: like anthropic_thinking, instance spend.
-    assert Config.is_global_config_key("deepseek_reasoning_effort")
+    assert admin_only("deepseek_reasoning_effort")
 
 
 # ── The Settings control covers every job that can reach DeepSeek ─────────────

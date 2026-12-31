@@ -14,6 +14,7 @@ Guards:
 import re
 from pathlib import Path
 
+from member_save import MEMBER, admin_only
 from vaf.core.config import Config, PROVIDER_MODELS
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -54,31 +55,31 @@ def test_speech_provider_keys_admin_write_only():
         # inference or burn the admin's API quota.
         "voice_agent_provider", "voice_agent_model",
     ):
-        assert Config.is_global_config_key(key), f"{key} must be admin-write-only"
-        assert Config.filter_for_non_admin({key: "x"}) == {}, f"{key} escapes filter_for_non_admin"
+        assert admin_only(key), f"{key} must be admin-write-only"
 
 
-def test_voice_awareness_keys_documented_and_user_writable():
-    """The reflex activity dial + topic list are per-user PREFERENCES (they only
-    scale a local policy threshold - no inference redirect, no billing), so they
-    must be documented AND user-writable, and must not collide with the
-    voice_agent_ (inference/billing) admin prefix."""
+def test_voice_awareness_keys_documented_and_the_admins():
+    """The reflex activity dial and the topic list are one value for every account's calls,
+    and no screen offers them to an ordinary account: documented, and the admin's.
+    MUTATION: let a non-admin's save keep one."""
     doc = _SCHEMA.read_text(encoding="utf-8")
     for key in ("voice_awareness_activity", "voice_awareness_topics"):
         assert f"`{key}`" in doc, f"CONFIG_SCHEMA.md is missing a row for {key}"
         assert key in Config.DEFAULTS, f"{key} is not in Config.DEFAULTS"
-        assert not Config.is_global_config_key(key), f"{key} must stay user-writable"
+        assert admin_only(key), f"{key} is one value for every account"
 
 
 def test_tts_auto_speak_stays_user_writable():
-    # Deliberate: playback preference; billing exposure is bounded by the
-    # admin-gated enable/provider keys.
-    assert not Config.is_global_config_key("tts_auto_speak")
+    """Deliberate: a playback preference, each account's own; billing exposure is bounded by the
+    admin-gated enable/provider keys. MUTATION: drop it from a non-admin's save."""
+    stored = {"tts_auto_speak": False}
+    assert Config.split_connection_toggles(stored, {"tts_auto_speak": True}, MEMBER, is_admin=False) == {}
+    assert Config.own_auto_speak(stored, MEMBER) is True and stored["tts_auto_speak"] is False
 
 
 def test_api_key_elevenlabs_is_secret():
     assert Config.is_secret_config_key("api_key_elevenlabs")
-    assert Config.is_global_config_key("api_key_elevenlabs")
+    assert admin_only("api_key_elevenlabs")
 
 
 def test_config_for_user_redacts_key_keeps_provider():

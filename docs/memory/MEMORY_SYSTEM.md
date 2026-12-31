@@ -163,8 +163,8 @@ Additional settings in `~/.vaf/config.json`:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `memory_rag_k` | `5` | Max RAG snippets per query (1–20). Configured in Settings → Persona & Memory. |
-| `memory_rag_threshold` | `0.3` | Min relevance score (0.0–1.0). Only snippets with relevance ≥ this value are included (e.g. 0.3 = 30%). Configured as "Min Relevance %" in Settings → Persona & Memory. |
+| `memory_rag_k` | `5` | Max RAG snippets per query (1–20). Configured in Settings → Persona & Memory by an admin; it holds for every account. |
+| `memory_rag_threshold` | `0.3` | Min relevance score (0.0–1.0). Only snippets with relevance ≥ this value are included (e.g. 0.3 = 30%). Configured as "Min Relevance %" in Settings → Persona & Memory by an admin; it holds for every account. |
 | `memory_rag_refine_query` | `true` | Expand short user-profile-style queries (e.g. "who am I", "preferences") before search to improve recall. Set to `false` to use the raw user message only. |
 | `cross_chat_hint_enabled` | `true` | Cross Chat Hint: append pointers from this user's other chats below the retrieved snippets. Needs no database. |
 | `cross_chat_hint_k` | `2` | Max cross-chat hints per turn (`0` disables the lane). |

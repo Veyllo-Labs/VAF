@@ -35,6 +35,7 @@ from workbook_packages import (cache_value, foreign_rows, grid,
 openpyxl = pytest.importorskip("openpyxl")
 psutil = pytest.importorskip("psutil")
 
+from member_save import admin_only
 import vaf  # noqa: E402
 from vaf.core import fair_queue, office_package, workbook_model, workbook_pool  # noqa: E402
 from vaf.core import workbook_worker  # noqa: E402
@@ -1881,7 +1882,7 @@ def test_workbook_keys_are_admin_only():
     from vaf.core.config import Config
     for key in ("workbook_workers", "workbook_worker_memory_mb", "workbook_worker_timeout_s",
                 "workbook_min_free_mb", "workbook_recalc"):
-        assert Config.is_global_config_key(key), key
+        assert admin_only(key), key
 
 
 def test_settings_have_floors_and_env_overrides(monkeypatch):

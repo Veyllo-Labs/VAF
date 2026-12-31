@@ -18,6 +18,7 @@ import types
 
 import pytest
 
+from member_save import admin_only
 from vaf.core import containers, environment_image
 from vaf.core import environments as envmod
 from vaf.core.environments import EnvironmentManager, EnvironmentRefused
@@ -1791,12 +1792,12 @@ def test_the_module_defaults_match_the_config_defaults():
 
 
 def test_every_limit_is_admin_only():
-    """A key's name decides who may write it. MUTATION: drop "sandbox_env_" from
-    GLOBAL_CONFIG_KEY_PREFIXES - red."""
+    """One policy for the whole installation. MUTATION: let a non-admin's save keep one
+    (in `split_connection_toggles`) - red."""
     from vaf.core.config import Config
     for key in envmod.DEFAULTS:
-        assert Config.is_global_config_key(f"sandbox_env_{key}"), key
-    assert Config.is_global_config_key("sandbox_env_image_max_age_days")
+        assert admin_only(f"sandbox_env_{key}"), key
+    assert admin_only("sandbox_env_image_max_age_days")
 
 
 def test_settings_read_env_then_config_and_never_switch_a_limit_off(monkeypatch):

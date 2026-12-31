@@ -39,6 +39,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from member_save import admin_only
 from vaf.core import local_engine as le
 from vaf.core.gpu_detection import GPUInfo
 
@@ -371,7 +372,7 @@ def test_engine_keys_admin_only():
     keys = ["local_engine"] + [k for k in Config.DEFAULTS if k.startswith("vllm_")]
     assert len(keys) == 5
     for key in keys:
-        assert Config.is_global_config_key(key), key
+        assert admin_only(key), key
     assert Config.DEFAULTS["local_engine"] == "llama"
     assert Config.DEFAULTS["vllm_model"] == "auto"
     assert Config.DEFAULTS["vllm_tool_call_parser"] == ""

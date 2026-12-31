@@ -3,14 +3,12 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The switches that protect the data are not personal preferences.
 
-A config key's NAME decides who may write it: `Config.is_global_config_key`
-answers from `GLOBAL_CONFIG_KEYS` plus a prefix list, and both the HTTP save
-(`config_routes.py`) and the WebSocket save run every non-admin body through
-`filter_for_non_admin`. A key that is in neither list is writable by any
-account on the LAN.
+There is one config.json, so every key in it is the administrator's: both the
+HTTP save (`config_routes.py`) and the WebSocket save take nothing shared from a
+non-admin's body (`Config.split_connection_toggles`).
 
-The at-rest round added six keys and put none of them on the list, so a
-non-admin could have turned off the encryption of everyone's chats, opened the
+The at-rest round added six keys while the rule was still a list of forbidden
+names, and put none of them on it, so a non-admin could have turned off the encryption of everyone's chats, opened the
 tolerant read back up, removed the terminal password gate, or switched on the
 log that writes the whole assembled prompt - decrypted memories included - to
 disk. Each of those is an instance-wide security decision.
@@ -22,6 +20,7 @@ easily as it slipped past review.
 """
 import pytest
 
+from member_save import MEMBER, admin_only
 from vaf.core.config import Config
 
 AT_REST_POLICY_KEYS = (
@@ -36,8 +35,8 @@ AT_REST_POLICY_KEYS = (
 
 @pytest.mark.parametrize("key", AT_REST_POLICY_KEYS)
 def test_the_key_is_admin_only(key):
-    """MUTATION: drop one from GLOBAL_CONFIG_KEYS and its case goes red."""
-    assert Config.is_global_config_key(key), (
+    """MUTATION: let a non-admin's save keep one (in `split_connection_toggles`) and its case goes red."""
+    assert admin_only(key), (
         f"{key} decides at-rest protection for the whole instance and would be "
         f"writable by any non-admin account"
     )
@@ -45,13 +44,13 @@ def test_the_key_is_admin_only(key):
 
 @pytest.mark.parametrize("key", AT_REST_POLICY_KEYS)
 def test_a_non_admin_save_cannot_carry_the_key(key):
-    """The list is only as good as the filter that consults it."""
-    body = {key: False, "theme": "dark"}
+    """And the account's own choice in the same save is kept, so the step drops keys, not
+    saves."""
+    body = {key: False, "tts_auto_speak": True}
 
-    filtered = Config.filter_for_non_admin(body)
-
-    assert key not in filtered
-    assert filtered.get("theme") == "dark", "the filter must not eat ordinary preferences"
+    existing = {}
+    assert Config.split_connection_toggles(existing, body, MEMBER, is_admin=False) == {}
+    assert existing == {"tts_auto_speak_by_scope": {MEMBER: True}}
 
 
 def test_every_at_rest_key_really_exists():

@@ -624,7 +624,7 @@ def test_a_settings_save_never_carries_the_profile(monkeypatch):
     asyncio.run(config_routes.patch_config(
         {"inference_profile": "local", "tts_auto_speak": True},
         types.SimpleNamespace(state=types.SimpleNamespace(user=user)), user))
-    assert state["inference_profile"] == "api" and state["tts_auto_speak"] is True
+    assert state["inference_profile"] == "api" and Config.own_auto_speak(state, user["user_scope_id"]) is True
     assert Config.without_route_owned_keys({"inference_profile": "local", "a": 1}, stored={}) == {"a": 1}
     assert "Config.apply_settings_save(" in inspect.getsource(web_server)
 

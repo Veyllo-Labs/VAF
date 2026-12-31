@@ -59,7 +59,7 @@ WA_REMOVED = {"phone_number": "+49987654321", "user_scope_id": TENANT_SCOPE,
 # What the routes and the bridges hold after the page below was loaded.
 STORED = {
     "local_admin_scope_id": LOCAL_ADMIN_SCOPE,
-    "default_language": "en",
+    "default_language": "en", "tts_auto_speak": False,
     "telegram_config": {
         "enabled": False, "verified": False, "bot_username": "vaf_new_bot",
         "whitelist": [TG_OWNER],
@@ -89,7 +89,7 @@ STORED = {
 # The page as loaded before: every guarded sub-key holds its old value, and the
 # settings-owned fields carry the changes this save is for.
 PAGE = {
-    "default_language": "de",
+    "default_language": "de", "tts_auto_speak": True,
     "telegram_config": {
         "enabled": True, "verified": True, "bot_username": "vaf_old_bot",
         "whitelist": [TG_OWNER, TG_REMOVED],
@@ -240,7 +240,8 @@ def test_a_stale_page_does_not_bring_back_a_route_written_sub_key(stored, monkey
     raw = stored.raw()
     for block, sub in PAIRS:
         assert _canon(raw[block].get(sub)) == _canon(STORED[block][sub]), (block, sub)
-    assert raw["default_language"] == "de"
+    # The save itself landed: the choice every account has of its own.
+    assert Config.own_auto_speak(raw, user["user_scope_id"]) is True
 
     if user is NON_ADMIN:
         # Unchanged: a non-admin's save never carried a messenger block. Only their own
@@ -536,7 +537,7 @@ def test_a_socket_save_that_is_not_an_object_is_refused(stored, monkeypatch, use
     assert raw["email_config_by_scope"] == OTHER_MAIL
     for block, sub in PAIRS:
         assert _canon(raw[block].get(sub)) == _canon(STORED[block][sub]), (block, sub)
-    assert raw["default_language"] == "en"
+    assert raw["default_language"] == "en" and Config.own_auto_speak(raw, user["user_scope_id"]) is False
 
 
 def test_the_save_steps_refuse_a_body_that_is_not_an_object():
@@ -593,23 +594,24 @@ def _app_as(user: dict):
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])
+@pytest.mark.parametrize("user", [LOCAL_ADMIN, NON_ADMIN], ids=["local_admin", "non_admin"])
 def test_a_deep_value_from_one_account_cannot_break_every_accounts_config(stored, monkeypatch,
-                                                                         lane):
-    """A non-admin's `theme` nested 400 levels deep was saved, and from then on every
+                                                                         lane, user):
+    """A `theme` nested 400 levels deep was saved, a non-admin's too, and from then on every
     account's GET /api/config answered 500 (the response encoder walks it recursively).
-    Refused at the door on both lanes now. MUTATIONS: drop the depth check (the save lands
-    and the admin's GET goes 500); drop the PATCH lane's answer (500 instead of 422); narrow
+    Refused at the door on both lanes, for both kinds of account. MUTATIONS: drop the depth
+    check (the save lands, and after the admin's every GET goes 500); drop the PATCH lane's answer (500 instead of 422); narrow
     the socket lane's answer to TypeError (no answer)."""
     from fastapi.testclient import TestClient
 
-    body = {"theme": _deep(400), "default_language": "de"}
+    body = {"theme": _deep(400), "tts_auto_speak": True}
     if lane == "patch":
-        res = TestClient(_app_as(NON_ADMIN)).patch("/api/config", json=body)
+        res = TestClient(_app_as(user)).patch("/api/config", json=body)
         assert res.status_code == 422, res.text
         assert "nest" in res.json()["detail"]
     else:
-        _ws_save(monkeypatch, NON_ADMIN, body, expect="error")
-    assert stored.raw()["default_language"] == "en"
+        _ws_save(monkeypatch, user, body, expect="error")
+    assert Config.own_auto_speak(stored.raw(), user["user_scope_id"]) is False
     res = TestClient(_app_as(LOCAL_ADMIN)).get("/api/config")
     assert res.status_code == 200, res.text
 
@@ -625,7 +627,7 @@ def test_a_deep_sub_key_stored_before_the_bound_does_not_break_a_save(stored, mo
     cfg = copy.deepcopy(STORED)
     cfg["telegram_config"]["whitelist"] = _deep(63)
     stored.write(cfg)
-    body = {"default_language": "de",
+    body = {"tts_auto_speak": True,
             "telegram_config": {"enabled": True, "verified": True, "whitelist": []}}
     if lane == "patch":
         from fastapi.testclient import TestClient
@@ -635,28 +637,29 @@ def test_a_deep_sub_key_stored_before_the_bound_does_not_break_a_save(stored, mo
     else:
         _ws_save(monkeypatch, user, body)
     raw = stored.raw()
-    assert raw["default_language"] == "de"
+    assert Config.own_auto_speak(raw, user["user_scope_id"]) is True
     assert raw["telegram_config"]["whitelist"] == _deep(63)
     if user is LOCAL_ADMIN:
         assert raw["telegram_config"]["verified"] is True
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])
-def test_text_utf8_cannot_encode_is_refused(stored, monkeypatch, lane):
-    """A lone surrogate in a non-admin's `theme` was saved, and from then on every account's
-    GET /api/config answered 500 (the response is encoded as UTF-8). MUTATION: drop the
-    encoding check (the save lands, the admin's GET goes 500)."""
+@pytest.mark.parametrize("user", [LOCAL_ADMIN, NON_ADMIN], ids=["local_admin", "non_admin"])
+def test_text_utf8_cannot_encode_is_refused(stored, monkeypatch, lane, user):
+    """A lone surrogate in a `theme` was saved, a non-admin's too, and from then on every
+    account's GET /api/config answered 500 (the response is encoded as UTF-8). MUTATION: drop
+    the encoding check (the save lands, and after the admin's every GET goes 500)."""
     from fastapi.testclient import TestClient
 
-    raw_body = '{"theme": "\\ud800", "default_language": "de"}'
+    raw_body = '{"theme": "\\ud800", "tts_auto_speak": true}'
     if lane == "patch":
         # Sent as text: the test client itself cannot encode the value.
-        res = TestClient(_app_as(NON_ADMIN)).patch(
+        res = TestClient(_app_as(user)).patch(
             "/api/config", content=raw_body, headers={"content-type": "application/json"})
         assert res.status_code == 422, res.text
     else:
-        _ws_save(monkeypatch, NON_ADMIN, json.loads(raw_body), expect="error")
-    assert stored.raw()["default_language"] == "en"
+        _ws_save(monkeypatch, user, json.loads(raw_body), expect="error")
+    assert Config.own_auto_speak(stored.raw(), user["user_scope_id"]) is False
     assert TestClient(_app_as(LOCAL_ADMIN)).get("/api/config").status_code == 200
     with pytest.raises(ValueError):
         Config.require_save_body({"\ud800": 1})

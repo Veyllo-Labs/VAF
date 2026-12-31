@@ -4,17 +4,16 @@
 """Only an admin chooses which provider and model see images and drive the browser.
 
 THE DEFECT. `vision_provider`, `vision_model`, `browser_agent_provider` and
-`browser_agent_model` matched no admin-only prefix and no entry, so a settings save by any
+`browser_agent_model` were missing from the list of admin-only names, so a settings save by any
 signed-in account (PATCH /api/config, the WebSocket `save_config`) stored them: measured,
 a non-admin pointed both lanes at a provider of their choice, on the instance's key for
 that provider, and since there is one config file, for every account. The `vision_`
 budgets (output bound, downscale edge, re-encode quality, inline image mode) were
 writable the same way.
 
-THE RULE is the key name: the `vision_` and `browser_agent_` prefixes are in
-`Config.GLOBAL_CONFIG_KEY_PREFIXES`, and the one save step both web lanes run
-(`Config.split_connection_toggles`) drops them from a non-admin's body. A class guard
-ties every key that picks a provider or model for a job to that set.
+THE RULE: every shared key is the admin's, and the one save step both web lanes run
+(`Config.split_connection_toggles`) takes none from a non-admin's body. A class guard holds every key that picks a provider or model for a job to
+that.
 
 The second half: the warnings that quote such a stored value (`note_foreign_model`, the
 CLI's `_reset_notice`) stay one line whatever the value holds, and the once-set behind
@@ -28,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from member_save import admin_only, member_save
 import vaf.core.model_catalog as mc
 import vaf.core.provider_registry as pr
 from vaf.core.config import MODEL_ID_KEYS, MODEL_PROVIDER_KEYS, Config
@@ -142,14 +142,10 @@ def _ws_save(monkeypatch, *, role: str, scope: str, body: dict) -> dict:
 # ── AC1: the key names ────────────────────────────────────────────────────────
 
 def test_lane_keys_are_admin_only():
-    """MUTATIONS: drop `"vision_"` or `"browser_agent_"` from the prefixes; keep the
-    literal `vision_local_mmproj` entry (the last assertion)."""
+    """MUTATION: let a non-admin's save keep one (in `split_connection_toggles`)."""
     for key in ALL_FAMILY_KEYS:
-        assert Config.is_global_config_key(key), f"{key} is writable by any signed-in account"
-        assert key not in Config.filter_for_non_admin({key: "x", "theme": "dark"}), key
-    assert Config.filter_for_non_admin({k: "x" for k in ALL_FAMILY_KEYS}) == {}
-    # The prefix covers it; a literal entry next to it is a second copy of one decision.
-    assert "vision_local_mmproj" not in Config.GLOBAL_CONFIG_KEYS
+        assert admin_only(key), f"{key} is writable by any signed-in account"
+    assert member_save({k: "x" for k in ALL_FAMILY_KEYS}) == {}
 
 
 def test_the_schema_doc_says_so():
@@ -171,7 +167,7 @@ def test_the_schema_doc_says_so():
 def test_every_key_that_picks_a_provider_or_model_is_admin_only():
     """Every role setting a settings screen can change, and every key that names a model
     or the provider a model id belongs to, decides what runs on the instance's API keys
-    for every account. MUTATION: drop either prefix."""
+    for every account. MUTATION: let a non-admin's save keep one."""
     from vaf.core.model_roles import ROLE_CONFIG_KEYS, ROLES
 
     keys = (set(ROLE_CONFIG_KEYS) | set(MODEL_ID_KEYS) | set(MODEL_PROVIDER_KEYS.values())
@@ -179,14 +175,14 @@ def test_every_key_that_picks_a_provider_or_model_is_admin_only():
     # A source that silently became empty would make this pass on nothing.
     assert len(keys) >= 30, sorted(keys)
     assert set(LANE_KEYS) <= keys
-    open_keys = sorted(k for k in keys if not Config.is_global_config_key(k))
+    open_keys = sorted(k for k in keys if not admin_only(k))
     assert open_keys == [], f"writable by any signed-in account: {open_keys}"
 
 
 # ── AC3: a non-admin PATCH ────────────────────────────────────────────────────
 
 def test_non_admin_patch_keeps_the_lane_keys(stored):
-    """MUTATIONS: drop either prefix; make `filter_for_non_admin` return the body as is."""
+    """MUTATION: let a non-admin's save keep its body (in `split_connection_toggles`)."""
     stored.write(ADMIN_CHOICE)
     answer = _patch(HOSTILE, {"role": "user", "user_scope_id": TENANT_SCOPE,
                               "username": "alice"})
@@ -197,13 +193,13 @@ def test_non_admin_patch_keeps_the_lane_keys(stored):
     assert raw.get("vision_mode", Config.DEFAULTS["vision_mode"]) == Config.DEFAULTS["vision_mode"]
     assert raw.get("vision_description_max_tokens") != 999999
     # The account's own setting in the same body is saved: the filter drops keys, not saves.
-    assert raw["tts_auto_speak"] is True
+    assert Config.own_auto_speak(raw, TENANT_SCOPE) is True
 
 
 # ── AC4: a non-admin WebSocket save ───────────────────────────────────────────
 
 def test_non_admin_websocket_save_keeps_the_lane_keys(stored, monkeypatch):
-    """MUTATIONS: drop either prefix; pass `is_admin=True` in the WebSocket lane."""
+    """MUTATIONS: let a non-admin's save keep its body; pass `is_admin=True` in the WebSocket lane."""
     from vaf.core.config import get_local_admin_scope_id
 
     assert TENANT_SCOPE != str(get_local_admin_scope_id())
@@ -213,7 +209,7 @@ def test_non_admin_websocket_save_keeps_the_lane_keys(stored, monkeypatch):
     raw = stored.raw()
     for key in LANE_KEYS:
         assert raw[key] == ADMIN_CHOICE[key], key
-    assert raw["tts_auto_speak"] is True
+    assert Config.own_auto_speak(raw, TENANT_SCOPE) is True
 
 
 # ── AC5: an admin still chooses ───────────────────────────────────────────────

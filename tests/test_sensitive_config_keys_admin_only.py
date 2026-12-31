@@ -20,9 +20,9 @@ THE DEFECT, measured with a non-admin token on the settings save (PATCH /api/con
 - `memory_db_owner_url`, the superuser DSN, was also handed to a non-admin on READ: it
   was not classified secret.
 
-THE RULE: `is_global_config_key` is True for every `is_secret_config_key`, the address,
-version, bound and control keys are entries (or the `api_timeout_` prefix), and the guards
-below hold each CLASS, so the next key of a class is admin-only or the suite is red.
+THE RULE: every shared key is the admin's, and the guards below hold each CLASS over the save
+step itself (`member_save.admin_only`), so a key of a class that a non-admin's save keeps turns
+the suite red.
 Synthetic identities and a scratch config only.
 """
 import json
@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from member_save import admin_only, member_save
 from vaf.core.config import Config
 
 TENANT_SCOPE = "ab12cd34-0000-4000-8000-000000000001"
@@ -50,22 +51,22 @@ UNDECLARED_CONTROLS = ("vaf_home", "task_stuck_guard_enabled", "workflows_enable
 # ── the classes ───────────────────────────────────────────────────────────────
 
 def test_every_secret_is_admin_only():
-    """A value nobody but an admin may read is not one anybody may write. MUTATION: drop
-    the `is_secret_config_key` clause in `is_global_config_key`."""
+    """A value nobody but an admin may read is not one anybody may write. MUTATION: let a
+    non-admin's save keep one (in `split_connection_toggles`)."""
     secrets = [k for k in Config.DEFAULTS if Config.is_secret_config_key(k)]
     secrets += sorted(Config.SECRET_CONFIG_KEYS | Config.UI_MANAGED_SECRET_KEYS)
     # Names nobody has written yet, one per suffix: the rule is the classifier, not a list.
     secrets += [f"future{s}" for s in Config.SECRET_CONFIG_KEY_SUFFIXES]
     assert len(secrets) >= 20, secrets
-    open_keys = sorted({k for k in secrets if not Config.is_global_config_key(k)})
+    open_keys = sorted({k for k in secrets if not admin_only(k)})
     assert open_keys == [], f"secret but writable by any signed-in account: {open_keys}"
-    assert Config.filter_for_non_admin({k: "x" for k in secrets}) == {}
+    assert member_save({k: "x" for k in secrets}) == {}
 
 
 def test_every_provider_endpoint_is_admin_only():
     """The base-URL keys a provider spec names decide where that provider's requests go,
-    and each request carries the instance's key for it. MUTATION: drop the
-    `veyllo_base_url` entry."""
+    and each request carries the instance's key for it. MUTATION: let a
+    non-admin's save keep `veyllo_base_url`."""
     from vaf.core.provider_registry import PROVIDER_SPECS
 
     specs = PROVIDER_SPECS.values() if isinstance(PROVIDER_SPECS, dict) else PROVIDER_SPECS
@@ -74,16 +75,16 @@ def test_every_provider_endpoint_is_admin_only():
                           "models_base_config_key")
             if getattr(spec, field, None)}
     assert {"veyllo_base_url", "local_api_url"} <= keys, keys
-    open_keys = sorted(k for k in keys if not Config.is_global_config_key(k))
+    open_keys = sorted(k for k in keys if not admin_only(k))
     assert open_keys == [], f"a provider endpoint writable by any signed-in account: {open_keys}"
 
 
 def test_every_address_key_is_admin_only():
     """Every `*_url` key is an address something of the instance connects to. MUTATION:
-    take `memory_db_owner_url` out of `SECRET_CONFIG_KEYS`."""
+    let a non-admin's save keep `speech_tts_docker_url`."""
     keys = [k for k in Config.DEFAULTS if k.endswith("_url")]
     assert len(keys) >= 4, keys
-    open_keys = sorted(k for k in keys if not Config.is_global_config_key(k))
+    open_keys = sorted(k for k in keys if not admin_only(k))
     assert open_keys == [], f"an address writable by any signed-in account: {open_keys}"
 
 
@@ -103,17 +104,17 @@ def test_memory_database_addresses_are_secret():
 
 def test_every_run_time_bound_is_admin_only():
     """USER_ISOLATION.md lists timeouts among the admin-only settings; every key named so
-    is one, and the turn's wall clock with them. MUTATIONS: drop the `api_timeout_` prefix;
-    drop the `browser_timeout_seconds` entry."""
+    is one, and the turn's wall clock with them. MUTATION: let a
+    non-admin's save keep `browser_timeout_seconds`."""
     keys = [k for k in Config.DEFAULTS if "timeout" in k] + list(TIMEOUT_LIKE)
     assert len(keys) >= 9, keys
-    open_keys = sorted(k for k in keys if not Config.is_global_config_key(k))
+    open_keys = sorted(k for k in keys if not admin_only(k))
     assert open_keys == [], f"a run-time bound writable by any signed-in account: {open_keys}"
 
 
 def test_controls_are_admin_only():
-    """MUTATION: drop the `server_mode` entry (or any other of the list)."""
-    open_keys = [k for k in CONTROLS if not Config.is_global_config_key(k)]
+    """MUTATION: let a non-admin's save keep `server_mode` (or any other of the list)."""
+    open_keys = [k for k in CONTROLS if not admin_only(k)]
     assert open_keys == [], open_keys
 
 
@@ -127,27 +128,27 @@ _POLICY_NAME = re.compile(
 
 def test_every_identity_and_policy_switch_is_admin_only():
     """A non-admin set `workflow_identity_injection` to `legacy` and every saved-template
-    workflow ran as the machine owner. MUTATIONS: drop the `workflow_identity_injection`
-    entry; drop the `gc_` prefix; drop `skills_rescan_interval_hours`."""
+    workflow ran as the machine owner. MUTATION: let a non-admin's save keep
+    `workflow_identity_injection` (or `gc_max_age_hours`, or `skills_rescan_interval_hours`)."""
     keys = [k for k in Config.DEFAULTS if _POLICY_NAME.search(k)]
     assert {"workflow_identity_injection", "plan_gate_enabled", "gc_max_age_hours",
             "skills_rescan_interval_hours", "task_overwrite_guard_enabled"} <= set(keys)
     assert len(keys) >= 25, keys
-    open_keys = sorted(k for k in keys if not Config.is_global_config_key(k))
+    open_keys = sorted(k for k in keys if not admin_only(k))
     assert open_keys == [], f"a policy switch writable by any signed-in account: {open_keys}"
 
 
 def test_every_flag_the_security_dashboard_reports_is_admin_only():
     """The dashboard calls them guardrails; one account switching one off switched it off
     for every account. Read from the reporter's source, so a flag added there is held too.
-    MUTATION: drop the `ask_first_drain_gate_enabled` entry."""
+    MUTATION: let a non-admin's save keep `ask_first_drain_gate_enabled`."""
     import inspect
 
     from vaf.api.security_routes import collect_guardrails_status
 
     keys = re.findall(r"Config\.get\(\"([a-z0-9_]+)\"", inspect.getsource(collect_guardrails_status))
     assert len(keys) >= 4, keys
-    open_keys = sorted(k for k in keys if not Config.is_global_config_key(k))
+    open_keys = sorted(k for k in keys if not admin_only(k))
     assert open_keys == [], f"a reported guardrail writable by any signed-in account: {open_keys}"
 
 
@@ -170,23 +171,26 @@ def _keys_the_code_reads() -> set:
 def test_every_key_the_code_reads_is_declared_or_admin_only():
     """A key read with an inline default is not in DEFAULTS, and a denylist let it through
     every non-admin save (`vaf_home` moved the TLS directory; the loop guards, the workflow
-    switch and the research timeouts were stored too). MUTATION: drop the `not in
-    cls.DEFAULTS` clause of `is_global_config_key`."""
+    switch and the research timeouts were stored too). MUTATION: let a
+    non-admin's save keep every key outside `DEFAULTS`."""
     keys = _keys_the_code_reads()
     undeclared = sorted(k for k in keys if k not in Config.DEFAULTS)
     # A parser that silently matches nothing would make this pass on nothing.
     assert len(keys) >= 300 and len(undeclared) >= 40, (len(keys), len(undeclared))
     assert {"vaf_home", "task_stuck_guard_enabled", "research_overall_timeout_seconds",
             "workflows_enabled", "force_server"} <= keys
-    open_keys = [k for k in undeclared if not Config.is_global_config_key(k)]
+    open_keys = [k for k in undeclared if not admin_only(k)]
     assert open_keys == [], f"read outside DEFAULTS and writable by any account: {open_keys}"
-    assert Config.is_global_config_key("a_key_nobody_has_written_yet")
+    assert admin_only("a_key_nobody_has_written_yet")
 
 
-def test_the_undeclared_controls_are_named_entries():
-    """MUTATION: drop the `vaf_home` entry (or another of the five)."""
-    missing = [k for k in UNDECLARED_CONTROLS if k not in Config.GLOBAL_CONFIG_KEYS]
-    assert missing == [], missing
+def test_declaring_an_undeclared_control_does_not_open_it(monkeypatch):
+    """These five are read with an inline default; registering one in `DEFAULTS` later keeps
+    it the admin's. MUTATION: let a non-admin's save keep every key of `DEFAULTS`."""
+    for key in UNDECLARED_CONTROLS:
+        assert key not in Config.DEFAULTS, f"{key} is declared now: take it out of this list"
+        monkeypatch.setitem(Config.DEFAULTS, key, None)
+        assert admin_only(key), key
 
 
 def test_one_table_of_route_owned_keys_and_one_strip():
@@ -321,7 +325,7 @@ def _assert_kept(stored):
     # The TLS directory stays the admin's: the tray writes the server and CA keys there.
     from vaf.network.ssl_utils import _ssl_dir_path
     assert "VAF_Projects" not in str(_ssl_dir_path())
-    assert raw["tts_auto_speak"] is True
+    assert Config.own_auto_speak(raw, TENANT_SCOPE) is True and raw["tts_auto_speak"] is False
     # The migrations did not run again over the admin's settings.
     assert Config.load()["local_network_jwt_expiry_hours"] == 24
     # Workflows still run as the account that started them.
@@ -330,8 +334,8 @@ def _assert_kept(stored):
 
 
 def test_non_admin_patch_keeps_the_sensitive_keys(stored):
-    """MUTATIONS: drop the `veyllo_base_url` entry; drop the secret clause; drop the
-    `config_format_version` entry."""
+    """MUTATION: let a non-admin's save keep `veyllo_base_url`, a secret or
+    `config_format_version`."""
     stored.write(ADMIN_SET)
     answer = _patch(HOSTILE, {"role": "user", "user_scope_id": TENANT_SCOPE,
                               "username": "alice"})
@@ -341,7 +345,7 @@ def test_non_admin_patch_keeps_the_sensitive_keys(stored):
 
 
 def test_non_admin_websocket_save_keeps_the_sensitive_keys(stored, monkeypatch):
-    """MUTATIONS: drop the `veyllo_base_url` entry; pass `is_admin=True` in the WebSocket
+    """MUTATIONS: let a non-admin's save keep `veyllo_base_url`; pass `is_admin=True` in the WebSocket
     lane."""
     from vaf.core.config import get_local_admin_scope_id
 

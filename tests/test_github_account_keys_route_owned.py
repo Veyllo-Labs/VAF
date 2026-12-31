@@ -129,19 +129,19 @@ def test_a_hand_written_body_cannot_rewrite_the_github_lists(stored, monkeypatch
     """MUTATION: take the two GitHub keys out of `Config.ROUTE_OWNED_KEYS`."""
     _save(lane, monkeypatch, user, HOSTILE)
     _assert_lists_unchanged(stored)
-    assert stored.raw()["tts_auto_speak"] is True
+    assert Config.own_auto_speak(stored.raw(), user["user_scope_id"]) is True
     # The gate in front of `github_create_issue` and `github_update_file`.
     from vaf.tools.github_tools import _get_github_account_for_user
     assert _get_github_account_for_user(None)["allow_write"] is False
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])
-def test_a_non_admin_language_save_keeps_every_github_list(stored, monkeypatch, lane):
+def test_a_non_admin_page_save_keeps_every_github_list(stored, monkeypatch, lane):
     """The page's whole view with one change. MUTATION: take the keys out of the table."""
     view = Config.config_for_user(Config.load(), TENANT_SCOPE, "user", username="alice")
-    _save(lane, monkeypatch, NON_ADMIN, {**view, "default_language": "de"})
+    _save(lane, monkeypatch, NON_ADMIN, {**view, "tts_auto_speak": True})
     _assert_lists_unchanged(stored)
-    assert stored.raw()["default_language"] == "de"
+    assert Config.own_auto_speak(stored.raw(), TENANT_SCOPE) is True
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])

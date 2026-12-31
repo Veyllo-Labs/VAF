@@ -111,14 +111,14 @@ def test_server_mode_keeps_its_network(stored, monkeypatch, lane):
 
 @LANES
 def test_a_non_admins_save_keeps_to_their_own(stored, monkeypatch, lane):
-    """Their switch and their language are saved; a key and a bot token they send go nowhere.
+    """Their switch and their own choice are saved; a key and a bot token they send go nowhere.
     MUTATION: `is_admin=True` handed to `absorb_config_keys` - red."""
     from vaf.core.api_keys import configured_providers
     _save(lane, monkeypatch, NON_ADMIN, {
-        "default_language": "de", "api_key_openai": "sk-synthetic", "server_mode": True,
+        "tts_auto_speak": True, "api_key_openai": "sk-synthetic", "server_mode": True,
         "telegram_config": {"enabled": True, "bot_token": TOKEN}})
     raw = stored.raw()
-    assert raw["default_language"] == "de" and raw["connection_enabled_by_scope"] == {TENANT_SCOPE: {"telegram": True}}
+    assert Config.own_auto_speak(raw, TENANT_SCOPE) is True and raw["connection_enabled_by_scope"] == {TENANT_SCOPE: {"telegram": True}}
     assert "bot_token" not in raw["telegram_config"] and not raw.get("server_mode")
     assert cs.channel_secret("telegram") == "" and "openai" not in configured_providers()
 
@@ -290,9 +290,9 @@ def test_a_speech_provider_stored_meanwhile_stays(stored, monkeypatch, user, bod
     real = Config._blocks_with_a_login.__func__
     monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(
         lambda cls, b: (Config.set("speech_stt_provider", "veyllo"), real(cls, b))[1]))
-    _patch({**body, "default_language": "de"}, user)
+    _patch({**body, "tts_auto_speak": True}, user)
     raw = stored.raw()
-    assert (raw["speech_stt_provider"], raw["default_language"]) == ("veyllo", "de")
+    assert (raw["speech_stt_provider"], Config.own_auto_speak(raw, user["user_scope_id"])) == ("veyllo", True)
 
 
 @LANES

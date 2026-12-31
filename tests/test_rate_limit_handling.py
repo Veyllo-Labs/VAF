@@ -22,6 +22,7 @@ import time
 import pytest
 
 from fake_clock import FakeClock
+from member_save import admin_only
 from vaf.core.api_backend import (
     BaseAIProvider,
     OpenAIProvider,
@@ -202,7 +203,7 @@ def test_the_budget_key_is_registered_admin_only_and_documented():
     import pathlib
     from vaf.core.config import Config
     assert "api_rate_limit_wait_max" in Config.DEFAULTS
-    assert "api_rate_limit_wait_max" in Config.GLOBAL_CONFIG_KEYS, (
+    assert admin_only("api_rate_limit_wait_max"), (
         "how long a call may stall the lane is an instance decision, like the "
         "other api_retry_* keys beside it"
     )

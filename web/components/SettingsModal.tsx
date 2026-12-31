@@ -1344,7 +1344,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         addSecs('voice', currentUser?.role === 'admin'
             ? [tVoice('provider'), tVoice('stt'), tVoice('tts')]
             : [tVoice('stt'), tVoice('tts')]);
-        addSecs('interface', [tInterface('language'), tInterface('dateTime'), tInterface('automation')]);
+        addSecs('interface', [tInterface('language'), tInterface('dateTime'),
+            ...(currentUser?.role === 'admin' ? [tInterface('automation')] : [])]);
         addSecs('advanced', [tAdvanced('failover'), tAdvanced('attachments'), tAdvanced('system'), tAdvanced('updateRepair'), tAdvanced('backups'), tAdvanced('browserPool')]);
         addSecs('automations', [tAutomations('scheduled')]);
         addSecs('local_network', [tLocalNet('networkSettings'), tLocalNet('remoteAccess.title'), tLocalNet('certificate.title'), tLocalNet('userManagement'), tLocalNet('connectionDetails'), tLocalNet('networkTopology')]);
@@ -3878,49 +3879,54 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                 </Section>
 
                                 <Section title={tPersona('longTermMemory')}>
-                                    <div className="flex flex-wrap items-center gap-4">
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-sm font-medium text-gray-700">{tPersona('maxRagSnippets')}</span>
-                                            <input
-                                                type="number"
-                                                min={1}
-                                                max={20}
-                                                value={localConfig.memory_rag_k ?? 5}
-                                                onChange={(e) => handleChange('memory_rag_k', Math.max(1, Math.min(20, parseInt(e.target.value) || 5)))}
-                                                className="w-14 px-2 h-9 bg-white border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
-                                            />
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-sm font-medium text-gray-700">{tPersona('minRelevance')}</span>
-                                            <input
-                                                type="number"
-                                                min={0}
-                                                max={100}
-                                                value={Math.round((localConfig.memory_rag_threshold ?? 0.3) * 100)}
-                                                onChange={(e) => {
-                                                    const pct = Math.max(0, Math.min(100, parseInt(e.target.value) || 0));
-                                                    handleChange('memory_rag_threshold', pct / 100);
-                                                }}
-                                                className="w-14 px-2 h-9 bg-white border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
-                                            />
-                                        </div>
-                                    </div>
-                                    <p className="text-xs text-gray-400 mt-1">{tPersona('ragDesc')}</p>
-                                    <div className="flex flex-wrap items-center gap-4 mt-3">
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-sm font-medium text-gray-700">{tPersona('crossChatHints')}</span>
-                                            <input
-                                                type="number"
-                                                min={1}
-                                                max={5}
-                                                value={localConfig.cross_chat_hint_k ?? 2}
-                                                onChange={(e) => handleChange('cross_chat_hint_k', Math.max(1, Math.min(5, parseInt(e.target.value) || 2)))}
-                                                className="w-14 px-2 h-9 bg-white border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
-                                            />
-                                        </div>
-                                    </div>
-                                    <p className="text-xs text-gray-400 mt-1">{tPersona('crossChatHintsDesc')}</p>
-                                    <div className="flex flex-wrap gap-2 mt-3">
+                                    {/* One setting for every account, so only an admin is offered it. */}
+                                    {currentUser?.role === 'admin' && (
+                                        <>
+                                            <div className="flex flex-wrap items-center gap-4">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-sm font-medium text-gray-700">{tPersona('maxRagSnippets')}</span>
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        max={20}
+                                                        value={localConfig.memory_rag_k ?? 5}
+                                                        onChange={(e) => handleChange('memory_rag_k', Math.max(1, Math.min(20, parseInt(e.target.value) || 5)))}
+                                                        className="w-14 px-2 h-9 bg-white border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
+                                                    />
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-sm font-medium text-gray-700">{tPersona('minRelevance')}</span>
+                                                    <input
+                                                        type="number"
+                                                        min={0}
+                                                        max={100}
+                                                        value={Math.round((localConfig.memory_rag_threshold ?? 0.3) * 100)}
+                                                        onChange={(e) => {
+                                                            const pct = Math.max(0, Math.min(100, parseInt(e.target.value) || 0));
+                                                            handleChange('memory_rag_threshold', pct / 100);
+                                                        }}
+                                                        className="w-14 px-2 h-9 bg-white border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <p className="text-xs text-gray-400 mt-1">{tPersona('ragDesc')}</p>
+                                            <div className="flex flex-wrap items-center gap-4 mt-3">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-sm font-medium text-gray-700">{tPersona('crossChatHints')}</span>
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        max={5}
+                                                        value={localConfig.cross_chat_hint_k ?? 2}
+                                                        onChange={(e) => handleChange('cross_chat_hint_k', Math.max(1, Math.min(5, parseInt(e.target.value) || 2)))}
+                                                        className="w-14 px-2 h-9 bg-white border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <p className="text-xs text-gray-400 mt-1">{tPersona('crossChatHintsDesc')}</p>
+                                        </>
+                                    )}
+                                    <div className={cn('flex flex-wrap gap-2', currentUser?.role === 'admin' && 'mt-3')}>
                                         <button
                                             onClick={() => setShowMemoryModal(true)}
                                             disabled={!localConfig.memory_enabled}
@@ -5075,15 +5081,32 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                 </Section>
 
                                 <Section title={tVoice('tts')}>
-                                    {leanProfile && (localConfig.speech_tts_provider || 'local') === 'local' ? (
+                                    {currentUser?.role !== 'admin' ? (
+                                        // Whether replies are read aloud is each person's own choice, everything
+                                        // else here is one setting for all accounts. The switch is offered where
+                                        // it does something (voice output is on and has a voice), and while it is
+                                        // on, so it can always be turned off.
+                                        <div className="space-y-4">
+                                            {((localConfig.speech_tts_enabled
+                                                && !(leanProfile && (localConfig.speech_tts_provider || 'local') === 'local'))
+                                                || config?.tts_auto_speak || localConfig.tts_auto_speak) && (
+                                                <Switch
+                                                    label={tVoice('autoSpeak')}
+                                                    description={tVoice('autoSpeakDesc')}
+                                                    checked={localConfig.tts_auto_speak || false}
+                                                    onChange={(v: boolean) => handleChange('tts_auto_speak', v)}
+                                                />
+                                            )}
+                                            <p className="text-xs text-gray-500">{tVoice('managedByAdmin')}</p>
+                                        </div>
+                                    ) : leanProfile && (localConfig.speech_tts_provider || 'local') === 'local' ? (
                                         // No local voice on this installation: the container settings stay
-                                        // hidden until a provider is chosen above. Only an admin sees that
-                                        // choice, so everyone else is told who makes it. The two switches are
+                                        // hidden until a provider is chosen above. The two switches are
                                         // shown only while they are on (saved or here), so they can be turned
                                         // off; turning them on would do nothing, and switching the profile
                                         // does not clear them.
                                         <>
-                                            <p className="text-xs text-gray-600">{currentUser?.role === 'admin' ? tVoice('ttsNeedsProvider') : tVoice('managedByAdmin')}</p>
+                                            <p className="text-xs text-gray-600">{tVoice('ttsNeedsProvider')}</p>
                                             {(config?.speech_tts_enabled || localConfig.speech_tts_enabled
                                                 || config?.tts_auto_speak || localConfig.tts_auto_speak) && (
                                                 <div className="mt-4 space-y-4">
@@ -5127,9 +5150,6 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                 checked={localConfig.tts_auto_speak || false}
                                                 onChange={(v: boolean) => handleChange('tts_auto_speak', v)}
                                             />
-                                            {currentUser?.role !== 'admin' && (
-                                                <p className="text-xs text-gray-500">{tVoice('managedByAdmin')}</p>
-                                            )}
                                         </div>
                                     )}
                                 </Section>
@@ -5205,38 +5225,41 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         </>
                                     )}
                                 </Section>
-                                <Section title={tInterface('automation')}>
-                                    <Switch
-                                        label={tInterface('autoOpenLinks')}
-                                        description={tInterface('autoOpenLinksDesc')}
-                                        checked={localConfig.ux_auto_open_links ?? false}
-                                        onChange={(v: boolean) => handleChange('ux_auto_open_links', v)}
-                                    />
-                                    <div className="h-4" />
-                                    <Switch
-                                        label={tInterface('autoOpenOutputs')}
-                                        description={tInterface('autoOpenOutputsDesc')}
-                                        checked={localConfig.ux_auto_open_outputs ?? true}
-                                        onChange={(v: boolean) => handleChange('ux_auto_open_outputs', v)}
-                                    />
-                                    {localConfig.ux_auto_open_outputs && (
-                                        <div className="mt-2 pl-4 border-l-2 border-gray-100 animate-in slide-in-from-top-1 fade-in">
-                                            <Input
-                                                label={tInterface('maxLimit')}
-                                                value={localConfig.ux_auto_open_max || 20}
-                                                onChange={(v: string) => handleChange('ux_auto_open_max', parseInt(v))}
-                                                type="number"
-                                            />
-                                        </div>
-                                    )}
-                                    <div className="h-4" />
-                                    <Switch
-                                        label={tInterface('separateTerminals')}
-                                        description={tInterface('separateTerminalsDesc')}
-                                        checked={localConfig.sub_agents_in_separate_terminals ?? true}
-                                        onChange={(v: boolean) => handleChange('sub_agents_in_separate_terminals', v)}
-                                    />
-                                </Section>
+                                {/* Every switch here is one setting for all accounts, so only an admin sees the section. */}
+                                {currentUser?.role === 'admin' && (
+                                    <Section title={tInterface('automation')}>
+                                        <Switch
+                                            label={tInterface('autoOpenLinks')}
+                                            description={tInterface('autoOpenLinksDesc')}
+                                            checked={localConfig.ux_auto_open_links ?? false}
+                                            onChange={(v: boolean) => handleChange('ux_auto_open_links', v)}
+                                        />
+                                        <div className="h-4" />
+                                        <Switch
+                                            label={tInterface('autoOpenOutputs')}
+                                            description={tInterface('autoOpenOutputsDesc')}
+                                            checked={localConfig.ux_auto_open_outputs ?? true}
+                                            onChange={(v: boolean) => handleChange('ux_auto_open_outputs', v)}
+                                        />
+                                        {localConfig.ux_auto_open_outputs && (
+                                            <div className="mt-2 pl-4 border-l-2 border-gray-100 animate-in slide-in-from-top-1 fade-in">
+                                                <Input
+                                                    label={tInterface('maxLimit')}
+                                                    value={localConfig.ux_auto_open_max_tabs ?? 8}
+                                                    onChange={(v: string) => handleChange('ux_auto_open_max_tabs', Math.max(1, Math.min(20, parseInt(v) || 8)))}
+                                                    type="number"
+                                                />
+                                            </div>
+                                        )}
+                                        <div className="h-4" />
+                                        <Switch
+                                            label={tInterface('separateTerminals')}
+                                            description={tInterface('separateTerminalsDesc')}
+                                            checked={localConfig.sub_agents_in_separate_terminals ?? true}
+                                            onChange={(v: boolean) => handleChange('sub_agents_in_separate_terminals', v)}
+                                        />
+                                    </Section>
+                                )}
                             </div>
                         )}
 

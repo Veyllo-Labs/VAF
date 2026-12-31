@@ -25,6 +25,7 @@ from workbook_packages import (FAKE_CONTAINER, cache_value, fake_recalculator, r
 openpyxl = pytest.importorskip("openpyxl")
 psutil = pytest.importorskip("psutil")
 
+from member_save import admin_only
 import vaf  # noqa: E402
 from vaf.core import workbook_pool, workbook_recalc, workbook_worker  # noqa: E402
 from vaf.core.workbook_recalc import ERROR_CODES, RECALC_IMAGE, holds_ref_error  # noqa: E402
@@ -908,7 +909,7 @@ def test_the_default_and_the_key():
     "host" in one copy - red; rename the prefix - red."""
     from vaf.core.config import Config
     assert Config.DEFAULTS["workbook_recalc"] == workbook_recalc.DEFAULT_RECALC
-    assert Config.is_global_config_key("workbook_recalc")
+    assert admin_only("workbook_recalc")
 
 
 def test_every_error_code_is_written_as_an_error():

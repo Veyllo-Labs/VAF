@@ -16,6 +16,7 @@ import json
 
 import pytest
 
+from member_save import admin_only, member_save
 from vaf.core import cost
 from vaf.core.config import Config
 
@@ -92,8 +93,8 @@ def test_accounting_never_breaks_a_turn(monkeypatch):
 
 def test_the_budget_key_is_admin_write_only():
     assert Config.DEFAULTS["spend_budget_usd_per_day"] == 0
-    assert Config.is_global_config_key("spend_budget_usd_per_day")
-    assert Config.filter_for_non_admin({"spend_budget_usd_per_day": 999}) == {}
+    assert admin_only("spend_budget_usd_per_day")
+    assert member_save({"spend_budget_usd_per_day": 999}) == {}
 
 
 def test_every_call_is_billed_at_the_backend_not_at_the_turn():

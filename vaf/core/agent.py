@@ -12176,7 +12176,7 @@ class Agent:
         # Normal interactions usually need 1-3 tool turns.
         tool_turn_count = 0
         # Loop-protection budgets. The hard cap is admin-configurable
-        # (max_tool_turns_per_step, GLOBAL_CONFIG_KEYS: a tenant must not raise
+        # (max_tool_turns_per_step, admin-only: a tenant must not raise
         # their own budget); the soft goal-reminder keeps its distance below it,
         # which at the default 75 lands on the historical 50. The unlimited
         # switch is tool_loop_unlimited, honoured at the enforcement sites.

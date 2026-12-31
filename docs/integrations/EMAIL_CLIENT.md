@@ -1116,9 +1116,7 @@ Any mail change that adds tools, config keys, or events must update ALL of:
 3. `thinking_mode.py` `_SENT_TOOLS` (any new outbound mail tool).
 4. `context.py` pruning allow-list and `agent.py` `_NONPROGRESS_TOOLS`.
 5. `agent.py` email keyword heuristics and send-success phrase list.
-6. `config.py` DEFAULTS + admin gating (`GLOBAL_CONFIG_KEYS` /
-   `GLOBAL_CONFIG_KEY_PREFIXES`; `email_agent_` and
-   `email_allow_private_hosts` are admin-only) + CONFIG_SCHEMA.md row AND its
+6. `config.py` DEFAULTS (every key is admin-only to write) + CONFIG_SCHEMA.md row AND its
    key-count line (guarded by `tests/test_mail_config_and_jail_guards.py` and
    `tests/test_speech_config_schema_sync.py`).
 7. `web/app/page.tsx` WebSocket field forwarding for every new mail event.

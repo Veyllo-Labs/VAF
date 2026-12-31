@@ -415,6 +415,14 @@ default engine, so that pristine-default case is seeded). Runtime selection stay
 explicit opt-in: the seed just writes that explicit value, and any later choice
 (local, OpenAI, ElevenLabs) overwrites it.
 
+### What an ordinary account sees
+
+Settings > Voice shows an ordinary account its own switch **Auto-speak responses**
+(`tts_auto_speak`, stored per account in `tts_auto_speak_by_scope`) while voice output is on
+and has a voice, and the note that an administrator manages the rest. Turning voice output on
+or off, the provider and the Piper language manager hold for the whole installation, so only an
+admin is offered them.
+
 ### Request contracts
 
 - **ElevenLabs TTS**: `POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}`
@@ -862,6 +870,7 @@ wizard (not part of `Config.DEFAULTS`).
 |-----|------|---------|-------------|
 | `speech_tts_enabled` | bool | `false` | Enable TTS output |
 | `speech_tts_engine` | string | `"docker"` | TTS engine: `docker`, `chatterbox`, `piper`, `system` |
+| `tts_auto_speak` | bool | `false` | Read replies aloud in the browser. Each account's own choice; the stored value is the default of an account that has not chosen |
 | `speech_tts_docker_url` | string | `http://localhost:5002` | Default Docker TTS URL |
 | `speech_tts_docker_url_de` | string | `http://localhost:5002` | German TTS URL (optional) |
 | `speech_tts_docker_url_en` | string | `http://localhost:5004` | English TTS URL (optional) |

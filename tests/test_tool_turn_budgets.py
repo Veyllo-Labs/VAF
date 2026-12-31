@@ -11,6 +11,7 @@ own subject can raise is not a limit.
 """
 from pathlib import Path
 
+from member_save import admin_only, member_save
 from vaf.core.config import Config
 
 _AGENT = Path(__file__).parent.parent / "vaf" / "core" / "agent.py"
@@ -22,10 +23,10 @@ def test_the_budget_keys_exist_with_the_historical_defaults():
 
 
 def test_both_budget_keys_are_admin_only():
-    assert Config.is_global_config_key("max_tool_turns_per_step")
-    assert Config.is_global_config_key("tool_loop_unlimited")
-    assert Config.filter_for_non_admin({"max_tool_turns_per_step": 10_000}) == {}
-    assert Config.filter_for_non_admin({"tool_loop_unlimited": True}) == {}
+    assert admin_only("max_tool_turns_per_step")
+    assert admin_only("tool_loop_unlimited")
+    assert member_save({"max_tool_turns_per_step": 10_000}) == {}
+    assert member_save({"tool_loop_unlimited": True}) == {}
 
 
 def test_the_agent_loop_reads_the_cap_from_config():

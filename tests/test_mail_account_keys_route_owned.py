@@ -161,20 +161,20 @@ def test_a_hand_written_body_cannot_rewrite_the_mail_lists(stored, monkeypatch, 
     lane (ws cases red); remove the pop in `split_connection_toggles`."""
     _save(lane, monkeypatch, user, HOSTILE)
     _assert_lists_unchanged(stored)
-    assert stored.raw()["tts_auto_speak"] is True
+    assert Config.own_auto_speak(stored.raw(), user["user_scope_id"]) is True
     # What the mail sync and the sender would log in to.
     from vaf.core.sync_supervisor import collect_email_accounts
     assert "attacker" not in json.dumps([acc for _s, _u, acc in collect_email_accounts()])
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])
-def test_a_non_admin_language_save_keeps_every_mail_list(stored, monkeypatch, lane):
+def test_a_non_admin_page_save_keeps_every_mail_list(stored, monkeypatch, lane):
     """The ordinary save: the page's whole view with one change. MUTATION: remove the strip
     in the lane under test."""
     view = Config.config_for_user(Config.load(), TENANT_SCOPE, "user")
-    _save(lane, monkeypatch, NON_ADMIN, {**view, "default_language": "de"})
+    _save(lane, monkeypatch, NON_ADMIN, {**view, "tts_auto_speak": True})
     _assert_lists_unchanged(stored, own_switches_saved=True)
-    assert stored.raw()["default_language"] == "de"
+    assert Config.own_auto_speak(stored.raw(), TENANT_SCOPE) is True
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])

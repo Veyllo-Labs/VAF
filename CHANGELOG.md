@@ -125,8 +125,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   that esc stops it, and right after the start it says that it is still starting. There the context
   display now always gets its figures at the start.
 - There a message or a command is said to be "queued, runs after the current turn" only when a reply
-  is being written or a message waits before it, and `/clear` speaks of a discarded reply only when
-  there is one. Before, a `/clear` at the wrong moment also hid the reply to your next message.
+  is being written or a message waits before it, and behind a switch "queued, runs after the switch".
+  `/clear` speaks of a discarded reply only when there is one. Before, it could also hide the reply
+  to your next message.
 
 ### Security
 

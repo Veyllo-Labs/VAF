@@ -1064,7 +1064,7 @@ def test_shared_members_have_one_home():
     from vaf.cli.tui_app.local_commands import LocalCommands
     from vaf.cli.tui_app.service_bridge import ServiceBridge
     hooks = {"_run_local", "_export_source"}
-    optional = {"command_refusal", "command_question", "_undo_place"}
+    optional = {"command_refusal", "command_question", "queued_line", "_undo_place"}
     shared = {n for n in vars(LocalCommands) if not n.startswith("__")} - hooks - optional
     assert {"listen_voice", "cancel_listen", "repair_stack", "undo_last_change",
             "export_session", "tasks_snapshot", "on_console_event"} <= shared

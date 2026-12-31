@@ -501,10 +501,10 @@ _IMPLEMENTED = {
     "clear_conversation",
     "delete_session", "describe_session", "drain_tick", "engine_state", "export_session",
     "farewell", "history", "list_local_models", "list_sessions", "listen_voice", "load_session", "new_session", "on_console_event",
-    "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
+    "command_question", "command_refusal", "queue_tick", "queued_line", "refresh_context", "rename_session",
     "repair_stack",
     "request_session_list", "request_transcript_replay", "restore_context", "save_service_setting",
-    "session", "show_context", "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "turn_running",
+    "session", "show_context", "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot",
     "undo_last_change",
 }
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."

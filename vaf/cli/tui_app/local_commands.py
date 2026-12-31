@@ -109,6 +109,9 @@ def install_log() -> str:
     return str(get_app_log_dir() / "vllm_install.log")
 
 
+# A message or a command behind a reply.
+QUEUED_TURN_NOTE = "queued, runs after the current turn"
+
 # What `restore` did, in both kinds of terminal and in the prompt interfaces.
 RESTORED_NOTE = ("The agent has the whole stored chat again. What does not fit its context is "
                  "shortened again.")
@@ -447,6 +450,10 @@ class LocalCommands:
     def command_refusal(self, word: str, *, toast: bool = False) -> str:
         """Why the command `word` cannot run now, or "". `toast`: it is read over Settings."""
         return ""
+
+    def queued_line(self) -> str:
+        """What a message or a command given now is told when it has to wait, or ""."""
+        return QUEUED_TURN_NOTE if self.busy else ""
 
     def command_question(self, word: str) -> str:
         """The question to ask before `word` when it is not the registry's, or ""."""

@@ -20,9 +20,13 @@ MUTATIONS, each turns the named test red:
 - run the switch on a thread of its own -> test_a_switch_never_lands_in_a_summary;
 - do not set, or never clear, `_switching` -> test_a_second_switch_is_refused_while_one_runs;
 - leave `_current` or `_waiting` out of `busy` -> test_behind_a_reply_or_a_message_it_is_said;
-- let `turn_running` count waiting messages, or do not mute for them ->
-  test_clear_with_a_waiting_message_names_it;
-- never mute in `clear` -> test_clear_during_a_reply_says_it_was_discarded;
+- leave the switch out of `queued_line` -> test_behind_a_switch_it_is_said;
+- clear `_switching` without `finally` -> test_a_switch_that_breaks_frees_the_next_one;
+- never hide a reply after `clear` -> test_clear_discards_what_was_asked_before;
+- show replies again at the end of the next one -> the same test with two messages, and
+  test_a_stop_after_clear_does_not_hide_the_next_reply;
+- emit `conversation_cleared` without `finally` -> test_a_reset_that_fails_hides_nothing;
+- a flag in place of the count of clears -> test_a_second_clear_discards_the_message_between;
 - keep the old check in `choose_local_engine` -> test_the_toast_over_settings_has_no_esc_hint.
 """
 import asyncio
@@ -291,6 +295,22 @@ def test_a_second_switch_is_refused_while_one_runs(term, monkeypatch, first, not
     assert term.done() == ["provider"]
 
 
+def test_a_switch_that_breaks_frees_the_next_one(term, monkeypatch):
+    """The configuration cannot be written: that error leaves the switch itself."""
+    def broken(cls, key, value):
+        raise OSError("the disk is full")
+
+    async def drive(pilot):
+        assert await _lane_done(pilot, term.bridge)
+        with monkeypatch.context() as patched:
+            patched.setattr(Config, "set", classmethod(broken))
+            SWITCHES["model"](term.bridge)
+            assert await _shows(pilot, "the disk is full")
+        SWITCHES["provider"](term.bridge)
+        assert await _shows(pilot, "switched to m")
+    term.run(drive)
+
+
 def test_the_toast_over_settings_has_no_esc_hint(term):
     """The engine rows ask the same bridge, also where only the provider would move, and say it
     without "esc stops it": esc leaves the menu there."""
@@ -394,6 +414,26 @@ def test_behind_a_reply_or_a_message_it_is_said(term, monkeypatch, before):
     term.run(drive)
 
 
+def test_behind_a_switch_it_is_said(term, monkeypatch):
+    """An installation takes minutes; what is given meanwhile waits for it and says so."""
+    running = term.hold()
+
+    async def drive(pilot):
+        assert await _lane_done(pilot, term.bridge)
+        monkeypatch.setattr(local_engine, "apply", lambda *a, **k: running() or (
+            local_engine.EngineSwitch("done", "unchanged_llama", "ok", "llama")))
+        SWITCHES["engine"](term.bridge)
+        await _held(pilot, running)
+        term.app.run_command(parse("/session current"))
+        assert await _shows(pilot, "/session: queued, runs after the switch")
+        term.app._send_user("the first question")
+        assert await _shows(pilot, "queued, runs after the switch", 2)
+        assert QUEUED not in _painted(term.app)
+        running.go.set()
+        assert await _shows(pilot, "Streamed reply.")
+    term.run(drive)
+
+
 async def _next_reply_is_shown(term, pilot):
     """Once it is drawn, a reply of before that was not hidden is drawn too."""
     term.agent.script = lambda stream: stream("The next answer.") or "The next answer."
@@ -401,44 +441,90 @@ async def _next_reply_is_shown(term, pilot):
     assert await _shows(pilot, "The next answer.")
 
 
-def test_clear_during_a_reply_says_it_was_discarded(term):
-    """The rest of that reply is not shown, the next one is."""
-    reply = term.hold()
+@pytest.mark.parametrize("running, waiting, note", [
+    (True, 0, "cleared - the reply still running was discarded"),
+    (True, 1, "cleared - the reply still running was discarded, and replies to waiting messages "
+              "will be too"),
+    (False, 1, "cleared - the reply to your waiting message will be discarded"),
+    (False, 2, "cleared - the replies to your waiting messages will be discarded"),
+])
+def test_clear_discards_what_was_asked_before(term, monkeypatch, running, waiting, note):
+    """The rest of a streaming reply and every reply to a message that waited stay hidden, and the
+    note names them. The reply to a message sent after `clear` is shown."""
+    held, answered = term.hold(), []
 
     def script(stream):
         stream("Some words. ")
-        reply()
+        if running and not answered:
+            held()
+        answered.append(True)
         stream("Orphaned words.")
         return "Some words. Orphaned words."
     term.agent.script = script
 
     async def drive(pilot):
-        assert await _lane_done(pilot, term.bridge)
-        term.app._send_user("the first question")
-        await _held(pilot, reply)
-        assert await _shows(pilot, "Some words.")
+        if running:
+            assert await _lane_done(pilot, term.bridge)
+            term.app._send_user("the running question")
+            await _held(pilot, held)
+            assert await _shows(pilot, "Some words.")
+        else:
+            await _lane_held(term, monkeypatch, pilot, "poll", held)
+        for n in range(waiting):
+            term.app._send_user(f"waiting question {n}")
         term.app._cmd_clear(())
-        assert await _shows(pilot, "cleared - the reply still running was discarded")
-        reply.go.set()
+        assert await _shows(pilot, note + " ")
+        held.go.set()
         assert await _shows(pilot, "conversation cleared")
+        assert len(answered) == running + waiting
         await _next_reply_is_shown(term, pilot)
         assert "words." not in _painted(term.app)
     term.run(drive)
 
 
-def test_clear_with_a_waiting_message_names_it(term, monkeypatch):
-    """No reply runs yet, but one is coming for the message `clear` took off the screen: it is
-    named as what it is and not shown."""
+def test_a_stop_after_clear_does_not_hide_the_next_reply(term, monkeypatch):
+    """esc drops the waiting message, so no reply ends before the reset."""
     held = term.hold()
 
     async def drive(pilot):
         await _lane_held(term, monkeypatch, pilot, "poll", held)
         term.app._send_user("the first question")
         term.app._cmd_clear(())
-        assert await _shows(pilot, "cleared - the reply to your waiting message will be discarded")
-        assert "still running" not in _painted(term.app)
+        assert await _shows(pilot, "cleared - the reply to your waiting message")
+        await pilot.press("escape")
+        assert await _shows(pilot, "Your waiting message was dropped")
         held.go.set()
         assert await _shows(pilot, "conversation cleared")
+        await _next_reply_is_shown(term, pilot)
+        assert "Streamed reply." not in _painted(term.app)
+    term.run(drive)
+
+
+def test_a_reset_that_fails_hides_nothing(term):
+    """The agent's reset raises: the error is said, and the next reply is shown."""
+    def broken():
+        raise RuntimeError("no reset today")
+    term.agent.init_chat = broken
+
+    async def drive(pilot):
+        assert await _lane_done(pilot, term.bridge)
+        term.app._cmd_clear(())
+        assert await _shows(pilot, "no reset today")
+        await _next_reply_is_shown(term, pilot)
+    term.run(drive)
+
+
+def test_a_second_clear_discards_the_message_between(term, monkeypatch):
+    """The first reset runs before that message is answered, and must not show its reply."""
+    held = term.hold()
+
+    async def drive(pilot):
+        await _lane_held(term, monkeypatch, pilot, "poll", held)
+        term.app._cmd_clear(())
+        term.app._send_user("the question between")
+        term.app._cmd_clear(())
+        held.go.set()
+        assert await _shows(pilot, "conversation cleared", 2)
         await _next_reply_is_shown(term, pilot)
         assert "Streamed reply." not in _painted(term.app)
     term.run(drive)

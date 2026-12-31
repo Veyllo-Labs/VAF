@@ -232,6 +232,7 @@ class TuiEvents:
     def session_list(self, sessions):       self._ui(self._app_call, "show_session_list", sessions)
     def chrome_changed(self):               self._ui(self._app_call, "chrome_changed")
     def wake_message(self, text, kind):      self._ui(self._app_call, "add_wake_message", text, kind)
+    def conversation_cleared(self):          self._ui(self._app_call, "conversation_cleared")
     def transcript_replay(self, entries, fresh): self._ui(self._app_call, "replay_transcript", entries, fresh)
     def voice_level(self, phase, energy, threshold): self._ui(self._app_call, "voice_level", phase, energy, threshold)
     def voice_done(self, text, note):        self._ui(self._app_call, "voice_done", text, note)
@@ -536,9 +537,9 @@ class VafApp(App):
         # the mount ends the app at once.
         self.exit_requested = False
         self._avatar_host = None          # the newest AgentMessage; carries the dot
-        # Set by `clear` while a turn is still streaming: its remaining chunks
+        # How many `clear`s the agent has not carried out yet: replies written until then
         # belong to a discarded conversation and must not paint (see _cmd_clear).
-        self._muted_turn = False
+        self._clears_due = 0
         self._presence_state = "idle"
         self._open_cards: dict = {}
         # Whether this wait for a connection has said that a message came back (`_unsent`).
@@ -770,7 +771,7 @@ class VafApp(App):
             # streaming path stays untouched (feed() buffers, _flush() is a
             # no-op while unmounted, no interval is ever armed), and nothing
             # paints into the transcript the user just emptied.
-            if not self._muted_turn:
+            if not self._clears_due:
                 self._mount_scrolled(self._live_msg)
         return self._live_msg
 
@@ -786,8 +787,10 @@ class VafApp(App):
         if self._live_msg is not None:
             self._live_msg.done()
         self._live_msg = None
-        # The discarded turn is over; the next one paints normally again.
-        self._muted_turn = False
+
+    def conversation_cleared(self) -> None:
+        """The agent carried out a `clear`: what it writes from here on is shown again."""
+        self._clears_due = max(0, self._clears_due - 1)
 
     def next_round(self) -> None:
         """A new generation of the same turn (`round_start`): seal the live bubble so the
@@ -1293,10 +1296,10 @@ class VafApp(App):
             # The reason comes before a "queued" line or a confirmation question that would
             # promise something that does not happen.
             return
-        if (cmd.lane == "agent" and self._bridge.busy
-                and not getattr(self._bridge, "attached", False)):
+        queued = self._bridge.queued_line() if cmd.lane == "agent" else ""
+        if queued and not getattr(self._bridge, "attached", False):
             # Attached, no command waits for a turn: the service runs the agent.
-            self.add_system_note(f"/{cmd.word}: queued, runs after the current turn")
+            self.add_system_note(f"/{cmd.word}: {queued}")
         if cmd.confirm:
             self.push_screen(ConfirmScreen(self._bridge.command_question(cmd.word)
                                            or cmd.confirm),
@@ -1476,15 +1479,10 @@ class VafApp(App):
         # into the empty transcript, with no visible question above it and a
         # history that `clear_conversation` deletes moments later. Same shape as
         # the voice round's missing "You" bubble - an answer nobody can see the
-        # question for. Chunks are dropped until the next turn starts.
-        # Only when one comes: the end of a reply lifts this, so with none the next message's
-        # reply would stay hidden. A message that waits is still answered, before the reset.
-        running = self._bridge.turn_running
-        self._muted_turn = running or self._bridge.busy
-        if running:
-            self.add_system_note("cleared - the reply still running was discarded")
-        elif self._muted_turn:
-            self.add_system_note("cleared - the reply to your waiting message will be discarded")
+        # question for. The same goes for messages that still wait, which are answered before
+        # the reset. Replies are shown again once the reset has run (`conversation_cleared`),
+        # not from the end of a reply on: there can be several, or none after a stop.
+        self._clears_due += 1
         self._bridge.clear_conversation()
 
     def action_tools(self) -> None:
@@ -1547,7 +1545,7 @@ class VafApp(App):
         # message gets a sealed bubble, a reply that is not its own, and no
         # explanation. Same sentence the slash-command path already prints, said once the
         # message is on its way (a message that did not go out is queued nowhere).
-        queued = self._bridge.busy
+        queued = self._bridge.queued_line()
         if self._bridge.submit_turn(text) is False:
             # The frame did not go out (the connection ended between the check above and
             # the send, another chat opened meanwhile; the bridge said which): the bubble
@@ -1557,7 +1555,7 @@ class VafApp(App):
             self._unsent(text, "")
             return
         if queued:
-            self.add_system_note("queued, runs after the current turn")
+            self.add_system_note(queued)
 
     def _unsent(self, text: str, reason: str) -> None:
         """A message that was not sent: back into the input box when the box is empty, and

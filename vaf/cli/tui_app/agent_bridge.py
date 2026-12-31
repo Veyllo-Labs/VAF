@@ -51,6 +51,14 @@ WAITING_DROPPED_MANY_NOTE = ("Your {n} waiting messages were dropped and will no
                              "arrow brings them back, one after the other.")
 STOP_FAILED_NOTE = ("The reply could not be stopped and goes on; nothing was dropped. Press esc "
                     "to try again.")
+# A message or a command behind a switch, which can take minutes (an installation, a download).
+QUEUED_SWITCH_NOTE = "queued, runs after the switch"
+# What `clear` takes from the person besides the conversation: replies of before the reset.
+CLEARED_RUNNING_NOTE = "cleared - the reply still running was discarded"
+CLEARED_RUNNING_WAITING_NOTE = (CLEARED_RUNNING_NOTE
+                                + ", and replies to waiting messages will be too")
+CLEARED_WAITING_NOTE = "cleared - the reply to your waiting message will be discarded"
+CLEARED_WAITING_MANY_NOTE = "cleared - the replies to your waiting messages will be discarded"
 # A switch asked for before the lane has done the start's own work.
 STARTING_NOTE = "This terminal is still starting; try again in a moment."
 # How long the lane waits for the call that stops a reply before it takes its next work.
@@ -233,7 +241,7 @@ class AgentBridge(LocalCommands):
         # The replies of this lane, for a stop (`stop_turn`): the typed messages that have not
         # started, in order, and the one being written. `_busy` cannot say either: it is also
         # True for polls and commands, and still False just after a message was submitted.
-        # `busy` and `turn_running` read them for the same reason.
+        # `busy` and `clear_conversation` read them for the same reason.
         self._turns_lock = threading.Lock()
         self._waiting: list = []
         self._current: Optional[_Turn] = None
@@ -326,11 +334,8 @@ class AgentBridge(LocalCommands):
         with self._turns_lock:
             return self._current is not None or bool(self._waiting)
 
-    @property
-    def turn_running(self) -> bool:
-        """A reply is being written; False while messages only wait."""
-        with self._turns_lock:
-            return self._current is not None
+    def queued_line(self) -> str:
+        return super().queued_line() or (QUEUED_SWITCH_NOTE if self._switching else "")
 
     def command_refusal(self, word: str, *, toast: bool = False) -> str:
         """Why the command `word` cannot run now, or "": only a switch of the provider, the model
@@ -340,7 +345,8 @@ class AgentBridge(LocalCommands):
         the person: behind a reply the switch would come minutes later, unannounced. Work that is
         no reply and no switch (a poll, a list) refuses nothing, the switch just comes after it.
         Named boundary: a poll that finds a sub-agent's result goes on to write a summary, or
-        resumes a paused workflow, and a switch given in the moment before waits for that."""
+        resumes a paused workflow, and one that finds a fired timer runs its whole turn. A switch
+        given in the moment before waits for that."""
         if word != "model":
             return ""
         if self._starting:
@@ -775,9 +781,25 @@ class AgentBridge(LocalCommands):
         On the lane, because `init_chat()` rebuilds the prompt manager and
         re-reads the project context. The app has already emptied the
         transcript; this confirms when the agent side actually landed.
+
+        Replies asked for before that are still written, and the app shows none of them: until
+        `conversation_cleared`, which comes from the lane and so behind the last of them, also
+        when a stop dropped them all or the reset failed.
         """
+        with self._turns_lock:
+            running, waiting = self._current is not None, len(self._waiting)
+        if running:
+            self.events.system_note(CLEARED_RUNNING_WAITING_NOTE if waiting
+                                    else CLEARED_RUNNING_NOTE)
+        elif waiting:
+            self.events.system_note(CLEARED_WAITING_NOTE if waiting == 1
+                                    else CLEARED_WAITING_MANY_NOTE)
+
         def _run():
-            self.agent.init_chat()
+            try:
+                self.agent.init_chat()
+            finally:
+                self._emit("conversation_cleared")
             self.events.system_note("conversation cleared")
         self._submit(_run)
 

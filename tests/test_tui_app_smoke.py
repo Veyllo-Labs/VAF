@@ -297,7 +297,7 @@ def test_each_generation_round_opens_its_own_bubble(smoke_app):
     """A model-health re-run streams a second generation with no tool card in between: its
     reasoning and text belong in a new bubble below, not appended to the first one. Through
     the bridge's sink and the real events marshalling, as in the turn above. MUTATION: make
-    `next_round` a no-op - red (one bubble); reset `_muted_turn` in it - red."""
+    `next_round` a no-op - red (one bubble); reset `_clears_due` in it - red."""
     from vaf.cli.tui_app.widgets import ToolCard
 
     app, bridge = smoke_app.app, smoke_app.bridge
@@ -330,9 +330,9 @@ def test_each_generation_round_opens_its_own_bubble(smoke_app):
             assert "round two." in bubbles[1]._answer and "round three." in bubbles[2]._answer
 
             # A turn discarded with `clear` stays muted across its rounds.
-            app._muted_turn = True
+            app._clears_due = 1
             app.next_round()
-            assert app._muted_turn is True and app._live_msg is None
+            assert app._clears_due == 1 and app._live_msg is None
 
     asyncio.run(_drive())
     bridge.shutdown()
@@ -695,7 +695,8 @@ def test_clear_discards_a_reply_that_is_still_streaming(smoke_app):
     belonging to a history `clear_conversation` deletes moments later (the
     same shape as the voice round's missing "You" bubble). The user is told."""
     app, bridge = smoke_app.app, smoke_app.bridge
-    bridge.clear_conversation = lambda: None
+    bridge.agent.init_chat = lambda: None
+    reset = threading.Event()               # the agent's reset stands behind the reply
 
     async def _drive():
         async with app.run_test(size=(110, 40)) as pilot:
@@ -709,6 +710,7 @@ def test_clear_discards_a_reply_that_is_still_streaming(smoke_app):
             app._mount_scrolled(UserMessage("something to clear"))
             assert await _settle(pilot, lambda: bool(app.query(UserMessage)))
             bridge._current = object()
+            bridge._queue.put(lambda: reset.wait(60))
             app._cmd_clear(())
             await pilot.pause()
 
@@ -721,9 +723,17 @@ def test_clear_discards_a_reply_that_is_still_streaming(smoke_app):
             notes = [str(getattr(n, "content", n)) for n in app.query(SystemNote)]
             assert any("discarded" in t for t in notes), notes
 
-            # The NEXT turn paints normally again.
+            # The end of that reply is not enough: another one may wait before the reset.
             bridge._current = None
             app.end_agent_message()
+            app.feed_agent("the reply to a message that waited")
+            await pilot.pause()
+            assert not app.query(AgentMessage)
+            app.end_agent_message()
+
+            # Behind the reset the NEXT turn paints normally again.
+            reset.set()
+            assert await _lane_done(pilot, bridge)
             app.feed_agent("a fresh reply")
             assert await _settle(pilot, lambda: bool(app.query(AgentMessage)))
 

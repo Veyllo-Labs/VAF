@@ -797,7 +797,8 @@ prompt stops at its first output.
 with the turn the message became (`chat_queued`). "Busy" (the top bar's "working" and the note
 "queued, runs after the current turn") means that a message of this terminal has not ended; in a
 terminal with its own agent, that a reply is being written or a message waits before it, not that
-the terminal starts or polls. It
+the terminal starts or polls. Behind a switch, which can take minutes, that terminal says "queued,
+runs after the switch". It
 ends with its own turn: with that turn's `message_complete`, or with `turn_left_queue`, which
 the service sends for every turn that leaves its queue, also one that was dropped before it ran
 or that left without an answer. The end of a browser's turn or of a sub-agent's summary ends
@@ -962,14 +963,17 @@ a held one would answer a question nobody has read; and the download question op
 after the pick, when a person may be typing a message. The pause is the same for a question the
 person has just asked for: by default a held key repeats for the first time after up to 0.66 s,
 so there is nothing to gain below it. "no" waits too, or a typed "n" would take the question
-away unseen. `clear` mid-turn also DISCARDS the reply still being written:
+away unseen. In a terminal with its own agent, `clear` mid-turn also DISCARDS the reply still
+being written:
 its remaining chunks would otherwise mount a fresh bubble into the emptied
 transcript, with no visible question above it and a history
 `clear_conversation` deletes moments later. The bubble is simply never
 mounted (the streaming path is untouched: `feed()` buffers, the flush is a
 no-op while unmounted, no interval is armed), and a note says the reply was
-discarded. When a message only waits, the note says that its reply will be
-discarded; with neither, nothing is said and nothing is hidden. `halt` runs on
+discarded. Messages that still wait are answered before the agent's reset runs on
+its lane, and the note says that their replies will be discarded; with neither,
+no reply is spoken of. Replies are shown again once that reset has run, so also
+when esc dropped the waiting messages in between. `halt` runs on
 its own thread rather than the agent lane -
 the lane is exactly what is busy producing the speech being stopped. Beyond
 the explicit command, EVERY submitted input silences running speech before it
@@ -1142,8 +1146,8 @@ Everything else the lane does refuses nothing, the switch comes right after it: 
 sub-agent results (every 2.5 seconds) and fired timers (every second), and short commands. The
 bridge's `busy` means a reply that runs or a message that waits, in both kinds of terminal; the
 lane's own `_busy` is true for all of the above. Named boundary: when a poll finds a sub-agent's
-result, it writes a summary or goes on with the paused workflow, and a switch given in the moment
-before waits for that.
+result, it writes a summary or goes on with the paused workflow, and when it finds a fired timer, it
+runs that timer's whole turn. A switch given in the moment before waits for that.
 
 ## Named boundaries (this round)
 

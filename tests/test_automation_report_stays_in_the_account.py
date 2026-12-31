@@ -537,6 +537,25 @@ def test_the_machine_owners_steps_stay(world, monkeypatch, scope):
     assert [s for s in sent if s] == [_as_sent(world.documents / "numbers.html")]
 
 
+def test_the_projects_folder_in_a_path_is_not_mapped_again(world, tmp_path):
+    """MUTATION: drop the `VAF_Projects/` question in `_account_step_args`."""
+    whole = "Documents/VAF_Projects/deadbeef/Weekly/x.html"
+    for path in (whole, "~/" + whole):
+        assert automation._account_step_args(
+            "write_file", {"path": path}, TENANT, "d")["path"] == path
+
+
+def test_the_date_stands_in_the_file_path_too(world, monkeypatch):
+    """For the machine owner's steps, whose paths are not mapped. MUTATION: replace it in `path`
+    alone."""
+    from datetime import datetime
+    path = "Documents/numbers_{{date}}.html"
+    sent = _steps_run(world, monkeypatch, path, path, None)
+    today = world.documents / f"numbers_{datetime.now().strftime('%Y-%m-%d')}.html"
+    assert world.status == "ok", world.returned
+    assert [s for s in sent if s] == [_as_sent(today)]
+
+
 def test_only_file_steps_are_read_that_way(world):
     """``path`` of another tool names a place in a repository or a container."""
     args = {"path": "Documents/a.txt"}
@@ -552,6 +571,20 @@ def test_a_full_disk_is_a_failed_run(world, monkeypatch):
         raise OSError(errno.ENOSPC, "No space left on device")
     monkeypatch.setattr("vaf.core.path_jail.open_for_write", full)
     world.run("Documents")
+    assert world.status == "failed" and "No space left" in world.sent[0][0]
+
+
+def test_a_full_disk_on_the_first_folder_is_what_is_reported(world, monkeypatch):
+    """The second folder's own refusal does not hide it. MUTATION: remember the last error."""
+    import errno
+    from vaf.core.path_jail import PathEscape
+    answers = [OSError(errno.ENOSPC, "No space left on device"), PathEscape("a link")]
+
+    def refused(*a, **k):
+        raise answers.pop(0) if len(answers) > 1 else answers[0]
+    monkeypatch.setattr("vaf.core.path_jail.open_for_write", refused)
+    world.run(world.mine.as_posix() + "/Documents/Weekly")
+    assert len(answers) == 1, "only one folder was tried"
     assert world.status == "failed" and "No space left" in world.sent[0][0]
 
 

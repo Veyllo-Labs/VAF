@@ -154,7 +154,7 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
    - No two automations may be scheduled within 10 minutes of each other. The system will return an error if the chosen time is too close to an existing automation; then choose a different time (e.g. 06:10 if 06:00 is taken).
 
 6. **Same-day status (`list_automations` / `read_automation`):**
-   - Each automation shows **Today (local)**: Done (today), Scheduled (later today), Due (not yet run today), or In progress.
+   - Each automation shows **Today (local)**: Done (today), Scheduled (later today), Due (not yet run today), Failed today (HH:MM), or In progress.
    - If you create a daily automation whose clock time already passed today, the system normally runs it once immediately—but **not** if another automation in the same family (same name, or both look like "briefing"/"Morgenbriefing") **already ran today**; then catch-up is skipped and the tool message explains why. """
     
     parameters = {
@@ -976,7 +976,8 @@ class ListAutomationsTool(BaseTool):
     description = (
         "List all scheduled automation tasks with prompts and parameters. "
         "Each entry includes a **today** status: Done (today), Scheduled (later today), "
-        "Due (not yet run today), or In progress—so you know if the job already ran today."
+        "Due (not yet run today), Failed today (HH:MM), or In progress - so you know if the job "
+        "already ran today."
     )
     
     parameters = {
@@ -994,10 +995,10 @@ class ListAutomationsTool(BaseTool):
         # The sort, each task's next run and today's line name the task's account from one
         # directory read.
         with account_directory_once():
-            return self._listing(access)
+            return self._listing(access, kwargs)
 
     @staticmethod
-    def _listing(access: AutomationAccess) -> str:
+    def _listing(access: AutomationAccess, caller: Dict[str, Any]) -> str:
         try:
             tasks = access.list()
             
@@ -1005,10 +1006,11 @@ class ListAutomationsTool(BaseTool):
                 return "No automations configured yet. Use `create_automation` to create one."
             
             result = "**📋 Scheduled Automations:**\n\n"
+            manager, _ = _manager_for_scope(caller.get("user_scope_id"), caller.get("user_role"))
             
             for task in tasks:
                 status = "✅ Active" if task.enabled else "⏸️ Disabled"
-                today_line = format_daily_calendar_status(task)
+                today_line = format_daily_calendar_status(task, manager._path_for_task(task))
                 result += f"• **{task.name}** ({task.id}) - {status}\n"
                 result += f"  Schedule: {task.schedule_label}\n"
                 result += f"  Next: {task.next_run_label}\n"
@@ -1075,7 +1077,7 @@ class ReadAutomationTool(BaseTool):
 **Next Run:** {task.next_run_label}
 **Last Run:** {task.last_run or 'Never'}
 **Last completed (local date):** {task.last_completed_local_date or '(legacy: infer from Last Run)'}
-**Today (local calendar):** {format_daily_calendar_status(task)}
+**Today (local calendar):** {format_daily_calendar_status(task, manager._path_for_task(task))}
 **Created:** {task.created_at}
 **Output Path:** {task.output_path or 'Not specified'}
 **Output Format:** {task.output_format}

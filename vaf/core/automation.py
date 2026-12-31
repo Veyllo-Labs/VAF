@@ -687,7 +687,9 @@ def _account_step_args(tool: str, args: Dict[str, Any], user_scope_id, date_str:
         text = str(args.get(key) or "").strip()
         alias, rest, below_home = _folder_alias(text)
         own = _own_report_folder(user_scope_id, alias) if alias else None
-        if own is None or not rest or (below_home and "/" in rest):
+        # `Documents/VAF_Projects/...` already names the accounts' folders in full.
+        if own is None or not rest or (below_home and "/" in rest) \
+                or rest.startswith("VAF_Projects/"):
             continue
         rest = rest.replace("{{date}}", date_str).replace("{date}", date_str)
         mapped[key] = f"{own.as_posix()}/{rest}"
@@ -717,13 +719,14 @@ def _save_account_report(output_path, filename: str, content: str,
             with open_for_write(target, "w", encoding="utf-8", expect_folder=real) as sink:
                 sink.write(content)
         except (PathEscape, OSError) as e:
-            failed = e
+            if failed is None and not isinstance(e, (PathEscape, WriteRefused)):
+                failed = e
             continue
         if as_asked and index == 0:
             return target, ""
         return target, ("Der gewählte Ordner gehört nicht zu deinen Dateien oder lässt sich nicht "
                         f"benutzen. Der Bericht liegt in deinem eigenen Ordner: {target}")
-    if failed is not None and not isinstance(failed, (PathEscape, WriteRefused)):
+    if failed is not None:
         raise failed                    # a full disk is a failed run, not a refused folder
     return None, ("Der Bericht ist nicht als Datei gespeichert, weil dein eigener Ordner nicht "
                   "benutzbar ist. Hier ist er als Text.")
@@ -790,7 +793,7 @@ def _push_result_to_web_ui(
     # What the notification adds when the file did not reach the messenger.
     file_note = ""
     status_icon = "\u2705" if status == "success" else "\u274c"
-    msg = f"{status_icon} **Automation: {task.name}**\n\n{(summary or '').strip()[:1200]}"
+    msg = f"{status_icon} **Automation: {task.name}**\n\n{(summary or '').strip()}"
     # Web UI gets a note about the saved file (the messenger receives the file itself as an
     # attachment, so its text stays clean \u2014 the local path means nothing to a Telegram user).
     web_msg = msg + (f"\n\n\U0001F4CE Gespeichert: {output_file}" if output_file else "")
@@ -1607,10 +1610,27 @@ def _same_automation_family_for_catchup(name_a: str, name_b: str) -> bool:
     return _briefing_family_name(a) and _briefing_family_name(b)
 
 
-def format_daily_calendar_status(task: AutomationTask) -> str:
+def _failed_today(task_path: Path, now: datetime) -> str:
+    """``HH:MM`` of the newest recorded run of today when it failed, else "". The day and the
+    time are the owner's, whose clock `now` is; the log holds the server's."""
+    for run in reversed(load_run_log(task_path)):
+        at = _parse_iso(run.get("at")) if isinstance(run, dict) else None
+        if at is None:
+            continue
+        if now.tzinfo is not None:
+            at = at.astimezone(now.tzinfo)
+        if at.date() != now.date():
+            continue
+        return at.strftime("%H:%M") if run.get("status") == "error" else ""
+    return ""
+
+
+def format_daily_calendar_status(task: AutomationTask, task_path: Optional[Path] = None) -> str:
     """
-    Agent-readable status: whether today's expected run is done, pending, or in progress.
+    Agent-readable status: whether today's expected run is done, failed, pending, or in progress.
     For daily tasks uses local date and scheduled HH:MM; checks automation lock for running state.
+    ``task_path`` is the task's file: the run log beside it knows a run that failed today, which
+    the task's own record does not.
     "Done (today)" uses ``last_completed_local_date`` (and falls back to ``last_run``), both loaded
     from the task JSON—so the status survives process restarts until the calendar day changes.
     """
@@ -1638,6 +1658,10 @@ def format_daily_calendar_status(task: AutomationTask) -> str:
     done_d = _last_effective_completion_local_date(task)
     if done_d == today_d:
         return "Done (today)"
+
+    failed_at = _failed_today(task_path, _now) if task_path is not None else ""
+    if failed_at:
+        return f"Failed today ({failed_at})"
 
     try:
         parts = (task.time or "06:00").split(":")
@@ -2952,11 +2976,10 @@ vaf automation delete <id>   # Delete task
                 for i, step_def in enumerate(task.workflow_steps):
                     # Replace date placeholder in paths (both {date} and {{date}})
                     step_args = step_def.get("args", {}).copy()
-                    if "path" in step_args:
-                        path_str = str(step_args["path"])
-                        # Replace both single and double braces
-                        path_str = path_str.replace("{{date}}", date_str).replace("{date}", date_str)
-                        step_args["path"] = path_str
+                    for key in ("path", "file_path"):
+                        if key in step_args:
+                            step_args[key] = str(step_args[key]).replace(
+                                "{{date}}", date_str).replace("{date}", date_str)
                     step_args = _account_step_args(
                         step_def["tool"], step_args, task.user_scope_id, date_str)
                     
@@ -3453,7 +3476,7 @@ vaf automation delete <id>   # Delete task
                     saved_output_path, note = _save_account_report(
                         task.output_path, filename, content, task.user_scope_id)
                     if note:
-                        # First, because the delivery cuts a long text at its end.
+                        # First: where the report is comes before the report.
                         outcome = replace(outcome, text=f"{note}\n\n{outcome.text}")
 
                 if saved_output_path:

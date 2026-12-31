@@ -412,6 +412,29 @@ def test_push_result_suppressed_without_file_stays_silent(monkeypatch):
     assert sends == []                           # live 2026-07-14 dedup unchanged: nothing pushed
 
 
+def test_a_long_result_arrives_whole(monkeypatch, tmp_path):
+    """In the chat and at the messenger's sender, which splits it itself. MUTATION: cut the text
+    in `_push_result_to_web_ui`."""
+    import vaf.core.automation as auto
+    import vaf.core.session as session_mod
+    sends = _push_env(monkeypatch)
+    stored = []
+
+    class _Sessions:
+        def newest_web_chat(self, scope):
+            return "green123456"
+
+        def append_background_message(self, sid, text, kind=None):
+            stored.append(text)
+
+    monkeypatch.setattr(session_mod, "SessionManager", _Sessions)
+    text = " ".join(f"word{n:05d}" for n in range(500))          # 4999 characters
+    task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
+    auto._push_result_to_web_ui(task, "success", text)
+    assert len(stored) == 1 and stored[0].endswith(text)
+    assert len(sends) == 1 and sends[0]["text"].endswith(text)
+
+
 def test_push_result_no_second_document_when_file_sent_in_run(monkeypatch, tmp_path):
     import vaf.core.automation as auto
     f = tmp_path / "out.html"

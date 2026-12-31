@@ -207,9 +207,14 @@ def test_links_from_before_the_limits_stay_and_can_be_removed(file, monkeypatch)
 def test_the_dialog_loads_once_and_says_why_a_link_was_refused():
     """A function made anew at every drawing made the open dialog load the links without a pause
     (288 requests in 2 s, measured in a browser), and wiped the reason away. The page's own error
-    line lies behind the dialog. MUTATIONS: hand over a new function; drop the line - each red."""
+    line lies behind the dialog. MUTATIONS: hand over a new function, or one that hangs on the links;
+    drop the line; never set `refused` after a refused link or removal - each red."""
     from pathlib import Path
     page = (Path(__file__).resolve().parents[1] / "web/app/memory/page.tsx").read_text(encoding="utf-8")
-    assert "onRefresh={refreshTagLinks}" in page and "const refreshTagLinks = useCallback(" in page
+    assert "onRefresh={refreshTagLinks}" in page
+    assert ("const refreshTagLinks = useCallback(async () => setTagLinks(await fetchTagLinks()), "
+            "[fetchTagLinks]);") in page
     dialog = page[page.index("function TagLinksModal("):page.index("// Stats Badge Component")]
     assert '{refused && error && (' in dialog and 'role="alert"' in dialog
+    assert "setRefused(!result);" in dialog and "setRefused(!(await onRemove(" in dialog
+    assert "return removed;" in page

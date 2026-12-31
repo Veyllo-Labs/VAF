@@ -901,7 +901,8 @@ def test_the_contact_book_and_the_channel_window_show_one_switch_not_three_posit
 @pytest.mark.parametrize("change", ["switch", "mail"])
 def test_another_save_in_between_is_not_lost(monkeypatch, tmp_path, change):
     """A settings save runs on a thread of its own, so it can come between the load and the save of
-    these routes. MUTATION: take the lock off one route - its row is red."""
+    these routes. MUTATION: take the lock off one route, or save after letting go of it - its row
+    is red."""
     import threading
 
     from vaf.api import front_office_routes as routes
@@ -919,6 +920,13 @@ def test_another_save_in_between_is_not_lost(monkeypatch, tmp_path, change):
             other.join(0.5)      # without the lock it is done by now, and overwritten below
             return real(*a, **k)
         return _slow
+    held, real_save = [], Config.save.__func__
+
+    def save(cls, *a, **k):
+        if threading.current_thread() is not other:
+            held.append(getattr(Config._held, "depth", 0))
+        return real_save(cls, *a, **k)
+    monkeypatch.setattr(Config, "save", classmethod(save))
     admin = {"username": "alice", "role": "admin"}
     if change == "switch":
         monkeypatch.setattr(routes, "set_front_office", slow(routes.set_front_office))
@@ -928,7 +936,7 @@ def test_another_save_in_between_is_not_lost(monkeypatch, tmp_path, change):
         asyncio.run(routes.put_front_office_mail(routes.FrontOfficeMailUpdate(reply_mode="send"), _req(), admin))
     other.join(10)
     saved = Config.load()
-    assert saved["default_language"] == "fr"
+    assert saved["default_language"] == "fr" and held and all(held), held
     state = front_office_state(saved["channel_ingress_policy"])
     assert state["enabled"] if change == "switch" else state["email_reply_mode"] == "send"
 

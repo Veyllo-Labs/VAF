@@ -199,7 +199,7 @@ function TagLinksModal({
     const [tagA, setTagA] = useState('');
     const [tagB, setTagB] = useState('');
     const [isCreating, setIsCreating] = useState(false);
-    // The page's own error line lies behind this dialog, so a refused link says why in here.
+    // The page's own error line lies behind this dialog, so a refused link or removal says why in here.
     const [refused, setRefused] = useState(false);
 
     useEffect(() => {
@@ -284,7 +284,7 @@ function TagLinksModal({
                                         <span className="text-sm min-w-0 break-words">#{l.tag_a} ↔ #{l.tag_b}</span>
                                         <button
                                             type="button"
-                                            onClick={() => onRemove(l.tag_a, l.tag_b)}
+                                            onClick={async () => setRefused(!(await onRemove(l.tag_a, l.tag_b)))}
                                             className="ml-2 shrink-0 text-xs text-red-600 hover:text-red-800"
                                         >
                                             Remove
@@ -527,9 +527,9 @@ export default function MemoryPage() {
                     return r;
                 }}
                 onRemove={async (a, b) => {
-                    await removeTagLink(a, b);
-                    setTagLinks(await fetchTagLinks());
-                    return true;
+                    const removed = await removeTagLink(a, b);
+                    if (removed) await refreshTagLinks();
+                    return removed;
                 }}
             />
         </div>

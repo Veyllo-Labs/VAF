@@ -64,8 +64,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   them as an administrator. `tts_auto_speak` and the account's own switches under Connections are
   saved for that account. An administrator's `tts_auto_speak` is also only their own: it no longer
   changes the value of the other accounts.
-- **`PATCH /api/config` answers 400 for a sign-in that names no account.** Affected: a script of your
-  own that signs its requests itself without `user_scope_id` or `username`. Sign in through VAF.
+- **`PATCH /api/config` answers 400 for a sign-in that names no account, and `/ws` closes with
+  4001.** Affected: a script of your own that signs its requests itself without `user_scope_id` or
+  `username`, for `/ws` without `user_scope_id` and `sub`. Sign in through VAF.
 - **`tts_auto_speak` in `config_update` and `save_config` is the asking account's own value.** Affected:
   an interface of your own that reads or saves it as one value for the whole installation. Show it as the
   choice of whoever is signed in.

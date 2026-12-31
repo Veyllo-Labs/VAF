@@ -2504,7 +2504,8 @@ def claimable_owner_scopes(user_scope_id: Optional[str]) -> Tuple[str, ...]:
     machine owner, nothing for anybody else.
 
     Each one counts only while the account directory answers (it knows the owner's present scope)
-    and has no account with it. That holds for the placeholder too: the first account has it, and
+    and has no account with it, and while no deleted account had it (`account_end.ended_scopes`): what
+    a deleted account left is given to nobody. That holds for the placeholder too: the first account has it, and
     settings written by hand can miss `placeholder_taken`. A recorded scope was an account's once,
     and a database restored from a backup can bring that account back. In doubt the records stay as
     they are, and the log says so."""
@@ -2516,12 +2517,18 @@ def claimable_owner_scopes(user_scope_id: Optional[str]) -> Tuple[str, ...]:
         return ()
     from vaf.core.tool_dispatch import resolve_account_directory
     known = {row["user_scope_id"].lower() for row in resolve_account_directory()}
-    held = [s for s in former if scope.lower() not in known or s.lower() in known]
+    from vaf.core.account_end import AccountEndError, ended_scopes
+    try:
+        ended = ended_scopes()
+    except AccountEndError:
+        ended = None
+    held = [s for s in former if ended is None or scope.lower() not in known
+            or s.lower() in known or s.casefold() in ended]
     if held:
         import logging
         logging.getLogger(__name__).warning(
-            "Records of %d earlier owner scope(s) keep their owner: an account has the scope, or "
-            "the accounts could not be read", len(held))
+            "Records of %d earlier owner scope(s) keep their owner: an account has or had the "
+            "scope, or the accounts or the list of deleted accounts could not be read", len(held))
     return tuple(s for s in former if s not in held)
 
 

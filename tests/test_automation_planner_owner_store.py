@@ -29,6 +29,7 @@ def _accounts(monkeypatch, *scopes):
 def base(tmp_path, monkeypatch):
     from vaf.core.platform import Platform
     monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER)
     monkeypatch.setattr(ap, "_reported", set())
     _accounts(monkeypatch, OWNER, OTHER)
@@ -213,6 +214,17 @@ def test_an_earlier_scope_that_may_be_an_accounts_keeps_its_notes(base, monkeypa
     and the owner's other names are merged all the same. MUTATION: ask `former_owner_scopes`
     instead of `claimable_owner_scopes` for what is merged - red."""
     _accounts(monkeypatch, *known)
+    theirs = _put(base, cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID, [_note("a1", "theirs")])
+    _put(base, "_default", [_note("b1", "B")])
+    assert _contents(OWNER) == ["B"]
+    assert _get(theirs) == [_note("a1", "theirs")]
+
+
+def test_the_notes_of_a_deleted_account_stay(base, monkeypatch):
+    """An earlier scope of the owner was an account's that is deleted: its notes are given to
+    nobody. MUTATION: drop the look at the ended scopes in `claimable_owner_scopes` - red."""
+    from vaf.core import account_end
+    monkeypatch.setattr(account_end, "ended_scopes", lambda: {cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID})
     theirs = _put(base, cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID, [_note("a1", "theirs")])
     _put(base, "_default", [_note("b1", "B")])
     assert _contents(OWNER) == ["B"]

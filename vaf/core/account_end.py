@@ -79,7 +79,7 @@ _ASIDE = re.compile(r"\.(?:ended|previous)-\d{8}T\d{6}Z(?:-\d+)?$", re.IGNORECAS
 # ── Where the config holds an account's entries. tests/test_account_end.py compares this with
 # Config.DEFAULTS, so a new key per account without a remover is noticed. ──────────────────────
 CONFIG_BY_NAME = ("cloud_config_by_user", "github_config_by_user", "email_config_by_user")
-CONFIG_BY_SCOPE = ("email_config_by_scope", "connection_enabled_by_scope")
+CONFIG_BY_SCOPE = ("email_config_by_scope", "connection_enabled_by_scope", "tts_auto_speak_by_scope")
 CONFIG_NESTED_BY_SCOPE = {
     "whatsapp_config": ("lid_to_e164_by_scope", "lid_learned_by_scope", "owner_control_by_scope")}
 CONFIG_ENTRY_LISTS = {
@@ -278,7 +278,11 @@ def _standing(accounts: Optional[Iterable[Any]], ended: str = "") -> Optional[Li
     else:
         known = [Standing(_text(name), _text(scope)) for name, scope in accounts]
         known += [s for s in listed if s not in known and not _same_scope(s.scope, ended)]
-    return [_machine_owner()] + known
+    from vaf.core.config import Config, local_admin_former
+    owner = _machine_owner()
+    # The owner's former names too: a start brings what lies under them to the owner.
+    former = [Standing(n, "") for n in local_admin_former(Config.load())["names"]]
+    return [owner] + former + known
 
 
 def _reduced(name: str) -> Set[str]:

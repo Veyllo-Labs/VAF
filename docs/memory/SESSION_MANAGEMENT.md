@@ -330,7 +330,8 @@ from the list, though every file was there.
 `config.former_owner_scopes()` names the earlier scopes: the placeholder, unless
 it is the owner's own or an account ever got it, and the scopes recorded in
 `local_admin_former`. `claimable_owner_scopes` leaves each of them out unless
-the account directory answers, knows the owner and has no account with it; the
+the account directory answers, knows the owner and has no account with it, and no
+deleted account had it (`ended_accounts.json`); the
 web start asks once more when the database came up after it. One process claims
 at a time (`owner_claim.lock` in the settings folder). The stored owner is
 compared exactly; any other chat stays byte for byte as it is, and with settings

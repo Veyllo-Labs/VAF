@@ -570,13 +570,57 @@ def test_a_file_that_stays_behind_somebodys_link_is_read_by_no_new_account(world
 
 
 def test_the_machine_owners_old_folder_stays(world):
-    """"Local Admin" held the machine owner's data once and is still read. MUTATION: leave it out
-    of the standing names - red."""
+    """"Local Admin" held the machine owner's data once and is still read; the name is refused
+    before anything looks at the folder. MUTATION: drop the look at `EARLIEST_NAME` in
+    `create_local_user` - red."""
     _put(world.app_users, "Local Admin", "the owner's")
     with pytest.raises(UserAdminError) as refused:
         world.create("Local Admin")
-    assert refused.value.code == "login_leftover"
+    assert refused.value.code == "username_reserved"
     assert (world.app_users / "Local Admin" / "soul.md").exists()
+
+
+@pytest.mark.parametrize("name, code", [("oldboss", "username_reserved"), ("old.boss", "username_taken")])
+def test_what_lies_under_the_owners_former_name_stays(world, name, code):
+    """A start brings it to the owner. The name itself and one that would share a file with it
+    are refused. MUTATION: leave the former names out of `_standing` - red."""
+    _edit_config(lambda c: c.update(local_admin_former={"names": ["oldboss"]}))
+    for root in (world.app_users, world.data_users):
+        _put(root, "oldboss", "the owner's")
+    before = _hashes(world.home)
+    with pytest.raises(UserAdminError) as refused:
+        world.create(name)
+    assert refused.value.code == code
+    after = _hashes(world.home)
+    assert not {k for k in before if after.get(k) != before[k]}
+
+
+def test_an_ended_former_scope_of_the_owner_is_given_to_nobody(world, monkeypatch):
+    """The scope counts while the accounts answer, and no longer once an account of it ended. A
+    directory that does not answer and a record nobody can read hold it back. MUTATION: drop the
+    look at the ended scopes; count them as the directory's answer; read a failed look as an empty
+    record - red."""
+    from vaf.core.config import claimable_owner_scopes
+    owner, former = Config.get("local_admin_scope_id"), "ab12cd34-0000-4000-8000-0000000000ff"
+    _edit_config(lambda c: c.update(local_admin_former={"scopes": [former], "placeholder_taken": True}))
+    known = [{"username": "olga", "user_scope_id": owner, "active": True, "role": "admin"}]
+    answer = {"rows": known}
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: answer["rows"])
+    assert claimable_owner_scopes(owner) == (former,)
+    answer["rows"] = []
+    assert claimable_owner_scopes(owner) == ()
+    # The owner's own end is recorded: that is still no answer about the accounts.
+    account_end.begin_account_end(owner, "olga").leave()
+    assert claimable_owner_scopes(owner) == ()
+    answer["rows"] = known
+    assert claimable_owner_scopes(owner) == (former,)
+    record = world.data / "ended_accounts.json"
+    kept = record.read_bytes()
+    record.write_bytes(b"{")
+    assert claimable_owner_scopes(owner) == ()
+    record.write_bytes(kept)
+    account_end.begin_account_end(former, "oldboss").leave()
+    assert claimable_owner_scopes(owner) == ()
 
 
 def test_the_machine_owners_account_ends_without_its_data(world):

@@ -131,6 +131,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (wire contract `8ff577b2bdf1`). When the agent opens a document, `sidebar_documents_set` carries
   `data` for that document only. This affects an interface that drew the earlier documents from this
   message: keep what you hold by `id`, or load them from their `path`.
+- For interfaces built on VAF: `POST /api/file/save-docx-native` changes the opened file, which the
+  model of `GET /api/file/docx-model` now carries as `source`. Send the model back with it. Without
+  it, a save over an existing file goes to a copy.
 
 ### Fixed
 
@@ -157,8 +160,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The model list of `vaf settings` marks only the model file you have set as active.
 - A local model is always looked for in VAF's models folder. If you wrote a full Windows path into
   `model` by hand, move the file into that folder.
-- The document editor names what a Word file would lose on saving (unsupported content, pictures)
-  instead of saying it could not be read.
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not
   read a Word or PowerPoint file attached before it, or a report it had opened there itself.
 - A second administrator can have the agent learn an attached document that lies outside their own
@@ -206,16 +207,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   be renamed or deleted. Before, nothing happened on screen.
 - Word editor: text in tables is readable in the dark design, the buttons and hints are in your
   language, and on a phone the whole page fits the screen; a button switches to the original size.
-- Word editor: tracked changes in a header or footer are now named before you save, and the save goes to
-  a copy. Before, saving removed them without a word. The same holds for headers and footers that only
-  the first page or the even pages have.
+- Word editor: saving changes only what you edited. Page numbers, links, headers and footers, comments,
+  tracked changes, styles and numbering stay, and the file is saved in place instead of as a copy. If
+  you delete something that holds more than the editor shows, such as a footnote, the save goes to a
+  copy and the editor says why.
+- Word editor: merged table cells stay merged when you save, and their text appears once, also when the
+  agent reads the document. A cell with several paragraphs keeps them.
+- Word editor: documents that use their own paragraph styles can be saved.
+- Word editor: when the agent rewrites text in a table of the open document, the change arrives. Before,
+  it reported the change and nothing happened. Bold and italic words beside its change stay as they are.
 - Word editor: ordinary paragraphs can be selected and edited again, also one that runs over two pages.
   Editing a paragraph or heading keeps the bold or italic words in it, also after several changes at
   once, and no longer writes text twice. The box shows the whole heading, not only its first words.
-- Word editor: text and pictures the editor does not take over, for example in links, fields such as page
-  numbers, text boxes or tables in a header, are named before you save, and the save goes to a copy.
-  Before, saving removed them without a word. The same holds for merged table cells and table rows that
-  start further right: a save repeats the text of a merged cell in every place, or moves the row.
 - Word editor: saving a document with pictures no longer writes the words beside a picture, or the name
   of its file, once more below it.
 - A save that failed is now said in every editor, also while another notice about the file is showing.

@@ -47,6 +47,8 @@ export type NativeDocxTableCell = {
 export type NativeDocxTableRow = {
   id: string;
   cells: NativeDocxTableCell[];
+  /** Columns of the grid left free before the first cell. */
+  grid_before?: number;
 };
 
 export type NativeDocxTable = {
@@ -133,6 +135,10 @@ export type NativeDocxDocument = {
   sections: NativeDocxSection[];
   warnings: NativeDocxWarning[];
   active_selection?: NativeDocxSelectionRange | null;
+  /** SHA-256 of the opened file, and the file itself in base64. Sent back with a save as they
+   *  came: the server changes the edited places in that file. */
+  source_revision?: string;
+  source?: string;
 };
 
 /* Helpers for replaceTextInNativeDocx */
@@ -148,8 +154,11 @@ export type NativeDocxBlockRange = {
   text: string;
 };
 
+/** A copy to edit. The opened file in it is shared, not copied: each undo step is a clone. */
 export function cloneNativeDocx(document: NativeDocxDocument): NativeDocxDocument {
-  return JSON.parse(JSON.stringify(document)) as NativeDocxDocument;
+  const { source, ...edited } = document;
+  const copy = JSON.parse(JSON.stringify(edited)) as NativeDocxDocument;
+  return source === undefined ? copy : { ...copy, source };
 }
 
 export function flattenNativeDocxText(document: NativeDocxDocument | null | undefined): string {
@@ -243,53 +252,6 @@ export function flattenBlockText(block: NativeDocxBlock): string {
 
 export function flattenParagraphText(paragraph: NativeDocxParagraph): string {
   return paragraph.runs.map((run) => run.text).join('');
-}
-
-/**
- * Replace text in the native DOCX document at the given character range.
- * Uses collectBlockRanges on the original document so that offsets align
- * exactly with those the backend computes for editor tools.
- */
-export function replaceTextInNativeDocx(
-  document: NativeDocxDocument,
-  start: number,
-  end: number,
-  newText: string
-): NativeDocxDocument {
-  const next = cloneNativeDocx(document);
-  const ranges = collectBlockRanges(document);
-  let inserted = false;
-
-  for (const range of ranges) {
-    if (end <= range.start || start >= range.end) continue;
-
-    const localStart = Math.max(0, start - range.start);
-    const localEnd = Math.min(range.end - range.start, end - range.start);
-    const before = range.text.slice(0, localStart);
-    const after = range.text.slice(localEnd);
-    const middle = inserted ? '' : newText;
-    inserted = true;
-    const newBlockText = before + middle + after;
-
-    const section = next.sections[range.sectionIndex];
-    if (!section) continue;
-
-    if (range.part === 'header' && range.paragraphIndex !== null) {
-      const p = section.header.paragraphs[range.paragraphIndex];
-      if (p) collapseRunsToText(p, newBlockText);
-    } else if (range.part === 'footer' && range.paragraphIndex !== null) {
-      const p = section.footer.paragraphs[range.paragraphIndex];
-      if (p) collapseRunsToText(p, newBlockText);
-    } else if (range.part === 'body') {
-      const block = section.blocks[range.blockIndex];
-      if (!block) continue;
-      if (block.type === 'paragraph') {
-        collapseRunsToText(block, newBlockText);
-      }
-    }
-  }
-
-  return next;
 }
 
 // A word, one character of a script written without spaces, or any other single character.
@@ -399,10 +361,158 @@ export function replaceRunsText(runs: NativeDocxRun[], text: string): NativeDocx
   return filled.length > 0 ? filled : [{ ...runs[0], text: '' }];
 }
 
-function collapseRunsToText(p: NativeDocxParagraph, text: string): void {
-  if (p.runs.length > 0) {
-    p.runs = [{ ...p.runs[0], text }];
+/** A paragraph of a table's text (`flattenBlockText`) and where it stands in it. */
+type TablePiece = { paragraph: NativeDocxParagraph; cell: number; start: number; end: number };
+
+function tablePieces(table: NativeDocxTable): TablePiece[] {
+  const pieces: TablePiece[] = [];
+  let at = 0;
+  let cellNumber = 0;
+  let written = '';
+  table.rows.forEach((row) => {
+    let rowText = '';
+    row.cells.forEach((cell) => {
+      cellNumber += 1;
+      const texts = cell.paragraphs.map((paragraph) => flattenParagraphText(paragraph));
+      const cellText = texts.join(' ');
+      if (!cellText) return;
+      const start = (rowText ? rowText.length + 3 : 0) + (written ? at + 1 : 0);
+      let offset = start;
+      cell.paragraphs.forEach((paragraph, index) => {
+        pieces.push({ paragraph, cell: cellNumber, start: offset, end: offset + texts[index].length });
+        offset += texts[index].length + 1;
+      });
+      rowText = rowText ? `${rowText} | ${cellText}` : cellText;
+    });
+    if (!rowText) return;
+    written = written ? `${written}\n${rowText}` : rowText;
+    at = written.length;
+  });
+  return pieces;
+}
+
+/** Put `text` in place of the characters `[start, end)` of a table's text. */
+function replaceTextInTable(table: NativeDocxTable, start: number, end: number, text: string): void {
+  const pieces = tablePieces(table);
+  const put = (piece: TablePiece, from: number, to: number, added: string) => {
+    const old = flattenParagraphText(piece.paragraph);
+    const runs = piece.paragraph.runs.length > 0 ? piece.paragraph.runs : [emptyRun(piece.paragraph.id)];
+    piece.paragraph.runs = replaceRunsText(runs, old.slice(0, from - piece.start) + added + old.slice(to - piece.start));
+  };
+  const holding = (from: number, to: number) => pieces.find((piece) => piece.start <= from && to <= piece.end);
+  // The words that differ, when each change lies in one paragraph; else the new text cell by cell.
+  const whole = flattenBlockText(table).slice(start, end);
+  const changes = holding(start, end) ? [{ from: 0, to: end - start, added: text }] : changedParts(whole, text);
+  const places = changes.map((change) => holding(start + change.from, start + change.to));
+  if (places.every(Boolean) && changes.every((change) => holding(start, end) || !/[\n|]/.test(change.added))) {
+    // From the last on, so that the places before a change stay right.
+    for (let i = changes.length - 1; i >= 0; i -= 1) {
+      put(places[i]!, start + changes[i].from, start + changes[i].to, changes[i].added);
+    }
+    return;
   }
+  let touched = pieces.filter((piece) => piece.end > start && piece.start < end);
+  if (touched.length === 0) touched = pieces.filter((piece) => piece.end >= start).slice(0, 1);
+  const cells = [...new Set(touched.map((piece) => piece.cell))];
+  const given = text.split(/( \| |\n)/);
+  cells.forEach((cell, index) => {
+    const own = touched.filter((piece) => piece.cell === cell);
+    // More cells than there are: what is left over goes into the last one, separators and all.
+    const added = index === cells.length - 1 ? given.slice(index * 2).join('') : given[index * 2] ?? '';
+    const from = (piece: TablePiece) => Math.min(Math.max(piece.start, start), piece.end);
+    const to = (piece: TablePiece) => Math.max(from(piece), Math.min(piece.end, end));
+    if (whole.slice(from(own[0]) - start, to(own[own.length - 1]) - start) === added) return;
+    own.forEach((piece, n) => put(piece, from(piece), to(piece), n === 0 ? added : ''));
+  });
+}
+
+/** Give a header or footer paragraph its new runs, in every section that shows it: sections that
+ *  continue one carry the same paragraph, under the same id. */
+export function setRunsEverywhere(document: NativeDocxDocument, part: 'header' | 'footer', edited: NativeDocxParagraph): void {
+  document.sections.forEach((section) => {
+    section[part].paragraphs = section[part].paragraphs.map((paragraph) => (paragraph.id === edited.id ? { ...edited } : paragraph));
+  });
+}
+
+/**
+ * Replace the characters `[start, end)` of the document's text (`flattenNativeDocxText`, whose
+ * offsets the agent's editor tools name) by `newText`. A range over several blocks puts it into
+ * the first one, and the words that stay keep their formatting.
+ */
+export function replaceTextInNativeDocx(
+  document: NativeDocxDocument,
+  start: number,
+  end: number,
+  newText: string
+): NativeDocxDocument {
+  const next = cloneNativeDocx(document);
+  let left = newText;
+  const touched = collectBlockRanges(document).filter((range) => end > range.start && start < range.end);
+  touched.forEach((range) => {
+    const localStart = Math.max(0, start - range.start);
+    const localEnd = Math.min(range.end - range.start, end - range.start);
+    const text = range.text.slice(0, localStart) + left + range.text.slice(localEnd);
+    const section = next.sections[range.sectionIndex];
+    if (range.part !== 'body') {
+      const paragraph = section[range.part].paragraphs[range.paragraphIndex ?? 0];
+      setRunsEverywhere(next, range.part, { ...paragraph, runs: replaceRunsText(paragraph.runs, text) });
+    } else {
+      const block = section.blocks[range.blockIndex];
+      if (block.type === 'paragraph') block.runs = replaceRunsText(block.runs, text);
+      else if (block.type === 'table') replaceTextInTable(block, localStart, localEnd, left);
+      else if (block.type === 'image') block.alt_text = text;
+      else return; // Not shown as text: the words go into the next block that is.
+    }
+    left = '';
+  });
+  if (left && touched.length > 0) {
+    // Only content the editor does not show was meant: the words stand behind it.
+    const { sectionIndex, blockIndex } = touched[touched.length - 1];
+    const { blocks } = next.sections[sectionIndex];
+    const [paragraph] = createEmptyNativeDocx().sections[0].blocks as NativeDocxParagraph[];
+    const id = `p-${Date.now()}`;
+    blocks.splice(blockIndex + 1, 0, { ...paragraph, id, runs: [{ ...paragraph.runs[0], id: `${id}-run0`, text: left }] });
+  }
+  return next;
+}
+
+/** Where a new block goes that is put behind the one at `index`: a paragraph, the pictures in it
+ *  and its page break are one paragraph of the file, which nothing can be put into. */
+export function indexBehind(blocks: NativeDocxBlock[], index: number): number {
+  const paragraphOf = (block?: NativeDocxBlock) => /^(?:paragraph|image|page-break)-(\d+)(?:-|$)/.exec(block?.id ?? '')?.[1];
+  const own = paragraphOf(blocks[index]);
+  let at = index + 1;
+  while (own !== undefined && paragraphOf(blocks[at]) === own) at += 1;
+  return at;
+}
+
+export type NativeDocxPlacedCell = { cell: NativeDocxTableCell; column: number };
+
+/** The grid of a table: how many columns it has, and in which column each cell starts beside the
+ *  cells that reach down from the rows above. */
+export function tableGrid(table: NativeDocxTable): { columns: number; rows: NativeDocxPlacedCell[][] } {
+  // For each column: the first row that is free again.
+  const free: number[] = [];
+  let columns = 1;
+  const rows = table.rows.map((row, rowIndex) => {
+    let column = row.grid_before ?? 0;
+    return row.cells.map((cell) => {
+      while ((free[column] ?? 0) > rowIndex) column += 1;
+      const placed = { cell, column };
+      for (let i = 0; i < Math.max(1, cell.column_span); i += 1, column += 1) free[column] = rowIndex + Math.max(1, cell.row_span);
+      columns = Math.max(columns, column);
+      return placed;
+    });
+  });
+  return { columns, rows };
+}
+
+/** The run of a paragraph that has none, for what is typed into it. */
+export function emptyRun(paragraphId: string): NativeDocxRun {
+  return {
+    id: `${paragraphId}-run-0`, text: '', bold: false, italic: false, underline: false,
+    font_name: 'Arial', font_size_pt: 11, color: '', highlight: '',
+  };
 }
 
 export function createEmptyNativeDocx(path = '', title = 'Document'): NativeDocxDocument {
@@ -438,19 +548,7 @@ export function createEmptyNativeDocx(path = '', title = 'Document'): NativeDocx
             page_break_before: false,
             keep_with_next: false,
             keep_together: false,
-            runs: [
-              {
-                id: 'paragraph-0-run-0',
-                text: '',
-                bold: false,
-                italic: false,
-                underline: false,
-                font_name: 'Arial',
-                font_size_pt: 11,
-                color: '',
-                highlight: '',
-              },
-            ],
+            runs: [emptyRun('paragraph-0')],
           },
         ],
       },

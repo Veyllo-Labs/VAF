@@ -25,8 +25,8 @@ export type EditorFileInfo = {
     editCopy: string | null;
     /** The save that brought the editor to this file from another: the file it was saved
      *  from, what the in-place save would have lost (`editorFile.loss_*`), and whether that
-     *  file was a chat attachment (its copy lands in the chat). Set by the grid editor, never
-     *  by a load; cleared when the person dismisses the notice. */
+     *  file was a chat attachment (its copy lands in the chat). Set by the grid and the Word
+     *  editor, never by a load; cleared when the person dismisses the notice. */
     savedFrom?: { path: string; lost: string[]; attachment?: boolean } | null;
     /** What the last grid save said about the workbook's formulas (web/lib/workbookEdit.ts
      *  `recalcNotice`), until dismissed. */

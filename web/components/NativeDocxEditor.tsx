@@ -31,9 +31,13 @@ import {
   collectBlockRanges,
   cloneNativeDocx,
   createEmptyNativeDocx,
+  emptyRun,
   flattenNativeDocxText,
   flattenParagraphText,
+  indexBehind,
   replaceRunsText,
+  setRunsEverywhere,
+  tableGrid,
 } from '@/lib/docxNative';
 
 type SelectionRangePayload = { start: number; end: number; documentId: string };
@@ -165,9 +169,7 @@ function splitLineForPagination(text: string, maxChars: number): string[] {
 function splitParagraphForPagination(paragraph: NativeDocxParagraph, contentWidthMm: number): ParagraphPaginationSlice[] {
   const text = flattenParagraphText(paragraph);
   const lines = text.split(/\r?\n/);
-  const templateRun = paragraph.runs[0] ?? {
-    id: `${paragraph.id}-run-0`, text: '', bold: false, italic: false, underline: false, font_name: 'Arial', font_size_pt: 11, color: '', highlight: '',
-  };
+  const templateRun = paragraph.runs[0] ?? emptyRun(paragraph.id);
   const charsPerLine = paragraphCharsPerLine(contentWidthMm);
   const slices: ParagraphPaginationSlice[] = [];
   let offset = 0;
@@ -235,9 +237,7 @@ function createParagraphSlice(
   endOffset: number,
   sliceIndex: number
 ): ParagraphPaginationSlice {
-  const templateRun = paragraph.runs[0] ?? {
-    id: `${paragraph.id}-run-0`, text: '', bold: false, italic: false, underline: false, font_name: 'Arial', font_size_pt: 11, color: '', highlight: '',
-  };
+  const templateRun = paragraph.runs[0] ?? emptyRun(paragraph.id);
   const text = fullText.slice(startOffset, endOffset);
   return {
     sliceIndex,
@@ -300,8 +300,15 @@ function createPreviewNode(measureDocument: Document, block: NativeDocxBlock): H
     const tbody = measureDocument.createElement('tbody');
     block.rows.forEach((row) => {
       const tr = measureDocument.createElement('tr');
+      if (row.grid_before) {
+        const free = measureDocument.createElement('td');
+        free.colSpan = row.grid_before;
+        tr.appendChild(free);
+      }
       row.cells.forEach((cell) => {
         const td = measureDocument.createElement('td');
+        td.colSpan = cell.column_span;
+        td.rowSpan = cell.row_span;
         td.style.border = '1px solid #d1d5db';
         td.style.padding = '4px 8px';
         td.style.verticalAlign = 'top';
@@ -680,13 +687,7 @@ function normalizeFontSize(value: string): number {
 
 function ensureParagraphHasRun(paragraph: NativeDocxParagraph): NativeDocxParagraph {
   if (paragraph.runs.length > 0) return paragraph;
-  return {
-    ...paragraph,
-    runs: [{
-      id: `${paragraph.id}-run-0`, text: '', bold: false, italic: false, underline: false,
-      font_name: 'Arial', font_size_pt: 11, color: '', highlight: '',
-    }],
-  };
+  return { ...paragraph, runs: [emptyRun(paragraph.id)] };
 }
 
 /**
@@ -1042,7 +1043,7 @@ export default function NativeDocxEditor({
       dirtyRef.current = stillDirty;
       onDirtyChange?.(stillDirty);
       if (outcome.redirected && outcome.path) {
-        onRetarget?.(outcome.path, info);
+        onRetarget?.(outcome.path, { ...info, savedFrom: { path: filePath, lost: outcome.lost } });
       } else {
         const next = { ...(fileInfo || info), revision: outcome.revision };
         setFileInfo(next);
@@ -1187,7 +1188,7 @@ export default function NativeDocxEditor({
         const { paragraphs } = selectedBlock.kind === 'header' ? section.header : section.footer;
         const p = paragraphs[selectedBlock.paragraphIndex];
         const edited = updater(ensureParagraphHasRun(p));
-        paragraphs[selectedBlock.paragraphIndex] = withEditedText(p, edited, flattenParagraphText(edited));
+        setRunsEverywhere(d, selectedBlock.kind, withEditedText(p, edited, flattenParagraphText(edited)));
         return d;
       }
       const b = section.blocks[selectedBlock.blockIndex];
@@ -1226,7 +1227,7 @@ export default function NativeDocxEditor({
       } else {
         newBlock = { id: `p-${ts}`, type: 'paragraph', style_name: 'Normal', alignment: 'left', list_kind: 'none', list_level: 0, page_break_before: false, keep_with_next: false, keep_together: false, runs: [{ id: `p-${ts}-run0`, text: '', bold: false, italic: false, underline: false, font_name: 'Arial', font_size_pt: 11, color: '', highlight: '' }] };
       }
-      d.sections[si].blocks.splice(after + 1, 0, newBlock);
+      d.sections[si].blocks.splice(indexBehind(d.sections[si].blocks, after), 0, newBlock);
       return d;
     });
   };
@@ -1382,6 +1383,13 @@ export default function NativeDocxEditor({
         onOverwrite={() => void saveDocument({ overwrite: true })}
         onOpenCopy={onOpenFile}
         onDismiss={() => onExternalChangeHandled?.()}
+        currentPath={filePath}
+        onDismissSavedFrom={() => {
+          if (!fileInfo) return;
+          const next = { ...fileInfo, savedFrom: null };
+          setFileInfo(next);
+          onFileInfo?.(next);
+        }}
       />
 
       {/* Warnings banner */}
@@ -1542,19 +1550,31 @@ function InlineTableEditor({ table, onChange, onDelete, onInsertToChat }: {
   table: NativeDocxTable; onChange: (t: NativeDocxTable, cellKey?: string) => void; onDelete?: () => void; onInsertToChat?: () => void;
 }) {
   const t = useTranslations('wordEditor');
-  const updateCell = (ri: number, ci: number, val: string) => {
-    onChange({ ...table, rows: table.rows.map((row, rIdx) => rIdx !== ri ? row : { ...row, cells: row.cells.map((cell, cIdx) => cIdx !== ci ? cell : { ...cell, paragraphs: cell.paragraphs.map((p, pIdx) => pIdx !== 0 ? p : { ...p, runs: p.runs.map((r, rI) => rI !== 0 ? r : { ...r, text: val }) }) }) }) }, `${ri}:${ci}`);
+  const updateParagraph = (ri: number, ci: number, pi: number, text: string) => {
+    onChange({
+      ...table,
+      rows: table.rows.map((row, r) => (r !== ri ? row : {
+        ...row,
+        cells: row.cells.map((cell, c) => (c !== ci ? cell : {
+          ...cell,
+          paragraphs: cell.paragraphs.map((p, i) => (i !== pi ? p : { ...p, runs: replaceRunsText(ensureParagraphHasRun(p).runs, text) })),
+        })),
+      })),
+    }, `${ri}:${ci}:${pi}`);
   };
+  // The cells stand where the page shows them, a merged one over all its places, with one box for
+  // each paragraph: a box for the whole cell could not say which paragraph a line belongs to.
+  const { columns, rows } = tableGrid(table);
   return (
     <div data-export-ignore="true" className="mt-2 rounded-xl border border-gray-200 bg-white p-3 shadow-lg" onClick={(e) => e.stopPropagation()}>
-      <div className="space-y-1.5">
-        {table.rows.map((row, ri) => (
-          <div key={row.id} className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${row.cells.length}, 1fr)` }}>
-            {row.cells.map((cell, ci) => (
-              <textarea key={cell.id} value={cell.paragraphs.map((p) => flattenParagraphText(p)).join('\n')} onChange={(e) => updateCell(ri, ci, e.target.value)} className="h-16 resize-y rounded border border-gray-200 bg-gray-50 p-2 text-xs text-gray-800 focus:border-blue-400 focus:outline-none" />
+      <div className="grid gap-1.5 overflow-x-auto" style={{ gridTemplateColumns: `repeat(${columns}, minmax(3.5rem, 1fr))` }}>
+        {rows.map((cells, ri) => cells.map(({ cell, column }, ci) => (
+          <div key={cell.id} className="flex min-w-0 flex-col gap-1" style={{ gridColumn: `${column + 1} / span ${Math.max(1, cell.column_span)}`, gridRow: `${ri + 1} / span ${Math.max(1, cell.row_span)}` }}>
+            {cell.paragraphs.map((p, pi) => (
+              <textarea key={p.id} value={flattenParagraphText(p)} onChange={(e) => updateParagraph(ri, ci, pi, e.target.value)} className={cn('flex-1 resize-y rounded border border-gray-200 bg-gray-50 p-2 text-xs text-gray-800 focus:border-blue-400 focus:outline-none', cell.paragraphs.length > 1 ? 'min-h-9' : 'min-h-16')} rows={1} />
             ))}
           </div>
-        ))}
+        )))}
       </div>
       <div className="mt-2 flex items-center gap-2">
         {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{t('deleteTable')}</button>}
@@ -1684,8 +1704,9 @@ function DocxBlockPreview({
         <tbody>
           {block.rows.map((row) => (
             <tr key={row.id}>
+              {!!row.grid_before && <td colSpan={row.grid_before} />}
               {row.cells.map((cell) => (
-                <td key={cell.id} className="border border-gray-300 px-2 py-1 align-top">
+                <td key={cell.id} colSpan={cell.column_span} rowSpan={cell.row_span} className="border border-gray-300 px-2 py-1 align-top">
                   {cell.paragraphs.map((p) => <div key={p.id}>{flattenParagraphText(p) || '\u00A0'}</div>)}
                 </td>
               ))}

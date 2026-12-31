@@ -297,3 +297,164 @@ def test_a_heading_or_header_is_edited_whole(tmp_path):
                    "Report 2026 draft",
                    [["Letter ", False, False], ["2026", True, False], [" final", False, False]],
                    [["Report ", False, True], ["2026", True, True], [" draft", False, True]]]
+
+
+def _cell(key, *texts, across=1, down=1):
+    return {"id": key, "column_span": across, "row_span": down,
+            "paragraphs": [_paragraph(f"{key}-p-{i}", text) for i, text in enumerate(texts)]}
+
+
+def _table(*rows):
+    return {"id": "table-0", "type": "table", "style_name": "", "rows": [
+        {"id": f"r{i}", "cells": list(cells)} for i, cells in enumerate(rows)]}
+
+
+def _with(*blocks, header=(), sections=1):
+    doc = _document()
+    doc["sections"] = [{**doc["sections"][0], "id": f"section-{n}", "blocks": list(blocks) if not n else [],
+                        "header": {"paragraphs": list(header)}} for n in range(sections)]
+    return doc
+
+
+def _replaced(doc, old, new, nth=0):
+    """What the agent's edit of ``old``, a stretch of the document's text, leaves: the text of
+    each cell, header paragraph and other block."""
+    return _run(_LIB, f"""(() => {{
+      const doc = {json.dumps(doc)}; const ranges = m.collectBlockRanges(doc);
+      let all = ''; ranges.forEach((r) => {{ all = all.padEnd(r.start, '\\n') + r.text; }});
+      const parts = all.split({json.dumps(old)}); const start = parts.slice(0, {nth} + 1).join({json.dumps(old)}).length;
+      if (parts.length < {nth} + 2) throw new Error('not there: ' + all);
+      const next = m.replaceTextInNativeDocx(doc, start, start + {len(old)}, {json.dumps(new)});
+      const text = (p) => m.flattenParagraphText(p);
+      return next.sections.map((s) => [...s.header.paragraphs.map(text), ...s.blocks.map((b) => b.type === 'table'
+        ? b.rows.map((r) => r.cells.map((c) => c.paragraphs.map(text).join('/')))
+        : b.type === 'paragraph' ? b.runs.map((r) => r.text) : b.alt_text ?? '')]); }})()""")
+
+
+def test_an_edit_of_the_agent_reaches_the_text_of_a_table():
+    """MEASURED: the agent's edit of a table's text changed nothing, and the tool said it had.
+    MUTATION: drop the branch for tables - red."""
+    doc = _with(_paragraph("paragraph-9", "Before"), _table(
+        [_cell("a", "Item"), _cell("b", "Price")],
+        [_cell("c", ""), _cell("d", "")], [_cell("e", "Tea", "green"), _cell("f", "3 Euro")]))
+
+    def table(old, new, nth=0):
+        before, rows = _replaced(doc, old, new, nth)[0]
+        return before, rows
+
+    empty = ["", ""]
+    assert table("Price", "Cost") == (["Before"], [["Item", "Cost"], empty, ["Tea/green", "3 Euro"]])
+    assert table("green", "black")[1][2] == ["Tea/black", "3 Euro"]
+    # Two cells in one stretch, each word in its cell; a cell nobody named keeps its paragraphs.
+    assert table("Item | Price", "Item | Cost")[1][0] == ["Item", "Cost"]
+    assert table("Price\nTea green | 3", "Cost\nTea green | 4")[1] == [["Item", "Cost"], empty, ["Tea/green", "4 Euro"]]
+    # Another number of cells: no word is lost, what is left over stands in the last one.
+    assert table("Item | Price", "One | Two | Three")[1][0] == ["One", "Two | Three"]
+    assert table("Item | Price", "One")[1][0] == ["One", ""]
+    assert table("Item | Price\nTea green | 3 Euro", "a\nb | c") == (["Before"], [["a", "b"], empty, ["c/", ""]])
+    # Across the paragraph before the table.
+    assert table("Before\nItem", "Now") == (["Now"], [["", "Price"], empty, ["Tea/green", "3 Euro"]])
+
+
+def test_an_edit_of_the_agent_is_never_dropped():
+    """MUTATIONS, one each - red: collapse the runs to the first; edit one of the sections that
+    show the header; count content the editor does not show as the place of the words."""
+    words = _paragraph("paragraph-0", "Plain, ", "bold", " and plain.")
+    assert _replaced(_with(words), "and plain", "and simple")[0] == [["Plain, ", "bold", " and simple."]]
+    head = _paragraph("section-0-header-paragraph-0", "Report ", "2026")
+    doc = _with(words, header=[head], sections=3)
+    assert [s[0] for s in _replaced(doc, "2026", "2027", nth=1)] == ["Report 2027"] * 3
+    hidden = {"id": "unsupported-1", "type": "unsupported", "label": "Block", "xml_tag": "", "xml_payload": ""}
+    assert _replaced(_with(hidden), "[Block]", "words")[0] == ["", ["words"]]
+    assert _replaced(_with(hidden, words), "[Block]\nPlain", "Simple")[0] == ["", ["Simple, ", "bold", " and plain."]]
+    image = {"id": "image-1-0-0", "type": "image", "alt_text": "", "filename": "p.png"}
+    assert _replaced(_with(image), "p.png", "A tree")[0] == ["A tree"]
+
+
+_FUZZ_TABLE = r"""(() => {
+  let x = 977; const next = (n) => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % n; };
+  const bits = ['ab', ' ', 'C', '7', '|', ' | ', '\n', '.']; const letters = (t) => t.replace(/[\s|]/g, '');
+  const some = (n) => Array.from({ length: next(n) }, () => bits[next(bits.length)]).join('');
+  for (let k = 0; k < 4000; k += 1) {
+    const cell = (id) => ({ id, column_span: 1, row_span: 1, paragraphs: Array.from({ length: 1 + next(2) }, (_, i) => ({
+      id: id + i, runs: Array.from({ length: next(3) }, (_, j) => ({ id: id + i + j, text: some(4) })) })) });
+    const table = { id: 'table-1', type: 'table', rows: Array.from({ length: 1 + next(3) }, (_, r) => ({ id: 'r' + r,
+      cells: Array.from({ length: 1 + next(3) }, (_, c) => cell(r + '.' + c + '.')) })) };
+    const doc = { sections: [{ header: { paragraphs: [] }, footer: { paragraphs: [] }, blocks: [table] }] };
+    const text = m.flattenBlockText(table); if (!text) continue;
+    const start = next(text.length), end = start + 1 + next(text.length - start), added = some(6);
+    const after = m.flattenBlockText(m.replaceTextInNativeDocx(doc, start, end, added).sections[0].blocks[0]);
+    // Whatever becomes of the bars and lines between cells, the words are those asked for.
+    if (letters(after) !== letters(text.slice(0, start) + added + text.slice(end))) return [k, text, start, end, added, after];
+  }
+  return 'ok';
+})()"""
+
+
+def test_fuzz_the_agents_edits_of_a_table():
+    assert _run(_LIB, _FUZZ_TABLE) == "ok"
+
+
+def test_the_undo_steps_share_the_opened_file():
+    """Up to 134 MB of text for a document of 100 MB, and one clone for each step. MUTATION:
+    clone the whole model as JSON - red."""
+    out = _run(_LIB, "(() => { const d = m.createEmptyNativeDocx(); d.source = Object('file');"
+                     "const c = m.cloneNativeDocx(d); return [c.source === d.source, c.sections !== d.sections,"
+                     "'source' in m.cloneNativeDocx(m.createEmptyNativeDocx())]; })()")
+    assert out == [True, True, False]
+
+
+def test_a_new_block_never_splits_a_paragraph_from_its_picture():
+    """MUTATION: put the block right behind the selected one - red."""
+    ids = ["paragraph-1", "image-1-2-0", "page-break-1", "paragraph-10", "p-17", "p-18"]
+    out = _run(_LIB, f"{json.dumps(ids)}.map((_, i, all) => m.indexBehind(all.map((id) => ({{ id }})), i))")
+    assert out == [3, 3, 3, 4, 5, 6]
+
+
+def test_a_merged_cell_has_its_places_in_the_grid():
+    table = _table([_cell("a", "x", across=2, down=2), _cell("b", "y")], [_cell("c", "z", down=2)],
+                   [_cell("d", "w", across=2)], [_cell("e", "v")])
+    table["rows"][3]["grid_before"] = 1
+    out = _run(_LIB, f"(() => {{ const g = m.tableGrid({json.dumps(table)});"
+                     "return [g.columns, g.rows.map((r) => r.map((c) => c.column))]; })()")
+    assert out == [3, [[0, 2], [2], [0], [1]]]
+
+
+def test_the_page_its_measure_and_the_cell_boxes_all_show_the_merge():
+    """MUTATION: leave the spans out of any of the three - red."""
+    measured = _SRC[_SRC.index("function createPreviewNode("):_SRC.index("function createMeasureHost(")]
+    assert "td.colSpan = cell.column_span;" in measured and "td.rowSpan = cell.row_span;" in measured
+    assert "free.colSpan = row.grid_before;" in measured
+    page = _SRC[_SRC.index("function DocxBlockPreview("):]
+    assert "colSpan={cell.column_span} rowSpan={cell.row_span}" in page
+    assert "<td colSpan={row.grid_before} />" in page
+    boxes = _SRC[_SRC.index("function InlineTableEditor("):_SRC.index("function InlineImageEditor(")]
+    assert "tableGrid(table)" in boxes and "gridColumn:" in boxes and "gridRow:" in boxes
+
+
+def test_a_box_of_a_cell_edits_its_own_paragraph():
+    """MEASURED: a cell had one box, whose text went into the first run of its first paragraph
+    while the other paragraphs stayed, so the text stood there twice."""
+    boxes = _SRC[_SRC.index("function InlineTableEditor("):_SRC.index("function InlineImageEditor(")]
+    update = boxes[boxes.index("  const updateParagraph ="):boxes.index("  // The cells stand where")]
+    table = _table([_cell("a", "x"), _cell("b", "first line", "second")])
+    out = _run(_LIB, f"""(() => {{ const table = {json.dumps(table)}; let out = null;
+      const onChange = (t, key) => {{ out = [t.rows[0].cells.map((c) => c.paragraphs.map((p) => m.flattenParagraphText(p))), key]; }};
+      const ensureParagraphHasRun = (p) => p, replaceRunsText = m.replaceRunsText;
+      {update.replace('ri: number, ci: number, pi: number, text: string', 'ri, ci, pi, text')}
+      updateParagraph(0, 1, 0, 'first long line'); return out; }})()""")
+    assert out == [[["x"], ["first long line", "second"]], "0:1:0"]
+
+
+def test_a_save_into_the_copy_says_why():
+    """The host shows the copy from then on; its notice names the file and what it kept.
+    MUTATION: hand the parent the new file without `savedFrom` - red."""
+    save = _slice("const saveDocument = async", "  // Native bridge")
+    assert "savedFrom: { path: filePath, lost: outcome.lost }" in save
+    banner = _COMPONENT[_COMPONENT.index("saveError={saveError}"):]
+    banner = banner[:banner.index("/>")]
+    assert "currentPath={filePath}" in banner and "savedFrom: null" in banner
+    for lang in ("en", "de", "ja", "ko", "th", "tr", "zh"):
+        said = json.loads((_LIB.parents[1] / f"messages/{lang}.json").read_text(encoding="utf-8"))["editorFile"]
+        from vaf.core.office_convert import LOSS_CODES
+        assert {f"loss_{code}" for code in LOSS_CODES["word"]} <= set(said), lang

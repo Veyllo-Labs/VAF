@@ -41,7 +41,8 @@ flowchart TD
     nativeModel --> nativeEditor[NativeDocxEditor]
     nativeEditor --> nativeModel
     nativeModel --> saveApi[POST_api_file_save_docx_native]
-    saveApi --> savedDocx[SavedDOCX]
+    docxFile -->|"source, unchanged"| saveApi
+    saveApi --> savedDocx[OpenedDOCXWithTheEdits]
     nativeModel --> pdfExport[PreviewHTML_to_PDF]
     nativeModel --> agentText[FlattenedPlainTextForAgent]
 ```
@@ -58,10 +59,11 @@ flowchart TD
 - `vaf/core/office_convert.py`
   - Runs that import (`convert(..., want="model")`) in the isolated worker that also reads Excel
     workbooks ([EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md#isolation-the-worker-process)). Opening a
-    file is one request, which returns the finished JSON and what a save would lose
-    (`X-VAF-Loss`). A style is looked up once per document, not once per paragraph and run.
+    file is one request, which returns the finished JSON. A style is looked up once per document,
+    not once per paragraph and run. Saving (`save_word`) runs in a worker too.
 - `vaf/core/docx_export.py`
-  - Exports the native model back to `.docx`.
+  - Changes the edited places in the opened document (`patch_native_docx`), and writes a model that
+    has no document yet into a new one (`render_native_docx`).
 - `vaf/harness/web_server.py`
   - Exposes the native editor endpoints:
   - `GET /api/file/docx-model`
@@ -103,9 +105,10 @@ The native DOCX editor currently supports these concepts directly:
 - run-level text with bold/italic/underline
 - font family and font size
 - bullet and numbered lists
-- tables
-- images; the export writes `alt_text` as a line below the picture, so the import leaves it empty (the words beside a picture are a paragraph of their own)
-- headers and footers
+- tables, with cells merged across and down
+- images; `alt_text` is the picture's own description in the file, empty when it has none (the words beside a picture are a paragraph of their own)
+- text in links, content controls and fields such as a page number
+- headers and footers; one a section continues from the section before is one header
 - page breaks
 - section properties at import/export level
 - DIN A4 page layout with fixed dimensions
@@ -113,7 +116,59 @@ The native DOCX editor currently supports these concepts directly:
 - inline paragraph editing (click-to-edit directly in the page preview)
 - undo and redo over the document model (a bounded snapshot history, see "Undo And Redo")
 
-Unsupported or partially supported OOXML content is not silently discarded in the editor model. Instead, it is represented as a warning or an `unsupported` block so the limitation is visible. It cannot be written back, though: the export writes a placeholder paragraph for an `unsupported` block, and comments and tracked changes have no place in the model at all, whether the change is in the text, a header or a footer. The model holds one header and one footer per section, so those that the first page or the even pages have of their own are not in it either; after a save such a page would show the section's ordinary header and footer. That counts as a loss also where the page's own is empty, such as a cover page without the letterhead (`first_or_even_headers`). The model also takes only the runs that stand directly in a paragraph, and pictures only from the text itself: everything else that shows text or a picture is reported as `content_left_out`. That covers links, content controls, fields (a page number too), text boxes, footnote marks, formulas, tables within tables, and tables, pictures and content controls in a header or footer. The model has no merged cells either: its table is a plain grid, so a cell merged across columns or down rows would come back as one cell for each place, all with the same text, and a row that starts further right would move to the left edge, under other headings (`table_layout`). The check (`_content_left_out` in `vaf/core/office_convert.py`) keeps no list of such elements: whatever is not a run the model takes and has something to show counts, so an element nobody thought of is reported and not lost. So a document holding any of these is never saved over - the first save goes to one copy, `<name> (bearbeitet).docx`, and the editor works on in it (see "A save never overwrites silently" in [WEB_UI.md](../web-ui/WEB_UI.md)). Every save names the revision the model was loaded from (`base_revision`), and a load that fails leaves the editor without a model and with Save locked, never with an empty document that would erase the file.
+## Saving: The Opened File Is Changed, Not Rebuilt
+
+A Word file holds far more than the editor shows. So a save does not write the model into a new
+file: it changes the edited places in the file that was opened, and leaves everything else as it
+is. The steps:
+
+1. `GET /api/file/docx-model` answers with the model and, in its field `source`, the opened file
+   itself (base64), with its SHA-256 as `source_revision`. The server keeps nothing between opening
+   and saving.
+2. The editor changes the model and never looks into `source`. All undo steps share one.
+3. `POST /api/file/save-docx-native` sends the model back. The server checks that `source` matches
+   `source_revision` and hands both to the reader's worker process (`office_convert.save_word`),
+   which imports `source` again and compares each block with the model of the same id
+   (`patch_native_docx` in `vaf/core/docx_export.py`). What is equal is not touched. Without any
+   difference the saved file is the opened one, byte for byte.
+4. In a changed paragraph the new text goes into the runs that are there, so links, footnote marks,
+   comments, pictures and content controls keep their places. The text a field shows can be edited
+   around: a page number stays a page number, and what is typed beside it stands beside it. Of the
+   format only what changed is written.
+
+A paragraph with a list or a style the document does not have (one written elsewhere has no
+numbering, for example) brings the definition with it, under a number that is free. A section
+keeps its page setup when its last paragraph is deleted.
+
+**What still counts as a loss.** Only what goes with something the person deleted, and only when
+the editor did not show it: a text box, footnote mark, formula or symbol (`content_left_out`), a
+comment (`comments`), a tracked change (`tracked_changes`), or a block shown as "unsupported"
+(`unsupported_block`). A table whose rows or cells were changed by another interface is written
+anew and counts as `content_left_out` too. Such a save goes to one copy, `<name> (bearbeitet).docx`,
+the answer names the reasons (`lost`), the banner says them, and the editor works on in the copy
+(see "A save never overwrites silently" in [WEB_UI.md](../web-ui/WEB_UI.md)). Undoing the deletion
+and saving brings the block back with everything in it, because `source` still holds it. A link, a
+page number or a picture that was shown is deleted like any other text and is no loss.
+
+**Merged cells.** The model shows a merged cell once, in its first place, with `column_span` and
+`row_span`; `grid_before` of a row is the number of columns left free before it. The merge itself is
+a property of the file and stays. The same reading (`shown_cells` in `vaf/core/docx_import.py`)
+gives the agent's text and the simple preview.
+
+**Without `source`.** A model that has no `source` is a new document and is written into a new
+file. Over a file that is already there it goes to the copy, because what the file holds beyond
+the model is not known.
+
+**Limits.** A document over 100 MB is not opened and not saved. The model and the file travel
+together, so a document with pictures is sent twice. Named boundaries: text boxes, formulas,
+footnote marks and tables within cells stay in the file and are not shown; a paragraph with a
+numbering but no bullet style is shown as "1."; a block another interface puts between a paragraph
+and the picture or page break of the same paragraph stands behind them afterwards; changing a
+picture's size or place is not saved.
+
+Every save names the revision the model was loaded from (`base_revision`), and a load that fails
+leaves the editor without a model and with Save locked, never with an empty document that would
+erase the file.
 
 ## Pagination
 
@@ -209,7 +264,7 @@ This means:
 - the editor remains model-driven internally
 - `editor_apply_edit` can update the native document model for DOCX sessions
 - marked selections can still be sent to the agent as explicit replacement ranges
-- unmarked edits can target exact snippets from the current editor document
+- unmarked edits can target exact snippets from the current editor document, in paragraphs, table cells, picture descriptions, headers and footers
 
 The agent does **not** receive the full OOXML structure in normal chat turns.
 
@@ -266,12 +321,11 @@ Future expansion areas:
 
 - page position indicator (current page / total pages)
 - footnotes and endnotes
-- fields and placeholders
-- table merges and richer layout semantics
+- inserting fields and placeholders
+- merging and splitting table cells
 - section breaks and page setup editing in the UI
 - richer image positioning
 - TOC field support
-- stronger roundtrip handling for complex foreign DOCX files
 
 ## Practical Rule For Future Changes
 

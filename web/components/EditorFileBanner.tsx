@@ -13,9 +13,9 @@ import type { EditorFileInfo, SaveConflict } from '@/lib/editorFile';
  * it while the draft was open, the agent opened another file while this draft has unsaved
  * changes, it could not be loaded, or a save failed (the draft stays in the editor and the
  * notice offers to save again). A save that fails while one of the notices about the file
- * stands is said below that notice, whose own choices, or Save, are the answer. Last, the grid editor's note that a save went to a copy
- * (`info.savedFrom`): the attached workbook stays as it was, or the in-place save would have
- * lost what the reasons name. Each states what happened and offers what the person can do;
+ * stands is said below that notice, whose own choices, or Save, are the answer. Last, the note
+ * of the grid or the Word editor that a save went to a copy (`info.savedFrom`): the attached
+ * workbook stays as it was, or the in-place save would have lost what the reasons name. Each states what happened and offers what the person can do;
  * the draft is never thrown away without a click.
  */
 export default function EditorFileBanner({

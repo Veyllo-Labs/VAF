@@ -89,7 +89,7 @@ from vaf.core.whatsapp_auth import (
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
 from vaf.core import whatsapp_send
 from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 from vaf.core.whatsapp_send import WHATSAPP_CAPTION_LIMIT, chunk_whatsapp_text
 
 logger = logging.getLogger("vaf.api.whatsapp_bridge")

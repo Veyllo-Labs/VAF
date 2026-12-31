@@ -1850,7 +1850,8 @@ The native DOCX editor uses dedicated backend endpoints instead of the legacy HT
   - A model without `source` is written as a new document. After that first save, load the model
     of the new file and go on with it: the one you sent still has no `source`. Over a file that
     exists, a copy included, a model without `source` goes to that file's copy, as does a save to
-    another file than the one named by the model's `path`.
+    another file than the one named by the model's `path`. One exception: the opened file's own
+    edit copy, where an earlier save may have gone, is saved in place by a model with its `source`.
   - 422 with `detail` `{"code", "message"}` when `source` does not match `source_revision`, or the
     document cannot be saved here (it would be too large to open again, is damaged or is not a Word
     file). 503 with `detail`

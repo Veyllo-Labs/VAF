@@ -607,8 +607,8 @@ _TRACKED = tuple(W + name for name in (
     "trPrChange", "tcPrChange", "numberingChange", "cellIns", "cellDel", "cellMerge",
     *(f"{what}Range{end}" for end in ("Start", "End") for what in (
         "moveFrom", "moveTo", "customXmlIns", "customXmlDel", "customXmlMoveFrom", "customXmlMoveTo"))))
-# Not `tblGridChange`: Google Docs writes one into every table, and beside a tracked change of a
-# table stands a mark of its own. Later versions name others, each with the person who made it.
+# `tblGridChange` is judged by what it holds (`_grid_changed`). Later versions name others, each
+# with the person who made it.
 _AUTHOR = W + "author"
 _COMMENTED = tuple(W + name for name in ("commentReference", "commentRangeStart", "commentRangeEnd"))
 _EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
@@ -639,9 +639,20 @@ def _losses_of(element, pictures=None) -> set:
     return lost
 
 
+def _grid_changed(change) -> bool:
+    """Whether the column widths a `tblGridChange` keeps are others than the table's. It names no
+    author, and Google Docs writes one into every table, with the same widths or none."""
+    def widths(grid):
+        return [column.get(W + "w") for column in grid.iterfind(W + "gridCol")]
+
+    before = [width for grid in change.iterfind(W + "tblGrid") for width in widths(grid)]
+    return bool(before) and before != widths(change.getparent())
+
+
 def _tracked(element) -> bool:
     return next(element.iter(*_TRACKED), None) is not None or any(
-        _AUTHOR in e.attrib for e in element.iter("*"))
+        _AUTHOR in e.attrib for e in element.iter("*")) or any(
+        map(_grid_changed, element.iter(W + "tblGridChange")))
 
 
 def _shows_something(element) -> bool:

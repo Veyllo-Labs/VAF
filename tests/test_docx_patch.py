@@ -655,13 +655,18 @@ def test_a_tracked_change_of_a_table_is_named_when_it_is_deleted(tmp_path, table
     assert save(data, model)[1] == ("tracked_changes",)
 
 
-def test_the_grid_google_docs_writes_into_every_table_is_no_tracked_change(tmp_path):
-    data = _doc("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='900'/><w:tblGridChange w:id='0'><w:tblGrid>"
-                "<w:gridCol w:w='900'/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr>"
-                + _tc("own") + "</w:tr></w:tbl>")
+@pytest.mark.parametrize("before, code", [
+    ("<w:tblGrid><w:gridCol w:w='900'/><w:gridCol w:w='700'/></w:tblGrid>", ()), ("", ()), ("<w:tblGrid/>", ()),
+    ("<w:tblGrid><w:gridCol w:w='800'/><w:gridCol w:w='800'/></w:tblGrid>", ("tracked_changes",)),
+    ("<w:tblGrid><w:gridCol w:w='900'/></w:tblGrid>", ("tracked_changes",)),
+], ids=["the_same", "without_a_grid", "an_empty_grid", "other_widths", "a_column_less"])
+def test_a_kept_grid_is_a_tracked_change_when_it_differs(tmp_path, before, code):
+    """Google Docs writes one into every table without a change; a real one names no author."""
+    data = _doc("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='900'/><w:gridCol w:w='700'/><w:tblGridChange "
+                f"w:id='0'>{before}</w:tblGridChange></w:tblGrid><w:tr>{_tc('own')}{_tc('two')}</w:tr></w:tbl>")
     model = opened(data, tmp_path)
     model["sections"][0]["blocks"] = blocks(model)[1:]
-    assert save(data, model)[1] == ()
+    assert save(data, model)[1] == code
 
 
 def test_text_beside_a_field_does_not_repeat_a_recorded_change(tmp_path):

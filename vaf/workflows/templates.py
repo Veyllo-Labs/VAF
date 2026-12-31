@@ -297,11 +297,9 @@ def get_workflow_templates() -> Dict[str, Dict[str, Any]]:
 def is_builtin_workflow(workflow_id: str) -> bool:
     """True when `workflow_id` names a built-in template (a file of BUILTIN_WORKFLOWS_DIR),
     whether or not a user workflow of the same id overrides it. Reads no file and runs
-    nothing; an id that is not one plain entry name is no built-in."""
-    name = str(workflow_id or "")
-    if not name or name == "__init__" or "/" in name or "\\" in name or name in (".", ".."):
-        return False
-    return (BUILTIN_WORKFLOWS_DIR / f"{name}.py").is_file()
+    nothing. The id is compared with the names that are there and never joined to a path: a
+    drive name on Windows would leave the folder, and an over-long id would raise."""
+    return workflow_id in {p.stem for p in BUILTIN_WORKFLOWS_DIR.glob("*.py")} - {"__init__"}
 
 
 def get_template(name: str) -> Dict[str, Any]:

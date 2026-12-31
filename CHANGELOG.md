@@ -325,6 +325,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   their own, and umlauts are kept as ae, oe, ue. A name that starts with a digit works too.
 - Notes and to-dos saved without an account now appear in the calendar of the machine's owner,
   including those already stored.
+- For applications built on VAF: an agent's own listener also hears a workflow's timeout warning.
 
 ### Security
 

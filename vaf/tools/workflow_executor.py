@@ -10,6 +10,7 @@ Allows the Main Agent to manually execute a workflow when:
 - User explicitly requests a workflow
 """
 
+import contextvars
 import os
 import sys
 import threading
@@ -477,10 +478,10 @@ class ExecuteWorkflowTool(BaseTool):
                         _stop_event.set()
                         break
 
-            # Named boundary: a bare thread, so its warning carries no producer stamp. It names
-            # the chat, which is all VAF's web listener routes by; a listener added on the agent
-            # (agent.add_event_listener) does not hear it, a process listener does.
-            threading.Thread(target=_watchdog_thread, daemon=True, name="wf-watchdog").start()
+            # In this call's context: the warning then carries the producer's stamp, and a
+            # listener added on the agent (agent.add_event_listener) hears it too.
+            threading.Thread(target=contextvars.copy_context().run, args=(_watchdog_thread,),
+                             daemon=True, name="wf-watchdog").start()
 
             def _ws_callback(event: str, step, current: int, total: int) -> None:
                 _touch()

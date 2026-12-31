@@ -3742,7 +3742,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 | `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
 | `workflow_update` | `stepId`, `status` (`running` \| `success` \| `failed` \| `skipped`), `progress` (0 to 100) | a step of that run changed |
-| `workflow_output_stream` | `workflowId`, `line` | an output line of that run: a step's marker, its result, its mirrored output. `execute_workflow`'s timeout warning comes from its watchdog thread: it names the chat and no account, turn or tool call, so a process listener hears it and an agent's own listener does not |
+| `workflow_output_stream` | `workflowId`, `line` | an output line of that run: a step's marker, its result, its mirrored output, or `execute_workflow`'s timeout warning |
 | `workflow_done` | `workflowId`, `success`, `error` | the run ended; none for a run that only paused for a sub-agent |
 | `workflow_created` | `workflow_id` | `create_agent_workflow` saved a workflow |
 | `workflows_list` | `workflows`: the saved workflows as VAF lists them | the list after that save |

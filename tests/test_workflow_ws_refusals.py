@@ -76,10 +76,13 @@ def _delete(workflow_id):
 
 
 def test_the_builtin_lookup_names_only_builtin_templates():
-    """MUTATION: answer True for every id - red; drop the entry-name check - red."""
+    """An id is compared with the names that are there: a Windows drive name and an over-long id
+    are no built-ins and raise nothing. MUTATIONS: answer True for every id; join the id to the
+    folder and ask whether the file is there - red."""
     assert (templates.BUILTIN_WORKFLOWS_DIR / f"{BUILTIN}.py").is_file()
     assert templates.is_builtin_workflow(BUILTIN) is True
-    for name in ("never_existed", "__init__", "", ".", "..", "../code_review", "a/b", "a\\b"):
+    for name in ("never_existed", "__init__", "", ".", "..", "../code_review", "a/b", "a\\b",
+                 "../x", "D:code_review", "a" * 300, "./code_review", "code_review.py", "a\0b"):
         assert templates.is_builtin_workflow(name) is False, name
 
 

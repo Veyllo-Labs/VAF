@@ -850,6 +850,7 @@ def test_a_second_attachment_leaves_the_first_as_it_was(monkeypatch, tmp_path, o
             ws.send_text(_upload_frame())
         else:
             report = _own_report(monkeypatch, tmp_path)
+            _until(ws, "live_replay")  # the connection shows the chat from here on
             asyncio.run(server._open_report_in_viewer(SID, str(report), "report.docx"))
         first = _until(ws, "sidebar_documents_set")[-1]["contents"][0]
         ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": SID, "documents": [

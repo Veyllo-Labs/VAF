@@ -392,19 +392,72 @@ def test_a_disconnect_that_lands_during_a_save_wins(stored, monkeypatch, block):
     from vaf.core import channel_secrets
     channel = block[: -len("_config")]
     channel_secrets.set_channel_secret(channel, "bot_token", BOT_TOKEN)
+    _then(monkeypatch, lambda: _disconnect(channel, monkeypatch))
+    _patch({block: PAGE[block]}, LOCAL_ADMIN)
+    assert stored.raw()[block] is None
+
+
+def _then(monkeypatch, step):
+    """Run `step` after the save asked for the login and before it takes the lock: another
+    request, so a thread of its own (this one runs the save's event loop)."""
     real = Config._blocks_with_a_login.__func__
 
-    def then_disconnected(cls, body):
+    def asked(cls, body):
         found = real(cls, body)
-        # Another request: a thread of its own (this one runs the save's event loop).
-        other = threading.Thread(target=_disconnect, args=(channel, monkeypatch))
+        other = threading.Thread(target=step)
         other.start()
         other.join(20)
         return found
 
-    monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(then_disconnected))
-    _patch({block: PAGE[block]}, LOCAL_ADMIN)
-    assert stored.raw()[block] is None
+    monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(asked))
+
+
+@pytest.mark.parametrize("lane", ["patch", "ws"])
+@BOTS
+def test_a_disconnect_during_the_first_setup_leaves_no_bot_without_a_login(stored, monkeypatch, lane, block):
+    """Nothing is stored for the bot, the save brings its token, and a disconnect lands between the
+    two: it removes the token and finds no block, so the block of this save must go again.
+    MUTATION: `_without_blocks_that_lost_their_login` out of the save - red."""
+    from vaf.core import channel_secrets
+    channel = block[: -len("_config")]
+    stored.write({**stored.raw(), block: None})
+    _then(monkeypatch, lambda: _disconnect(channel, monkeypatch))
+    _save(lane, monkeypatch, LOCAL_ADMIN, {block: {**PAGE[block], "bot_token": BOT_TOKEN}, "default_language": "de"})
+    raw = stored.raw()
+    assert channel_secrets.channel_secret(channel) == ""
+    assert raw[block] is None and raw["default_language"] == "de"
+
+
+@pytest.mark.parametrize("answers, kept", [([True, False, True], True), ([True, False, False], False)],
+                         ids=["set_up_again", "gone"])
+def test_a_login_stored_again_meanwhile_keeps_the_block(stored, monkeypatch, answers, kept):
+    """A second setup between the two questions stores its token first. MUTATION: do not ask again
+    under the lock - red."""
+    from vaf.core import channel_secrets
+    stored.write({**stored.raw(), "discord_config": None})
+    left = list(answers)
+    monkeypatch.setattr(channel_secrets, "may_hold_channel_secret", lambda channel: left.pop(0))
+    _patch({"discord_config": {"enabled": True, "admin_user_id": "42"}}, LOCAL_ADMIN)
+    assert isinstance(stored.raw()["discord_config"], dict) is kept and left == []
+
+
+def test_a_block_that_cannot_be_taken_back_does_not_refuse_the_save(stored, monkeypatch):
+    """The settings are written by then. MUTATION: let the error through - red."""
+    from vaf.core import channel_secrets
+    stored.write({**stored.raw(), "discord_config": None})
+    answers = [True, False, False]
+    monkeypatch.setattr(channel_secrets, "may_hold_channel_secret", lambda channel: answers.pop(0))
+    real, saves = Config.save.__func__, []
+
+    def full(cls, config):
+        saves.append(1)
+        if len(saves) > 1:
+            raise OSError(28, "No space left on device")
+        return real(cls, config)
+
+    monkeypatch.setattr(Config, "save", classmethod(full))
+    _patch({"discord_config": {"enabled": True, "admin_user_id": "42"}, "default_language": "de"}, LOCAL_ADMIN)
+    assert len(saves) == 2 and stored.raw()["default_language"] == "de"
 
 
 def test_the_strip_keeps_its_invariants():

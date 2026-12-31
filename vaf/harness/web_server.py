@@ -8115,7 +8115,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         is_admin = is_admin_identity(stored_role, user_scope_id)
                         try:
                             existing, merged = Config.apply_settings_save(
-                                new_config, user_scope_id=user_scope_id, is_admin=is_admin)
+                                new_config, user_scope_id=user_scope_id, is_admin=is_admin,
+                                username=manager.get_connection_username(websocket) if manager else None)
                         except OSError as e:
                             # config.json cannot be read or written now: answered as below.
                             log("WebServer", f"Config save refused: {e}")

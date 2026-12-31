@@ -11,7 +11,7 @@ A key the code reads with an inline default, outside `DEFAULTS`, is admin-only, 
 person may set is declared there first (measured before the rule: a non-admin save of
 `vaf_home` moved the TLS directory into their own folder, where the tray then wrote the
 server key and the CA key). The route-owned keys (`Config.ROUTE_OWNED_KEYS`: the profile, the
-engine, the own certificate pair and the per-account cloud, mail and GitHub lists) leave every
+engine, the own certificate pair, `server_mode` and the per-account cloud, mail and GitHub lists) leave every
 save, for every caller; only their own lane writes them. A save that is not a JSON object, that
 nests deeper than `Config.MAX_SAVE_DEPTH` (64 levels) or that holds text UTF-8 cannot encode
 is refused on both lanes (`Config.require_save_body`); a value stored deeper before that
@@ -415,7 +415,7 @@ See [docs/setup/SERVER_MODE.md](SERVER_MODE.md) and
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `server_mode` | `False` | Run as a standalone server. Admin-only. |
+| `server_mode` | `False` | Run as a standalone server. Route-owned: `vaf server provision` writes it, in a terminal on the machine; a settings save never changes it, for any caller (see "Locked Settings" in [SERVER_MODE.md](SERVER_MODE.md)). |
 | `inference_profile` | `"local"` | What this installation runs itself. `local`: the chat model, the speech containers and the voice model may run here. `api`: none of them; chat and speech-to-text go to the providers set in Settings, text-to-speech to a provider, a TTS server run elsewhere (`speech_tts_engine = chatterbox`) or the macOS voice; no chat, voice-call or speech model is downloaded and the speech containers are not started (the memory's embedding model and the speaker recognition stay). The value is compared after trimming and ignoring case (` API ` is `api`); anything else means `local`. Set with `vaf profile`, `vaf server provision --profile`, the installers or the switch in Settings > AI & Model; a general Settings save ignores it. `VAF_NO_LOCAL_INFERENCE=1` in the environment makes it `api` for that process and its children, whatever this value is (it never widens). See [INSTALL_PROFILES.md](INSTALL_PROFILES.md). Admin-only. |
 | `server_persistence_enabled` | `False` | Persist the server process. |
 | `server_idle_timeout` | `15` | Idle minutes before idle handling. |

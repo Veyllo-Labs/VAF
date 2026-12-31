@@ -1705,6 +1705,10 @@ class Config:
         # terminal on this machine, which checks it first. A stolen session would point it at a
         # folder of its choice, whose pages every account then opens with its cookie.
         "web_ui_dir": "vaf server ui",
+        # Server mode locks the network keys (SERVER_MODE_LOCKED_KEYS below) and is set up in a
+        # terminal on the machine, together with the network it needs. Switched on by a save it
+        # locked a desktop installation's network, and only editing config.json undid that.
+        "server_mode": "vaf server provision",
         # The per-account connection lists: the cloud routes and the sync worker, the mail
         # routes (`email_accounts.save_email_config`), the GitHub routes
         # (`github_routes._save_github_config`). A body could otherwise point another
@@ -2301,12 +2305,12 @@ class Config:
 
     # What an installation in server mode never changes through a settings save: the network
     # is the only way to reach it.
-    SERVER_MODE_LOCKED_KEYS = frozenset({
-        "local_network_enabled", "local_network_tls_enabled", "server_mode"})
+    # Whether it is in server mode at all is `ROUTE_OWNED_KEYS`' business.
+    SERVER_MODE_LOCKED_KEYS = frozenset({"local_network_enabled", "local_network_tls_enabled"})
 
     @classmethod
-    def apply_settings_save(cls, body: dict, *, user_scope_id: Optional[str],
-                            is_admin: bool) -> Tuple[dict, dict]:
+    def apply_settings_save(cls, body: dict, *, user_scope_id: Optional[str], is_admin: bool,
+                            username: Optional[str] = None) -> Tuple[dict, dict]:
         """A settings save, whole: the ONE way both lanes (``PATCH /api/config``, the WebSocket
         ``save_config``) turn a body into a written config. Returns ``(before, merged)``, the
         config as loaded and as saved, for what a lane does about a change; both are
@@ -2316,7 +2320,8 @@ class Config:
         for the encrypted store (``api_keys.absorb_config_keys``). Then under one ``_locked()``
         from load to save, so a write in between is neither lost nor undone: the keys server
         mode holds, the keys only their own lane writes, the account's own channel switches,
-        the sub-agent gate, a channel without a login, the merge.
+        the sub-agent gate, a channel without a login, the merge. A Discord admin who changed is
+        recorded in the security log last, under `username`, the account that saved.
 
         Raises, with nothing of the settings written: ``TypeError`` or ``ValueError`` for a body
         ``require_save_body`` refuses, ``OSError`` when config.json cannot be read or written,
@@ -2324,22 +2329,68 @@ class Config:
         before a refused write stays stored."""
         from vaf.core.api_keys import absorb_config_keys
         cls.require_save_body(body)
+        # A save that brings a Veyllo key while no speech provider is chosen may be the first key.
+        maybe_first_key = bool(body.get("api_key_veyllo")) and not cls.load().get("speech_stt_provider")
         body = absorb_config_keys(body, is_admin=is_admin)
         with_login = cls._blocks_with_a_login(body)
         with cls._locked():
             cls._refuse_if_unreadable()     # load() would answer the last good read, an older one
             before = cls.load()
+            # The step that writes the account's own switches writes them into what it is
+            # given (replacing the blocks, never changing one in place); `before` stays as loaded.
+            current = dict(before)
             if before.get("server_mode", False):
                 body = {k: v for k, v in body.items() if k not in cls.SERVER_MODE_LOCKED_KEYS}
             body = cls.without_route_owned_keys(body, stored=before)
             body = cls.split_connection_toggles(
-                before, body, str(user_scope_id) if user_scope_id else None, is_admin=is_admin)
+                current, body, str(user_scope_id) if user_scope_id else None, is_admin=is_admin)
             body = pair_subagent_provider(before, body)
             body = {k: v for k, v in body.items()
                     if k in with_login or not cls._needs_a_login(k, before)}
-            merged = cls.merge_preserving_nonempty_sensitive(before, body)
+            merged = cls.merge_preserving_nonempty_sensitive(current, body)
+            if maybe_first_key and before.get("speech_stt_provider") == "veyllo":
+                # Storing the key has just set the speech default, and a whole page still carries
+                # the empty value from before it. Decided over what this save itself says, by the
+                # one rule (the key itself is in the store, so its place is marked here): a
+                # provider or a local engine chosen in the same save wins.
+                merged["speech_stt_provider"] = cls.apply_veyllo_stt_default({}, {
+                    **merged, "api_key_veyllo": "present",
+                    "speech_stt_provider": body.get("speech_stt_provider") or ""})["speech_stt_provider"]
             cls.save(merged)
+        merged = cls._without_blocks_that_lost_their_login(merged, with_login)
+        from vaf.core.channel_pairing import note_discord_admin_change
+        note_discord_admin_change(before, merged, username)
         return before, merged
+
+    @classmethod
+    def _without_blocks_that_lost_their_login(cls, merged: dict, with_login: frozenset) -> dict:
+        """The other half of `_blocks_with_a_login`, after the save: the config as it is now.
+
+        For a channel that was not set up, a disconnect removes the login and finds no block. One
+        that lands between that question and the save would leave the block this save writes: a
+        bot shown as connected that has no login. So the login is asked for once more, for the
+        blocks that were saved on its word. Asked again under the lock before a block goes: a
+        login stored since then belongs to a new setup, whose block is still to come or this
+        one. That reaches the key ring under the lock, only in this case."""
+        from vaf.core.channel_secrets import may_hold_channel_secret
+        for key in with_login:
+            channel = key[: -len("_config")]
+            if not isinstance(merged.get(key), dict) or may_hold_channel_secret(channel):
+                continue
+            try:
+                with cls._locked():
+                    if may_hold_channel_secret(channel):
+                        continue
+                    cls._refuse_if_unreadable()
+                    now = cls.load()
+                    now[key] = None
+                    cls.save(now)
+            except OSError as e:        # the settings are saved; only this block stays behind
+                import logging
+                logging.getLogger(__name__).warning("The settings of the disconnected %s stay stored: %s", channel, e)
+                continue
+            merged = {**merged, key: None}
+        return merged
 
     @classmethod
     def _needs_a_login(cls, key: str, stored: dict) -> bool:
@@ -2359,8 +2410,9 @@ class Config:
         loaded before a disconnect, and saved it would show the bot as connected again.
 
         Asked before the lock is taken, because the key ring can be slow. A disconnect that
-        lands in between is seen there: it clears the login first and the block last, so either
-        this finds no login, or the block was still stored here and is gone under the lock."""
+        lands in between clears the login first and the block last: a block that was still stored
+        here is gone under the lock, and for one that was not
+        `_without_blocks_that_lost_their_login` asks again after the save."""
         from vaf.core.channel_secrets import may_hold_channel_secret
         stored = None
         found = set()

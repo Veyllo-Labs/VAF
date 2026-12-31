@@ -193,26 +193,22 @@ def test_the_agent_tool_refuses_a_word_it_does_not_know(config):
             contacts_store.get_contact_by_id(rec["id"], "alice", user_scope_id=SCOPE)) == expected, word
 
 
-def test_the_discord_admin_arrives_through_the_config_patch_and_is_recorded_from_the_diff(monkeypatch):
-    from vaf.api import config_routes as routes
+def test_the_discord_admin_is_recorded_from_the_difference_a_save_makes(monkeypatch):
+    """That both save lanes record it: tests/test_settings_save_one_lane.py."""
+    from vaf.core.channel_pairing import note_discord_admin_change as note
     events = []
     monkeypatch.setattr("vaf.core.security_events.log_security_event", lambda kind, **f: events.append((kind, f)))
-    me = {"username": "alice", "role": "admin"}
 
-    routes._note_discord_admin_change({}, {"discord_config": {"admin_user_id": "42", "verified": True}}, me)
-    routes._note_discord_admin_change({"discord_config": {"admin_user_id": "42"}}, {"discord_config": {"admin_user_id": "42", "enabled": False}}, me)
-    routes._note_discord_admin_change({"discord_config": {"admin_user_id": "42"}}, {"discord_config": {"admin_user_id": "43"}}, me)   # replaced
-    routes._note_discord_admin_change({"discord_config": {"admin_user_id": "43"}}, {"discord_config": {"admin_user_id": None}}, me)
+    note({}, {"discord_config": {"admin_user_id": "42", "verified": True}}, "alice")
+    note({"discord_config": {"admin_user_id": "42"}}, {"discord_config": {"admin_user_id": "42", "enabled": False}}, "alice")
+    note({"discord_config": {"admin_user_id": "42"}}, {"discord_config": {"admin_user_id": "43"}}, "alice")   # replaced
+    note({"discord_config": {"admin_user_id": "43"}}, {"discord_config": {"admin_user_id": None}}, "alice")
     assert [(k, f["channel"], f["username"], f["path"], f["detail"]) for k, f in events] == [
         ("channel_paired", "discord", "alice", "42", "admin 42"),
         ("channel_unpaired", "discord", "alice", "42", "admin 42"),
         ("channel_paired", "discord", "alice", "43", "admin 43"),
         ("channel_unpaired", "discord", "alice", "43", "admin 43"),
     ]
-    # And the route calls it after the save, on the config it saved.
-    import inspect
-    src = inspect.getsource(routes.patch_config)
-    assert src.index("before, merged = Config.apply_settings_save(") < src.index("_note_discord_admin_change(before, merged, _user)")
 
 
 def test_the_three_state_word_outranks_the_legacy_bool_whatever_order_they_arrive_in(config):

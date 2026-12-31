@@ -529,3 +529,24 @@ def _refile_whatsapp_owner_numbers() -> List[Dict[str, str]]:
         except Exception:
             pass
     return changes
+
+
+def note_discord_admin_change(before: Dict[str, Any], after: Dict[str, Any], username: Optional[str]) -> None:
+    """Record a changed Discord admin. That is the one sender the channel answers, and the
+    setup sets it through a settings save (the verification step only reads the code back), so
+    the event comes from the difference between the config before the save and after it
+    (`Config.apply_settings_save`, whichever lane the save came in on)."""
+    def admin_of(cfg: Any) -> str:
+        dc = cfg.get("discord_config") if isinstance(cfg, dict) else None
+        return str(dc.get("admin_user_id") or "").strip() if isinstance(dc, dict) else ""
+    old, new = admin_of(before), admin_of(after)
+    if old == new:
+        return
+    from vaf.core.security_events import log_security_event
+    who = str(username or "")
+    # A replaced admin is two access changes: the old id lost the channel, the new one
+    # gained it. `path` carries each id, so the two never collapse into one throttled line.
+    if old:
+        log_security_event("channel_unpaired", channel="discord", username=who, path=old, detail=f"admin {old}")
+    if new:
+        log_security_event("channel_paired", channel="discord", username=who, path=new, detail=f"admin {new}")

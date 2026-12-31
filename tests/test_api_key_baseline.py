@@ -264,7 +264,9 @@ def test_every_write_site_routes_into_the_store():
     root = _pl.Path(__file__).resolve().parents[1]
     for site in sorted(WRITE_SITES):
         src = (root / site).read_bytes().decode()
-        assert _re.search(r"absorb_config_keys|set_api_key", src), (
+        # Its own call: config.py is out of the scan below, because it defines the merge.
+        wanted = r"absorb_config_keys\(" if site == "vaf/core/config.py" else r"set_api_key"
+        assert _re.search(wanted, src), (
             f"{site} no longer routes API keys into the store"
         )
 

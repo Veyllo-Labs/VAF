@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 from test_messenger_subkeys_route_owned import (LOCAL_ADMIN, NON_ADMIN, TENANT_SCOPE, _patch,
                                                 _save, _ws_save, stored)  # noqa: F401 - a fixture
+from test_whatsapp_lid_binding_rights import SECOND_ADMIN_SCOPE
 from vaf.core import channel_secrets as cs
 from vaf.core import data_keyring as dk
 from vaf.core.config import Config
@@ -241,3 +242,73 @@ def test_the_speech_default_a_first_veyllo_key_brings_is_kept(stored, monkeypatc
     _save(lane, monkeypatch, LOCAL_ADMIN, {"api_key_veyllo": "vk-synthetic"})
     raw = stored.raw()
     assert raw["speech_stt_provider"] == "veyllo" and not raw.get("api_key_veyllo")
+
+
+@LANES
+@pytest.mark.parametrize("chosen, saved", [
+    ({}, "veyllo"),
+    ({"speech_stt_provider": None}, "veyllo"),
+    ({"speech_stt_provider": "openai"}, "openai"),
+    ({"speech_stt_provider": "", "speech_stt_engine": "local"}, ""),
+], ids=["nothing", "null", "a_provider", "the_local_engine"])
+def test_a_whole_page_with_a_first_veyllo_key_keeps_the_default_or_the_choice(
+        stored, monkeypatch, lane, chosen, saved):
+    """The settings page sends every value it shows, so its save carries the empty
+    `speech_stt_provider` from before the key. MUTATIONS: no second look after the merge; the
+    default put over a choice - red."""
+    page = Config.config_for_user(Config.load(), LOCAL_ADMIN["user_scope_id"], "admin", username="admin")
+    assert page["speech_stt_provider"] == "" and "speech_stt_engine" in page
+    _save(lane, monkeypatch, LOCAL_ADMIN, {**page, **chosen, "api_key_veyllo": "vk-synthetic"})
+    assert stored.raw()["speech_stt_provider"] == saved
+    # Taken back later, it stays so when the key is typed again: only the first key sets it.
+    _save(lane, monkeypatch, LOCAL_ADMIN, {**page, "api_key_veyllo": "vk-synthetic-2"})
+    assert stored.raw()["speech_stt_provider"] == ""
+
+
+def test_a_speech_provider_another_window_picked_is_not_read_as_the_default(stored, monkeypatch):
+    """A save without a Veyllo key says what it always said. MUTATION: ask only whether the stored
+    value changed during the save - red."""
+    real = Config._blocks_with_a_login.__func__
+    monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(
+        lambda cls, body: (Config.set("speech_stt_provider", "veyllo"), real(cls, body))[1]))
+    _patch({"speech_stt_provider": "", "default_language": "de"}, LOCAL_ADMIN)
+    assert stored.raw()["speech_stt_provider"] == ""
+
+
+@LANES
+def test_a_save_does_not_switch_server_mode_on(stored, monkeypatch, lane):
+    """Not for an admin either: it is set up in a terminal. MUTATION: `server_mode` out of
+    `ROUTE_OWNED_KEYS` - red."""
+    _save(lane, monkeypatch, LOCAL_ADMIN, {"server_mode": True, "default_language": "de"})
+    raw = stored.raw()
+    assert not raw.get("server_mode") and raw["default_language"] == "de"
+
+
+@LANES
+def test_a_changed_discord_admin_is_recorded_on_both_lanes(stored, monkeypatch, lane):
+    """Who may talk to the agent on Discord is in the security log whichever way it was saved, with
+    the account that saved it, and once. MUTATION: no `note_discord_admin_change` in the save - red."""
+    from vaf.core import security_events
+    events = []
+    monkeypatch.setattr(security_events, "log_security_event", lambda kind, **f: events.append(
+        (kind, f.get("channel"), f.get("username"), f.get("path"))))
+    block = stored.raw()["discord_config"]
+    old = str(block["admin_user_id"])
+    for _ in range(2):      # the same save again changes nothing and records nothing
+        _save(lane, monkeypatch, LOCAL_ADMIN, {"discord_config": {**block, "admin_user_id": "4242"}})
+    who = LOCAL_ADMIN["username"]
+    assert [e for e in events if e[0].startswith("channel_")] == [
+        ("channel_unpaired", "discord", who, old), ("channel_paired", "discord", who, "4242")]
+
+
+@pytest.mark.parametrize("user, is_admin, body", [
+    (NON_ADMIN, False, {"telegram_config": {"enabled": True}, "whatsapp_config": {"enabled": True}}),
+    ({"user_scope_id": SECOND_ADMIN_SCOPE}, True, {"whatsapp_config": {"enabled": True, "reply_window_hours": 5}}),
+], ids=["an_account", "a_second_admin"])
+def test_what_a_save_hands_back_as_before_is_the_state_before(stored, user, is_admin, body):
+    """The lanes compare the two. MUTATION: `split_connection_toggles(before, ...)` - red."""
+    loaded = Config.load()
+    before, merged = Config.apply_settings_save(body, user_scope_id=user["user_scope_id"], is_admin=is_admin)
+    assert before == loaded
+    mine = merged["connection_enabled_by_scope"][user["user_scope_id"]]
+    assert mine["whatsapp"] is True and stored.raw()["connection_enabled_by_scope"][user["user_scope_id"]] == mine

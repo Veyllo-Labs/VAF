@@ -301,6 +301,9 @@ In server mode, the following config keys are locked and cannot be changed via t
 - `local_network_tls_enabled` - always `true`
 - `server_mode` - always `true`
 
+`server_mode` is locked outside server mode too: only `vaf server provision`, run in a terminal on the
+machine, switches it on. A save that did would lock the network of a desktop installation the same way.
+
 Attempts to write these keys via `PATCH /api/config` or the WebSocket `save_config` are silently ignored.
 
 To change them you must edit `~/.vaf/config.json` directly and restart the service.

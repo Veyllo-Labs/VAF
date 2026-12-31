@@ -396,8 +396,8 @@ def test_both_save_paths_say_who_is_saving():
     assert "is_admin = caller_is_admin(request)" in routes
     assert inspect.signature(Config.apply_settings_save).parameters["is_admin"].default is inspect.Parameter.empty
     assert "absorb_config_keys(body, is_admin=is_admin)" in inspect.getsource(Config.apply_settings_save)
-    assert 'body, user_scope_id=_user.get("user_scope_id"), is_admin=is_admin)' in routes
-    assert "new_config, user_scope_id=user_scope_id, is_admin=is_admin)" in ws
+    assert 'body, user_scope_id=_user.get("user_scope_id"), is_admin=is_admin,' in routes
+    assert "new_config, user_scope_id=user_scope_id, is_admin=is_admin," in ws
 
 
 def test_a_refused_settings_save_answers_on_the_socket_and_keeps_it_open(config_file, monkeypatch):

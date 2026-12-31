@@ -241,6 +241,22 @@ def install(monkeypatch, root, pause=None, settle=None):
     return seam
 
 
+def folders_replace_files(monkeypatch):
+    """`os.replace` of a folder onto a file, by path, as Windows answers it: the folder takes the
+    name and the file is gone. rename(2) refuses that with ENOTDIR. Not for calls with a folder
+    handle, which Windows does not have."""
+    if os.name == "nt":
+        return
+    real = os.replace
+
+    def replace(src, dst, **handles):
+        if (not any(fd is not None for fd in handles.values()) and os.path.isdir(src) and not os.path.islink(src)
+                and os.path.lexists(dst) and (os.path.islink(dst) or not os.path.isdir(dst))):
+            os.unlink(dst)
+        return real(src, dst, **handles)
+    monkeypatch.setattr(os, "replace", replace)
+
+
 def hold_until_the_first_retry(monkeypatch, target):
     """A reader thread that keeps `target` open until the calling thread's first retry sleep
     (`secure_store.time.sleep`), which releases it and waits until it is closed. Other threads

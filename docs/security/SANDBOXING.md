@@ -558,7 +558,8 @@ held open for the whole transfer, the file in it is called `vaf_<16 hex>.tmp` un
 a transfer that fails leaves the folder as it was. `move_file` works in the same way in the two folders
 that were judged, the one it takes the entry from and the one it puts it in (`move_below`): a link is
 moved as a link, and a move to another disk copies under a temporary name first, puts the finished copy
-in place and only then removes the original, so a move that breaks off loses nothing. The original is
+in place and only then removes the original, so a move that breaks off loses nothing. A folder never takes the place of
+a file or a link; a rename on Windows would put it there, so `move_below` asks before each one. The original is
 removed through the folder handle it was copied from, and only what is still as it was copied; what is
 new or changed by then stays, and the answer says so. Where a folder ignores case and a rename that
 changes only the case does nothing (Linux), the entry is renamed by way of such a temporary name in

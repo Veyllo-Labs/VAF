@@ -12,10 +12,11 @@ import os
 import random
 import shutil
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
+from windows_file_semantics import folders_replace_files
 
 from vaf.core import path_jail
 from vaf.core.path_jail import PathEscape, move_below
@@ -27,10 +28,12 @@ MTIME = 1_600_000_000_123_456_789
 @pytest.fixture(params=[True, False], ids=["handles", "by path"])
 def lab(request, tmp_path, monkeypatch):
     """Two chats of one account with a file each, and another account's folder with files under
-    the same names."""
+    the same names. "by path" is the Windows lane, so a rename answers there as on Windows."""
     if request.param and not path_jail._DIR_FD:
         pytest.skip("no folder handles on this host")
     monkeypatch.setattr(path_jail, "_DIR_FD", request.param)
+    if not request.param:
+        folders_replace_files(monkeypatch)
     home = Path(os.path.realpath(tmp_path)) / "home"
     for var in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(var, str(home))
@@ -223,18 +226,25 @@ def _below_a_file(lab):
     _file(lab.two / "b.txt")
     return lab.two / "b.txt", lab.one / "a.txt" / "x.txt", ""
 
+def _a_folder_over_a_link(lab):
+    (lab.one / "sub").mkdir()
+    _link(lab.one / "way", "gone")
+    return lab.one / "sub", lab.one / "way", ""
+
+
 
 REFUSED = {f.__name__.strip("_").replace("_", " "): f for f in (
     _the_name_is_taken, _the_name_is_an_empty_folder, _the_name_is_a_link_to_nothing,
-    _a_folder_into_itself, _a_folder_into_one_of_its_own, _a_folder_over_a_file, _nothing_there,
-    _below_a_file)}
+    _a_folder_into_itself, _a_folder_into_one_of_its_own, _a_folder_over_a_file, _a_folder_over_a_link,
+    _nothing_there, _below_a_file)}
 
 
 @pytest.mark.parametrize("case", REFUSED)
 def test_a_refused_move_changes_nothing(lab, disks, case):
     """MUTATION, one each - red: ``replace=True`` for every move in `MoveFileTool.run`; no
     `_drop_empty` in `move_below`; the folder made before the source is looked at (the same test,
-    with no `_drop_empty`); the question about "into itself" left out."""
+    with no `_drop_empty`); the question about "into itself" left out; by path, no look in
+    `_put_entry` at what the folder would replace (the file is gone)."""
     src, dst, words = REFUSED[case](lab)
     before = _tree(lab.home)
     said = _move(src, dst)

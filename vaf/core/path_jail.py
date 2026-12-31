@@ -1278,15 +1278,20 @@ def _entry_stat(folder: str, fd: Optional[int], name: str) -> os.stat_result:
 
 def _put_entry(folder: str, fd: Optional[int], name: str,
                to_folder: str, to_fd: Optional[int], to_name: str) -> None:
-    """Rename one entry, replacing a file or link that is there."""
+    """Rename one entry, replacing a file or link that is there. A folder replaces neither: that
+    is a ``NotADirectoryError``."""
     from vaf.core.secure_store import _retry_sharing_violation
 
     def put() -> None:
         if fd is not None:
             os.replace(name, to_name, src_dir_fd=fd, dst_dir_fd=to_fd)
-        else:
-            os.replace(os.path.join(folder_below(folder, ()), name),
-                       os.path.join(folder_below(to_folder, ()), to_name))
+            return
+        source = os.path.join(folder_below(folder, ()), name)
+        target = os.path.join(folder_below(to_folder, ()), to_name)
+        # rename(2) refuses this itself. Windows puts the folder there, and the file is gone.
+        if _is_folder(os.lstat(source)) and os.path.lexists(target) and not _is_folder(os.lstat(target)):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+        os.replace(source, target)
     _retry_sharing_violation(put)
 
 
@@ -1450,8 +1455,8 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
 
     For folders somebody else can change meanwhile: everything goes relative to one handle of each
     folder, whose kernel path must be the one given. A link is moved as a link, never followed. A
-    file or a link that is at ``dst_name`` is replaced; with ``replace=False`` whatever is there is
-    a ``FileExistsError``. A name can change its case only, also in a folder that ignores case
+    file or a link that is at ``dst_name`` is replaced, but never by a folder
+    (``NotADirectoryError``); with ``replace=False`` whatever is there is a ``FileExistsError``. A name can change its case only, also in a folder that ignores case
     (`_respell_entry`); if neither the new name nor the old one can be given to the entry, the
     error says what it is called.
 

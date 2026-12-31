@@ -415,6 +415,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A trusted source such as `web.de` is stored under its real name. Sites added before the update may
   be stored without their first letters: remove such an entry and add it again.
 - Two workflows that run at the same time each show their own output until the end.
+- On Windows, moving a folder onto the name of an existing file no longer replaces that file. The
+  move is refused and both stay as they were, as on Linux and macOS.
 
 ### Security
 

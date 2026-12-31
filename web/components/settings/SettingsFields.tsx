@@ -65,22 +65,24 @@ export interface NumberInputProps {
 }
 
 /** A whole number with limits. What is typed stays in the field until it is left, so it can be
- *  emptied and typed anew; the setting follows every number in it, held to the limits, and an empty
- *  field leaves the setting alone. A field that wrote a number of its own into an emptied one made
+ *  emptied and typed anew; the setting follows every number in it, held to the limits. An emptied
+ *  field gives back the value from before the typing: deleting 75 key by key passes 7, which nobody
+ *  asked for. A field that wrote a number of its own into an emptied one made
  *  83 out of a 3 typed after deleting an 8. */
 export const NumberInput = ({ label, value, onChange, min, max = Infinity, disabled }: NumberInputProps) => {
-    const [typed, setTyped] = React.useState<string | null>(null);
+    const [typed, setTyped] = React.useState<{ text: string; before: number } | null>(null);
     return (
         <div onBlur={() => setTyped(null)}>
             <Input
                 label={label}
                 type="number"
                 disabled={disabled}
-                value={typed ?? value}
+                value={typed ? typed.text : value}
                 onChange={(text) => {
-                    setTyped(text);
+                    const before = typed ? typed.before : value;
+                    setTyped({ text, before });
                     const n = parseInt(text, 10);
-                    if (!Number.isNaN(n)) onChange(Math.max(min, Math.min(max, n)));
+                    onChange(Number.isNaN(n) ? before : Math.max(min, Math.min(max, n)));
                 }}
             />
         </div>

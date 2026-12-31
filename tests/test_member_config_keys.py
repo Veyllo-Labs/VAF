@@ -409,8 +409,9 @@ def _node(script: str, *args):
 
 
 def test_a_number_field_can_be_emptied_and_typed_anew():
-    """MUTATIONS: write a default into the emptied field; drop a limit; show the stored number
-    while something is typed - each red."""
+    """MUTATIONS: write a default into the emptied field, or nothing (the last digit passed through
+    stays); remember the value of the last key press; drop a limit; show the stored number while
+    something is typed - each red."""
     fields = ROOT / "web" / "components" / "settings" / "SettingsFields.tsx"
     assert _node("""
         let typed = null; const saved = [];
@@ -419,15 +420,18 @@ def test_a_number_field_can_be_emptied_and_typed_anew():
         React.default = React; const mod = {exports: {}};
         new Function('module', 'exports', 'require', js(require('fs').readFileSync(process.argv[2], 'utf8')))(
             mod, mod.exports, (name) => name === 'react' ? React : {});
-        let stored = 8; const steps = [];
+        let stored = 15; const steps = [];
         const draw = () => mod.exports.NumberInput({label: 'x', value: stored, min: 1, max: 20,
                                                     onChange: (n) => { stored = n; }});
-        for (const text of ['', '3', '99', '0']) {
-            draw().children[0].props.onChange(text); steps.push([draw().children[0].props.value, stored]);
+        for (const texts of [['1', ''], ['1', '', '3', '99', '0']]) {
+            for (const text of texts) {
+                draw().children[0].props.onChange(text); steps.push([draw().children[0].props.value, stored]);
+            }
+            draw().props.onBlur(); steps.push([draw().children[0].props.value, stored]);
         }
-        draw().props.onBlur(); steps.push([draw().children[0].props.value, stored]);
         process.stdout.write(JSON.stringify(steps));""", str(fields)) == [
-        ["", 8], ["3", 3], ["99", 20], ["0", 1], [1, 1]]
+        ["1", 1], ["", 15], [15, 15],
+        ["1", 1], ["", 15], ["3", 3], ["99", 20], ["0", 1], [1, 1]]
 
 
 def test_replies_are_read_aloud_as_each_account_chose_after_a_reconnect_too(stored, monkeypatch):

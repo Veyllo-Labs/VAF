@@ -451,7 +451,7 @@ class Result:
 
 def run(target: Target, remote_command: str, *, user_scope_id: Optional[str],
         confirmed: bool, password: Optional[str] = None, stdin: Any = None,
-        timeout: float = 120, stdout_path: Optional[Path] = None,
+        timeout: float = 120, sink: Any = None,
         max_bytes: int = MAX_TRANSFER_BYTES) -> Result:
     """Run `remote_command` on `target` as this account. Never raises for what happens on the
     other machine; SshError only for what could not even be started.
@@ -462,7 +462,9 @@ def run(target: Target, remote_command: str, *, user_scope_id: Optional[str],
     forgotten after that check is refused by OpenSSH (`not_confirmed`).
     `password` makes it a password login (the key stays out); without it the account's key is
     used. `stdin` is bytes (a sudo password line) or a binary file (an upload), streamed.
-    With `stdout_path` the output is written there (a download) and bounded by `max_bytes`."""
+    With `sink`, a binary file the caller opened and closes, the output is written there (a
+    download) and bounded by `max_bytes`; whether it is kept is the caller's decision
+    (`path_jail.replacing_below`)."""
     require_openssh()
     if not confirmed and not is_known(target, user_scope_id):
         raise SshError(f"{target} is a server this account has not connected to yet; the "
@@ -485,19 +487,9 @@ def run(target: Target, remote_command: str, *, user_scope_id: Optional[str],
                               "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "env": env}
     if os.name != "nt":
         kwargs["start_new_session"] = True
-    # The download target is opened before ssh starts: one that cannot be written is an error
-    # while nothing runs yet, never an exception with a live child, its timer and its readers.
-    # Not through a link and not into VAF's own data (open_for_write raises an OSError).
-    from vaf.core.path_jail import open_for_write
-    try:
-        sink = open_for_write(stdout_path, "wb") if stdout_path is not None else None
-    except OSError as e:
-        raise SshError(f"the download target cannot be written: {e}") from None
     try:
         proc = subprocess.Popen(argv, **kwargs)
     except OSError as e:
-        if sink is not None:
-            sink.close()
         raise SshError(f"ssh could not be started: {e}") from None
 
     state = {"timed_out": False, "too_large": False}
@@ -566,10 +558,11 @@ def run(target: Target, remote_command: str, *, user_scope_id: Optional[str],
             elif written <= 2_000_000:
                 out_chunks.append(chunk)
         proc.wait()
+    except BaseException:                       # a full disk: nobody reads the output any more
+        _stop()
+        raise
     finally:
         finished.set()
-        if sink is not None:
-            sink.close()
         for t in threads:
             t.join(timeout=5)
 

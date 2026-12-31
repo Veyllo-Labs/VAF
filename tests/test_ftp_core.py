@@ -230,19 +230,19 @@ def test_a_file_round_trip_and_delete(session):
     back = tmp / "back.pdf"
     assert ftp.download(s, "docs/report.pdf", back) == 5004
     assert back.read_bytes() == src.read_bytes()
-    assert not (tmp / "back.pdf.part").exists()
+    assert not list(tmp.glob("vaf_*.tmp"))
     ftp.delete(s, "docs/report.pdf")
     assert not (root / "docs" / "report.pdf").exists()
 
 
 def test_a_download_over_the_bound_or_stopped_leaves_nothing(session):
-    """MUTATION: write straight to the target instead of a .part file - red."""
+    """MUTATION: write straight to the target - red."""
     tmp, root, server, s = session
     (root / "big.bin").write_bytes(b"y" * 200000)
     target = tmp / "big.bin"
     with pytest.raises(ftp.FtpError, match="larger than"):
         ftp.download(s, "big.bin", target, limit=100000)
-    assert not target.exists() and not (tmp / "big.bin.part").exists()
+    assert not target.exists() and not list(tmp.glob("vaf_*.tmp"))
 
 
 def test_stop_ends_a_transfer(lab):
@@ -254,7 +254,7 @@ def test_stop_ends_a_transfer(lab):
         stop.set()
         with pytest.raises(ftp.FtpError, match="stopped"):
             ftp.download(s, "big.bin", tmp / "big.bin", check_stop=stop.is_set)
-        assert not (tmp / "big.bin").exists() and not (tmp / "big.bin.part").exists()
+        assert not (tmp / "big.bin").exists() and not list(tmp.glob("vaf_*.tmp"))
         ftp.close(s)
 
 

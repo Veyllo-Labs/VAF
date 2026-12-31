@@ -2951,15 +2951,13 @@ def _settled(base_dir, hint, notes, source, *, scope, role) -> "_BaseDirChoice":
 def _make_project_folder(base_dir: str) -> str:
     """Make the run's folder where `_settled` judged it (`make_folder`): "" when it is there, else
     why not. A folder on the way that became a link is not named: it may be somebody else's."""
-    from vaf.core.path_jail import FolderMoved, PathEscape, describe_error, make_folder
+    from vaf.core.path_jail import PathEscape, folder_error, make_folder
     try:
         if not os.path.isdir(base_dir):
             make_folder(base_dir)
         return ""
-    except FolderMoved:
-        return "a folder on the way was replaced by a link or another folder"
     except (OSError, PathEscape) as e:
-        return describe_error(e)
+        return folder_error(e, base_dir)
 
 
 def _base_dir_tool(tool_class, base_dir, *, owner_scope, owner_role):

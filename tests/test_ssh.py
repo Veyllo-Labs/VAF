@@ -431,12 +431,13 @@ def test_upload_and_download_go_through_the_same_login(lab, tmp_path):
     remote.parent.mkdir()
     out = _tool(action="upload", local_path=str(local), remote_path=str(remote),
                 login_credential="SERVER_PASS", **owner)
-    assert "Uploaded" in out and remote.read_bytes() == local.read_bytes(), out
+    assert f"Uploaded {local} (11000 bytes)" in out, out
+    assert remote.read_bytes() == local.read_bytes()
     back = tmp_path / "back.jar"
     out = _tool(action="download", local_path=str(back), remote_path=str(remote),
                 login_credential="SERVER_PASS", **owner)
     assert "Downloaded" in out and back.read_bytes() == local.read_bytes(), out
-    assert not Path(str(back) + ".part").exists()
+    assert not list(tmp_path.glob("vaf_*.tmp"))
 
 
 def test_a_folder_uploads_whole_without_links_or_history(lab, tmp_path):
@@ -856,6 +857,24 @@ def test_a_download_target_that_cannot_be_written_is_an_error_before_ssh_runs(la
     assert len(lab.calls()) == before, "ssh ran although the target could not be written"
 
 
+def test_a_full_disk_ends_the_download_and_the_ssh_behind_it(lab, monkeypatch):
+    """MUTATION: no `_stop` when the sink raises in `ssh.run` - red."""
+    import errno
+    from vaf.core import ssh
+    _tool(command="true", login_credential="SERVER_PASS", _call_confirmed=True)
+    ended, real = [], ssh.Platform.terminate_process_tree
+    monkeypatch.setattr(ssh.Platform, "terminate_process_tree", staticmethod(
+        lambda pid, **k: (ended.append(pid), real(pid, **k))[1]))
+
+    class Full:
+        def write(self, _chunk):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    with pytest.raises(OSError):
+        ssh.run(ssh.parse_server("tester@127.0.0.1:2222"), "echo x", user_scope_id=ALICE,
+                confirmed=False, password=PASSWORD, sink=Full())
+    assert len(ended) == 1
+
+
 def test_a_folder_stream_never_enters_a_linked_folder(tmp_path):
     """Same walk as the ftp upload. MUTATION: back to rglob - red on Python before 3.13; the
     helper's own test pins the walk."""
@@ -934,8 +953,9 @@ def test_a_download_whose_command_printed_the_key_words_is_no_key_refusal(lab, t
     _tool(command="true", login_credential="SERVER_PASS", _call_confirmed=True)
     target = ssh.parse_server("tester@127.0.0.1:2222")
     line = "Host key for [127.0.0.1]:2222 has changed and you have requested strict checking."
-    result = ssh.run(target, f"echo did-run; printf '%s\\n' '{line}' >&2; exit 255",
-                     user_scope_id=ALICE, confirmed=False, password=PASSWORD,
-                     stdout_path=tmp_path / "out.part")
+    with open(tmp_path / "out", "wb") as sink:
+        result = ssh.run(target, f"echo did-run; printf '%s\\n' '{line}' >&2; exit 255",
+                         user_scope_id=ALICE, confirmed=False, password=PASSWORD, sink=sink)
+        assert not sink.closed, "the caller's file, and the caller's decision"
     assert result.returncode == 255 and result.bytes_out > 0
     assert not result.host_key_changed and not result.not_confirmed

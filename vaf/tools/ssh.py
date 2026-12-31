@@ -46,8 +46,11 @@ _ERR_LIMIT = 4000
 def transfer_local_path(kwargs: Dict[str, Any], *, download: bool) -> Path:
     """The local side of an upload or download, for ssh and ftp alike: inside this person's
     own files (the write jail is installed around run by `file_access`). Relative means this
-    chat's workspace; a download without local_path lands there under the remote name."""
-    from vaf.tools.filesystem import is_safe_path
+    chat's workspace; a download without local_path lands there under the remote name. For a
+    download the answer is the REAL path the file is put at (`place_allowed`), so the transfer
+    keeps to the folder that was judged."""
+    from vaf.core.path_jail import describe_error
+    from vaf.tools.filesystem import is_safe_path, place_allowed
     raw = str(kwargs.get("local_path") or "").strip()
     if not raw and download:
         raw = os.path.basename(str(kwargs.get("remote_path") or "").rstrip("/")) or "download"
@@ -69,7 +72,19 @@ def transfer_local_path(kwargs: Dict[str, Any], *, download: bool) -> Path:
     safe, resolved = is_safe_path(str(path), read_only=not download)
     if not safe:
         raise ValueError(str(resolved))
-    return Path(resolved)
+    if not download:
+        return Path(resolved)
+    try:
+        folder, name, refusal = place_allowed(resolved)
+    except OSError as e:
+        refusal = f"the download target cannot be written: {describe_error(e)}"
+    if refusal:
+        raise ValueError(refusal)
+    return Path(folder, name)
+
+
+class _NotSaved(Exception):
+    """A download that did not end well: leaves `replacing_below` without putting it in place."""
 
 
 class SshTool(BaseTool):
@@ -166,6 +181,7 @@ class SshTool(BaseTool):
     def run(self, **kwargs) -> str:
         from vaf.core import ssh, user_secrets
         from vaf.core.command_policy import is_command_safe
+        from vaf.core.path_jail import PathEscape, folder_error, replacing_below
         from vaf.core.tool_dispatch import clip_middle
 
         scope = kwargs.get("user_scope_id")
@@ -210,9 +226,9 @@ class SshTool(BaseTool):
             return f"Error: {e}."
 
         stdin: Any = None
-        stdout_path: Optional[Path] = None
         local: Optional[Path] = None
         uploaded_files: Optional[int] = None
+        uploaded_bytes = 0
         left_out = 0
         if action == "run":
             command = str(kwargs.get("command") or "").strip()
@@ -247,7 +263,8 @@ class SshTool(BaseTool):
                     entry = walk_allowed(str(local)).start()
                     if not entry.is_file:
                         return f"Error: {local} is not a file or a folder."
-                    if entry.stat().st_size > ssh.MAX_TRANSFER_BYTES:
+                    uploaded_bytes = entry.stat().st_size
+                    if uploaded_bytes > ssh.MAX_TRANSFER_BYTES:
                         return "Error: the file is larger than 500 MB."
                     stdin = entry.open()            # the file that was judged
                 except (ValueError, OSError) as e:
@@ -255,7 +272,6 @@ class SshTool(BaseTool):
                 command = "cat > " + shlex.quote(remote)
             else:
                 command = "cat " + shlex.quote(remote)
-                stdout_path = local.with_name(local.name + ".part")
         elif action == "install_key":
             try:
                 ssh.ensure_identity(scope)
@@ -265,20 +281,39 @@ class SshTool(BaseTool):
         else:
             return f"Error: unknown action {action!r} (run, upload, download, install_key)."
 
+        def _call(sink=None):
+            return ssh.run(target, command, user_scope_id=scope,
+                           confirmed=self.first_contact_confirmed(kwargs), password=password,
+                           stdin=stdin, timeout=kwargs.get("timeout") or 120, sink=sink)
+
+        result, not_saved = None, ""
         try:
-            result = ssh.run(target, command, user_scope_id=scope,
-                             confirmed=self.first_contact_confirmed(kwargs), password=password,
-                             stdin=stdin, timeout=kwargs.get("timeout") or 120,
-                             stdout_path=stdout_path)
+            if action != "download":
+                result = _call()
+            else:
+                try:
+                    # Opened before ssh starts, so a target that cannot be written is an error
+                    # while nothing runs yet.
+                    with replacing_below(*os.path.split(local)) as sink:
+                        result = _call(sink)
+                        if result.returncode != 0 or result.timed_out or result.too_large:
+                            raise _NotSaved
+                except _NotSaved:
+                    pass
+                except (OSError, PathEscape) as e:
+                    not_saved = (f"Error: the download target cannot be written: "
+                                 f"{folder_error(e, local)}; nothing was saved.")
+                    if result is None:
+                        return not_saved
         except ssh.SshError as e:
             return f"Error: {e}."
         finally:
             if hasattr(stdin, "close"):
                 stdin.close()
 
-        return self._report(action, target, result, local, stdout_path, scope,
-                            secrets_env, clip_middle, uploaded_files=uploaded_files,
-                            left_out=left_out)
+        return self._report(action, target, result, local, scope, secrets_env, clip_middle,
+                            not_saved=not_saved, uploaded_files=uploaded_files,
+                            uploaded_bytes=uploaded_bytes, left_out=left_out)
 
     # ── helpers ───────────────────────────────────────────────────────────────
     @staticmethod
@@ -325,13 +360,12 @@ class SshTool(BaseTool):
         return buf, count, walk.left_out
 
     @staticmethod
-    def _report(action, target, result, local, stdout_path, scope, secrets_env,
-                clip_middle, *, uploaded_files: Optional[int] = None, left_out: int = 0) -> str:
+    def _report(action, target, result, local, scope, secrets_env, clip_middle, *,
+                not_saved: str = "", uploaded_files: Optional[int] = None,
+                uploaded_bytes: int = 0, left_out: int = 0) -> str:
         from vaf.core import ssh, user_secrets
         lines = [f"[SSH {target}]"]
         if result.not_confirmed:
-            if stdout_path is not None:
-                stdout_path.unlink(missing_ok=True)
             return (f"[SSH {target}] REFUSED: this server was removed from this account's "
                     "confirmed servers while the call started; nothing ran. Call again, and the "
                     "user is asked about the first connection.")
@@ -339,16 +373,12 @@ class SshTool(BaseTool):
             lines.append(f"First connection: the server's key {result.fingerprint} is now "
                          "remembered for this account.")
         if result.host_key_changed:
-            if stdout_path is not None:
-                stdout_path.unlink(missing_ok=True)
             return (f"[SSH {target}] REFUSED: OpenSSH reported a key problem: a DIFFERENT "
                     "key than the one remembered for this server. Either it was reinstalled, "
                     "or someone is in between. Tell the user; only if they know why, they "
                     "remove the server in Settings, Connections, SSH (or `vaf ssh forget`), "
                     "and the next call asks again.")
         if result.auth_failed:
-            if stdout_path is not None:
-                stdout_path.unlink(missing_ok=True)
             pub = ssh.public_key(scope)
             hint = ("The stored password was not accepted." if secrets_env else
                     "This account's key is not installed on the server.")
@@ -357,22 +387,20 @@ class SshTool(BaseTool):
                     f"the server's authorized_keys (a hoster's panel has a field for it):\n{pub}")
         if result.timed_out:
             lines.append("Stopped: the time limit was reached.")
-        if action == "download" and stdout_path is not None:
+        if action == "download":
             if result.too_large:
-                stdout_path.unlink(missing_ok=True)
                 return f"[SSH {target}] Download stopped: the file is larger than 500 MB."
+            if not_saved:
+                return "\n".join([*lines, not_saved])
             if result.returncode == 0 and not result.timed_out:
-                os.replace(stdout_path, local)
                 lines.append(f"Downloaded {result.bytes_out} bytes to {local}.")
-            else:
-                stdout_path.unlink(missing_ok=True)
         elif action == "upload" and result.returncode == 0 and uploaded_files is not None:
             lines.append(f"Uploaded the folder {local} ({uploaded_files} files).")
             if left_out:
                 from vaf.tools.filesystem import left_out_note
                 lines.append(left_out_note(left_out, "uploaded"))
         elif action == "upload" and result.returncode == 0:
-            lines.append(f"Uploaded {local} ({local.stat().st_size} bytes).")
+            lines.append(f"Uploaded {local} ({uploaded_bytes} bytes).")
         elif action == "install_key" and result.returncode == 0:
             lines.append("This account's key is installed: later calls need no password.")
         out = user_secrets.scrub(result.stdout.strip(), secrets_env)

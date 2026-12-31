@@ -438,15 +438,16 @@ def web(monkeypatch):
     return body
 
 
-def test_download_file_does_not_write_through_a_link_at_the_part_name(lab, web):
-    """MUTATION: open the .part file with open() again - red (the manifest gets the body)."""
+def test_download_file_leaves_a_link_beside_it_alone(lab, web):
+    """MUTATION: ``<name>.part`` as the temporary name in `replacing_below` - red."""
     from vaf.tools.download_file import DownloadFileTool
     _link(lab.ws / "report.json.part", lab.manifest)
     out = DownloadFileTool().run(url="https://example.org/report.json",
                                  save_to=str(lab.ws / "report.json"))
-    assert out.startswith("Error"), out
+    assert out.startswith("Saved"), out
     _untouched(lab)
-    assert not (lab.ws / "report.json").exists()
+    assert (lab.ws / "report.json.part").is_symlink()
+    assert (lab.ws / "report.json").read_bytes() == web
 
 
 def test_download_file_writes_an_ordinary_file(lab, web):
@@ -454,7 +455,7 @@ def test_download_file_writes_an_ordinary_file(lab, web):
     out = DownloadFileTool().run(url="https://example.org/report.json", save_to="report.json")
     assert out.startswith("Saved"), out
     assert (lab.ws / "report.json").read_bytes() == web
-    assert not (lab.ws / "report.json.part").exists()
+    assert [p.name for p in lab.ws.iterdir()] == ["report.json"]
 
 
 def test_download_file_refuses_a_path_into_the_state(lab, web):
@@ -464,44 +465,28 @@ def test_download_file_refuses_a_path_into_the_state(lab, web):
     _untouched(lab)
 
 
-# -- the ssh and ftp download sinks ---------------------------------------------------
+# -- the ftp download (the ssh one: test_chat_folder_writers.py) ---------------------------------------------------
 
 def test_the_ftp_download_does_not_write_through_a_link(lab):
-    """MUTATION: open the .part file with open() in ftp.download - red."""
+    """A link at the name is replaced, and what it leads to stays. MUTATION: ``open(local)`` in
+    ftp.download - red."""
     from vaf.core import ftp
     session = SimpleNamespace(ftp=SimpleNamespace(
         retrbinary=lambda cmd, write: write(b"print('planted')\n")))
-    _link(lab.ws / "evil.py.part", lab.new_tool)
+    ws, kept = Path(os.path.realpath(lab.ws)), lab.home / "Documents" / "kept.py"
+    kept.write_bytes(b"kept")
+    _link(ws / "evil.py", lab.new_tool)
     with pytest.raises(ftp.FtpError, match="cannot be written"):
-        ftp.download(session, "evil.py", lab.ws / "evil.py")
+        ftp.download(session, "evil.py", ws / "evil.py")
+    (ws / "evil.py").unlink()
+    _link(ws / "evil.py", kept)
+    assert ftp.download(session, "evil.py", ws / "evil.py") == len(b"print('planted')\n")
     _untouched(lab)
-    # The same sink still writes an ordinary file.
-    assert ftp.download(session, "ok.py", lab.ws / "ok.py") == len(b"print('planted')\n")
-    assert (lab.ws / "ok.py").read_bytes() == b"print('planted')\n"
-
-
-def test_the_ssh_download_does_not_write_through_a_link(lab, monkeypatch):
-    """The sink is opened before ssh starts. MUTATION: open stdout_path with open() in
-    ssh.run - red (the manifest is truncated by the open, and ssh is started)."""
-    from vaf.core import ssh
-    started = []
-    monkeypatch.setattr(ssh, "require_openssh", lambda: None)
-    monkeypatch.setattr(ssh, "build_argv", lambda *a, **k: ["ssh", "x"])
-    monkeypatch.setattr(ssh, "is_known", lambda *a, **k: True)
-    monkeypatch.setattr(ssh, "_env", lambda **k: dict(os.environ))
-
-    def _popen(*a, **k):
-        started.append(a)
-        raise OSError("no ssh in this test")
-
-    monkeypatch.setattr(ssh.subprocess, "Popen", _popen)
-    _link(lab.ws / "r.json.part", lab.manifest)
-    with pytest.raises(ssh.SshError, match="cannot be written"):
-        ssh.run(ssh.Target(user="tester", host="example.org"), "cat r.json",
-                user_scope_id=None, confirmed=False, password="pw",
-                stdout_path=lab.ws / "r.json.part")
-    assert started == []
-    _untouched(lab)
+    assert not (ws / "evil.py").is_symlink() and kept.read_bytes() == b"kept"
+    assert (ws / "evil.py").read_bytes() == b"print('planted')\n"
+    with pytest.raises(ftp.FtpError, match="cannot be written"):
+        ftp.download(session, "evil.py", ws / "missing" / "evil.py")
+    assert not (ws / "missing").exists()
 
 
 # -- document_writer, document_agent ----------------------------------------------------
@@ -1682,7 +1667,7 @@ def _raw_writes():
 
 
 def test_no_new_raw_write_in_the_tools():
-    """MUTATION: put one write back on open() (download_file's .part, the coder's PARTIAL_
+    """MUTATION: put one write back on open() (the coder's PARTIAL_
     backup, a cloud provider's download, cloud_storage's retrieve) - red, a new key."""
     assert dict(_raw_writes()) == {k: n for k, (n, _why) in RAW_WRITES.items()}
 
@@ -1739,10 +1724,10 @@ def test_the_guard_sees_the_shapes_it_names():
 
 def test_the_writers_named_in_the_docs_use_the_safe_open():
     """Each writer the docs name calls open_for_write (snapshot.py as a method of the root it
-    judged once); a removed call is a gap the raw-write
+    judged once) or `replacing_below`; a removed call is a gap the raw-write
     guard alone would not see where the write moved into a helper."""
     expected = {
-        "vaf/tools/download_file.py", "vaf/core/ftp.py", "vaf/core/ssh.py",
+        "vaf/tools/download_file.py", "vaf/core/ftp.py", "vaf/tools/ssh.py",
         "vaf/tools/document_writer.py", "vaf/tools/document_agent.py",
         "vaf/tools/research_agent.py", "vaf/tools/render_check.py",
         "vaf/core/document_formatting.py", "vaf/tools/coder.py", "vaf/core/persistence.py",
@@ -1757,8 +1742,8 @@ def test_the_writers_named_in_the_docs_use_the_safe_open():
     users = set()
     for rel in expected:
         tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
-        if any(isinstance(n, ast.Call) and "open_for_write" in (
-                   getattr(n.func, "id", None), getattr(n.func, "attr", None))
+        if any(isinstance(n, ast.Call) and {"open_for_write", "replacing_below"} & {
+                   getattr(n.func, "id", None), getattr(n.func, "attr", None)}
                for n in ast.walk(tree)):
             users.add(rel)
     assert users == expected

@@ -521,8 +521,7 @@ is refused instead of followed, the folder's real path (the kernel's answer for 
 handle) is asked `is_vaf_state` and `is_host_config` again and must not be VAF's own code (the
 source tree VAF runs from, or the `vaf` package folder of a pip install; `in_vaf_code` in
 `vaf/core/workspace_guard.py`), and only a regular file is written (a pipe is refused
-without blocking). That covers `download_file` and the `.part` files of the `ssh` and `ftp`
-downloads, `document_writer`, `document_agent` and `research_agent` (text, Markdown and Word),
+without blocking). That covers `document_writer`, `document_agent` and `research_agent` (text, Markdown and Word),
 `render_check`'s screenshot, and the coder's own writes into its project (the `PARTIAL_` backup,
 the default `.gitignore`, the README of the document phase, the template files), the
 project notes and the coder's task state in a project's `.vaf` (`vaf/core/persistence.py`:
@@ -552,8 +551,11 @@ itself, and the folders above it, may be links, and so may a folder somebody mad
 names, as long as it leads to a place in the chat's folder. A file that is put
 in place finished, so that a reader finds the old content or the new one and never a part, is
 written under a temporary name of its own beside its place and then put there, both in the folder
-that was judged (`replace_below` in `vaf/core/path_jail.py`). That is how `write_file`,
-`edit_file`, `edit_spreadsheet`, the web editors' saves and the folder's display label work. The
+that was judged (`replacing_below` in `vaf/core/path_jail.py`, and `replace_below` for content that is
+complete already). That is how `write_file`, `edit_file`, `edit_spreadsheet`, the web editors' saves and
+the folder's display label work, and the downloads of `download_file`, `ssh` and `ftp`: the folder is
+held open for the whole transfer, the file in it is called `vaf_<16 hex>.tmp` until it is complete, and
+a transfer that fails leaves the folder as it was. The
 folder is named without a link first (`place_for_write`), that text is judged, and the folder that
 is opened is compared with it. This holds for a full path and for administrators too. A file that
 is replaced keeps its permissions; a new one from `write_file` is only for the user VAF runs as
@@ -587,7 +589,7 @@ creates in VAF's state is removed again only while the link is still in place at
 check; that check resolves the path, so a link into VAF's state removed before it lets the
 write land there, unrefused; and the removal is best effort, so a failed one leaves an empty
 file in VAF's state while the write is still refused). A file that is put in place finished
-(`replace_below`) has its folder judged there before the write and again right before every
+(`replacing_below`), a download included, has its folder judged there before the write and again right before every
 attempt to put it in place, so what is swapped in between those two is not seen. A Word export
 is no longer replaced atomically: it is built and checked in memory, so every failure before the first byte leaves
 the old file alone, but a failed write on a full disk can leave a partial file. A hard link is not seen, but a sandbox

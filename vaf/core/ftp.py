@@ -567,33 +567,29 @@ def upload(session: Session, local: Path, remote: str, *,
 def download(session: Session, remote: str, local: Path, *,
              check_stop: Optional[Callable[[], bool]] = None,
              limit: int = MAX_TRANSFER_BYTES) -> int:
-    """One file to `local`, through a `.part` file that only becomes `local` when complete.
-    Returns the number of bytes."""
+    """One file to `local`, put in place when it is complete (`path_jail.replacing_below`).
+    Returns the number of bytes. `local` is a REAL path (`path_jail.place_for_write`): its folder
+    is the one the caller judged, and another one that is found there is refused."""
+    from vaf.core.path_jail import PathEscape, folder_error, replacing_below
     stop = _stop_check(check_stop)
-    part = local.with_name(local.name + ".part")
-    from vaf.core.path_jail import open_for_write
-    try:
-        # Never through a link at the .part name, never into VAF's own data (WriteRefused
-        # is an OSError, so it is reported like any other target that cannot be written).
-        sink = open_for_write(part, "wb")
-    except OSError as e:
-        raise FtpError(f"the download target cannot be written: {e}") from None
     block, seen = _guard(limit, stop)
-
-    def _write(chunk: bytes) -> None:
-        block(chunk)
-        sink.write(chunk)
-
+    transferring = False
     try:
-        with sink:
+        with replacing_below(*os.path.split(local)) as sink:
+            def _write(chunk: bytes) -> None:
+                block(chunk)
+                sink.write(chunk)
+
+            transferring = True
             session.ftp.retrbinary(f"RETR {remote}", _write)
+            transferring = False
     except _Stopped:
-        part.unlink(missing_ok=True)
         raise FtpError("stopped: the user asked to stop") from None
-    except BaseException:
-        part.unlink(missing_ok=True)
-        raise
-    os.replace(part, local)
+    except (OSError, PathEscape) as e:
+        if transferring:                        # the connection's own error, for the caller
+            raise
+        raise FtpError("the download target cannot be written: "
+                       f"{folder_error(e, local)}; nothing was saved") from None
     return seen["bytes"]
 
 

@@ -617,14 +617,261 @@ def test_a_finished_file_replaces_the_old_one(files, lane):
     assert sorted(p.name for p in files.folder.iterdir()) == names
 
 
+def _download_file(path, role, transfer):
+    from vaf.network import egress
+    from vaf.tools.download_file import DownloadFileTool
+
+    class Web:
+        status_code, headers = transfer.status, {"Content-Length": str(transfer.declared)}
+        get = lambda self, *_a, **_k: self
+        iter_content = lambda self, chunk_size=1: transfer.chunks()
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *_a: False
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(egress, "egress_session", lambda *a, **k: Web())
+        mp.setattr("vaf.tools.download_file.MAX_DOWNLOAD_BYTES", transfer.limit)
+        return DownloadFileTool().run(url="https://example.org/f.txt", save_to=str(path),
+                                      user_scope_id=ALICE, user_role=role)
+
+
+def _download_by_ssh(path, role, transfer):
+    from vaf.core import ssh
+    from vaf.tools.ssh import SshTool
+
+    def run(_target, _command, *, sink, **_kwargs):
+        size, result = 0, ssh.Result(returncode=0, stdout="", stderr="")
+        if transfer.status != 200:
+            result.returncode, result.auth_failed = 255, True
+            return result
+        try:
+            for chunk in transfer.chunks():
+                size += len(chunk)
+                if size > transfer.limit:
+                    result.returncode, result.too_large = -15, True
+                    break
+                sink.write(chunk)
+        except TimeoutError:                    # what a watcher makes of a Stop or the time limit
+            result.returncode, result.timed_out = transfer.ended
+        except ConnectionError:
+            result.returncode = 255
+        result.bytes_out = size
+        return result
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ssh, "require_openssh", lambda: None)
+        mp.setattr(ssh, "is_known", lambda *a, **k: True)
+        mp.setattr(ssh, "public_key", lambda *a, **k: "ssh-ed25519 AAAA")
+        mp.setattr(ssh, "run", run)
+        return SshTool().run(server="tester@example.org", action="download", remote_path="/f.txt",
+                             local_path=str(path), user_scope_id=ALICE, user_role=role)
+
+
+def _download_by_ftp(path, role, transfer):
+    from vaf.core import ftp
+    from vaf.tools.ftp import FtpTool
+
+    def retrbinary(_command, write):
+        if transfer.status != 200:
+            raise ftp.ftplib.error_perm("550 no such file")
+        for chunk in transfer.chunks():
+            write(chunk)
+    session = SimpleNamespace(ftp=SimpleNamespace(retrbinary=retrbinary), first_contact=False,
+                              notes=[])
+
+    def limited(*args, _real=ftp.download, **kwargs):
+        return _real(*args, **{**kwargs, "limit": transfer.limit})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ftp, "is_known", lambda *a, **k: True)
+        mp.setattr(ftp, "connect", lambda *a, **k: session)
+        mp.setattr(ftp, "close", lambda *_a: None)
+        mp.setattr(ftp, "download", limited)
+        return FtpTool().run(server="ftps://tester@example.org", action="download",
+                             remote_path="/f.txt", local_path=str(path), user_scope_id=ALICE,
+                             user_role=role)
+
+
+DOWNLOADS = {"download_file": _download_file, "ssh": _download_by_ssh, "ftp": _download_by_ftp}
+
+
+def _transfer(during=lambda: None, *, status=200, declared=3, limit=1000, ended=(-15, True)):
+    """A file of three bytes in two parts; ``during`` runs between them."""
+    def chunks():
+        yield b"ne"
+        during()
+        yield b"w"
+    return SimpleNamespace(chunks=chunks, status=status, declared=declared, limit=limit,
+                           ended=ended)
+
+
+def _downloaded(said):
+    return "Saved " in said or "Downloaded " in said
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["replaced", "new"])
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_a_download_is_put_in_place_finished(files, lane, there):
+    """The old file is there until the new one is complete, and a file the person calls
+    ``<name>.part`` is theirs."""
+    path, seen = files.folder / ("t.txt" if there else "new.txt"), []
+    (files.folder / "t.txt.part").write_bytes(b"mine")
+    names = {p.name for p in files.folder.iterdir()}
+
+    def during():
+        seen.append(path.read_bytes() if there else path.exists())
+    said = DOWNLOADS[lane](path, "user", _transfer(during))
+    assert _downloaded(said) and seen == [b"old" if there else False], said
+    assert path.read_bytes() == b"new" and (files.folder / "t.txt.part").read_bytes() == b"mine"
+    assert {p.name for p in files.folder.iterdir()} == names | {path.name}
+
+
+@pytest.mark.parametrize("when", ["asked", "named", "judged", "transfer", "last"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_a_download_lands_in_the_judged_folder(files, monkeypatch, lane, role, when):
+    """MUTATION, one each - red: `place_for_write` asked again in `ftp.download`, or right before
+    the transfer in the two tools; no comparison of the folder in the last step of
+    `replacing_below`; `describe_error` for `folder_error`."""
+    before = _replace_the_folder(files, monkeypatch, when)
+    said = DOWNLOADS[lane](files.folder / "t.txt", role, _transfer(
+        before.swap if when == "transfer" else lambda: None))
+    assert files.folder.is_symlink(), said
+    assert _tree(files.other) == before, said
+    assert _downloaded(said) == (when == "last" and path_jail._DIR_FD), said
+    assert "cafe1234" not in said
+
+
+@pytest.mark.parametrize("by", ["a link", "another folder"])
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_a_download_outside_the_chats_keeps_to_its_folder_too(files, monkeypatch, lane, by):
+    """An administrator's ordinary folder, replaced right after it was judged or during the
+    transfer. MUTATION, one each - red: `place_for_write` asked again before `replacing_below` in
+    either tool or in `ftp.download`; no `samestat` in the last step of `replacing_below`."""
+    from vaf.tools import filesystem
+    site, real = files.docs / "site", filesystem.place_allowed
+    site.mkdir()
+
+    def swap():
+        site.rename(files.docs / "moved")
+        site.mkdir() if by == "another folder" else _link(site, files.other)
+
+    def then_replaced(path):
+        answer = real(path)
+        swap()
+        return answer
+    before = _tree(files.other)
+    if by == "a link":
+        monkeypatch.setattr(filesystem, "place_allowed", then_replaced)
+    said = DOWNLOADS[lane](site / "t.txt", "admin",
+                           _transfer(swap if by == "another folder" else lambda: None))
+    assert not _downloaded(said) and _tree(files.other) == before, said
+    assert _tree(files.docs / "moved") == {} or not path_jail._DIR_FD
+
+
+@pytest.mark.parametrize("at", ["chat", "account", "replaced"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_a_download_makes_folders_only_in_ordinary_places(files, monkeypatch, lane, role, at):
+    """The file's own folder is missing. MUTATION: ``os.makedirs`` for the target's folder in
+    `DownloadFileTool.run` or in `replacing_below` - red."""
+    if at == "account":
+        files.folder.parent.rename(files.folder.parent.with_name("moved"))
+        _link(files.folder.parent, files.other.parent)
+    elif at == "chat":
+        files.folder.rename(files.folder.with_name("moved"))
+        _link(files.folder, files.other)
+    before = (_replace_the_folder(files, monkeypatch, "judged") if at == "replaced"
+              else _tree(files.other))
+    said = DOWNLOADS[lane](files.folder / "sub" / "deeper" / "n.txt", role, _transfer())
+    assert files.folder.resolve() == files.other.resolve()
+    assert not _downloaded(said) and _tree(files.other) == before, said
+
+
+def test_a_download_makes_a_missing_folder_once_there_is_an_answer(files):
+    """MUTATION: the folder made before the request - red."""
+    sub = files.folder / "sub" / "deeper"
+    refused = _download_file(sub / "n.txt", "user", _transfer(status=404))
+    assert "answered 404" in refused and not sub.parent.exists()
+    assert _downloaded(_download_file(sub / "n.txt", "user", _transfer()))
+    assert (sub / "n.txt").read_bytes() == b"new"
+
+
+BREAKS = {"status": dict(status=404), "size": dict(limit=2), "declared": dict(declared=2000),
+          "stop": dict(ended=(-15, False)), "time limit": dict(ended=(0, True)),
+          "connection": {}, "full disk": {}, "the last step": {}}
+
+
+@pytest.mark.parametrize("why", BREAKS)
+@pytest.mark.parametrize("name", ["t.txt", "sub/deeper/n.txt"], ids=["over a file", "new folders"])
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_a_download_that_breaks_off_changes_nothing(files, monkeypatch, lane, name, why):
+    """MUTATION, one each - red: no exception for an ssh result that is not good; the temporary
+    file kept; `_drop_empty` left out."""
+    if why == "declared" and lane != "download_file":
+        pytest.skip("only a web server says the size first")
+    if "sub" in name and lane != "download_file":
+        (files.folder / "sub" / "deeper").mkdir(parents=True)
+    before = _tree(files.folder)
+
+    def during():
+        if why in ("stop", "time limit"):
+            raise TimeoutError("timed out") if lane != "ftp" else _ftp_stopped()
+        if why == "connection":
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+    if why in ("full disk", "the last step"):
+        monkeypatch.setattr(path_jail.os, "fsync" if why == "full disk" else "replace", full)
+    said = DOWNLOADS[lane](files.folder / name, "user", _transfer(during, **BREAKS[why]))
+    assert not _downloaded(said) and _tree(files.folder) == before, said
+
+
+def _ftp_stopped():
+    from vaf.core import ftp
+    return ftp._Stopped()
+
+
+def test_only_the_empty_folders_it_made_are_removed_again(files):
+    """Somebody puts a file into one of them meanwhile, and one was there before. MUTATION:
+    `remove_below` in `_drop_empty`; one level too many - red."""
+    (files.folder / "was").mkdir()
+    mine = files.folder / "was" / "new" / "n.txt"
+
+    def write(levels):
+        with path_jail.replacing_below(files.folder.joinpath("was", "new", "deep", *levels), "f",
+                                       create=True):
+            if levels:
+                mine.write_bytes(b"mine")
+            raise ValueError("breaks off")
+    with pytest.raises(ValueError):
+        write([])
+    assert (files.folder / "was").is_dir() and not list((files.folder / "was").iterdir())
+    with pytest.raises(ValueError):
+        write(["deeper"])
+    assert _tree(files.folder / "was") == {"new": False, "new/n.txt": b"mine"}
+
+
+def test_a_folder_that_cannot_be_made_leaves_none_of_the_others(chat):
+    """The third level has a name no file system takes. MUTATION: no `_drop_empty` in
+    `make_folder` - red."""
+    chat.folder.mkdir()
+    with pytest.raises(OSError):
+        path_jail.make_folder(chat.folder / "a" / "b" / ("x" * 300) / "c")
+    assert not list(chat.folder.iterdir())
+
+
+class _Behind(dict):
+    """What lies behind the link, and the swap itself for a caller that picks the moment."""
+
+
 def _replace_the_folder(files, monkeypatch, when):
     """Make the chat's folder a link to the other one during the next save: right before its place
     is asked for, right after it was named, after it was judged, or when the finished file waits
-    under its temporary name. Returns what lies behind the link, filled in at that moment."""
+    under its temporary name; for any other word at the caller's own moment (``swap``). Returns what
+    lies behind the link, filled in at that moment."""
     from vaf.core import file_revision
     from vaf.harness import web_server
     from vaf.tools import filesystem
-    names, before = {p.name for p in files.folder.iterdir()}, {}
+    names, before = {p.name for p in files.folder.iterdir()}, _Behind()
 
     def swap():
         if files.folder.is_symlink():
@@ -653,11 +900,13 @@ def _replace_the_folder(files, monkeypatch, when):
             monkeypatch.setattr(module, "place_for_write", named)
     elif when == "judged":
         monkeypatch.setattr(filesystem, "replace_below", around(path_jail.replace_below, True))
+        monkeypatch.setattr(path_jail, "replacing_below", around(path_jail.replacing_below, True))
         monkeypatch.setattr(file_revision, "write_if_revision",
                             around(file_revision.write_if_revision, True))
-    else:
+    elif when == "last":
         monkeypatch.setattr(path_jail, "folder_below", around(path_jail.folder_below, True))
         monkeypatch.setattr(os, "replace", around(os.replace, True))
+    before.swap = swap
     return before
 
 

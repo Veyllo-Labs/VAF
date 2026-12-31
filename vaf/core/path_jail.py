@@ -39,6 +39,7 @@ while it is still text, when it is longer than any file system opens (`is_overlo
 `PATH_CHARS_MAX`; a single name: `NAME_CHARS_MAX`), and the containment comparison asks the
 one parent that can equal the root (`_within`) instead of all of them.
 """
+import contextlib
 import errno
 import logging
 import os
@@ -49,10 +50,11 @@ from typing import Optional, Tuple
 
 __all__ = ["FolderMoved", "JudgedEntry", "JudgedRoot", "JudgedWalk", "NAME_CHARS_MAX",
            "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
-           "contained_path", "describe_error", "discard_written", "folder_below", "is_overlong_path",
+           "contained_path", "describe_error", "discard_written", "folder_below", "folder_error",
+           "is_overlong_path",
            "is_remote_path", "is_rooted", "links_without_end", "make_folder", "open_folder", "open_for_read",
            "open_for_write", "place_for_write", "remove_below",
-           "replace_below", "safe_entry_name"]
+           "replace_below", "replacing_below", "safe_entry_name"]
 
 # Longer than any path a Linux or macOS system call opens: PATH_MAX is 4096 bytes on Linux
 # (the terminating NUL included) and 1024 on macOS, and every character is at least one byte
@@ -1088,8 +1090,8 @@ def _from_nearest(folder: str, ask):
                 os.lstat(os.path.join(*parts[:count]))
             except (FileNotFoundError, NotADirectoryError):
                 return True
-            except OSError:             # no permission, too long: whoever asks finds out
-                pass
+            except OSError as e:        # too long to be there; no permission: whoever asks finds out
+                return e.errno == errno.ENAMETOOLONG
             return False
         there, first_gone = len(parts), len(parts) + 1
         if gone(there):
@@ -1140,28 +1142,85 @@ def place_for_write(path) -> Tuple[str, str]:
         raise WriteRefused(f"refusing to write {raw}: {e}") from None
 
 
-def make_folder(folder: str) -> None:
+def make_folder(folder: str) -> int:
     """Make the missing levels of ``folder`` (a REAL path, `place_for_write`) with `folder_below`,
     starting at the nearest one that exists, so nothing is made behind a link. `PathEscape` where
-    a link stands on the way, ``OSError`` for a file there or a missing right.
+    a link stands on the way, ``OSError`` for a file there or a missing right; what was made on
+    the way there is gone again then. The answer is how many levels were missing.
 
     NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: its callers are the writers
     of this module and the coder's project folder. An application makes its own folders and passes
     their real path to ``vaf.open_for_write(expect_folder=)``."""
-    _from_nearest(os.path.abspath(folder),
-                  lambda there, missing: folder_below(there, missing, create=True))
+    levels = 0
+
+    def make(there: str, missing) -> None:
+        nonlocal levels
+        levels = len(missing)
+        folder_below(there, missing, create=True)
+    try:
+        _from_nearest(os.path.abspath(folder), make)
+    except BaseException:
+        _drop_empty(folder, levels)
+        raise
+    return levels
 
 
-def replace_below(folder, name, data: bytes, *, create: bool = False,
-                  new_mode: Optional[int] = None, judged: bool = False) -> None:
-    """Write ``data`` as the file ``name`` in ``folder`` (a REAL path, `place_for_write`) in one
-    step: whoever reads it finds the old content or the new one, never a part. Written under a
-    temporary name of its own first and then put in place, or `PathEscape` or ``OSError``
-    (`WriteRefused` is one), ``name`` is as it was and the temporary file is gone again. A link
-    at ``name`` is replaced, never followed.
+def _drop_empty(folder: str, levels: int) -> None:
+    """Remove the last ``levels`` levels of ``folder`` again, as far as they are there and empty:
+    what `make_folder` made for a write that then failed. A level somebody put something in stays,
+    and so do the ones above it. Best effort, never behind a link."""
+    def drop(there: str, missing) -> None:
+        left = levels - len(missing)
+        if left <= 0:
+            return
+        if not _DIR_FD:
+            there = folder_below(there, ())
+            for _ in range(left):
+                os.rmdir(there)
+                there = os.path.dirname(there)
+            return
+        above, name = os.path.split(there)
+        fd, _real = open_folder(above, expect_folder=above)
+        try:
+            while True:
+                os.rmdir(name, dir_fd=fd)
+                left -= 1
+                if not left:
+                    return
+                above, name = os.path.split(above)
+                higher, _real = open_folder("..", dir_fd=fd, expect_folder=above)
+                os.close(fd)
+                fd = higher
+        finally:
+            os.close(fd)
+    try:
+        _from_nearest(os.path.abspath(folder), drop)
+    except (OSError, PathEscape):
+        pass
 
-    For a file in a folder somebody else can change while it is written: the write and the
-    replace are both relative to one handle of ``folder``, whose kernel path must be ``folder``.
+
+def folder_error(exc: BaseException, path) -> str:
+    """`describe_error` for a write to ``path`` in the folder that was judged for it. A folder
+    that was replaced gets words of its own, without the one that was found in its place: that
+    may be somebody else's."""
+    if isinstance(exc, (FolderMoved, WriteRefused)):
+        return f"the folder of {path} was replaced by a link or another folder"
+    return describe_error(exc)
+
+
+@contextlib.contextmanager
+def replacing_below(folder, name, *, create: bool = False, new_mode: Optional[int] = None,
+                    judged: bool = False):
+    """The file ``name`` in ``folder`` (a REAL path, `place_for_write`), written in one step:
+    ``with replacing_below(folder, name) as f`` gives a binary file to write into, and the file
+    is put in place when the block ends. Whoever reads ``name`` finds the old content or the new
+    one, never a part. When the block raises, or the end of it fails (`PathEscape`, ``OSError``,
+    `WriteRefused` is one), ``name`` is as it was, the temporary file is gone and so are the
+    folders made for it. A link at ``name`` is replaced, never followed.
+
+    For a file in a folder somebody else can change while it is written, a download of minutes
+    included: the write and the replace are both relative to one handle of ``folder``, whose
+    kernel path must be ``folder``.
 
     - ``create`` makes the missing levels of ``folder`` first, never behind a link.
     - ``new_mode``: a file that is replaced keeps its permissions and a new one gets these. The
@@ -1172,14 +1231,17 @@ def replace_below(folder, name, data: bytes, *, create: bool = False,
       the same folder and name: the web editors, where an administrator may save into VAF's
       data directory (`vaf.core.file_revision.write_if_revision`).
 
+    A process that is killed inside the block leaves its ``vaf_<16 hex>.tmp`` behind.
+
     NAMED BOUNDARY, Windows (no folder handles): the folder is judged by `folder_below` before
     the write and again right before every attempt to replace, which goes by path, so only what
     is swapped in between those two is not seen. A replace refused because another program holds
     the file is tried again for half a second. Permissions are the folder's there.
 
-    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: three callers, in
-    ``vaf/core`` (`vaf.core.session.write_workspace_label`, `write_if_revision`) and
-    ``vaf/tools`` (``write_file``). An application has ``vaf.open_for_write(expect_folder=)``
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``, and neither is `replace_below`.
+    Measured: their callers are all in ``vaf/core`` (`vaf.core.session.write_workspace_label`,
+    `write_if_revision`, `vaf.core.ftp.download`) and ``vaf/tools`` (``write_file``,
+    ``download_file``, ``ssh``). An application has ``vaf.open_for_write(expect_folder=)``
     for the same containment; only the replace in one step is missing there. The code audit's
     state (`vaf.core.code_audit`) keeps its own form: it holds its folder's handle across a
     comparison of the folder's identity, which a path cannot carry."""
@@ -1187,65 +1249,79 @@ def replace_below(folder, name, data: bytes, *, create: bool = False,
     import stat as _stat
     from vaf.core.secure_store import _on_windows, _retry_sharing_violation
     entry = _entry_name(name)
-    target = os.path.join(os.path.abspath(os.fspath(folder)), entry)
+    folder = os.path.abspath(os.fspath(folder))
+    target = os.path.join(folder, entry)
     what = "" if judged else _protected(target)
     if what:
         raise WriteRefused(f"refusing to write {target}: it is {what}; choose another folder")
-    if create:
-        make_folder(folder)
     # Not hidden: in the home folder a dot name counts as its configuration.
     temporary = f"vaf_{secrets.token_hex(8)}.tmp"
+    made, fd = make_folder(folder) if create else 0, None
 
-    def write(real: str, fd: Optional[int], look) -> None:
-        mode = None
-        if new_mode is not None and not _on_windows():
+    def put() -> None:
+        if fd is not None:
+            # Another folder at the path by now: the file would be in the judged one, and
+            # nobody would find it where the caller says it is.
+            now, _real = open_folder(folder, expect_folder=folder)
             try:
-                old = look()
-                mode = old.st_mode & 0o777 if _stat.S_ISREG(old.st_mode) else new_mode
-            except FileNotFoundError:
-                mode = new_mode
-        # The folder was asked for above, with the name that counts.
-        with _open_checked(os.path.join(real, temporary), "wb", lambda _path: "",
-                           exclusive=True, expect_folder=real, dir_fd=fd,
-                           perm=0o666 if new_mode is None else 0o600) as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-            if mode is not None:
-                try:
-                    os.fchmod(f.fileno(), mode)
-                except OSError:         # a file system without permissions
-                    pass
+                if not os.path.samestat(os.fstat(now), os.fstat(fd)):
+                    raise FolderMoved(f"{folder} is another folder now")
+            finally:
+                os.close(now)
+            os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
+            return
+        again = folder_below(folder, ())
+        os.replace(os.path.join(again, temporary), os.path.join(again, entry))
 
-    if not _DIR_FD:
-        real = folder_below(folder, ())
-
-        def put() -> None:
-            again = folder_below(folder, ())
-            os.replace(os.path.join(again, temporary), os.path.join(again, entry))
+    try:
+        if _DIR_FD:
+            fd, real = open_folder(folder, expect_folder=folder)
+        else:
+            real = folder_below(folder, ())
         try:
-            write(real, None, lambda: os.lstat(os.path.join(real, entry)))
+            mode = None
+            if new_mode is not None and not _on_windows():
+                try:
+                    old = (os.stat(entry, dir_fd=fd, follow_symlinks=False) if fd is not None
+                           else os.lstat(target))
+                    mode = old.st_mode & 0o777 if _stat.S_ISREG(old.st_mode) else new_mode
+                except FileNotFoundError:
+                    mode = new_mode
+            # The folder was asked for above, with the name that counts.
+            with _open_checked(os.path.join(real, temporary), "wb", lambda _path: "",
+                               exclusive=True, expect_folder=real, dir_fd=fd,
+                               perm=0o666 if new_mode is None else 0o600) as f:
+                yield f
+                f.flush()
+                os.fsync(f.fileno())
+                if mode is not None:
+                    try:
+                        os.fchmod(f.fileno(), mode)
+                    except OSError:         # a file system without permissions
+                        pass
             _retry_sharing_violation(put)
         except BaseException:
             try:
-                remove_below(folder, temporary, file=True)
+                if fd is not None:
+                    os.unlink(temporary, dir_fd=fd)
+                else:
+                    remove_below(folder, temporary, file=True)
             except (OSError, PathEscape):
                 pass
             raise
-        return
-    fd, real = open_folder(folder, expect_folder=folder)
-    try:
-        try:
-            write(real, fd, lambda: os.stat(entry, dir_fd=fd, follow_symlinks=False))
-            os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
-        except BaseException:
-            try:
-                os.unlink(temporary, dir_fd=fd)
-            except OSError:
-                pass
-            raise
+    except BaseException:
+        _drop_empty(folder, made)
+        raise
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+
+
+def replace_below(folder, name, data: bytes, *, create: bool = False,
+                  new_mode: Optional[int] = None, judged: bool = False) -> None:
+    """`replacing_below` for content that is complete already: ``data`` is the file."""
+    with replacing_below(folder, name, create=create, new_mode=new_mode, judged=judged) as f:
+        f.write(data)
 
 
 def real_folder(path) -> str:

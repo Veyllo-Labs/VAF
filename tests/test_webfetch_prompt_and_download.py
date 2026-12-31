@@ -15,8 +15,8 @@ a texture pack could only be downloaded with a shell command.
   which must not create files, is not offered it.
 
 MUTATION: return the page instead of `_answer(...)` and the prompt test goes red; drop
-`file_access = "write"` and the jail test goes red; drop the `.part` cleanup and the cap test goes
-red; take download_file off the thinking run's exclusion and the registration test goes red.
+`file_access = "write"` and the jail test goes red; drop the cleanup in `path_jail.replacing_below` and the
+cap test goes red; take download_file off the thinking run's exclusion and the registration test goes red.
 """
 import pytest
 
@@ -146,7 +146,7 @@ def test_the_size_cap_never_leaves_a_partial_file(web, monkeypatch):
     served["https://example.org/grows.bin"] = _Res(b"y" * 5000)
     out = DownloadFileTool().run(url="https://example.org/grows.bin", save_to="grows.bin")
     assert "nothing was saved" in out
-    assert not (ws / "grows.bin").exists() and not (ws / "grows.bin.part").exists()
+    assert list(ws.iterdir()) == []
 
 
 def test_web_search_reads_its_pages_with_the_same_reader():

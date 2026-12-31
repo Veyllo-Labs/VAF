@@ -897,6 +897,29 @@ def open_allowed(path):
     return entry.open()
 
 
+def place_allowed(path) -> Tuple[str, str, str]:
+    """Where a caller may put the file or folder ``path``: ``(folder, name, "")``, or
+    ``("", "", refusal)``. The folder and its missing levels are named without a link
+    (`place_for_write`) and that text is judged by the same rule as the path itself, so what
+    keeps to ``folder`` afterwards (`path_jail.replacing_below`, `path_jail.move_below`) works in
+    the folder this answered for. Nothing is made. ``OSError`` for a folder that cannot be opened.
+
+    ``path`` is an answer of `is_safe_path`, which refuses a share or an endless path from its
+    text; this one asks the disk first.
+
+    NAMED BOUNDARY, the facade: not there. Its callers are the file tools and the downloads; an
+    application's own writer passes its folder to ``vaf.open_for_write(expect_folder=)``."""
+    try:
+        folder, name = place_for_write(path)
+    except WriteRefused as e:
+        return "", "", f"{e}."
+    place = os.path.join(folder, name)
+    ok, answer = is_safe_path(place)
+    if ok and answer == place:
+        return folder, name, ""
+    return "", "", "Invalid path" if ok else answer
+
+
 def _below_projects(path: str) -> str:
     """What of the absolute ``path`` lies below ``VAF_Projects``, or "" for any other path. Read
     from the text alone, as `Platform.documents_dir` or its real path spells the folder, so
@@ -1751,18 +1774,12 @@ class WriteFileTool(BaseTool):
     @staticmethod
     def _put(path: str, data: bytes) -> str:
         """Put the finished file at ``path``, into the very folder this asks about: "" when it is
-        there, else the refusal. The folder and its missing levels are named without a link
-        (`place_for_write`), that text is judged by the same rule as the path itself, and
-        `replace_below` writes into that folder or not at all. A file that is replaced keeps its
+        there, else the refusal. `place_allowed` names and judges the folder, and `replace_below`
+        writes into that folder or not at all. A file that is replaced keeps its
         permissions, a new one is this account's alone."""
-        try:
-            folder, name = place_for_write(path)
-        except WriteRefused as e:
-            return f"❌ Not saved: {e}."
-        place = os.path.join(folder, name)
-        ok, answer = is_safe_path(place)
-        if not ok or answer != place:
-            return f"❌ Not saved: {'Invalid path' if ok else answer}"
+        folder, name, refusal = place_allowed(path)
+        if refusal:
+            return f"❌ Not saved: {refusal}"
         replace_below(folder, name, data, create=True, new_mode=0o600)
         return ""
 

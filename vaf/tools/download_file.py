@@ -14,8 +14,8 @@ nothing, and a write parameter would have put the whole page reader under the wr
 into the lanes that must not create files (a thinking run proposes, it does not download).
 
 At most MAX_DOWNLOAD_BYTES, checked against the declared length before anything is written and
-again while streaming; the transfer goes to a `.part` file that is removed on every failure, so
-a file under the requested name is always complete.
+again while streaming. The file is put in place when it is complete (`path_jail.replacing_below`),
+in the folder that was judged; every failure leaves the folder as it was.
 """
 import os
 from pathlib import Path
@@ -60,7 +60,9 @@ class DownloadFileTool(BaseTool):
         from vaf.core.subagent_ipc import get_current_session_id
         from vaf.network.egress import EgressRefused, egress_session
         from vaf.tools._browser_headers import browser_headers
-        from vaf.tools.filesystem import is_safe_path
+        from vaf.core.path_jail import (PathEscape, describe_error, folder_error, is_remote_path,
+                                        replacing_below)
+        from vaf.tools.filesystem import is_safe_path, place_allowed
 
         url = str(kwargs.get("url") or "").strip()
         if not url:
@@ -74,7 +76,6 @@ class DownloadFileTool(BaseTool):
 
         save_to = str(kwargs.get("save_to") or "").strip()
         # Refused before the folder probe below, which on Windows would already contact a share.
-        from vaf.core.path_jail import is_remote_path
         if is_remote_path(save_to):
             from vaf.tools.filesystem import REMOTE_PATH_REFUSAL
             return REMOTE_PATH_REFUSAL
@@ -83,7 +84,6 @@ class DownloadFileTool(BaseTool):
         if not save_to or not target.is_absolute():
             ws = None
             if session_id:
-                from vaf.core.path_jail import PathEscape
                 from vaf.core.session import chat_output_dir
                 try:
                     ws = chat_output_dir(session_id)
@@ -103,11 +103,11 @@ class DownloadFileTool(BaseTool):
             return resolved
         target = Path(resolved)
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
+            folder, name, refusal = place_allowed(resolved)
         except OSError as e:
-            return f"Error: cannot create {target.parent}: {e}"
-
-        tmp = target.with_name(target.name + ".part")
+            refusal = describe_error(e)
+        if refusal:
+            return f"Error: nothing was saved to {target}: {refusal}"
         written = 0
         kind = ""
         try:
@@ -126,10 +126,7 @@ class DownloadFileTool(BaseTool):
                     return (f"Error: the file is {declared} bytes, more than the "
                             f"{MAX_DOWNLOAD_BYTES} a download may be; nothing was saved.")
                 kind = res.headers.get("Content-Type", "")
-                # Not open(): a link planted at the .part name would carry the bytes to its
-                # target, and os.replace below moves only the link.
-                from vaf.core.path_jail import open_for_write
-                with open_for_write(tmp, "wb") as fh:
+                with replacing_below(folder, name, create=True) as fh:
                     for chunk in res.iter_content(chunk_size=256 * 1024):
                         if not chunk:
                             continue
@@ -137,17 +134,17 @@ class DownloadFileTool(BaseTool):
                         if written > MAX_DOWNLOAD_BYTES:
                             raise ValueError(f"more than {MAX_DOWNLOAD_BYTES} bytes")
                         fh.write(chunk)
-            os.replace(tmp, target)
         except EgressRefused as e:
-            tmp.unlink(missing_ok=True)
             return f"Error: {e} Nothing was saved."
         except requests.exceptions.SSLError as e:
-            tmp.unlink(missing_ok=True)
             return (f"Error: the site's TLS certificate could not be verified, so nothing was "
                     f"saved ({e}).")
         except Exception as e:
-            tmp.unlink(missing_ok=True)
-            return f"Error downloading {url}: {e}; nothing was saved."
+            # A requests error is an OSError too, and its text is about the site.
+            ours = (isinstance(e, (OSError, PathEscape))
+                    and not isinstance(e, requests.exceptions.RequestException))
+            return (f"Error downloading {url}: {folder_error(e, target) if ours else e}; "
+                    "nothing was saved.")
         if session_id:
             try:
                 from vaf.core.agent_events import announce_file

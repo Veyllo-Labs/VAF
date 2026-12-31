@@ -84,6 +84,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
   or automation output any more, for administrators too. To save where such a link leads, name that
   folder by its own path.
+- `download_file` makes a missing folder once the server has answered, so a download that is refused
+  leaves no empty folder. While `download_file`, `ssh` or `ftp` download a file, it is called
+  `vaf_...tmp`; a file of your own that ends in `.part` stays as it is.
 - `write_file` and `edit_file` keep the permissions of a file they change, for example the execute
   bit of a script.
 - Word and PowerPoint files are read in a separate process with a memory and time limit, as Excel

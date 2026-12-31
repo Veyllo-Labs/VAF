@@ -1,10 +1,23 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The Word editor's model of an open python-docx document, and where in the document each part
+of it stands (``places``), so that a save can put an edit back there (vaf/core/docx_export.py).
+
+Ids: a block carries the index of the body child it was made of, and one child can give several
+blocks (``paragraph-5``, ``image-5-0-0``, ``page-break-5``). A paragraph of a header or footer
+carries the section that defines it, also in the sections that continue it: the same paragraph
+has the same id everywhere.
+
+What is read of a paragraph are its runs, those inside links, content controls, simple fields and
+inserted text included (`_RUN_PARENTS`): a list of what is READ, so an element nobody thought of
+stays hidden, stays in the file, and counts as hidden when its paragraph is deleted. Not shown,
+NAMED BOUNDARIES: text boxes, formulas, footnote marks and tables within cells; a numbered
+paragraph without a bullet style is shown as "1.", whatever its numbering is."""
 from __future__ import annotations
 
 import base64
-from typing import Iterable
+from typing import Iterable, NamedTuple, Optional
 from xml.etree.ElementTree import tostring
 
 from docx import Document
@@ -14,6 +27,7 @@ from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 from vaf.core.docx_native_model import (
     DocxHeaderFooter,
@@ -48,61 +62,95 @@ _SECTION_START_MAP = {
 }
 
 
-def _native_model(doc, title: str, path: str) -> NativeDocxDocument:
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+# Elements whose runs are read as the paragraph's own. A content control holds its in `sdtContent`.
+_RUN_PARENTS = frozenset(W + name for name in (
+    "hyperlink", "smartTag", "sdt", "sdtContent", "fldSimple", "ins", "moveTo"))
+# A table of Word has at most 63 columns; a number of the file is never used as it is.
+SPAN_MAX = 1_000
+
+
+class ParagraphPlace(NamedTuple):
+    """Where a paragraph of the model stands: its element, the paragraph as it was read, and the
+    run element of each of its runs (None for one made up for a paragraph without any)."""
+    element: object
+    opened: DocxParagraph
+    runs: list
+
+
+class PicturePlace(NamedTuple):
+    element: object  # the paragraph
+    blip: object
+    part: object
+
+
+class TablePlace(NamedTuple):
+    element: object
+    opened: DocxTable
+
+
+def _native_model(doc, title: str, path: str, places: Optional[dict] = None) -> NativeDocxDocument:
     """The model of an open python-docx document, under the title and path it is given. It
-    bounds neither time nor memory: ``vaf.core.office_convert`` calls it in the worker."""
-    body_children = list(_iter_body_blocks(doc))
-
+    bounds neither time nor memory: ``vaf.core.office_convert`` calls it in the worker. With
+    ``places``, that dict is filled: where each paragraph, picture, table, page break, unsupported
+    block (by its id) and section break (by the section's id) stands. The pictures' bytes are then
+    left out of the model."""
     sections: list[DocxSection] = []
-    base_sections = list(doc.sections) or [None]
-
-    for section_index, section_ref in enumerate(base_sections):
+    around = _headers_and_footers(doc, places)
+    for section_index, section_ref in enumerate(doc.sections):
+        header, footer = around[section_index]
         sections.append(
             DocxSection(
                 id=f"section-{section_index}",
-                properties=_section_properties_from_docx(section_ref, section_index),
-                header=_header_footer_from_part(getattr(section_ref, "header", None), f"section-{section_index}-header"),
-                footer=_header_footer_from_part(getattr(section_ref, "footer", None), f"section-{section_index}-footer"),
+                properties=_section_properties_from_docx(section_ref),
+                header=header,
+                footer=footer,
                 blocks=[],
             )
         )
+        _place(places, f"section-{section_index}", section_ref._sectPr)
 
     if not sections:
         sections = [DocxSection(id="section-0")]
 
     active_section_index = 0
-    for block_index, block in enumerate(body_children):
+    for block_index, block in enumerate(_iter_body_blocks(doc)):
         current_section = sections[min(active_section_index, len(sections) - 1)]
         if isinstance(block, Paragraph):
-            native_block = _paragraph_to_block(doc, block, block_index)
+            native_block = _paragraph_to_block(doc, block, block_index, places)
             current_section.blocks.extend(native_block)
             if _paragraph_has_section_break(block) and active_section_index + 1 < len(sections):
                 active_section_index += 1
         elif isinstance(block, Table):
-            current_section.blocks.append(_table_to_block(block, block_index))
+            current_section.blocks.append(_table_to_block(block, block_index, places))
+        elif not isinstance(block.tag, str) or block.tag == qn("w:sectPr"):
+            # An XML comment is no content. The trailing body <w:sectPr> holds the last section's
+            # properties, read from doc.sections; it stays where it is on a save.
+            continue
         else:
-            if getattr(block, "tag", None) == qn("w:sectPr"):
-                # The trailing body <w:sectPr> is the document's final section properties — already captured
-                # from doc.sections (_section_properties_from_docx) and re-emitted on export. It is NOT
-                # content, so do not turn it into a read-only "Unsupported" placeholder (+ spurious warning).
-                continue
             current_section.blocks.append(
                 DocxUnsupportedBlock(
                     id=f"unsupported-{block_index}",
                     label="Unsupported body block",
-                    xml_tag=str(getattr(block, "tag", "")),
+                    xml_tag=block.tag,
                     xml_payload=tostring(block, encoding="unicode"),
                 )
             )
-
-    warnings = _collect_warnings(sections)
+            _place(places, f"unsupported-{block_index}", block)
 
     return NativeDocxDocument(
         title=title,
         path=path,
         sections=sections,
-        warnings=warnings,
+        warnings=[] if places is not None else _collect_warnings(sections),
     )
+
+
+def _place(places: Optional[dict], key: str, place) -> None:
+    if places is not None:
+        places[key] = place
 
 
 def _iter_body_blocks(document: Document) -> Iterable[Paragraph | Table | object]:
@@ -116,35 +164,71 @@ def _iter_body_blocks(document: Document) -> Iterable[Paragraph | Table | object
             yield child
 
 
-def _paragraph_to_block(document: Document, paragraph: Paragraph, block_index: int):
-    image_blocks = _extract_image_blocks(document, paragraph, block_index)
-    text_runs = [_run_to_native(run, paragraph, block_index, idx) for idx, run in enumerate(paragraph.runs)]
-    text_runs = [run for run in text_runs if run.text or run.bold or run.italic or run.underline]
+def run_elements(paragraph) -> list:
+    """The run elements of a paragraph element that are read as its text, in reading order."""
+    found: list = []
+    levels = [paragraph.iterchildren("*")]
+    while levels:
+        child = next(levels[-1], None)
+        if child is None:
+            levels.pop()
+        elif child.tag == W + "r":
+            found.append(child)
+        elif child.tag in _RUN_PARENTS:
+            levels.append(child.iterchildren("*"))
+    return found
 
-    has_page_break = any(_run_has_page_break(run) for run in paragraph.runs)
-    paragraph_block = DocxParagraph(
-        id=f"paragraph-{block_index}",
+
+def _native_paragraph(paragraph: Paragraph, key: str, run_key: str, places: Optional[dict],
+                      **fields) -> DocxParagraph:
+    """The model of a paragraph under the id ``key``. Runs with nothing to show, such as those of a
+    field's characters, are left out, but one stays, whose format is that of what is typed there."""
+    elements = run_elements(paragraph._element)
+    # Once for all runs: the paragraph is searched to its end for the style it does not name.
+    font = getattr(getattr(paragraph.style, "font", None), "name", None) if elements else None
+    runs = [_run_to_native(Run(element, paragraph), font, f"{run_key}-run-{index}")
+            for index, element in enumerate(elements)]
+    filled = [i for i, run in enumerate(runs)
+              if run.text or run.bold or run.italic or run.underline] or [0][:len(runs)]
+    elements, runs = [elements[i] for i in filled], [runs[i] for i in filled]
+    if not runs:
+        elements, runs = [None], [DocxRun(id=f"{key}-run-0")]
+    native = DocxParagraph(
+        id=key,
         style_name=str(getattr(paragraph.style, "name", "Normal") or "Normal"),
         alignment=_ALIGNMENT_MAP.get(int(paragraph.alignment)) if paragraph.alignment is not None else "left",
+        runs=runs,
+        **fields,
+    )
+    _place(places, key, ParagraphPlace(paragraph._element, native, elements))
+    return native
+
+
+def _paragraph_to_block(document: Document, paragraph: Paragraph, block_index: int, places=None):
+    image_blocks = _extract_image_blocks(document, paragraph, block_index, places)
+    paragraph_block = _native_paragraph(
+        paragraph, f"paragraph-{block_index}", f"paragraph-{block_index}", places,
         list_kind=_paragraph_list_kind(paragraph),
         list_level=_paragraph_list_level(paragraph),
         page_break_before=_paragraph_page_break_before(paragraph),
         keep_with_next=_paragraph_keep_with_next(paragraph),
         keep_together=_paragraph_keep_together(paragraph),
-        runs=text_runs or [DocxRun(id=f"paragraph-{block_index}-run-0", text=paragraph.text or "")],
     )
 
     blocks: list = []
     paragraph_text = "".join(run.text for run in paragraph_block.runs).strip()
     if paragraph_text or not image_blocks:
         blocks.append(paragraph_block)
+    elif places is not None:
+        del places[paragraph_block.id]
     blocks.extend(image_blocks)
-    if has_page_break:
+    if any(_run_has_page_break(run) for run in run_elements(paragraph._element)):
         blocks.append(DocxPageBreak(id=f"page-break-{block_index}"))
+        _place(places, f"page-break-{block_index}", paragraph._element)
     return blocks
 
 
-def _run_to_native(run, paragraph: Paragraph, block_index: int, run_index: int) -> DocxRun:
+def _run_to_native(run, paragraph_font: Optional[str], run_id: str) -> DocxRun:
     color = ""
     if run.font.color is not None and run.font.color.rgb is not None:
         color = str(run.font.color.rgb)
@@ -156,100 +240,188 @@ def _run_to_native(run, paragraph: Paragraph, block_index: int, run_index: int) 
     font_size_pt = run.font.size.pt if run.font.size is not None else None
 
     return DocxRun(
-        id=f"paragraph-{block_index}-run-{run_index}",
+        id=run_id,
         text=run.text or "",
         bold=bool(run.bold),
         italic=bool(run.italic),
         underline=bool(run.underline),
-        font_name=str(run.font.name or paragraph.style.font.name or ""),
+        font_name=str(run.font.name or paragraph_font or ""),
         font_size_pt=float(font_size_pt) if font_size_pt is not None else None,
         color=color,
         highlight=highlight,
     )
 
 
-def _extract_image_blocks(document: Document, paragraph: Paragraph, block_index: int) -> list[DocxImage]:
+def picture_unit(blip):
+    """What holds a picture in its run: the drawing, or the old shape or object."""
+    return next(blip.iterancestors(W + "drawing", W + "pict", W + "object"), None)
+
+
+def picture_description(blip):
+    """The element whose ``descr`` is the picture's alternative text: the drawing's, or in a group
+    of pictures its own. None in an old shape."""
+    unit = picture_unit(blip)
+    if unit is None:
+        return None
+    if sum(1 for _ in unit.iter(_BLIP)) == 1:
+        named = unit.xpath(".//*[local-name()='docPr']")
+    else:
+        named = blip.xpath("ancestor::*[local-name()='pic'][1]//*[local-name()='cNvPr']")
+    return named[0] if named else None
+
+
+def _extract_image_blocks(document: Document, paragraph: Paragraph, block_index: int,
+                          places=None) -> list[DocxImage]:
     images: list[DocxImage] = []
-    for run_index, run in enumerate(paragraph.runs):
-        embed_ids = run._element.xpath(".//*[local-name()='blip']/@r:embed")
-        if not embed_ids:
-            continue
-        for image_index, rel_id in enumerate(embed_ids):
-            rel = document.part.related_parts.get(rel_id)
+    for run_index, run in enumerate(run_elements(paragraph._element)):
+        blips = [blip for blip in run.iter(_BLIP) if blip.get(_EMBED)]
+        for image_index, blip in enumerate(blips):
+            rel = document.part.related_parts.get(blip.get(_EMBED))
             if rel is None:
                 continue
-            blob = rel.blob
             filename = getattr(rel, "partname", "").split("/")[-1]
+            described = picture_description(blip)
+            image_id = f"image-{block_index}-{run_index}-{image_index}"
             images.append(
                 DocxImage(
-                    id=f"image-{block_index}-{run_index}-{image_index}",
-                    # A save writes this text below the picture. The words of the paragraph
-                    # are a block of their own: here too, they would stand in the file twice.
-                    alt_text="",
+                    id=image_id,
+                    # The picture's own description. The words of the paragraph are a block of
+                    # their own, and the file's name stands in `filename`.
+                    alt_text="" if described is None else described.get("descr") or "",
                     filename=filename,
                     content_type=str(getattr(rel, "content_type", "")),
-                    base64_data=base64.b64encode(blob).decode("ascii"),
+                    base64_data="" if places is not None else base64.b64encode(rel.blob).decode("ascii"),
                     anchor_kind="inline",
                 )
             )
+            _place(places, image_id, PicturePlace(paragraph._element, blip, rel))
     return images
 
 
-def _table_to_block(table: Table, block_index: int) -> DocxTable:
+class GridCell(NamedTuple):
+    element: object
+    span: int
+    merged: str  # "" for a cell of its own, else the cell it continues: "above" or "left"
+
+
+def table_grid(table) -> list:
+    """The rows of a table element as (row element, grid columns left free before it, its cells as
+    `GridCell`). A merged cell is one cell and its continuations; a continuation of nothing is a
+    cell of its own, so its text is never hidden."""
+    rows, above = [], {}
+    for row in table.iterchildren(W + "tr"):
+        before = column = min(max(row.grid_before, 0), SPAN_MAX)
+        cells, open_here, last = [], {}, None
+        for cell in row.iterchildren(W + "tc"):
+            span = min(max(cell.grid_span, 1), SPAN_MAX)
+            props = cell.tcPr
+            across = None if props is None else props.find(W + "hMerge")
+            if last is not None and across is not None and across.get(W + "val") != "restart":
+                cells.append(GridCell(cell, span, "left"))
+                if last in open_here:
+                    open_here[last] += span
+            else:
+                down, last = cell.vMerge, column
+                merged = "above" if down == "continue" and column in above else ""
+                cells.append(GridCell(cell, span, merged))
+                if down is not None:
+                    open_here[column] = span
+            column += span
+        above = open_here
+        rows.append((row, before, cells))
+    return rows
+
+
+class ShownCell:
+    """A cell of its own with the columns and rows it covers."""
+    __slots__ = ("element", "columns", "rows")
+
+    def __init__(self, element, columns: int):
+        self.element, self.columns, self.rows = element, columns, 1
+
+
+def shown_cells(table) -> list:
+    """The rows of a table element as (grid columns left free before it, its `ShownCell`s): each
+    merged cell once, in its first place."""
+    rows: list = []
+    latest: dict = {}  # the last cell that starts in a grid column
+    for _, before, grid in table_grid(table):
+        cells: list = []
+        column, shown = before, None
+        for cell in grid:
+            if cell.merged == "left":
+                # Widened once: a merge that goes on below has the same width in each row.
+                if shown is not None:
+                    shown.columns = min(shown.columns + cell.span, SPAN_MAX)
+            elif cell.merged == "above":
+                latest[column].rows += 1
+                shown = None
+            else:
+                shown = latest[column] = ShownCell(cell.element, cell.span)
+                cells.append(shown)
+            column += cell.span
+        rows.append((before, cells))
+    return rows
+
+
+def _table_to_block(table: Table, block_index: int, places=None) -> DocxTable:
     rows: list[DocxTableRow] = []
-    for row_index, row in enumerate(table.rows):
-        cells: list[DocxTableCell] = []
-        for cell_index, cell in enumerate(row.cells):
-            paragraphs = [
-                DocxParagraph(
-                    id=f"table-{block_index}-row-{row_index}-cell-{cell_index}-p-{para_index}",
-                    style_name=str(getattr(paragraph.style, "name", "Normal") or "Normal"),
-                    alignment=_ALIGNMENT_MAP.get(int(paragraph.alignment)) if paragraph.alignment is not None else "left",
-                    list_kind=_paragraph_list_kind(paragraph),
-                    list_level=_paragraph_list_level(paragraph),
-                    runs=[
-                        _run_to_native(run, paragraph, block_index * 1000 + row_index * 100 + cell_index * 10 + para_index, run_index)
-                        for run_index, run in enumerate(paragraph.runs)
-                    ]
-                    or [DocxRun(id=f"table-{block_index}-row-{row_index}-cell-{cell_index}-p-{para_index}-run-0", text=paragraph.text or "")],
-                )
-                for para_index, paragraph in enumerate(cell.paragraphs)
-            ]
-            cells.append(
-                DocxTableCell(
-                    id=f"table-{block_index}-row-{row_index}-cell-{cell_index}",
-                    paragraphs=paragraphs or [DocxParagraph(id=f"table-{block_index}-row-{row_index}-cell-{cell_index}-p-0")],
-                )
-            )
-        rows.append(DocxTableRow(id=f"table-{block_index}-row-{row_index}", cells=cells))
-    return DocxTable(
+    for row_index, (before, shown) in enumerate(shown_cells(table._tbl)):
+        cells = [_cell_to_native(table, cell, block_index, row_index, index, places)
+                 for index, cell in enumerate(shown)]
+        rows.append(DocxTableRow(id=f"table-{block_index}-row-{row_index}", cells=cells,
+                                 grid_before=before))
+    native = DocxTable(
         id=f"table-{block_index}",
         rows=rows,
         style_name=str(getattr(table.style, "name", "Table Grid") or "Table Grid"),
     )
+    _place(places, native.id, TablePlace(table._tbl, native))
+    return native
 
 
-def _header_footer_from_part(part, prefix: str) -> DocxHeaderFooter:
-    if part is None:
-        return DocxHeaderFooter()
+def _cell_to_native(table: Table, cell: ShownCell, block_index: int, row_index: int, cell_index: int,
+                    places) -> DocxTableCell:
+    key = f"table-{block_index}-row-{row_index}-cell-{cell_index}"
+    number = block_index * 1000 + row_index * 100 + cell_index * 10
     paragraphs = []
-    for idx, paragraph in enumerate(getattr(part, "paragraphs", [])):
-        text = paragraph.text.strip()
-        if not text and not paragraph.runs:
-            continue
-        paragraphs.append(
-            DocxParagraph(
-                id=f"{prefix}-paragraph-{idx}",
-                style_name=str(getattr(paragraph.style, "name", "Normal") or "Normal"),
-                alignment=_ALIGNMENT_MAP.get(int(paragraph.alignment)) if paragraph.alignment is not None else "left",
-                runs=[_run_to_native(run, paragraph, idx, run_index) for run_index, run in enumerate(paragraph.runs)]
-                or [DocxRun(id=f"{prefix}-paragraph-{idx}-run-0", text=paragraph.text or "")],
-            )
-        )
+    for index, child in enumerate(cell.element.iterchildren(W + "p")):
+        paragraph = Paragraph(child, table)
+        paragraphs.append(_native_paragraph(
+            paragraph, f"{key}-p-{index}", f"paragraph-{number + index}", places,
+            list_kind=_paragraph_list_kind(paragraph), list_level=_paragraph_list_level(paragraph)))
+    _place(places, key, cell.element)
+    return DocxTableCell(id=key, column_span=cell.columns, row_span=cell.rows, paragraphs=paragraphs or [
+        DocxParagraph(id=f"{key}-p-0", runs=[DocxRun(id=f"{key}-p-0-run-0")])])
+
+
+def _headers_and_footers(doc, places: Optional[dict]) -> list:
+    """(header, footer) of each section. One is read only where a section defines it, and a
+    section without one continues the last: asking python-docx for a missing one adds it to the
+    document."""
+    around: list = [[] for _ in doc.sections]
+    for kind in ("header", "footer"):
+        current = DocxHeaderFooter()
+        for index, section in enumerate(doc.sections):
+            container = getattr(section, kind)
+            if not container.is_linked_to_previous:
+                key = f"section-{index}-{kind}"
+                current = _header_footer_from_part(container, key, places)
+                _place(places, key, container._element)
+            around[index].append(current)
+    return around
+
+
+def _header_footer_from_part(part, prefix: str, places=None) -> DocxHeaderFooter:
+    paragraphs = []
+    for idx, paragraph in enumerate(part.paragraphs):
+        if run_elements(paragraph._element):
+            paragraphs.append(_native_paragraph(paragraph, f"{prefix}-paragraph-{idx}",
+                                                f"paragraph-{idx}", places))
     return DocxHeaderFooter(paragraphs=paragraphs)
 
 
-def _section_properties_from_docx(section_ref, section_index: int) -> DocxSectionProperties:
+def _section_properties_from_docx(section_ref) -> DocxSectionProperties:
     if section_ref is None:
         return DocxSectionProperties()
     return DocxSectionProperties(
@@ -340,8 +512,13 @@ def _on_off_property_enabled(element) -> bool:
     return str(raw).strip().lower() not in {"0", "false", "off", "no"}
 
 
+def page_breaks(run) -> list:
+    """The page breaks of a run element."""
+    return [br for br in run.iterchildren(W + "br") if br.get(W + "type") == "page"]
+
+
 def _run_has_page_break(run) -> bool:
-    return bool(run._element.xpath(".//*[local-name()='br' and @w:type='page']"))
+    return bool(page_breaks(run))
 
 
 def _collect_warnings(sections: list[DocxSection]):
@@ -352,14 +529,14 @@ def _collect_warnings(sections: list[DocxSection]):
                 warnings.append(
                     make_warning(
                         "unsupported_block",
-                        f"Unsupported OOXML block '{block.xml_tag or 'unknown'}' was imported as read-only placeholder.",
+                        f"Unsupported OOXML block '{block.xml_tag or 'unknown'}' is not shown; it stays in the file.",
                     )
                 )
             if isinstance(block, DocxImage) and not block.base64_data:
                 warnings.append(
                     make_warning(
                         "image_data_missing",
-                        f"Image block '{block.id}' could not be embedded and may not roundtrip correctly.",
+                        f"Image block '{block.id}' holds no picture data.",
                     )
                 )
     return warnings

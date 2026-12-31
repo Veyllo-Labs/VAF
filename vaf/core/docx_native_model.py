@@ -3,6 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Any, Literal
 
@@ -59,6 +60,8 @@ class DocxTableCell:
 class DocxTableRow:
     id: str
     cells: list[DocxTableCell] = field(default_factory=list)
+    # Grid columns left free before the first cell: such a row starts further right.
+    grid_before: int = 0
 
 
 @dataclass
@@ -151,6 +154,10 @@ class NativeDocxDocument:
     sections: list[DocxSection] = field(default_factory=list)
     warnings: list[DocxWarning] = field(default_factory=list)
     active_selection: DocxSelectionRange | None = None
+    # The file the model was read from: the SHA-256 of its bytes, and the bytes in base64. A save
+    # changes the edited places in this file. Empty in a model that was made anew.
+    source_revision: str = ""
+    source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return dataclass_to_dict(self)
@@ -171,6 +178,8 @@ class NativeDocxDocument:
             sections=sections,
             warnings=warnings,
             active_selection=active_selection,
+            source_revision=str(payload.get("source_revision") or ""),
+            source=str(payload.get("source") or ""),
         )
 
 
@@ -193,6 +202,15 @@ def warning_from_dict(payload: dict[str, Any]) -> DocxWarning:
     )
 
 
+_NOT_IN_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def document_text_from(value: Any) -> str:
+    """Typed text as a Word file can hold it: XML has no place for control characters. The line
+    break a paste from Word brings (a vertical tab) stays one."""
+    return _NOT_IN_XML.sub("", str(value).replace("\x0b", "\n").replace("\x0c", "\n"))
+
+
 def run_from_dict(payload: dict[str, Any]) -> DocxRun:
     size_value = payload.get("font_size_pt")
     try:
@@ -201,11 +219,11 @@ def run_from_dict(payload: dict[str, Any]) -> DocxRun:
         font_size_pt = None
     return DocxRun(
         id=str(payload.get("id", "")),
-        text=str(payload.get("text", "")),
+        text=document_text_from(payload.get("text", "")),
         bold=bool(payload.get("bold", False)),
         italic=bool(payload.get("italic", False)),
         underline=bool(payload.get("underline", False)),
-        font_name=str(payload.get("font_name", "")),
+        font_name=document_text_from(payload.get("font_name", "")),
         font_size_pt=font_size_pt,
         color=str(payload.get("color", "")),
         highlight=str(payload.get("highlight", "")),
@@ -239,7 +257,8 @@ def cell_from_dict(payload: dict[str, Any]) -> DocxTableCell:
 
 def row_from_dict(payload: dict[str, Any]) -> DocxTableRow:
     cells = [cell_from_dict(item) for item in payload.get("cells", [])]
-    return DocxTableRow(id=str(payload.get("id", "")), cells=cells)
+    return DocxTableRow(id=str(payload.get("id", "")), cells=cells,
+                        grid_before=int(payload.get("grid_before", 0) or 0))
 
 
 def table_from_dict(payload: dict[str, Any]) -> DocxTable:
@@ -256,7 +275,7 @@ def image_from_dict(payload: dict[str, Any]) -> DocxImage:
     height_value = payload.get("height_px")
     return DocxImage(
         id=str(payload.get("id", "")),
-        alt_text=str(payload.get("alt_text", "")),
+        alt_text=document_text_from(payload.get("alt_text", "")),
         filename=str(payload.get("filename", "")),
         content_type=str(payload.get("content_type", "")),
         base64_data=str(payload.get("base64_data", "")),

@@ -601,7 +601,7 @@ def test_edit_answer_out_of_protocol(monkeypatch, change, frame):
         started.append(worker)
         real_init(worker, *a, **k)
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         worker._answered_at = 0
         return {"edited": answer}
 
@@ -1482,7 +1482,7 @@ def test_a_refusal_answer_out_of_vocabulary_ends_the_worker(monkeypatch, field, 
     shape: the answer is out of protocol. MUTATION: accept any code in the pool - red."""
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         answer = real(worker, request, package, limit)
         if isinstance(answer, dict) and answer.get("error") == "operation":
             answer = {**answer, field: value}

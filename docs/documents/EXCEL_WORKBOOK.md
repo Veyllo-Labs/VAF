@@ -170,7 +170,7 @@ still receive one. `PR_SET_DUMPABLE` is not used, because it would make the work
 `/proc` entry root's and blind the watchdog. Of
 VAF it imports exactly `office_package`, `workbook_model`, `workbook_edit`, `workbook_recalc`,
 `excel_numfmt`, `docx_native_model` and itself (for a document `office_package`,
-`office_convert`, itself and, for Word, `docx_import` and `docx_native_model`): no config, no log helper, no home folder. A worker serves
+`office_convert`, itself and, for Word, `docx_import`, `docx_export` and `docx_native_model`): no config, no log helper, no home folder. A worker serves
 one load and exits, so nothing of one person's workbook stays in a process that serves the
 next. Measured start: 0.23 to 0.26 s and 50 MB; a round trip for a small file 0.20 to
 0.23 s. A spare kept warm is not used: 0.25 s of start against loads of 3 to 7 s, and a

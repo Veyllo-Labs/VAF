@@ -709,7 +709,7 @@ def test_a_bad_report_ends_the_worker(monkeypatch):
     workers = _Workers(monkeypatch)
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_pool.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_pool.FRAME_MAX, more=None):
         answer = real(worker, request, package, limit)
         answer["edited"]["recalc"]["errors"] = [{"sheet": "S", "ref": "A1", "code": "Err:502",
                                                 "written": True}]
@@ -781,7 +781,7 @@ def test_recalc_answer_out_of_protocol(tmp_path, monkeypatch):
     workers = _Workers(monkeypatch)
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_pool.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_pool.FRAME_MAX, more=None):
         answer = real(worker, request, package, limit)
         answer["recalc"]["size"] += 1
         return answer

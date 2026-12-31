@@ -2054,7 +2054,8 @@ deck.slides
 
 A `vaf.DocumentText` has `kind` (`"docx"` or `"pptx"`), `text`, `paragraphs`, `tables` and
 `slides`. For Word the text is every paragraph and the first five tables with ten rows each;
-for PowerPoint the number of slides and the text of the first 20. The counts are of the whole
+for PowerPoint the number of slides and the text of the first 20. A merged table cell gives its
+text once, in its first place, and empty places for the rest. The counts are of the whole
 file. Unlike `workbook_text` the text carries no sentence that frames it as data: put one in
 front before you hand it to a model.
 

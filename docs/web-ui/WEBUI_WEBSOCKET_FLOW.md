@@ -1828,16 +1828,27 @@ name the snapshot's digest.
 The native DOCX editor uses dedicated backend endpoints instead of the legacy HTML roundtrip:
 
 - `GET /api/file/docx-model`
-  - Loads `.docx` into VAF's native DOCX model.
+  - Loads `.docx` into VAF's native DOCX model. `source` in it is the opened file (base64) and
+    `source_revision` its SHA-256. A merged cell comes once, with its `column_span` and `row_span`;
+    `grid_before` of a row is the number of columns free before it.
   - 503 with a sentence as `detail` while the document reader is busy or cannot start (also
     `GET /api/file/as-html`), which says nothing about the file; 500 with the reason for a file
     that cannot be opened.
 - `POST /api/file/save-docx-native`
-  - Saves the native DOCX model back to `.docx`.
-  - 503 with `detail` `{"code": "reader_busy" | "reader_unavailable", "message": ...}` when what
-    the save would lose could not be judged (also `POST /api/file/save-pptx`): nothing was
-    written, and the same request can be sent again. A save with `as_copy` is written without
-    being judged.
+  - Saves the native DOCX model back to `.docx`: the edited places are changed in the file it was
+    opened from. Send back the model as it came, with your edits: `source`, `source_revision`,
+    `path` and the `id` of every block, row, cell, paragraph and run. A block without a known `id`
+    is new, one that is missing is deleted.
+  - `lost` in the answer names what went with a deleted block and was not shown (`comments`,
+    `content_left_out`, `tracked_changes`, `unsupported_block`). It comes with `redirected`: the
+    document was written to the copy named in `path`, the original is as it was.
+  - A model without `source` is written as a new document. Over a file that exists it goes to the
+    copy, as does a save to another file than the one named by the model's `path`.
+  - 422 with `detail` `{"code", "message"}` when `source` does not match `source_revision`, or the
+    document cannot be saved here (too large, damaged, not a Word file). 503 with `detail`
+    `{"code": "reader_busy" | "reader_unavailable", "message": ...}` while the document reader is
+    busy or cannot start (also `POST /api/file/save-pptx`), with `as_copy` too: nothing was
+    written, and the same request can be sent again.
 
 These endpoints are used only for the native DOCX editor path. The legacy HTML editor endpoints remain available for non-DOCX editor flows.
 

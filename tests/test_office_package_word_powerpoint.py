@@ -836,34 +836,33 @@ def test_every_surface_shows_the_refusal(tmp_path, monkeypatch, large, kind):
 
 
 def test_the_loss_report_reads_what_was_checked(tmp_path, monkeypatch, large):
-    """The report opens a .docx once more for its comments and tracked changes: the bytes that
-    were checked, so a file put in its place meanwhile is not read. Run in this process, where
-    the opens can be seen. MUTATION: hand `ZipFile` the path again - red."""
-    from vaf.core import office_convert, workbook_pool
+    """The report on a .pptx reads the bytes that were checked, so a file put in its place
+    meanwhile is not read. Run in this process, where the opens can be seen. MUTATION: hand
+    `ZipFile` the path again - red."""
+    from vaf.core import workbook_pool
     from vaf.harness.web_server import _office_loss_report
 
-    target = tmp_path / "report.docx"
-    changed = rewrite(_package("docx"), {MAIN["docx"]: replace(
-        b"<w:body>", b'<w:body><w:p><w:ins w:id="1" w:author="Alice"><w:r><w:t>new</w:t></w:r>'
-                     b"</w:ins></w:p>")}, add={"word/comments.xml": b"<c/>"})
-    target.write_bytes(changed)
-    assert {"comments", "tracked_changes"} <= set(_office_loss_report(target))
+    target = tmp_path / "deck.pptx"
+    deck = pptx.Presentation()
+    deck.slides.add_slide(deck.slide_layouts[1])
+    target.write_bytes(saved(deck))
+    assert _office_loss_report(target) == ["layout", "non_text_shapes"]
 
-    real, opened = office_convert._open_word, []
+    real, opened = office_package.open_powerpoint, []
     package = zipfile.ZipFile
 
     def swapped(source):
-        doc = real(source)
-        target.write_bytes(large["docx", False])
-        return doc
+        deck = real(source)
+        target.write_bytes(large["pptx", False])
+        return deck
 
     monkeypatch.setattr(workbook_pool, "isolated", lambda: False)
-    monkeypatch.setattr(office_convert, "_open_word", swapped)
+    monkeypatch.setattr(office_package, "open_powerpoint", swapped)
     monkeypatch.setattr(zipfile, "ZipFile",
                         lambda file, *a, **k: opened.append(type(file)) or package(file, *a, **k))
-    assert {"comments", "tracked_changes"} <= set(_office_loss_report(target))
+    assert _office_loss_report(target) == ["layout", "non_text_shapes"]
     assert opened and set(opened) == {io.BytesIO}
-    monkeypatch.setattr(office_convert, "_open_word", real)
+    monkeypatch.setattr(office_package, "open_powerpoint", real)
     assert _office_loss_report(target) == ["unreadable"]
 
 

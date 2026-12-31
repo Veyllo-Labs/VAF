@@ -41,10 +41,11 @@ the failed operation), ``recalc`` (`recalculate_workbook`, answered as its repor
 the workbook with the values as one raw frame), or ``stream`` (the read-only workbook, kept
 open to
 answer requests for dimensions and batches of rows until it is closed or a request does not
-come within the timeout). A process started for a Word or PowerPoint file has one other
-operation, ``convert`` (`office_convert`: the counts and loss codes as its answer, then the
-text, HTML or model as one raw frame). One load per process: a process never serves a second
-file.
+come within the timeout). A process started for a Word or PowerPoint file has ``convert``
+(`office_convert`: the counts and loss codes as its answer, then the text, HTML or model as one
+raw frame) and, for Word, ``patch`` (the edited model as a second raw frame after the package;
+the loss codes as its answer, then the saved document as one raw frame). One load per process:
+a process never serves a second file.
 
 A failure is classified by its cause (`out_of_memory`): ``MemoryError``, an lxml error of
 code 2 (libxml2's out-of-memory, which lxml reports as "unknown error", not as
@@ -61,8 +62,8 @@ value and type; a string never becomes a tagged object, whatever it looks like.
 Imports at module level are the standard library only; the reader's modules are imported in
 `main`. The process imports, of VAF, exactly this module, ``office_package`` and, for a
 workbook, ``workbook_model``, ``workbook_edit``, ``workbook_recalc``, ``excel_numfmt`` and
-``docx_native_model``; for a document ``office_convert`` and, for Word, ``docx_import`` and
-``docx_native_model``: no config, no log helper, nothing that reads the home folder.
+``docx_native_model``; for a document ``office_convert`` and, for Word, ``docx_import``,
+``docx_export`` and ``docx_native_model``: no config, no log helper, nothing that reads the home folder.
 
 A recalculation starts LibreOffice (or the docker client that runs it) as this process's
 child: in its process group on POSIX and in its job on Windows, so whatever ends the worker
@@ -440,7 +441,7 @@ def _import_reader(kind: str) -> tuple:
         from vaf.core import office_convert
         library = office_convert.import_library(kind)
         if kind == "word":
-            from vaf.core import docx_import  # noqa: F401
+            from vaf.core import docx_export, docx_import  # noqa: F401
         return {"vaf_file": office_package.__file__, "library_file": library.__file__,
                 "library_version": library.__version__}, office_convert.KINDS[kind][0]
     from vaf.core import workbook_edit, workbook_model  # noqa: F401
@@ -490,7 +491,7 @@ def main(kind: str = "workbook") -> None:
             # Handed over in a list, so that the conversion lets go of the package as soon as
             # the library has read it.
             held, data = [data], None
-            answer = _convert(kind, header, held, out)
+            answer = _convert(kind, header, held, out, inp)
     except BaseException as e:
         # Memory, unless the failure can still be told apart: running out again while
         # letting go of the workbook or classifying is that answer.
@@ -526,7 +527,12 @@ def _end_group() -> None:
         pass
 
 
-def _convert(kind: str, header: dict, held: list, out):
+def _convert(kind: str, header: dict, held: list, out, inp):
+    if header["op"] == "patch" and kind == "word":
+        from vaf.core.office_convert import _save_word_local
+        losses, saved = _save_word_local(held, [read_frame(inp, int(header["model_bytes"]))])
+        write_frame(out, {"patched": {"losses": losses, "size": len(saved)}})
+        return saved
     if header["op"] != "convert":
         raise ValueError("an unknown request")
     from vaf.core.office_convert import _convert_local

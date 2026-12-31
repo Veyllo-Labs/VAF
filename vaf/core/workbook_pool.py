@@ -16,7 +16,8 @@ admission: a queue of their own for Word and PowerPoint would not see the
 workbooks running and would hand out the same memory twice. That is why the names here and
 the ``workbook_*`` settings say workbook. What differs by kind is what the worker imports,
 what its handshake must name, the word a refusal calls the file by, and the operations: a
-document has one, ``convert`` (`convert_package`, called by vaf/core/office_convert.py).
+document has ``convert`` (`convert_package`) and, for Word, ``patch`` (`patch_package`), both
+called by vaf/core/office_convert.py.
 
 What runs where:
 
@@ -49,7 +50,8 @@ What runs where:
   120,000-row LibreOffice sheet: 9.7 s against 6.0 s), the same memory.
 - A Word or PowerPoint file is converted entirely in the worker, one request: the counts and
   loss codes come back as one checked frame, and the text, HTML or model as one raw frame of
-  a bounded size, checked for its shape and not parsed.
+  a bounded size, checked for its shape and not parsed. An edited Word document is saved there
+  too: its opened bytes and the model go in, the loss codes and the saved bytes come back.
 
 The worker starts as ``sys.executable -I -c <boot>``, a fresh interpreter: not a fork,
 which would copy the server's thread locks, and not ``multiprocessing``, whose spawn
@@ -142,14 +144,15 @@ from typing import Callable, Optional
 
 from vaf.core import memory_admission
 from vaf.core.office_convert import KINDS, LOSS_CODES, RESULT_LIMITS, UNREADABLE, import_library
-from vaf.core.office_package import OFFICE_MAX_MARKUP, OfficeFileUnreadable
+from vaf.core.office_package import (OFFICE_MAX_MARKUP, OFFICE_OPEN_MAX_BYTES,
+                                     OfficeFileUnreadable)
 from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROWS_PER_FRAME,
                                       ProtocolError, ReaderGone, allowlist_env, decode_value,
                                       parse_message, read_frame, write_frame)
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
-           "convert_package", "edit_package", "isolated", "open_stream", "probe_then",
+           "convert_package", "edit_package", "isolated", "open_stream", "patch_package", "probe_then",
            "read_model", "read_text", "recalc_package"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
@@ -729,8 +732,8 @@ class _Worker:
         return parse_message(read_frame(self.proc.stdout, limit))
 
     def ask(self, request: dict, package: Optional[bytes] = None,
-            limit: int = FRAME_MAX) -> dict:
-        """Send one request (and the package after it), answer its reply. A refusal raises
+            limit: int = FRAME_MAX, more: Optional[bytes] = None) -> dict:
+        """Send one request (the package and ``more`` after it), answer its reply. A refusal raises
         `OfficeFileUnreadable`, a reader that died raises the refusal its end says, and an
         answer out of protocol ends the worker and raises `ReaderUnavailable`."""
         self._arm()
@@ -739,6 +742,8 @@ class _Worker:
                 write_frame(self.proc.stdin, request)
                 if package is not None:
                     _send_package(self, package)
+                if more is not None:
+                    write_frame(self.proc.stdin, more)
                 message = self._message(limit)
             except (ReaderGone, OSError, ValueError):
                 # The worker ended (a closed pipe writes as OSError or ValueError).
@@ -905,11 +910,12 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
                  accept: Callable[[dict, "_Worker"], object], *, kind: str = "workbook",
                  queue_key=None,
                  after: Optional[Callable[["_Worker", object], object]] = None,
-                 unanswered: Optional[Callable[[], None]] = None, **limits):
+                 unanswered: Optional[Callable[[], None]] = None,
+                 more: Optional[bytes] = None, **limits):
     """One worker for a file of ``kind``, one request of ``op`` on it, inside one admission:
     what ``accept`` makes of the answer, which it checks (raising
     ``worker.out_of_protocol()`` for anything else). ``limits`` go into the request's header
-    (a workbook's ``max_unpacked_bytes`` and ``max_cells``). The worker's ``no_sheet`` answer
+    (a workbook's ``max_unpacked_bytes`` and ``max_cells``), ``more`` is sent after the package. The worker's ``no_sheet`` answer
     raises KeyError. ``after(worker, accepted)``, when given, runs before the worker ends and
     reads what follows the answer (`raw_frame`); its result is returned instead. ``unanswered()``, when given, runs once the worker has ended
     without answering this request (killed for its time or memory, stopped, out of
@@ -921,7 +927,7 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
         worker = _start(settings, settings["timeout_s"], kind)
         try:
             answer = worker.ask(_header(op, settings, data, settings["timeout_s"],
-                                        request=request, **limits), data, frame_limit)
+                                        request=request, **limits), data, frame_limit, more)
             if set(answer) == {"error", "message"} and answer["error"] == "no_sheet":
                 text = answer["message"]
                 raise KeyError(text if _printable(text) else "no such sheet in this workbook")
@@ -1105,9 +1111,16 @@ _CONVERTED_MAX = 64 * 1024
 _CONVERTED_FIELDS = {"paragraphs", "tables", "slides", "losses", "size"}
 # Every "<" of the HTML must open one of the tags the renderer writes, to the letter: the
 # text between them is escaped, so any other one did not come from it. Linear: at each "<"
-# the pattern looks at no more than the longest tag.
+# the pattern looks at no more than the longest tag. A merged cell's spans are written as
+# one colspan and one rowspan of at most five digits.
 _FOREIGN_TAG = re.compile(rb"<(?!/?(?:h[1-3]|p|tr|td)>|/table>"
+                          rb'|td colspan="[0-9]{1,5}" rowspan="[0-9]{1,5}">'
                           rb'|table border="1" cellpadding="4" cellspacing="0">)')
+
+
+# Every answer to what a save lost: the codes of its kind, sorted, each once.
+_LOSSES_OF_A_SAVE = [[code for i, code in enumerate(LOSS_CODES["word"]) if n >> i & 1]
+                     for n in range(1 << len(LOSS_CODES["word"]))]
 
 
 def _converted_ok(converted, kind: str, want: Optional[str], losses: bool) -> bool:
@@ -1168,6 +1181,33 @@ def convert_package(source, kind: str, request: dict, *, queue_key=None) -> tupl
 
     return _one_request("convert", source, request, _CONVERTED_MAX, accept, kind=kind,
                         queue_key=queue_key, after=after)
+
+
+def patch_package(source: bytes, model: bytes, *, queue_key=None) -> tuple:
+    """`office_convert.save_word` in the worker: (the loss codes, the saved document's bytes,
+    empty when the model changes nothing). The codes and the size come as one frame and the
+    document as one raw frame of that size that begins as a package does; anything else ends the
+    worker and raises `ReaderUnavailable`."""
+
+    def accept(answer: dict, worker: _Worker) -> dict:
+        patched = answer.get("patched")
+        if set(answer) != {"patched"} or type(patched) is not dict \
+                or set(patched) != {"losses", "size"} \
+                or type(patched["size"]) is not int \
+                or not 0 <= patched["size"] <= OFFICE_OPEN_MAX_BYTES \
+                or patched["losses"] not in _LOSSES_OF_A_SAVE \
+                or (patched["losses"] and not patched["size"]):
+            raise worker.out_of_protocol()
+        return patched
+
+    def after(worker: _Worker, patched: dict):
+        data = worker.raw_frame(OFFICE_OPEN_MAX_BYTES)
+        if len(data) != patched["size"] or not data.startswith(b"PK\x03\x04"[:len(data)]):
+            raise worker.out_of_protocol()
+        return patched["losses"], data
+
+    return _one_request("patch", source, {}, _CONVERTED_MAX, accept, kind="word",
+                        queue_key=queue_key, after=after, more=model, model_bytes=len(model))
 
 
 def open_stream(source, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":

@@ -541,6 +541,13 @@ def _route(name, path, role, base, **more):
         if name == "save-xlsx":
             answer = asyncio.run(ws.save_file_as_xlsx(request))
         elif name == "save-docx-native":
+            if os.path.isfile(body["path"]):
+                # An edit of the file that is there; without it, only a new file is written.
+                from vaf.core.office_convert import convert
+                model = json.loads(convert(body["path"], "word", want="model",
+                                           model_path=body["path"]).data)
+                model["sections"][0]["blocks"][0]["runs"][0]["text"] = "new"
+                body = {**body, "document": model}
             answer = asyncio.run(ws.save_file_as_docx_native(
                 ws.FileSaveDocxNativeRequest(**body), request))
         else:

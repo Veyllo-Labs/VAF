@@ -14,7 +14,6 @@ saves cell edits (tests/test_xlsx_grid_save_route.py).
 """
 import asyncio
 import hashlib
-import io
 import json
 import os
 import re
@@ -105,33 +104,196 @@ def test_markdown_is_written_verbatim_unless_the_editor_says_it_sends_html(tree)
     assert own.read_text(encoding="utf-8").startswith("# Title")
 
 
-def test_a_word_document_with_content_the_editor_cannot_hold_goes_to_a_copy(tree):
-    pytest.importorskip("docx")
-    from docx import Document
+def _letter(tree, name="letter.docx") -> tuple:
+    """A Word document with a footnote mark in its second paragraph: (path, model, revision)."""
+    docx = pytest.importorskip("docx")
+    from docx.oxml import OxmlElement
 
     from vaf.harness import web_server as ws
-    original = tree["own"].with_name("letter.docx")
-    plain = io.BytesIO()
-    doc = Document()
+    path = tree["own"].with_name(name)
+    doc = docx.Document()
     doc.add_paragraph("Dear Alice")
-    doc.save(plain)
-    # The same document plus a comments part: the native model has no place for comments.
-    with zipfile.ZipFile(io.BytesIO(plain.getvalue())) as src, zipfile.ZipFile(original, "w") as dst:
-        for item in src.infolist():
-            dst.writestr(item, src.read(item.filename))
-        dst.writestr("word/comments.xml", "<w:comments xmlns:w='x'/>")
-    before = original.read_bytes()
-    loaded = asyncio.run(ws.get_file_as_docx_model(_request(TENANT), str(original)))
-    assert "comments" in loaded.headers["X-VAF-Loss"]
-    out = _save(ws.save_file_as_docx_native, ws.FileSaveDocxNativeRequest, path=str(original),
-                document={"title": "letter", "sections": []},
-                base_revision=loaded.headers["X-VAF-Revision"])
-    assert out["redirected"] is True and Path(out["path"]).name == "letter (bearbeitet).docx"
-    assert original.read_bytes() == before
+    doc.add_paragraph("with a note").add_run()._element.append(OxmlElement("w:footnoteReference"))
+    doc.save(path)
+    loaded = asyncio.run(ws.get_file_as_docx_model(_request(TENANT), str(path)))
+    assert "X-VAF-Loss" not in loaded.headers
+    return path, json.loads(loaded.body), loaded.headers["X-VAF-Revision"]
+
+
+def _save_letter(path, model, base, **more):
+    from vaf.harness import web_server as ws
+    return _save(ws.save_file_as_docx_native, ws.FileSaveDocxNativeRequest, path=str(path),
+                 document=json.loads(json.dumps(model)), base_revision=base, **more)
+
+
+def _type(model, text, block=0):
+    model["sections"][0]["blocks"][block]["runs"][0]["text"] = text
+
+
+def _texts(path) -> list:
+    import docx
+    return [p.text for p in docx.Document(str(path)).paragraphs]
+
+
+def test_an_edited_word_document_is_saved_in_place_with_all_it_holds(tree):
+    path, model, base = _letter(tree)
+    before = path.read_bytes()
+    out = _save_letter(path, model, base)
+    assert out["redirected"] is False and out["revision"] == base and path.read_bytes() == before
+    _type(model, "Dear Bob")
+    out = _save_letter(path, model, base)
+    assert out == {"status": "ok", "path": str(path), "revision": _rev(path), "redirected": False}
+    assert _texts(path) == ["Dear Bob", "with a note"]
+    assert b"footnoteReference" in zipfile.ZipFile(path).read("word/document.xml")
+    # The same open editor goes on from there: its source is still the file it opened.
+    _type(model, "Dear Carol")
+    assert _save_letter(path, model, out["revision"])["redirected"] is False
+    assert _texts(path) == ["Dear Carol", "with a note"]
+
+
+def test_a_deleted_note_goes_to_one_copy_and_an_undo_brings_it_back(tree):
+    path, model, base = _letter(tree)
+    before = path.read_bytes()
+    note = model["sections"][0]["blocks"].pop(1)
+    out = _save_letter(path, model, base)
+    copy = path.with_name("letter (bearbeitet).docx")
+    assert out == {"status": "ok", "path": str(copy), "revision": _rev(copy), "redirected": True,
+                   "lost": ["content_left_out"]}
+    assert path.read_bytes() == before and _texts(copy) == ["Dear Alice"]
+    # The editor works on in the copy, and the original still holds what the copy has not.
+    _type(model, "Dear Bob")
+    out = _save_letter(copy, model, out["revision"])
+    assert out["redirected"] is False and _texts(copy) == ["Dear Bob"]
+    model["sections"][0]["blocks"].append(note)
+    assert _save_letter(copy, model, out["revision"])["redirected"] is False
+    assert _texts(copy) == ["Dear Bob", "with a note"] and path.read_bytes() == before
+    assert b"footnoteReference" in zipfile.ZipFile(copy).read("word/document.xml")
+    # The copy has a name of its own in the editor's request: the original is a third file's.
+    detail = _conflict(_module().save_file_as_docx_native, _module().FileSaveDocxNativeRequest,
+                       path=str(path), document={**model, "sections": []}, base_revision=base)
+    assert detail["code"] == "copy_exists"
+
+
+def _module():
+    from vaf.harness import web_server as ws
+    return ws
+
+
+def test_a_word_document_changed_meanwhile_is_kept_until_the_person_decides(tree):
+    path, model, base = _letter(tree)
+    _type(model, "Dear Bob")
+    others = tree["own"].with_name("others.docx")
+    _, theirs, _ = _letter(tree, "others.docx")
+    path.write_bytes(others.read_bytes() + b"")
+    import docx
+    changed = docx.Document(str(path))
+    changed.add_paragraph("theirs")
+    changed.save(str(path))
+    now = path.read_bytes()
+    with pytest.raises(HTTPException) as refused:
+        _save_letter(path, model, base)
+    assert refused.value.status_code == 409 and path.read_bytes() == now
+    kept = _save_letter(path, model, base, as_copy=True)
+    assert kept["redirected"] is True and _texts(kept["path"]) == ["Dear Bob", "with a note"]
+    assert path.read_bytes() == now
+    over = _save_letter(path, model, refused.value.detail["current_revision"])
+    assert over["path"] == str(path) and _texts(path) == ["Dear Bob", "with a note"]
+    for saved in (path, kept["path"]):
+        assert b"footnoteReference" in zipfile.ZipFile(saved).read("word/document.xml")
+
+
+def test_a_model_without_the_opened_file_never_replaces_one(tree):
+    """An interface that knows nothing of ``source`` keeps working: a new document is written,
+    one that is there goes to a copy, and the copy is saved in place."""
+    path, model, base = _letter(tree)
+    before = path.read_bytes()
+    del model["source"], model["source_revision"]
+    out = _save_letter(path, model, base)
+    copy = path.with_name("letter (bearbeitet).docx")
+    assert out["path"] == str(copy) and out["lost"] == ["content_left_out"]
+    assert path.read_bytes() == before and _texts(copy) == ["Dear Alice", "with a note"]
+    _type(model, "Dear Bob")
+    assert _save_letter(copy, model, out["revision"])["path"] == str(copy)
+    assert _texts(copy) == ["Dear Bob", "with a note"]
+    new = path.with_name("new.docx")
+    out = _save_letter(new, {"title": "new", "sections": model["sections"]}, None)
+    assert out["path"] == str(new) and out["redirected"] is False and _texts(new)[0] == "Dear Bob"
+
+
+def test_a_model_of_another_file_does_not_replace_this_one(tree):
+    path, model, _ = _letter(tree)
+    other, _, base = _letter(tree, "other.docx")
+    before = other.read_bytes()
+    for named in (str(path), "/etc/hostname", "", 7, None, "\0", "//host/share/x.docx"):
+        out = _save_letter(other, {**model, "path": named}, base)
+        copy = Path(out["path"])
+        assert out["redirected"] is True and copy.name == "other (bearbeitet).docx", named
+        assert other.read_bytes() == before
+        copy.unlink()
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"source": "AAAA"}, "invalid"), ({"source": "not base64!"}, "invalid"), ({"source": 7}, "invalid"),
+    ({"source_revision": "0" * 64}, "invalid"), ({"source_revision": None}, "invalid"),
+    ("garbage", "invalid"), ("model", "invalid"), ("huge", "too_large")])
+def test_a_source_that_is_not_the_opened_file_is_refused(tree, monkeypatch, change, code):
+    import base64
+
+    from vaf.core import office_package
+    path, model, base = _letter(tree)
+    before = {p: p.read_bytes() for p in path.parent.iterdir()}
+    if change == "huge":
+        monkeypatch.setattr(office_package, "OFFICE_OPEN_MAX_BYTES", 1_000)
+        # Refused by its length, before anything decodes it.
+        monkeypatch.setattr(_module().base64, "b64decode", lambda *a, **k: pytest.fail("decoded"))
+    elif change == "garbage":
+        change = {"source": base64.b64encode(b"PK no package").decode(),
+                  "source_revision": hashlib.sha256(b"PK no package").hexdigest()}
+    elif change == "model":
+        change = {"sections": [{"id": "section-0", "blocks": [7]}]}
+    model.update(change if isinstance(change, dict) else {})
+    with pytest.raises(HTTPException) as refused:
+        _save_letter(path, model, base)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (422, code)
+    assert {p: p.read_bytes() for p in path.parent.iterdir()} == before
+
+
+def test_the_server_process_parses_nothing_of_the_opened_file(tree, monkeypatch):
+    """MUTATION: call `_save_word_local` in `save_word` whatever `isolated` says."""
+    import docx
+
+    from vaf.core import office_convert
+    path, model, base = _letter(tree)
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
+    monkeypatch.setattr("vaf.core.workbook_pool.MIN_WORKER_MEMORY_MB", 16)
+    monkeypatch.setattr("vaf.core.memory_admission.host_mem_available_mb", lambda: 64_000)
+    for name in ("_open_word", "_save_word_local"):
+        monkeypatch.setattr(office_convert, name, lambda *a: pytest.fail("opened here"))
+    monkeypatch.setattr(docx, "Document", lambda *a: pytest.fail("opened here"))
+    _type(model, "Dear Bob")
+    assert _save_letter(path, model, base)["redirected"] is False
+    monkeypatch.undo()
+    assert _texts(path) == ["Dear Bob", "with a note"]
+
+
+@pytest.mark.parametrize("as_copy", [False, True])
+def test_a_busy_reader_writes_nothing_not_even_a_copy(tree, monkeypatch, as_copy):
+    from vaf import QueueBusy, ReaderUnavailable
+    from vaf.core import office_convert
+    path, model, base = _letter(tree)
+    before = {p: p.read_bytes() for p in path.parent.iterdir()}
+    for error, code in ((QueueBusy("document", "timeout"), "reader_busy"),
+                        (ReaderUnavailable("no"), "reader_unavailable")):
+        def fails(*args, **kwargs):
+            raise error
+        monkeypatch.setattr(office_convert, "save_word", fails)
+        with pytest.raises(HTTPException) as refused:
+            _save_letter(path, model, base, as_copy=as_copy)
+        assert (refused.value.status_code, refused.value.detail["code"]) == (503, code)
+    assert {p: p.read_bytes() for p in path.parent.iterdir()} == before
 
 
 def test_the_dead_html_to_docx_route_is_gone():
-    from vaf.harness import web_server as ws
     assert "/api/file/save-docx" not in shared_app().openapi()["paths"]
 
 
@@ -288,6 +450,7 @@ def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monke
     from vaf.harness import web_server as ws
     monkeypatch.setattr(office_convert, "convert",
                         lambda *a, **k: time.sleep(0.5) or office_convert.Converted(b"{}"))
+    revision = hashlib.sha256(b"x").hexdigest()
     deck = tree["own"].with_name("slow.pptx")
     deck.write_bytes(b"not really a deck")
     letter = tree["own"].with_name("slow.docx")
@@ -303,10 +466,11 @@ def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monke
         time.sleep(0.5)
         raise QueueBusy("document", "timeout")
     monkeypatch.setattr(office_convert, "convert", busy)
+    monkeypatch.setattr(office_convert, "save_word", busy)
     before = {p: p.read_bytes() for p in letter.parent.iterdir()}
     for route, body in (
             (ws.save_file_as_docx_native, ws.FileSaveDocxNativeRequest(
-                path=str(letter), document={"title": "x", "sections": []},
+                path=str(letter), document={"source": "eA==", "source_revision": revision},
                 base_revision=_rev(letter))),
             (ws.save_file_as_pptx, ws.FileSaveRequest(
                 path=str(deck), content="<h2>x</h2>", base_revision=_rev(deck)))):

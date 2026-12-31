@@ -296,7 +296,9 @@ def test_export_native_docx_writes_sections_lists_tables_and_images(tmp_path: Pa
     assert saved.core_properties.title == "Native Export"
     assert "Overview" in texts
     assert "Bullet item" in texts
-    assert "Logo" in texts
+    assert "Logo" not in texts
+    (picture,) = saved.element.body.iter("{*}docPr")
+    assert picture.get("descr") == "Logo"
     assert saved.sections[0].header.paragraphs[0].text == "Header line"
     assert saved.sections[0].footer.paragraphs[0].text == "Footer line"
     assert saved.tables[0].rows[0].cells[0].text == "Left"

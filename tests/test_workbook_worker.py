@@ -630,7 +630,7 @@ class _FakeWorker:
             _FakeWorker.inside += 1
             _FakeWorker.peak = max(_FakeWorker.peak, _FakeWorker.inside)
 
-    def ask(self, request, package=None, limit=0):
+    def ask(self, request, package=None, limit=0, more=None):
         _FakeWorker.gate.wait(10)
         return {"ok": True, "vba": False}
 
@@ -899,7 +899,7 @@ def test_a_stream_open_answer_out_of_protocol(tmp_path, monkeypatch, meta):
     workers = _Workers(monkeypatch)
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         answer = real(worker, request, package, limit)
         if "sheets" in answer:
             answer = {"sheets": answer["sheets"][:1], "meta": meta}
@@ -1123,7 +1123,7 @@ def test_a_stream_pages_in_frames_and_matches_openpyxls_subset(tmp_path, monkeyp
     batches = []
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         answer = real(worker, request, package, limit)
         if "rows" in answer:
             batches.append(len(answer["rows"]))
@@ -1222,7 +1222,7 @@ def test_text_answer_out_of_protocol(tmp_path, monkeypatch, answer):
     workers = _Workers(monkeypatch)
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         real(worker, request, package, limit)
         return dict(answer)
 
@@ -1239,7 +1239,7 @@ def test_text_answer_in_protocol_is_handed_on(tmp_path, monkeypatch):
     bound is what workbook_text returns."""
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         real(worker, request, package, limit)
         return {"text": _FRAMED, "uncached": False}
 
@@ -1258,7 +1258,7 @@ def test_a_model_naming_a_calculation_is_out_of_protocol(tmp_path, monkeypatch, 
     workers = _Workers(monkeypatch)
     real = workbook_pool._Worker.ask
 
-    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX, more=None):
         answer = real(worker, request, package, limit)
         model = dict(answer["model"])
         if calculation is False:
@@ -2355,7 +2355,7 @@ def test_a_rows_frame_of_more_than_one_batch_is_out_of_protocol():
         proc = _EndedProc(0)
         _lock = threading.Lock()
 
-        def ask(self, request, package=None, limit=0):
+        def ask(self, request, package=None, limit=0, more=None):
             return {"rows": [[]] * (workbook_worker.ROWS_PER_FRAME + 1), "more": False}
 
         def out_of_protocol(self):
@@ -2556,7 +2556,7 @@ def test_the_load_starts_on_exactly_what_admit_decided_on(monkeypatch):
         def __init__(self, settings, cpu_s):
             started.append(settings)
 
-        def ask(self, request, package=None, limit=0):
+        def ask(self, request, package=None, limit=0, more=None):
             return {"ok": True, "vba": False}
 
         def end(self, *args, **kwargs):

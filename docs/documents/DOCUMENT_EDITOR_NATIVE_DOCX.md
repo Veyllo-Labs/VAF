@@ -156,6 +156,8 @@ When a paragraph is split across pages (multiple slices), the user edits the vis
 nextText = fullText.slice(0, startOffset) + editedSliceText + fullText.slice(endOffset)
 ```
 
+A slice has an id of its own (`<paragraph id>-slice-<n>`), so the selection remembers the id of the document's block, never that of the slice. The slice shows the text in the format of the paragraph's first run. On a commit `replaceRunsText` (`web/lib/docxNative.ts`) puts the text back into the paragraph's own runs: text that stays keeps its run, so a bold word stays bold. A change in the toolbar applies to every run of the paragraph.
+
 ## State Management Between Parent And Child
 
 The editor state flows between `page.tsx` (parent) and `NativeDocxEditor` (child). Two mechanisms prevent feedback loops:

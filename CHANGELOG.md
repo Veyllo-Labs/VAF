@@ -201,6 +201,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Word editor: tracked changes in a header or footer are now named before you save, and the save goes to
   a copy. Before, saving removed them without a word. The same holds for headers and footers that only
   the first page or the even pages have.
+- Word editor: ordinary paragraphs can be selected and edited again, also one that runs over two pages.
+  Editing a paragraph or heading keeps the bold or italic words in it and no longer writes text twice.
 - A save that failed is now said in every editor, also while another notice about the file is showing.
 - Attachments of a chat stay complete after the page is reloaded: adding a file no longer empties the
   earlier ones, and removing one no longer removes the others. Two files of the same name are no longer

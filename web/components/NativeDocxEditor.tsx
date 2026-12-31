@@ -33,6 +33,7 @@ import {
   createEmptyNativeDocx,
   flattenNativeDocxText,
   flattenParagraphText,
+  replaceRunsText,
 } from '@/lib/docxNative';
 
 type SelectionRangePayload = { start: number; end: number; documentId: string };
@@ -664,6 +665,7 @@ function splitBlocksIntoPages(
 // `blockId` / `paragraphId` remember WHICH block was selected, not only where it sat: an
 // undo, a redo or an agent edit can remove or replace the block at that index, and the
 // selection is then dropped instead of silently moving onto whatever sits there now.
+// The id is the document's own: what a page shows of a paragraph has an id of its own.
 type SelectedBlock =
   | { kind: 'block'; sectionIndex: number; blockIndex: number; renderKey?: string; sliceIndex?: number | null; blockId?: string }
   | { kind: 'header'; sectionIndex: number; paragraphIndex: number; paragraphId?: string }
@@ -684,14 +686,6 @@ function ensureParagraphHasRun(paragraph: NativeDocxParagraph): NativeDocxParagr
       id: `${paragraph.id}-run-0`, text: '', bold: false, italic: false, underline: false,
       font_name: 'Arial', font_size_pt: 11, color: '', highlight: '',
     }],
-  };
-}
-
-function paragraphWithReplacementText(source: NativeDocxParagraph, text: string): NativeDocxParagraph {
-  const safe = ensureParagraphHasRun(source);
-  return {
-    ...safe,
-    runs: safe.runs.map((run, index) => index === 0 ? { ...run, text } : { ...run }),
   };
 }
 
@@ -1183,24 +1177,21 @@ export default function NativeDocxEditor({
               fullText.slice(0, selectedRenderedBlock.startOffset) +
               replacementText +
               fullText.slice(selectedRenderedBlock.endOffset);
-            const result = paragraphWithReplacementText(b, nextText);
-            const sliceRun = updatedSlice.runs[0];
+            const { runs, ...paragraph } = ensureParagraphHasRun(b);
+            const edited = ensureParagraphHasRun(updatedSlice).runs[0];
+            // The slice carries the format of the first run for the whole text. A run is given
+            // only what was changed in the toolbar; everything else stays its own.
+            const format: Partial<NativeDocxRun> = {};
+            const take = <K extends keyof NativeDocxRun>(key: K) => {
+              if (edited[key] !== runs[0][key]) format[key] = edited[key];
+            };
+            (['bold', 'italic', 'underline', 'font_name', 'font_size_pt', 'color'] as const).forEach(take);
             d.sections[selectedBlock.sectionIndex].blocks[selectedBlock.blockIndex] = {
-              ...result,
+              ...paragraph,
               alignment: updatedSlice.alignment,
               style_name: updatedSlice.style_name,
               list_kind: updatedSlice.list_kind,
-              runs: sliceRun
-                ? result.runs.map((r, i) => i === 0 ? {
-                    ...r,
-                    bold: sliceRun.bold,
-                    italic: sliceRun.italic,
-                    underline: sliceRun.underline,
-                    font_name: sliceRun.font_name,
-                    font_size_pt: sliceRun.font_size_pt,
-                    color: sliceRun.color,
-                  } : r)
-                : result.runs,
+              runs: replaceRunsText(runs, nextText).map((run) => ({ ...run, ...format })),
             };
           } else {
             d.sections[selectedBlock.sectionIndex].blocks[selectedBlock.blockIndex] = updater(ensureParagraphHasRun(b));
@@ -1460,7 +1451,7 @@ export default function NativeDocxEditor({
                     const sel = isBlockSelected('block', si, bi, key);
                     const marks = getMarkIndices('body', si, bi, null);
                     return (
-                      <InlineEditableBlock key={key} selected={sel} markIndices={marks} onSelect={() => setSelectedBlock({ kind: 'block', sectionIndex: si, blockIndex: bi, renderKey: key, sliceIndex, blockId: block.id })}>
+                      <InlineEditableBlock key={key} selected={sel} markIndices={marks} onSelect={() => setSelectedBlock({ kind: 'block', sectionIndex: si, blockIndex: bi, renderKey: key, sliceIndex, blockId: section.blocks[bi]?.id })}>
                         <DocxBlockPreview
                           block={sel && selectedParagraph ? selectedParagraph : block}
                           editableParagraph={sel ? selectedParagraph : null}

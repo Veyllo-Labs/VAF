@@ -6,10 +6,17 @@
 `test_i18n_locale_style.py` counts hard-coded copy, but it skips a single word such as "Save",
 and the toolbar is made of those. The phone view scales the page: only there, and never in what
 Print and PDF are given.
+
+Selecting and editing a paragraph is run, not read: the file's own code, transpiled with the
+app's TypeScript, in node; skipped without node.
 """
+import json
 import re
 from pathlib import Path
 
+from test_live_view_web import _run
+
+_LIB = Path(__file__).resolve().parents[1] / "web/lib/docxNative.ts"
 _SRC = (Path(__file__).resolve().parents[1] / "web/components/NativeDocxEditor.tsx").read_bytes(
 ).decode("utf-8").replace("\r\n", "\n")
 _COMPONENT = _SRC[_SRC.index("export default function NativeDocxEditor("):]
@@ -62,3 +69,149 @@ def test_print_and_pdf_never_see_the_scale():
     export = _slice("const buildPrintHtml = (): string => {", "\n  };")
     assert "const root = previewRef.current;" in export
     assert "<body>${clone.innerHTML}</body>" in export and "outerHTML" not in export
+
+
+def _editor(tmp_path, body, setup=""):
+    """The editor's real pagination `pages(section)`, the selection a click on a page's block
+    makes `click(section, block)`, whether that selection is `dropped(...)` again, and
+    `edit(document, selection, updater)`, what a commit writes."""
+    click = re.search(r"onSelect=\{\(\) => setSelectedBlock\((\{ kind: 'block',.*?\})\)\}>", _COMPONENT).group(1)
+    check = _slice("    if (!documentModel || !selectedBlock) return;\n    const section",
+                   "  }, [documentModel, allPages, selectedBlock]);")
+    commit = _slice("const updateSelectedParagraph = ", "\n  // ── Global toolbar")
+    module = tmp_path / "editor.ts"
+    module.write_bytes((
+        _LIB.read_bytes().decode("utf-8")
+        + _SRC[_SRC.index("const MM_TO_PX"):_SRC.index("export default function NativeDocxEditor(")]
+        + """
+export const pages = (section) => splitBlocksIntoPages(section);
+export function click(section, shown, si = 0) {
+  const { key, block, originalIndex: bi, sliceIndex } = shown;
+  return (""" + click + """);
+}
+export function dropped(documentModel, selectedBlock) {
+  let out = false;
+  const allPages = documentModel.sections.flatMap((s, sectionIndex) => pages(s).map((blocks) => ({ sectionIndex, blocks })));
+  const setSelectedBlock = (next) => { if (next === null) out = true; };
+  (() => {""" + check + """})();
+  return out;
+}
+export function edit(documentModel, selectedBlock, updater) {
+  const selectedRenderedBlock = pages(documentModel.sections[selectedBlock.sectionIndex]).flat()
+    .find((b) => b.key === selectedBlock.renderKey);
+  let out = null;
+  const updateDocument = (change) => { out = change(JSON.parse(JSON.stringify(documentModel))); };
+  """ + commit + """
+  updateSelectedParagraph(updater);
+  return out;
+}
+""").encode("utf-8"))
+    return _run(module, body, setup)
+
+
+def _paragraph(key, *texts, **more):
+    runs = [{"id": f"{key}-run-{i}", "text": text, "bold": i % 2 == 1, "italic": False,
+             "underline": False, "font_name": "", "font_size_pt": None, "color": "", "highlight": ""}
+            for i, text in enumerate(texts)]
+    return {"id": key, "type": "paragraph", "style_name": "Normal", "alignment": "left",
+            "list_kind": "none", "list_level": 0, "page_break_before": False,
+            "keep_with_next": False, "keep_together": False, "runs": runs, **more}
+
+
+def _document():
+    blocks = [_paragraph("p0", "Report", style_name="Heading 1"),
+              _paragraph("p1", "An ordinary paragraph."),
+              _paragraph("p2", "One line of a paragraph that is longer than a page. " * 150),
+              {"id": "b3", "type": "page_break"},
+              _paragraph("p4", "Plain, ", "bold", " and plain."),
+              _paragraph("p5", "")]
+    properties = {"page_width_twips": 11906, "page_height_twips": 16838, "margin_top_twips": 1440,
+                  "margin_right_twips": 1440, "margin_bottom_twips": 1440, "margin_left_twips": 1440}
+    return {"sections": [{"id": "s0", "properties": properties, "header": {"paragraphs": []},
+                          "footer": {"paragraphs": []}, "blocks": blocks}]}
+
+
+def test_a_click_on_any_part_of_a_paragraph_keeps_it_selected(tmp_path):
+    """MUTATION: `blockId: block.id`, the id of the slice a page shows - red."""
+    setup = f"const doc = {json.dumps(_document())}; const s = doc.sections[0];"
+    out = _editor(tmp_path, "m.pages(s).map((page, n) => page.map((b) => "
+                            "[n, b.originalIndex, m.dropped(doc, m.click(s, b))]))", setup)
+    shown = [row for page in out for row in page]
+    assert {row[1] for row in shown} == {0, 1, 2, 4, 5}
+    # The long one is on two pages, the one after the page break on a later page than it.
+    assert len({n for n, index, _ in shown if index == 2}) >= 2
+    assert min(n for n, index, _ in shown if index == 4) > max(n for n, index, _ in shown if index == 2)
+    assert [row for row in shown if row[2]] == []
+
+
+def test_the_selection_goes_when_another_block_sits_there(tmp_path):
+    """After an undo or an agent's edit. MUTATION: remember no id at all - red."""
+    setup = (f"const doc = {json.dumps(_document())}; const s = doc.sections[0];"
+             "const at = m.click(s, m.pages(s).flat().find((b) => b.originalIndex === 1));"
+             "const later = JSON.parse(JSON.stringify(doc)); later.sections[0].blocks.splice(1, 1);")
+    assert _editor(tmp_path, "[m.dropped(doc, at), m.dropped(later, at)]", setup) == [False, True]
+
+
+_EDIT = """const doc = %s; const s = doc.sections[0];
+const text = (d, i) => d.sections[0].blocks[i].runs.map((r) => r.text).join('');
+const shown = (i) => m.pages(s).flat().filter((b) => b.originalIndex === i);
+const type = (b, change) => m.edit(doc, m.click(s, b), () => ({ ...b.block,
+  runs: b.block.runs.map((r, i) => i === 0 ? { ...r, text: change(r.text) } : { ...r }) }));"""
+
+
+def test_an_edited_slice_goes_back_into_its_place(tmp_path):
+    """MUTATION: write the whole text into the first run and keep the others - red."""
+    setup = _EDIT % json.dumps(_document())
+    first, last = _editor(tmp_path, "(() => { const parts = shown(2), e = parts[parts.length - 1];"
+                                    "return [text(type(parts[0], (t) => 'New: ' + t), 2),"
+                                    " text(type(e, (t) => t + 'The end.'), 2)]; })()", setup)
+    whole = "One line of a paragraph that is longer than a page. " * 150
+    assert first == "New: " + whole and last == whole + "The end."
+    runs = _editor(tmp_path, "type(shown(4)[0], (t) => t.replace('and plain', 'and simple'))"
+                             ".sections[0].blocks[4].runs.map((r) => [r.text, r.bold])", setup)
+    assert runs == [["Plain, ", False], ["bold", True], [" and simple.", False]]
+
+
+def test_the_toolbar_formats_the_whole_paragraph_and_only_what_was_pressed(tmp_path):
+    """MUTATIONS: give the change to the first run only - red; give every field - red."""
+    setup = _EDIT % json.dumps(_document())
+    runs = _editor(tmp_path, "m.edit(doc, m.click(s, shown(4)[0]), (p) => ({ ...p, alignment: 'center',"
+                             " runs: p.runs.map((r) => ({ ...r, italic: true })) }))"
+                             ".sections[0].blocks[4].runs.map((r) => [r.text, r.bold, r.italic])", setup)
+    assert runs == [["Plain, ", False, True], ["bold", True, True], [" and plain.", False, True]]
+
+
+def test_text_that_stays_keeps_its_run():
+    """Fixed cases, then 3,000 random edits (seed 11): the text is always the one asked for, no
+    character that was not touched changes its run, and no run holds half a character.
+    MUTATION: put what is added into the first run - red."""
+    runs = [{"id": str(i), "text": t} for i, t in enumerate(("ab", "CD", "ef"))]
+    cases = {"abCDef!": ["ab", "CD", "ef!"], "abXDef": ["ab", "XD", "ef"], "abCDxef": ["ab", "CDx", "ef"],
+             "zabCDef": ["zab", "CD", "ef"], "abef": ["ab", "ef"], "aZf": ["aZ", "f"], "": [""]}
+    out = _run(_LIB, f"{json.dumps(list(cases))}.map((t) => m.replaceRunsText({json.dumps(runs)}, t).map((r) => r.text))")
+    assert out == list(cases.values())
+    # Two emoji that share their second half, in runs of their own.
+    emoji = [{"id": str(i), "text": t} for i, t in enumerate(("e", "e\U0001fa00b"))]
+    out = _run(_LIB, f"m.replaceRunsText({json.dumps(emoji)}, {json.dumps(chr(0x1F600) + 'b')}).map((r) => r.text)")
+    assert out == ["\U0001f600", "b"]
+    bad = _run(_LIB, r"""(() => {
+      let x = 11; const next = (n) => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % n; };
+      const letters = ['a', 'b', ' ', '\u00e9', '\ud83d\ude00', '\ud83d\ude01', '\ud83e\ude00'];
+      const word = (n) => Array.from({ length: next(n) }, () => letters[next(letters.length)]).join('');
+      const half = (t) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t);
+      for (let k = 0; k < 3000; k += 1) {
+        const runs = Array.from({ length: 1 + next(4) }, (_, i) => ({ id: String(i), text: word(5) }));
+        const old = Array.from(runs.map((r) => r.text).join(''));
+        const from = next(old.length + 1), to = from + next(old.length - from + 1);
+        const text = [...old.slice(0, from), word(5), ...old.slice(to)].join('');
+        const out = m.replaceRunsText(runs, text);
+        const owner = (rs) => rs.flatMap((r) => Array.from(r.text).map((c) => c + r.id));
+        const was = owner(runs), is = owner(out);
+        let a = 0; while (a < Math.min(was.length, is.length) && was[a] === is[a]) a += 1;
+        let z = 0; while (z < Math.min(was.length, is.length) - a && was[was.length - 1 - z] === is[is.length - 1 - z]) z += 1;
+        if (out.map((r) => r.text).join('') !== text || out.some((r) => half(r.text))
+            || a + z < from + (old.length - to)) return [runs, text, out];
+      }
+      return null;
+    })()""")
+    assert bad is None, bad

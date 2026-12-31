@@ -292,6 +292,40 @@ export function replaceTextInNativeDocx(
   return next;
 }
 
+/**
+ * The runs of a paragraph after its text became `text`. Only what differs from the old text
+ * changes: the characters that stay keep their run, and with it their formatting. What is typed
+ * over other text takes that text's formatting, and what is added that of the character before it.
+ */
+export function replaceRunsText(runs: NativeDocxRun[], text: string): NativeDocxRun[] {
+  if (runs.length === 0) return runs;
+  const old = runs.map((run) => run.text).join('');
+  const shorter = Math.min(old.length, text.length);
+  let from = 0;
+  while (from < shorter && old[from] === text[from]) from += 1;
+  // Two different emoji can share one of their two halves: those belong to what differs.
+  if (from > 0 && /[\ud800-\udbff]/.test(old[from - 1])) from -= 1;
+  let same = 0;
+  while (same < shorter - from && old[old.length - 1 - same] === text[text.length - 1 - same]) same += 1;
+  if (same > 0 && /[\udc00-\udfff]/.test(old[old.length - same])) same -= 1;
+  const to = old.length - same;
+  const added = text.slice(from, text.length - same);
+  const anchor = to > from ? from : Math.max(0, from - 1);
+  let at = 0;
+  let placed = false;
+  const next = runs.map((run) => {
+    const start = at;
+    at += run.text.length;
+    const before = run.text.slice(0, Math.max(0, from - start));
+    const after = run.text.slice(Math.max(0, to - start));
+    const here = !placed && (anchor < at || at === old.length);
+    placed = placed || here;
+    return { ...run, text: before + (here ? added : '') + after };
+  });
+  const filled = next.filter((run) => run.text !== '');
+  return filled.length > 0 ? filled : [next[0]];
+}
+
 function collapseRunsToText(p: NativeDocxParagraph, text: string): void {
   if (p.runs.length > 0) {
     p.runs = [{ ...p.runs[0], text }];

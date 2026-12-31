@@ -1201,13 +1201,15 @@ def _via_telegram(chat_id: str, with_file: bool) -> "tuple[Callable, Callable]":
 
 def _via_whatsapp(uname: str, jid: str, user_scope_id: Any) -> "tuple[Callable, Callable]":
     from vaf.core import whatsapp_send
-    from vaf.core.whatsapp_reply import send_whatsapp_reply
 
     def send_text(text: str) -> bool:
-        # False when the bridge is down (callback unset), so a dead bridge degrades to "not
-        # sent" and the caller falls back to the web UI, instead of reporting success and
-        # silently swallowing the message.
-        return bool(send_whatsapp_reply(uname, jid, text, user_scope_id=user_scope_id))
+        # True only when the Node confirmed it. A queued text is not a sent one: without a
+        # running process, or while WhatsApp is not connected, it was dropped later and the
+        # caller, told "sent", skipped its fallback, so a reminder was lost. No confirmation
+        # counts as not sent: the person may then read the message twice, never not at all.
+        # NAMED BOUNDARY: the Node confirms the last part of a text longer than one message.
+        return whatsapp_send.send_with_confirmation(
+            uname, jid, text, user_scope_id=user_scope_id) in whatsapp_send.SENT_TEXTS
 
     def send_file(caption: str, file: OutgoingFile) -> str:
         # The outcome is a sentence; only the three "... sent via WhatsApp." ones are success.

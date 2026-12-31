@@ -21,7 +21,6 @@ included. Plus the routes: a signed-in request without a scope or a name is refu
 (`user_routes.request_account`) instead of being read as the local admin.
 """
 import asyncio
-import io
 import json
 import queue
 from types import SimpleNamespace
@@ -35,10 +34,13 @@ from vaf.core import messaging_connections as mc
 from vaf.core.config import Config
 from vaf.core.platform import Platform
 
+from whatsapp_node_double import AnsweringNode, SendingQueue
+
 ADMIN_SCOPE = "ab12cd34-0000-4000-8000-0000000000aa"
 ALICE_SCOPE = "ab12cd34-0000-4000-8000-000000000001"
 ADMIN_PHONE = "+4917000000001"
 ADMIN_JID = "4917000000001@s.whatsapp.net"
+ALICE_JID = "4917000000002@s.whatsapp.net"
 NAMES = {ALICE_SCOPE: "alice"}
 
 
@@ -60,7 +62,7 @@ def world(monkeypatch, tmp_path):
                         lambda name: {"admin": ADMIN_SCOPE, "alice": ALICE_SCOPE}.get(str(name or "")))
     # The account directory: the lookup `resolve_caller_username` makes for a nameless scope.
     monkeypatch.setattr("vaf.core.thinking_mode._resolve_username_for_scope", lambda scope: NAMES.get(scope))
-    written = io.StringIO()
+    written = AnsweringNode()
     monkeypatch.setattr(wa, "_processes", {"admin": SimpleNamespace(stdin=written, poll=lambda: None)})
     monkeypatch.setattr(wa, "_scope_by_user", {"admin": ADMIN_SCOPE})
     # The process is a running bridge's: an in-process send needs one.
@@ -99,7 +101,8 @@ def test_a_scoped_lookup_never_resolves_or_saves_the_admins_number(world):
 def test_a_queued_reply_for_one_scope_never_rides_another_scopes_process(world):
     """The reply lane under the default name. MUTATION: `_process_for` takes the own-name
     process without comparing its scope."""
-    assert wa._enqueue_reply("admin", ADMIN_JID, "alice's private reminder", user_scope_id=ALICE_SCOPE) is True
+    assert wa._enqueue_reply("admin", ADMIN_JID, "alice's private reminder", user_scope_id=ALICE_SCOPE) is False
+    wa._outgoing_queue.put(("admin", ADMIN_JID, "alice's private reminder", None, None, None, None, None, ALICE_SCOPE))
     assert wa._enqueue_reply("admin", ADMIN_JID, "the admin's own reminder", user_scope_id=ADMIN_SCOPE) is True
     _drain()
     assert [c["text"] for c in _asked(world)] == ["the admin's own reminder"]
@@ -134,27 +137,55 @@ def test_a_confirmed_send_carries_its_scope_on_both_paths(world, monkeypatch):
 def test_a_nameless_notification_is_delivered_as_its_own_account(world, monkeypatch):
     """The measured delivery end to end. MUTATION: `uname = username or "admin"` in
     `send_to_main_messenger`."""
-    from vaf.core import whatsapp_reply
-    monkeypatch.setattr(whatsapp_reply, "_send_callback", wa._enqueue_reply)
+    sending = SendingQueue()
+    monkeypatch.setattr(wa, "_outgoing_queue", sending)
     asked = []
     monkeypatch.setattr(mc, "get_messaging_connections",
                         lambda username=None, user_scope_id=None: asked.append(username) or {"main_messenger": "whatsapp"})
     sent, channel = mc.send_to_main_messenger(ALICE_SCOPE, None, "alice's private reminder")
-    _drain()
     assert asked == ["alice"], "the preference of another account was read"
     assert (sent, channel) == (False, None), "Alice has no number of her own, so nothing goes out"
     assert _asked(world) == []
     assert mc.get_whatsapp_chat_jid(ALICE_SCOPE, "alice") is None
-    # Her own number registered: it is queued for her own account and number, with her scope,
-    # and nobody else's process takes it (she runs none).
+    # Her own number registered: without a process of her own nothing is sent and nobody
+    # else's takes it; with one it goes out for her own account and number, with her scope.
     world_cfg = Config.get("whatsapp_config")
     world_cfg["whitelist"].append({"phone_number": "+4917000000002", "user_scope_id": ALICE_SCOPE, "vaf_username": "alice"})
+    assert mc.send_to_main_messenger(ALICE_SCOPE, None, "alice's private reminder") == (False, None)
+    assert sending.taken == []
+    hers = AnsweringNode()
+    wa._processes["alice"] = SimpleNamespace(stdin=hers, poll=lambda: None)
+    wa._scope_by_user["alice"] = ALICE_SCOPE
     assert mc.send_to_main_messenger(ALICE_SCOPE, None, "alice's private reminder") == (True, "whatsapp")
-    queued = list(wa._outgoing_queue.queue)
-    assert [(q[0], q[1], q[2], q[8]) for q in queued] == [
-        ("alice", "4917000000002@s.whatsapp.net", "alice's private reminder", ALICE_SCOPE)]
-    _drain()
+    assert [(q[0], q[1], q[2], q[8]) for q in sending.taken] == [
+        ("alice", ALICE_JID, "alice's private reminder", ALICE_SCOPE)]
+    assert [(c["to"], c["text"]) for c in hers.asked()] == [(ALICE_JID, "alice's private reminder")]
     assert _asked(world) == []
+
+
+@pytest.mark.parametrize("answer", ["no-process", (False, "WhatsApp not connected"), None],
+                         ids=["no-process", "not-connected", "no-answer"])
+def test_a_text_nobody_confirmed_counts_as_not_sent(world, monkeypatch, answer):
+    """Through the real queue and the real sender loop, over the reminder lane: what WhatsApp did
+    not take becomes a notification of the account. MUTATION: `send_text` returns True for any
+    answer - every row red. MUTATION: count SEND_UNCONFIRMED as sent - the no-answer row red."""
+    from vaf.core import reminders
+    Config.get("whatsapp_config")["whitelist"].append(
+        {"phone_number": "+4917000000002", "user_scope_id": ALICE_SCOPE, "vaf_username": "alice"})
+    monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "whatsapp"})
+    monkeypatch.setattr(wa, "_outgoing_queue", SendingQueue())
+    if answer != "no-process":
+        wa._processes["alice"] = SimpleNamespace(stdin=AnsweringNode(answer), poll=lambda: None)
+        wa._scope_by_user["alice"] = ALICE_SCOPE
+    confirmed = whatsapp_send.send_with_confirmation
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
+                        lambda *a, **k: confirmed(*a, **{**k, "timeout": 0.05}))
+    notes = []
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda scope, **k: notes.append((scope, k["summary"])))
+    assert mc.send_to_main_messenger(ALICE_SCOPE, None, "dentist") == (False, None)
+    reminders._deliver({"user_scope_id": ALICE_SCOPE, "message": "dentist"})
+    assert notes == [(ALICE_SCOPE, "dentist")] and _asked(world) == []
 
 
 def test_a_scoped_lookup_without_a_name_never_writes_the_admin_name_key(world):

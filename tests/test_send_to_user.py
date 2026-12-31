@@ -398,8 +398,16 @@ def said(world, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(telegram_send.requests, "post", posting)
     monkeypatch.setattr(bridge, "deliver", delivering)
-    monkeypatch.setattr("vaf.core.whatsapp_reply.send_whatsapp_reply",
-                        lambda _u, _j, text, **_k: out.read.append(text) or True)
+    from vaf.core import whatsapp_send
+    confirmed = whatsapp_send.send_with_confirmation
+
+    def whatsapp(username, jid, text, **kw):
+        if kw.get("document_path") is None:
+            out.read.append(text)
+            return whatsapp_send.SENT_TEXTS[0]
+        return confirmed(username, jid, text, **kw)
+
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation", whatsapp)
     monkeypatch.setattr("vaf.core.session.SessionManager.append_background_message",
                         lambda _s, sid, text, **_k: out.kept.append((sid, text)))
     out.push = lambda channel, text, path: _main_lane(world, channel, lambda: (

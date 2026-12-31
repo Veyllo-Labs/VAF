@@ -20,7 +20,6 @@ other name is refused; every other scoped request stands as given. `send_to_main
 of older code) apply it. Fake Node processes only; no Node, no network.
 """
 import ast
-import io
 import json
 import queue
 import re
@@ -36,6 +35,8 @@ from vaf.core import whatsapp_reply
 from vaf.core.channel_ingress_policy import set_front_office
 from vaf.core.config import Config, is_local_admin_name, messenger_lane_identity
 from vaf.core.platform import Platform
+
+from whatsapp_node_double import AnsweringNode, SendingQueue
 
 ADM = "ab12cd34-0000-4000-8000-0000000000aa"   # the local admin, named "dana"
 ALI = "ab12cd34-0000-4000-8000-000000000001"   # Alice, an ordinary account
@@ -69,7 +70,7 @@ def world(monkeypatch, tmp_path):
     events = []
     import vaf.core.security_events as sec
     monkeypatch.setattr(sec, "log_security_event", lambda kind, **f: events.append((kind, f)))
-    by = {"dana": io.StringIO(), "admin": io.StringIO()}
+    by = {"dana": AnsweringNode(), "admin": AnsweringNode()}
     monkeypatch.setattr(wa, "_processes", {name: SimpleNamespace(stdin=out, poll=lambda: None)
                                            for name, out in by.items()})
     monkeypatch.setattr(wa, "_scope_by_user", {"dana": ADM, "admin": B})
@@ -85,8 +86,12 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(whatsapp_send, "read_bridge_state", lambda: {"running": True, "usernames": ["dana", "admin"]})
     monkeypatch.setattr(whatsapp_send, "write_json_atomic", lambda path, data: ipc.append(data))
     completed = {}
-    monkeypatch.setattr(wa, "_complete_send_request",
-                        lambda req_id, ok, err=None, **k: completed.__setitem__(req_id, (ok, err)))
+    complete = wa._complete_send_request
+
+    def record(req_id, ok, err=None, **k):
+        completed[req_id] = (ok, err)
+        complete(req_id, ok, err, **k)
+    monkeypatch.setattr(wa, "_complete_send_request", record)
     connections = []
 
     def fake_connections(username=None, user_scope_id=None):
@@ -96,7 +101,7 @@ def world(monkeypatch, tmp_path):
     mirrored = []
     monkeypatch.setattr(mc, "_record_outbound",
                         lambda channel, endpoint, text, uname, scope, *a, **k: mirrored.append((endpoint, uname, scope)))
-    # The confirmation path waits for Node's answer, which a fake process never gives.
+    # A queued send nobody drains is never confirmed; `sender_runs` drains each at once.
     real_confirm = whatsapp_send.send_with_confirmation
     monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
                         lambda *a, **k: real_confirm(*a, **{**k, "timeout": 0.05}))
@@ -114,6 +119,9 @@ def world(monkeypatch, tmp_path):
         wa._outgoing_queue.put(None)
         wa._sender_loop()
 
+    def sender_runs():
+        monkeypatch.setattr(wa, "_outgoing_queue", SendingQueue())
+
     def written(name):
         return [(c["to"], c.get("text")) for c in map(json.loads, by[name].getvalue().splitlines())]
 
@@ -122,7 +130,8 @@ def world(monkeypatch, tmp_path):
 
     return SimpleNamespace(state=state, whitelist=whitelist, stored=stored, store=store, drain=drain,
                            written=written, resets=resets, ipc=ipc, completed=completed,
-                           connections=connections, mirrored=mirrored, real_confirm=real_confirm)
+                           connections=connections, mirrored=mirrored, real_confirm=real_confirm,
+                           sender_runs=sender_runs)
 
 
 def _inbound(world, is_open):
@@ -232,8 +241,8 @@ def test_the_discord_lane(world, dana_entry, inbound_open):
     world.whitelist(dana_entry, B_ENTRY)
     world.stored(by_scope={B: BOB_JID}, by_name={"admin": BOB_JID})
 
+    world.sender_runs()
     result = mc.send_to_main_messenger(None, "admin", "dana's private note")
-    world.drain()
     assert world.written("admin") == [], "sent through the ordinary admin account's process"
     assert world.connections == [("dana", ADM)]
     if dana_entry.get("user_scope_id") is None:
@@ -254,8 +263,8 @@ def test_old_reminders(world, monkeypatch, name):
     notes = []
     monkeypatch.setattr("vaf.core.user_notifications.append_notification",
                         lambda scope, **k: notes.append((scope, k.get("summary"))))
+    world.sender_runs()
     reminders._deliver({"user_scope_id": None, "username": name, "message": "take the pills"})
-    world.drain()
     assert world.written("admin") == []
     if name == "carl":
         assert world.written("dana") == [] and notes == [(None, "take the pills")]
@@ -394,8 +403,10 @@ def test_a_scopeless_lane_naming_another_account_reads_nothing(world):
 
 
 def test_the_scopeless_lane_reads_the_admins_scope_key(world):
-    world.stored(by_scope={ADM: SELF_CHAT}, by_name={"admin": BOB_JID})
-    assert mc.get_whatsapp_chat_jid(None, None) == SELF_CHAT
+    """The saved chat itself, device part included, not the fallback built from the number."""
+    saved = DANA_JID.replace("@", ":7@")
+    world.stored(by_scope={ADM: saved}, by_name={"admin": BOB_JID})
+    assert mc.get_whatsapp_chat_jid(None, None) == saved
 
 
 @pytest.mark.parametrize("admin_name, filed", [("admin", "admin"), ("admin", ""), ("admin", None),
@@ -416,9 +427,9 @@ def test_a_scopeless_entry_never_takes_the_admins_scoped_lane(world, monkeypatch
     world.state["whatsapp_config"]["whitelist"] = [{"phone_number": BOB_PHONE, "vaf_username": filed},
                                                    _entry(DANA_PHONE, ADM, admin_name)]
     assert mc.get_whatsapp_chat_jid_from_whitelist(ADM, admin_name) == DANA_JID
+    world.sender_runs()
     assert mc.send_to_main_messenger(ADM, admin_name, "dana's note") == (True, "whatsapp")
     assert mc.send_to_main_messenger(None, None, "dana's note") == (True, "whatsapp")
-    world.drain()
     assert world.written("dana") == [(DANA_JID, "dana's note")] * 2
     assert world.written("admin") == []
     world.store.unlink()

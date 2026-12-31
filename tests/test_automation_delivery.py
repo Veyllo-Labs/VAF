@@ -180,19 +180,21 @@ def test_send_to_main_messenger_forwards_file_discord(monkeypatch, tmp_path):
 
 def test_send_to_main_messenger_forwards_file_whatsapp(monkeypatch, tmp_path):
     import vaf.core.messaging_connections as mc
-    import vaf.core.whatsapp_reply as wr
     f = tmp_path / "report.html"
     f.write_text("x")
     monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "whatsapp"})
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
-    monkeypatch.setattr(wr, "send_whatsapp_reply", lambda user, jid, text, **kw: True)
     captured = {}
     def _swc(username, jid, text, document_path=None, **kw):
+        if document_path is None:
+            captured["text"] = text
+            return "Message sent via WhatsApp."
         captured["document_path"] = sent_file(document_path)
-        return "sent"
+        return "Document sent via WhatsApp."
     monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", _swc)
     ok, ch = mc.send_to_main_messenger("scope", "user", "Body", file_path=str(f))
     assert ok is True and ch == "whatsapp"
+    assert captured["text"] == "Body"
     assert captured.get("document_path") == (f.name, f.read_bytes())           # WhatsApp uses the document-capable path
 
 
@@ -311,16 +313,16 @@ def test_send_to_main_messenger_attachment_only_discord(monkeypatch, tmp_path):
 
 def test_send_to_main_messenger_attachment_only_whatsapp(monkeypatch, tmp_path):
     import vaf.core.messaging_connections as mc
-    import vaf.core.whatsapp_reply as wr
     f = tmp_path / "report.html"
     f.write_text("x")
     monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "whatsapp"})
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
     text_sends = []
-    monkeypatch.setattr(wr, "send_whatsapp_reply",
-                        lambda user, jid, text, **kw: (text_sends.append(text), True)[1])
     captured = {}
     def _swc(username, jid, text, document_path=None, **kw):
+        if document_path is None:
+            text_sends.append(text)
+            return "Message sent via WhatsApp."
         captured.update(text=text, document_path=sent_file(document_path))
         return "Document sent via WhatsApp."
     monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", _swc)
@@ -340,6 +342,34 @@ def test_send_to_main_messenger_whatsapp_error_string_is_failure(monkeypatch, tm
                         lambda *a, **k: "WhatsApp could not deliver the message: timeout")
     # the send reports outcomes as prose strings - an error string is NOT a delivery
     assert mc.send_to_main_messenger("scope", "user", "", file_path=str(f)) == (False, None)
+
+
+@pytest.mark.parametrize("answer", [
+    "WhatsApp could not deliver the message: WhatsApp not connected",
+    "No WhatsApp process runs for this account. Start or link WhatsApp in Settings, Connections.",
+    None,
+], ids=["not-connected", "no-process", "no-confirmation"])
+def test_a_whatsapp_text_counts_as_sent_only_when_confirmed(monkeypatch, answer):
+    """And a reminder it did not reach becomes a notification. MUTATION: `send_text` of
+    `_via_whatsapp` returns True for any answer - red; count SEND_UNCONFIRMED as sent - the last
+    row goes red."""
+    import vaf.core.messaging_connections as mc
+    from vaf.core import reminders, whatsapp_send
+    monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "whatsapp"})
+    monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
+    monkeypatch.setattr(mc, "_record_outbound", lambda *a, **k: None)
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
+                        lambda *a, **k: answer or whatsapp_send.SEND_UNCONFIRMED)
+    notes = []
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda scope, **k: notes.append((scope, k["summary"])))
+    assert mc.send_to_main_messenger("scope", "user", "Body") == (False, None)
+    reminders._deliver({"user_scope_id": "scope", "username": "user", "message": "dentist"})
+    assert notes == [("scope", "dentist")]
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation", lambda *a, **k: whatsapp_send.SENT_TEXTS[0])
+    assert mc.send_to_main_messenger("scope", "user", "Body") == (True, "whatsapp")
+    reminders._deliver({"user_scope_id": "scope", "username": "user", "message": "dentist"})
+    assert len(notes) == 1
 
 
 # ── lane: suppressed text push still hands over the produced file ────────────────────────────────

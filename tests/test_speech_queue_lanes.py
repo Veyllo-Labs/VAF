@@ -383,6 +383,7 @@ def test_a_busy_whatsapp_voice_reply_goes_out_as_text_without_a_second_wait(monk
     out = _queue.Queue()
     monkeypatch.setattr(sc, "synthesize", busy)
     monkeypatch.setattr(wa, "_is_reply_allowed", lambda *a, **kw: True)
+    monkeypatch.setattr(wa, "_process_for", lambda name, scope: (name, object()))
     monkeypatch.setattr(wa, "_outgoing_queue", out)
     from vaf.core import channel_reply
     monkeypatch.setitem(channel_reply._voice_reply_pending, ("whatsapp", "tenant|123@s.whatsapp.net"), "de")

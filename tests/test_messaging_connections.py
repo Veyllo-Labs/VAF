@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """send_to_main_messenger — the single 'reach the user on their main channel' helper — and the
-send_whatsapp_reply delivery-signal contract it relies on.
+send_whatsapp_reply contract of the reply lane.
 
 The helper must return (True, <channel>) ONLY when the message was actually handed to a live channel,
 and (False, None) otherwise (no main_messenger, missing recipient id, or the underlying send failed) so
@@ -43,16 +43,16 @@ def test_telegram_missing_chat_id(monkeypatch):
 def test_whatsapp_success(monkeypatch):
     monkeypatch.setattr(mc, "get_messaging_connections", _conn("whatsapp"))
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda scope, uname: "jid-1")
-    monkeypatch.setattr("vaf.core.whatsapp_reply.send_whatsapp_reply", lambda *a, **k: True)
+    monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", lambda *a, **k: "Message sent via WhatsApp.")
     assert mc.send_to_main_messenger("u1", "alice", "hi") == (True, "whatsapp")
 
 
 def test_whatsapp_bridge_down_does_not_report_false_success(monkeypatch):
-    # The core of the WhatsApp regression: a dead bridge (send_whatsapp_reply -> False) must degrade to
+    # The core of the WhatsApp regression: a dead bridge must degrade to
     # (False, None) so deliver_tracked_message falls back to the Web UI instead of dropping the message.
     monkeypatch.setattr(mc, "get_messaging_connections", _conn("whatsapp"))
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda scope, uname: "jid-1")
-    monkeypatch.setattr("vaf.core.whatsapp_reply.send_whatsapp_reply", lambda *a, **k: False)
+    monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", lambda *a, **k: "WhatsApp bridge is not running.")
     assert mc.send_to_main_messenger("u1", "alice", "hi") == (False, None)
 
 

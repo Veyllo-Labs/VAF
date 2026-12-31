@@ -234,7 +234,7 @@ _terminating = 0
 # How long an account start that brought the bridge up waits for its own spawn.
 COLD_START_TIMEOUT = 60.0
 # What a send answers when the account has no Node process of its own (see _process_for).
-NO_PROCESS_FOR_ACCOUNT = "No WhatsApp process runs for this account. Link WhatsApp in Settings, Connections."
+NO_PROCESS_FOR_ACCOUNT = "No WhatsApp process runs for this account. Start or link WhatsApp in Settings, Connections."
 _outgoing_queue: Optional[queue.Queue] = None
 # username -> user_scope_id of every running process, so the sender loop stores outbound
 # rows in the same per-scope store the inbound lane writes to.
@@ -1609,8 +1609,8 @@ def _enqueue_reply(username: str, chat_jid: str, text: str, voice_path: Optional
     When user sent a voice message, auto-reply with voice (TTS) when possible. user_scope_id helps resolve FO contacts (scoped storage).
 
     Returns True only if the reply was actually placed on the outgoing queue for the Node bridge, False if
-    it was dropped (recipient not allowed, no outgoing queue, or a queue error). Callers that need a real
-    delivery signal (e.g. send_to_main_messenger's fallback decision) rely on this.
+    it was dropped (recipient not allowed, no live process of the account, no outgoing queue, or a queue
+    error). Queued is not delivered: a caller that must know waits in `whatsapp_send.send_with_confirmation`.
 
     A reply without a scope is the local admin's under the admin's own scope and name, and one
     naming anybody else is refused (`config.messenger_lane_identity`): read by its name, the
@@ -1622,6 +1622,11 @@ def _enqueue_reply(username: str, chat_jid: str, text: str, voice_path: Optional
     user_scope_id, username = ident
     if not _is_reply_allowed(username, chat_jid, user_scope_id=user_scope_id):
         logger.warning("WhatsApp: blocked reply to JID %s for user %s (not owner, contact or open conversation)", chat_jid, username)
+        return False
+    _, proc = _process_for(username, user_scope_id)
+    if proc is None:
+        # The sender loop would drop it, after a voice file was made for nothing.
+        logger.warning("WhatsApp: no process of %s runs, reply to %s not queued", username, chat_jid)
         return False
     # If no voice_path but user sent voice, try to synthesize TTS (like Telegram)
     if not voice_path and text:

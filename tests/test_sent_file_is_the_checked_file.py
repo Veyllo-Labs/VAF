@@ -136,8 +136,16 @@ def world(accounts, monkeypatch):  # noqa: F811
     monkeypatch.setattr(wa, "_is_reply_allowed", lambda *_a, **_k: True)
     monkeypatch.setattr(wa, "_append_chat_activity", lambda *_a, **_k: None)
     monkeypatch.setattr(whatsapp_send, "_in_process_sender", wa._send_in_process)
-    monkeypatch.setattr("vaf.core.whatsapp_reply.send_whatsapp_reply",
-                        lambda *_a, **_k: w.at("text") or w.texts.append("whatsapp") or True)
+    confirmed = whatsapp_send.send_with_confirmation
+
+    def send(username, jid, text, *args, **kw):
+        if kw.get("document_path") is None and not args:
+            w.at("text")
+            w.texts.append("whatsapp")
+            return whatsapp_send.SENT_TEXTS[0]
+        return confirmed(username, jid, text, *args, **kw)
+
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation", send)
 
     # the Veyllo App: one device, connected
     row = {"device_id": "d1", "username": "alice"}

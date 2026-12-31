@@ -400,6 +400,17 @@ def _wire_json_span(content: str):
     return None
 
 
+class ProviderFrame(str):
+    """A chunk the provider adapter wrote itself: a tool call, Anthropic's raw blocks.
+
+    The stream carries the model's text and these JSON frames in one lane, and a model can
+    write the same JSON as text. The type tells the two apart where that matters: Google's
+    signature is taken from a frame only, and a call that arrives without streaming is run
+    as the provider sent it from a frame only (as text it goes through
+    ``extract_wire_json_tool_calls``, which refuses an unknown tool name).
+    """
+
+
 def without_private_keys(messages: list) -> list:
     """The messages without the keys only VAF and one provider understand.
 

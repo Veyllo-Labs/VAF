@@ -13,12 +13,13 @@ import base64
 import copy
 import json
 import random
-import time
+import sys
 
 import httpx
 import pytest
 
 from vaf.core import api_backend
+from vaf.core import subagent_ipc as ipc
 from vaf.core.api_backend import GoogleProvider
 from google.genai import types
 
@@ -372,7 +373,10 @@ def new_agent(monkeypatch, tmp_path):
         monkeypatch.setattr(a, "_detect_ungrounded_result_claim", lambda text, res: (False, None))
         a.tools["web_search"] = _Look()
         return a
-    return build
+    # Loading a stored chat declares its session for this whole thread, the next test included.
+    chat = ipc._session_ctx.set(ipc._session_ctx.get())
+    yield build
+    ipc._session_ctx.reset(chat)
 
 
 def _ask(agent, text="look up cats and dogs"):
@@ -395,7 +399,7 @@ def _stored_calls(history):
 
 def test_two_calls_of_one_answer_stay_two(new_agent):
     """MUTATION: a constant `index` 0 in _tool_call_payload (the arguments of both land in one
-    call and nothing runs), or drop the `taken` check there."""
+    call and nothing runs)."""
     # Without ids, as the Gemini API sends them: VAF makes them up, one per call.
     server = _GoogleServer([_call("web_search", {"q": "cats"}, SIG_A),
                             _call("web_search", {"q": "dogs"})], [{"text": "Both found."}])
@@ -407,6 +411,24 @@ def test_two_calls_of_one_answer_stay_two(new_agent):
     ids = [c["id"] for c in calls]
     assert len(set(ids)) == 2 and all(i.startswith("call_synth_") for i in ids)
     assert "id" not in _wire_calls(server.requests[-1])[0]["functionCall"], "an id Google never sent"
+
+
+def test_two_calls_with_one_google_id_stay_two(new_agent):
+    """MUTATION: drop the `taken` check in _tool_call_payload."""
+    twins = [_call("web_search", {"q": "cats"}, SIG_A, id="fc-1"),
+             _call("web_search", {"q": "dogs"}, id="fc-1")]
+    server = _GoogleServer(twins, [{"text": "Both found."}])
+    agent = new_agent(server)
+    assert "Both found." in _ask(agent)
+    assert agent.tools["web_search"].calls == ["cats", "dogs"]
+    ids = [c["id"] for c in _stored_calls(agent.history)]
+    assert ids[0] == "fc-1" and ids[1].startswith("call_synth_")
+    # Each result answers its own call, and Google gets its ids back as it sent them.
+    assert [m["tool_call_id"] for m in agent.history if m.get("role") == "tool"] == ids
+    call, result = server.requests[-1]["contents"][-3:-1]
+    assert [p for p in call["parts"] if "functionCall" in p] == twins
+    assert [(p["functionResponse"]["id"], w in str(p)) for p, w in zip(
+        result["parts"], ("cats", "dogs"))] == [("fc-1", True)] * 2
 
 
 def test_the_signature_goes_back_on_its_own_call(new_agent):
@@ -536,10 +558,12 @@ OLD_CHAT = [
 
 
 @pytest.mark.parametrize("model", [GEMINI, "gemini-3.5-flash-lite", "gemini-4-carbon",
-                                   "gemini-helium", "models/gemini-3.8-flash"])
+                                   "gemini-helium", "models/gemini-3.8-flash",
+                                   # Switched off: Google answers with a Gemini 3 model.
+                                   "gemini-2.5-flash", "models/gemini-2.5-pro"])
 def test_a_call_without_a_signature_goes_out_with_the_stand_in(model, cfg):
     """A chat from before, or a call read out of text. MUTATION: no stand-in; the stand-in on
-    every call; results in the order they came."""
+    every call; results in the order they came; read the version of a switched-off id itself."""
     server = _GoogleServer([{"text": "ok"}])
     p = GoogleProvider("not-a-key")
     p.client = _client(server)
@@ -581,17 +605,29 @@ def test_a_call_after_an_empty_stream_runs_and_is_not_shown(new_agent):
     assert "Both found." in said and "tool_calls" not in said and "_google" not in said
 
 
-def test_a_forgotten_credential_takes_its_signature_along():
-    """The signature is an encrypted record of the thinking about those arguments.
-    MUTATION: keep `_google` in scrub_obj."""
-    from vaf.core.forget_secrets import scrub_obj
-    calls = [{"id": str(n), "function": {"name": "f", "arguments": args},
-              "_google": {"thought_signature": "c2ln"}}
-             for n, args in enumerate(['{"k": "hunter2-hunter2"}', '{"k": "plain"}'])]
-    out = scrub_obj([{"role": "assistant", "tool_calls": calls}], {"KEY": "hunter2-hunter2"})
-    assert "hunter2" not in json.dumps(out)
-    assert "_google" not in out[0]["tool_calls"][0]
-    assert out[0]["tool_calls"][1]["_google"] == {"thought_signature": "c2ln"}
+@pytest.mark.parametrize("carrier", [0, 1])
+def test_a_forgotten_credential_takes_the_signature_of_its_answer_along(carrier):
+    """The signature records the thinking behind the whole answer and stands on the first call,
+    also when the value was in the second. MUTATION: keep `_google` in scrub_obj; or drop it
+    only from the call that carried the value; or from every message."""
+    from vaf.core.forget_secrets import scrub_messages, scrub_obj
+
+    def answer(*texts):
+        return {"role": "assistant", "content": "", "tool_calls": [
+            {"id": str(n), "function": {"name": "f", "arguments": json.dumps({"k": text})},
+             "_google": {"id": f"g{n}", **({} if n else {"thought_signature": "c2ln"})}}
+            for n, text in enumerate(texts)]}
+    hit = answer(*[("hunter2-hunter2" if n == carrier else "plain") for n in (0, 1)])
+    history = [hit, answer("plain", "also plain")]
+    env = {"KEY": "hunter2-hunter2"}
+    # The stored chat is scrubbed field by field, the live one message by message.
+    for calls in (scrub_obj(hit["tool_calls"], env), scrub_obj(history, env)[0]["tool_calls"]):
+        assert "hunter2" not in json.dumps(calls) and "_google" not in json.dumps(calls)
+        assert [c["id"] for c in calls] == ["0", "1"]
+    untouched = copy.deepcopy(history[1])
+    assert scrub_obj(history, env)[1] == untouched
+    scrub_messages(history, env, drop_replay_cache=True)
+    assert "_google" not in json.dumps(history[0]) and history[1] == untouched
 
 
 def test_private_keys_are_taken_off_a_copy():
@@ -692,16 +728,28 @@ def test_any_history_converts():
 
 
 def test_the_conversion_costs_in_proportion_to_the_history():
-    """MUTATION: search all earlier calls for each result."""
+    """Counted in executed lines, so a busy machine changes nothing. MUTATION: search all
+    earlier calls for each result."""
     def cost(size):
         history = [m for n in range(size // 2) for m in (
             {"role": "assistant", "content": "", "tool_calls": [
                 {"id": f"c{n}", "function": {"name": "t", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": f"c{n}", "content": "x"})]
-        best = float("inf")
-        for _ in range(5):
-            t = time.process_time()
+        lines = 0
+
+        def trace(frame, event, arg):
+            nonlocal lines
+            if frame.f_code.co_filename != api_backend.__file__:
+                return None
+            lines += event == "line"
+            return trace
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
             GoogleProvider._build_contents(history, types, base64, GEMINI)
-            best = min(best, time.process_time() - t)
-        return best
-    assert cost(2000) <= 3 * cost(1000)
+        finally:
+            sys.settrace(before)
+        return lines
+    small, large = cost(100), cost(400)
+    assert small > 100, "nothing was counted"
+    assert large <= 4.5 * small

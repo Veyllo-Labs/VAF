@@ -198,15 +198,18 @@ def contains(obj: Any, env: Dict[str, str]) -> bool:
 def scrub_obj(obj: Any, env: Dict[str, str]) -> Any:
     """A copy of a JSON-shaped object with every string scrubbed.
 
-    A tool call that carried the value loses Google's signature with it (`_google`): the
-    signature is an encrypted record of the thinking that led to those arguments. The next
-    request then sends Google's stand-in for a call without one."""
+    When one tool call of an answer carried the value, all calls of that answer lose what is
+    Google's (`_google`): the signature is an encrypted record of the thinking behind the
+    whole answer, and Google puts it on the first call only. The next request then sends
+    Google's stand-in for a call without one."""
     if isinstance(obj, str):
         return scrub_text(obj, env)
     if isinstance(obj, dict):
-        signed = "_google" in obj and contains(obj, env)
-        return {k: scrub_obj(v, env) for k, v in obj.items() if not (signed and k == "_google")}
+        return {k: scrub_obj(v, env) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
+        if any(isinstance(v, dict) and "_google" in v for v in obj) and contains(obj, env):
+            obj = type(obj)({k: v for k, v in call.items() if k != "_google"}
+                            if isinstance(call, dict) else call for call in obj)
         return type(obj)(scrub_obj(v, env) for v in obj)
     return obj
 

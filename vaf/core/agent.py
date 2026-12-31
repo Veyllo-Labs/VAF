@@ -41,7 +41,7 @@ from vaf.core.work_folder import current_work_folder, declared_work_folder
 from vaf.core.completion import (EMPTY_PLACEHOLDER, THINKING_PLACEHOLDER, is_failure_chunk,
                                  open_reasoning_closer, split_think_blocks, strip_think_blocks,
                                  strip_tool_call_tails)
-from vaf.core.tool_call_recovery import without_private_keys
+from vaf.core.tool_call_recovery import ProviderFrame, without_private_keys
 from vaf.core.subagent_spawn import delegated_task as _delegated_task, spawn_ledger as _spawn_ledger
 from vaf.core.tool_dispatch import (
     ToolCallHooks as _ToolCallHooks,
@@ -1174,34 +1174,59 @@ def _synth_tool_call_id() -> str:
     return f"call_synth_{os.urandom(4).hex()}"
 
 
-def _collect_tool_calls(calls: dict, frame: list) -> None:
-    """Add one `tool_calls` frame of a provider to `calls` (index -> call), in place: a
-    streamed call arrives in pieces, a whole answer (stream=False) as complete calls, which
-    may carry no index and are then counted by their place in the frame.
+def _collect_tool_calls(calls: dict, frame: list, *, whole: bool = False,
+                        signed: bool = False) -> None:
+    """Add one `tool_calls` frame of a provider to `calls` (index -> call), in place. A
+    streamed call arrives in pieces that share an index; with `whole` (stream=False) every
+    item is a complete call of its own, whatever index a gateway wrote on it.
+
+    The frame is checked before anything is added: a malformed one raises ValueError and
+    leaves `calls` as it was, because a half-built call would run with arguments the model
+    did not give it. Arguments that are no string become JSON text, so the dispatch judges
+    the value the model wrote (`extract_wire_json_tool_calls` does the same).
 
     `_google` (the id and thought signature of Google's own call) is the one key kept
-    beside the OpenAI fields: from Gemini 3 on, Google refuses the call on the next request
-    without it. It belongs to the call it came with, so it is never copied to another.
+    beside the OpenAI fields, and only with `signed`, a frame the provider adapter wrote:
+    from Gemini 3 on, Google refuses the call on the next request without it. It belongs to
+    the call it came with, so it is never copied to another.
     """
+    if not isinstance(frame, list):
+        raise ValueError("tool_calls is not a list")
+    pieces = []
     for pos, tc in enumerate(frame):
+        func = (tc.get("function") or {}) if isinstance(tc, dict) else None
+        if not isinstance(func, dict) or not isinstance(func.get("name"), (str, type(None))):
+            raise ValueError("a tool call is not in the expected shape")
         idx = tc.get("index")
-        if idx is None:
+        if isinstance(idx, str) and idx.isdecimal() and len(idx) < 10:
+            idx = int(idx)
+        if whole:
+            idx = len(calls) + pos
+        elif not isinstance(idx, int) or isinstance(idx, bool):
             idx = pos
-        func_data = tc.get("function") or {}
+        args = func.get("arguments")
+        if args is None:
+            args = ""
+        elif not isinstance(args, str):
+            args = json.dumps(args)
+        call_id, kind, google = tc.get("id"), tc.get("type"), tc.get("_google")
+        pieces.append((idx, call_id if isinstance(call_id, str) else None, func.get("name"), args,
+                       kind if isinstance(kind, str) else "function",
+                       google if signed and isinstance(google, dict) else None))
+    for idx, call_id, name, args, kind, google in pieces:
         call = calls.setdefault(idx, {
-            "index": idx,
-            "id": tc.get("id"),
-            "type": tc.get("type", "function"),
-            "function": {"name": func_data.get("name"), "arguments": ""},
-        })
-        if tc.get("id"):
-            call["id"] = tc["id"]
-        if func_data.get("name"):
-            call["function"]["name"] = func_data["name"]
-        if func_data.get("arguments"):
-            call["function"]["arguments"] += func_data["arguments"]
-        if tc.get("_google"):
-            call["_google"] = tc["_google"]
+            "index": idx, "id": None, "type": kind, "function": {"name": None, "arguments": ""}})
+        call["id"] = call_id or call["id"]
+        call["function"]["name"] = name or call["function"]["name"]
+        call["function"]["arguments"] += args
+        if google:
+            call["_google"] = google
+
+
+def _anthropic_tool_call(block: dict) -> dict:
+    """Anthropic's `tool_use` block as a tool call."""
+    return {"id": block.get("id") or _synth_tool_call_id(), "type": "function",
+            "function": {"name": block.get("name"), "arguments": json.dumps(block.get("input", {}))}}
 
 
 # Matches every id VAF ever minted itself: the current call_synth_ prefix and
@@ -12397,18 +12422,14 @@ class Agent:
                                     
                                     # Handle Tool Calls (Streaming Aggregation)
                                     elif "tool_calls" in data:
-                                        _collect_tool_calls(tool_call_accumulator, data["tool_calls"])
+                                        _collect_tool_calls(
+                                            tool_call_accumulator, data["tool_calls"],
+                                            signed=isinstance(chunk, ProviderFrame))
 
                                     elif "tool_use" in data:
                                         # Anthropic format
-                                        tool_calls_detected.append({
-                                            "id": data["tool_use"].get("id", _synth_tool_call_id()),
-                                            "type": "function",
-                                            "function": {
-                                                "name": data["tool_use"].get("name"),
-                                                "arguments": json.dumps(data["tool_use"].get("input", {}))
-                                            }
-                                        })
+                                        tool_calls_detected.append(
+                                            _anthropic_tool_call(data["tool_use"]))
                             except json.JSONDecodeError:
                                 pass # Not valid JSON, treat as content
                         
@@ -12483,21 +12504,24 @@ class Agent:
                             _round_failure = next(
                                 (str(c) for c in fallback_chunks if is_failure_chunk(c)), "")
                             # A call is a call here too, not text: as text it was shown to
-                            # the person as JSON, with what only the provider may read.
-                            _said = []
-                            for c in map(str, fallback_chunks):
-                                _calls = None
-                                if c.startswith('{"tool_calls":'):
-                                    try:
-                                        _calls = json.loads(c)["tool_calls"]
-                                    except json.JSONDecodeError:
-                                        pass
-                                if isinstance(_calls, list) and _calls and all(
-                                        isinstance(tc, dict) and isinstance(tc.get("function"), dict)
-                                        for tc in _calls):
-                                    _collect_tool_calls(tool_call_accumulator, _calls)
-                                else:
-                                    _said.append(c)
+                            # the person as JSON, with what only the provider may read. All
+                            # frames are read before one counts, so a bad one leaves nothing.
+                            _said, _calls, _uses, _blocks = [], {}, [], None
+                            for c in fallback_chunks:
+                                if not isinstance(c, ProviderFrame):
+                                    _said.append(str(c))
+                                    continue
+                                data = json.loads(c)
+                                if "tool_calls" in data:
+                                    _collect_tool_calls(_calls, data["tool_calls"], whole=True,
+                                                        signed=True)
+                                elif "tool_use" in data:
+                                    _uses.append(_anthropic_tool_call(data["tool_use"]))
+                                elif "_anthropic_blocks" in data:
+                                    _blocks = data["_anthropic_blocks"]
+                            tool_call_accumulator.update(_calls)
+                            tool_calls_detected.extend(_uses)
+                            anthropic_blocks_raw = _blocks or anthropic_blocks_raw
                             fallback_text = "".join(_said)
                             if fallback_text:
                                 full_response += fallback_text

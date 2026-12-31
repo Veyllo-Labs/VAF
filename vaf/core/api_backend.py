@@ -20,7 +20,7 @@ from vaf.core.cost import blank_request_usage, cache_usage, cache_usage_from_ope
 from vaf.core.local_engine import reasoning_text
 from vaf.core.provider_registry import is_local_model_id, model_fits_provider, note_foreign_model
 from vaf.core.narration import Narration as UI
-from vaf.core.tool_call_recovery import without_private_keys
+from vaf.core.tool_call_recovery import ProviderFrame, without_private_keys
 
 # Configure logging
 logger = logging.getLogger("vaf.api_backend")
@@ -730,7 +730,10 @@ class OpenAIProvider(BaseAIProvider):
                         
                         # Handle tool calls
                         if delta.tool_calls:
-                            yield json.dumps({"tool_calls": [tc.model_dump() for tc in delta.tool_calls]})
+                            # Not a key of ours: the SDK keeps fields it does not know, and
+                            # `_google` is only ever Google's own.
+                            yield ProviderFrame(json.dumps({"tool_calls": without_private_keys(
+                                [tc.model_dump() for tc in delta.tool_calls])}))
                         
                         # Handle finish reason
                         if chunk.choices[0].finish_reason:
@@ -762,7 +765,8 @@ class OpenAIProvider(BaseAIProvider):
                 # Handle tool calls (Reasoner has none)
                 tc = getattr(msg, "tool_calls", None)
                 if tc:
-                    yield json.dumps({"tool_calls": [t.model_dump() for t in tc]})
+                    yield ProviderFrame(json.dumps({"tool_calls": without_private_keys(
+                        [t.model_dump() for t in tc])}))
                 
                 # Captured, deliberately NOT yielded. The stream lane sends this
                 # down the channel, but agent.py's stream=False fallback joins
@@ -1110,18 +1114,18 @@ class AnthropicProvider(BaseAIProvider):
         has_thinking = any(getattr(b, "type", None) == "thinking" for b in content_blocks)
         for b in content_blocks:
             if getattr(b, "type", None) == "tool_use":
-                yield json.dumps({"tool_use": b.model_dump()})
+                yield ProviderFrame(json.dumps({"tool_use": b.model_dump()}))
         if has_tool_use and thinking_active and has_thinking:
             try:
                 raw = [b.model_dump() for b in content_blocks]
-                yield json.dumps({"_anthropic_blocks": raw})
+                yield ProviderFrame(json.dumps({"_anthropic_blocks": raw}))
             except Exception:
                 pass
 
         if stop_reason == "pause_turn":
             # Server-tool pause: VAF declares no server tools here, so this is rare.
             # Surface a hint rather than silently ending.
-            yield json.dumps({"finish_reason": "pause_turn"})
+            yield ProviderFrame(json.dumps({"finish_reason": "pause_turn"}))
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # GOOGLE GEMINI PROVIDER
@@ -1165,8 +1169,12 @@ class GoogleProvider(BaseAIProvider):
     @staticmethod
     def _needs_signature(model: str) -> bool:
         """True when Google refuses a function call without a thought signature: Gemini 3
-        and newer. A Gemini id without a version (gemini-helium) is newer than 3."""
-        m = re.search(r"(?:^|/)gemini-(\d{0,4})", str(model or "").strip().lower())
+        and newer. A Gemini id without a version (gemini-helium) is newer than 3. An id
+        Google has switched off is answered by its successor, whose rule applies then."""
+        from vaf.core.model_catalog import migration_target
+        bare = str(model or "").strip().lower().rsplit("/", 1)[-1]
+        bare = migration_target(bare, provider="google") or bare
+        m = re.match(r"gemini-(\d{0,4})", bare)
         return bool(m) and (not m.group(1) or int(m.group(1)) >= 3)
 
     @classmethod
@@ -1333,7 +1341,7 @@ class GoogleProvider(BaseAIProvider):
         }
         if own:
             call["_google"] = own
-        return json.dumps({"tool_calls": [call]})
+        return ProviderFrame(json.dumps({"tool_calls": [call]}))
 
     def chat_completion(self, messages, temperature, max_tokens, stream, model, tools, tool_choice=None):
         if not self.client:

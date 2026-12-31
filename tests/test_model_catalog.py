@@ -186,7 +186,7 @@ _PRICES = {
 
 @pytest.mark.parametrize("model", sorted(_PRICES))
 def test_prices_are_the_ones_on_the_providers_page(model):
-    """MUTATION: gpt-5.6-sol back to 4/20 (its spend was shown a third too low)."""
+    """MUTATION: gpt-5.6-sol back to 4/20 (its spend was shown up to a third too low)."""
     e = mc.find_model(model)[1]
     assert e.id == model
     assert (e.input, e.output, e.cached_input,

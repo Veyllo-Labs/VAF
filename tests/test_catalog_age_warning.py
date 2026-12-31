@@ -4,7 +4,7 @@
 """scripts/bump_version.py says when the model catalog is stale, and still does its job.
 
 A price page changes without telling anybody: two default models went on being offered for
-weeks after their provider had shut them down, and one model was priced a third too low.
+weeks after their provider had shut them down, and one model was priced up to a third too low.
 """
 import datetime as dt
 import importlib.util

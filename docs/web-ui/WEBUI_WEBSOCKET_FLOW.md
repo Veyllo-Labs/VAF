@@ -1058,12 +1058,14 @@ name the snapshot's digest.
   `taskId`; `access_denied` for a chat the caller does not own, and the same for a task that is
   not one of that chat's, whether it belongs to another chat or does not exist, so the command
   tells nothing about another account's task ids.
-- `save_config` (`{ config }`): the Settings save; it runs the same `Config` steps as
-  `PATCH /api/config`. A body that is not an object, nests too deep or holds text UTF-8 cannot
+- `save_config` (`{ config }`): the Settings save; it runs the same function as
+  `PATCH /api/config`, `Config.apply_settings_save`. A body that is not an object, nests too deep or holds text UTF-8 cannot
   encode is answered `config_saved` with `status: "error"`. Route-owned keys are dropped for
   everyone. For a non-admin, `split_connection_toggles` keeps only the non-global keys plus the
   account's own channel switches; the global keys it removes go without a word and the reply
-  still says `success`. API keys move into the encrypted store, and a key the key ring refuses
+  still says `success`. So do the keys server mode holds, and a `telegram_config` or
+  `discord_config` without a bot token while nothing is stored for that bot (a page loaded before a
+  disconnect): send `bot_token` with the block when you set a bot up. API keys move into the encrypted store, and a key the key ring refuses
   saves nothing (`status: "error"`). The same answer comes when `config.json` cannot be read or
   written now, and for settings that carry `_settings_could_not_be_read`: they were answered while
   the file could not be read and are only the defaults, so fetch them again before the next save.

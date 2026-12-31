@@ -317,17 +317,12 @@ def test_generic_saves_cannot_set_the_certificate(tmp_path, monkeypatch):
 
 
 def test_both_save_lanes_pass_the_filter():
-    """AC 17: the WebSocket save_config and PATCH /api/config both drop the keys, next to
-    the inference-profile filter."""
-    web = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
-    lane = web[web.index('elif type == "save_config":'):]
-    lane = lane[:lane.index("Config.save(merged)")]
-    assert "Config.without_route_owned_keys(new_config, stored=existing)" in lane
-    patch = (ROOT / "vaf" / "api" / "config_routes.py").read_text(encoding="utf-8")
-    route = patch[patch.index("async def patch_config"):]
-    route = route[:route.index("Config.save(merged)")]
-    assert "Config.without_route_owned_keys(" in route
+    """AC 17: the WebSocket save_config and PATCH /api/config both drop the keys: each is the
+    one settings save (tests/test_settings_save_one_lane.py), and that one filters."""
+    import inspect
+
     from vaf.core.config import Config
+    assert "cls.without_route_owned_keys(body, stored=before)" in inspect.getsource(Config.apply_settings_save)
     from vaf.network.ssl_utils import CERTIFICATE_KEYS
     assert all(Config.is_route_owned_key(k) for k in CERTIFICATE_KEYS)
 

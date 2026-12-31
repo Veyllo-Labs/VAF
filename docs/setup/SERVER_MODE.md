@@ -301,7 +301,7 @@ In server mode, the following config keys are locked and cannot be changed via t
 - `local_network_tls_enabled` - always `true`
 - `server_mode` - always `true`
 
-Attempts to write these keys via `PATCH /api/config` are silently ignored.
+Attempts to write these keys via `PATCH /api/config` or the WebSocket `save_config` are silently ignored.
 
 To change them you must edit `~/.vaf/config.json` directly and restart the service.
 

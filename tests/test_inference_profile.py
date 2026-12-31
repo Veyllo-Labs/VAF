@@ -626,7 +626,7 @@ def test_a_settings_save_never_carries_the_profile(monkeypatch):
         types.SimpleNamespace(state=types.SimpleNamespace(user=user)), user))
     assert state["inference_profile"] == "api" and state["tts_auto_speak"] is True
     assert Config.without_route_owned_keys({"inference_profile": "local", "a": 1}, stored={}) == {"a": 1}
-    assert "Config.without_route_owned_keys(new_config, stored=existing)" in inspect.getsource(web_server)
+    assert "Config.apply_settings_save(" in inspect.getsource(web_server)
 
 
 def test_no_model_resolved_leaves_the_configured_model_alone(monkeypatch):

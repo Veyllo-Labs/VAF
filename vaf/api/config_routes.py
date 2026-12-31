@@ -21,7 +21,6 @@ from vaf.core.config import (
     Config,
     get_local_admin_scope_id,
     get_local_admin_username,
-    pair_subagent_provider,
 )
 
 logger = logging.getLogger(__name__)
@@ -509,41 +508,19 @@ async def patch_config(
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422,
                             detail=f"Settings not saved: {e}.") from e
-    current = Config.load()
-
-    # In server_mode: LAN settings are locked — they cannot be disabled via the API.
-    if current.get("server_mode", False):
-        _SERVER_LOCKED = {"local_network_enabled", "local_network_tls_enabled", "server_mode"}
-        body = {k: v for k, v in body.items() if k not in _SERVER_LOCKED}
-    # Keys only their own lane writes (the profile, the engine, the certificate pair, the
-    # per-account connection lists): `Config.ROUTE_OWNED_KEYS`, for every caller. Inside the
-    # messenger blocks, the pairings and the relay switch go back to their stored value
-    # (`Config.ROUTE_OWNED_SUBKEYS`): the page sends its old copy of the whole block.
-    body = Config.without_route_owned_keys(body, stored=current)
-
     # The shared rule (`is_admin_identity` over the request as authenticated), the one the
     # WebSocket save uses too; this path used to know only the role.
     is_admin = caller_is_admin(request)
-    body = Config.split_connection_toggles(current, body, _user.get("user_scope_id"), is_admin=is_admin)
-    # A changed sub-agent provider brings its gate along; without it the choice is inert.
-    body = pair_subagent_provider(current, body)
-    # API keys leave the payload here and go into the encrypted store. Without this the
-    # read side would migrate a key on first read while this path kept writing raw into a
-    # file nobody asks any more - the user changes their key, the UI says saved, and the
-    # agent keeps using the old one. `absorb_config_keys` also fires the Veyllo-STT seed,
-    # which used to hang off the key appearing in the config dict.
-    from vaf.core.api_keys import absorb_config_keys
-    merged = Config.merge_preserving_nonempty_sensitive(
-        current, absorb_config_keys(body, is_admin=is_admin))
     try:
-        Config.save(merged)
+        before, merged = Config.apply_settings_save(
+            body, user_scope_id=_user.get("user_scope_id"), is_admin=is_admin)
     except OSError as e:
         # config.json cannot be read or written now, or could not when these were loaded.
         from vaf import describe_error
         logger.warning("Settings not saved: %s", e)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail=f"Settings not saved: {describe_error(e)}") from e
-    _note_discord_admin_change(current, merged, _user)
+    _note_discord_admin_change(before, merged, _user)
     # Through the same funnel as GET, never raw: `merged` carries everything the file
     # holds - estate API keys, the KEK, other users' connection configs - and this
     # response goes to whoever sent the PATCH, admin or not. Returning it unfiltered was

@@ -20,7 +20,7 @@ credentials, and this module is the only place they are read or written:
   has it moved again. Nothing here ever invents a value: a missing token is "not
   configured", never a fresh random string.
 - `absorb_channel_secrets` is the write side, called from `api_keys.absorb_config_keys`,
-  which both save paths (the settings API and the WebSocket config update) already run. It
+  which a settings save (`Config.apply_settings_save`, both lanes) runs first. It
   takes the credential fields out of an incoming block and stores a non-empty value; an
   empty one means "not re-sent", because the admin view no longer sends the value and a
   save that echoes the block must not wipe the token.
@@ -125,6 +125,18 @@ def channel_secret(channel: str, field: Optional[str] = None) -> str:
 
 def has_channel_secret(channel: str, field: Optional[str] = None) -> bool:
     return bool(channel_secret(channel, field))
+
+
+def may_hold_channel_secret(channel: str) -> bool:
+    """False only when the key ring was read and holds no credential of this channel. A ring
+    that cannot be read says nothing about it, and a caller that drops something for want of a
+    login must not drop it on that."""
+    from vaf.core import data_keyring
+    try:
+        return any(data_keyring.peek_data_secret(ring_name(channel, f)) for f in _fields(channel))
+    except Exception as e:  # noqa: BLE001 - unknown is not "none"
+        logger.error("The key ring cannot be read for the login of %s: %s", channel, e)
+        return True
 
 
 def set_channel_secret(channel: str, field: str, value: str) -> None:

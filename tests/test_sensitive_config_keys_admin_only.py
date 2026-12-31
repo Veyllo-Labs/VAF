@@ -209,9 +209,12 @@ def test_one_table_of_route_owned_keys_and_one_strip():
     patch_src = inspect.getsource(config_routes.patch_config)
     lane = inspect.getsource(web_server)
     lane = lane[lane.index('elif type == "save_config":'):]
-    lane = lane[:lane.index("Config.split_connection_toggles")]
+    lane = lane[:lane.index("elif type ==", 10)]
+    save = inspect.getsource(Config.apply_settings_save)
+    assert "cls.without_route_owned_keys(" in save
     for src in (patch_src, lane):
-        assert "Config.without_route_owned_keys(" in src
+        assert "Config.apply_settings_save(" in src
+    for src in (patch_src, lane, save):
         assert not re.search(r"without_(profile_key|engine_keys|certificate_keys|cloud_account_keys"
                              r"|mail_account_keys)\(", src)
 

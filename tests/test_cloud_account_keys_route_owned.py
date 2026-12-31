@@ -70,8 +70,8 @@ def test_save_lanes_drop_cloud_account_keys(stored, user):
     """PATCH /api/config here, for a non-admin AND an admin; the WebSocket save by its
     source (its handler is inline in the socket loop).
 
-    MUTATION: remove the call in `patch_config` - red. MUTATION: remove it in the WebSocket
-    lane - the source assertion red."""
+    MUTATION: remove the strip from `Config.apply_settings_save` - red. MUTATION: save by hand in
+    the WebSocket lane - the source assertion red."""
     _patch(dict(HOSTILE), user)
     assert stored["cloud_config"] == OWNER_LIST
     assert stored["cloud_config_by_user"] == BY_USER
@@ -80,8 +80,7 @@ def test_save_lanes_drop_cloud_account_keys(stored, user):
     from vaf.harness import web_server
     source = inspect.getsource(web_server)
     lane = source[source.index('elif type == "save_config":'):]
-    lane = lane[:lane.index("Config.split_connection_toggles")]
-    assert "new_config = Config.without_route_owned_keys(new_config, stored=existing)" in lane
+    assert "Config.apply_settings_save(" in lane[:lane.index("elif type ==", 10)]
 
 
 def test_the_route_owned_strip_drops_the_cloud_lists_and_leaves_other_keys_alone():

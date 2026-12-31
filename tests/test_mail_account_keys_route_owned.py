@@ -223,19 +223,13 @@ def test_a_non_admin_reads_only_their_own_switches():
     assert admin["connection_enabled_by_scope"] == MAIL["connection_enabled_by_scope"]
 
 
-def test_both_lanes_strip_the_mail_lists_before_the_shared_step():
-    """By source as well, so a lane that moves the call behind the merge is caught."""
-    from vaf.api import config_routes
-    from vaf.harness import web_server
-
-    patch_src = inspect.getsource(config_routes.patch_config)
-    assert "Config.without_route_owned_keys(" in patch_src
-    assert patch_src.index("Config.without_route_owned_keys(") < patch_src.index(
-        "Config.split_connection_toggles(")
-    source = inspect.getsource(web_server)
-    lane = source[source.index('elif type == "save_config":'):]
-    lane = lane[:lane.index("Config.split_connection_toggles")]
-    assert "new_config = Config.without_route_owned_keys(new_config, stored=existing)" in lane
+def test_a_save_strips_the_mail_lists_before_the_switches():
+    """By source as well, so a save that moves the call behind the merge is caught. Both lanes run
+    this one save (tests/test_settings_save_one_lane.py)."""
+    src = inspect.getsource(Config.apply_settings_save)
+    order = [src.index(step) for step in ("cls.without_route_owned_keys(", "cls.split_connection_toggles(",
+                                          "cls.merge_preserving_nonempty_sensitive(")]
+    assert order == sorted(order)
 
 
 def test_the_route_owned_strip_drops_the_mail_lists_and_leaves_other_keys_alone():

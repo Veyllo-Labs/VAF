@@ -219,21 +219,13 @@ def test_the_strip_needs_the_stored_config():
         Config.without_route_owned_keys({"theme": "dark"})
 
 
-def test_both_lanes_pass_the_config_they_loaded():
-    """By source, before the shared step. MUTATION: either lane back to the one-argument
-    call, or the call moved behind `split_connection_toggles`."""
-    from vaf.api import config_routes
-    from vaf.harness import web_server
-
-    patch_src = inspect.getsource(config_routes.patch_config)
-    patch_src = patch_src[:patch_src.index("Config.split_connection_toggles(")]
-    assert "body = Config.without_route_owned_keys(body, stored=current)" in patch_src
-    assert "current = Config.load()" in patch_src
-    source = inspect.getsource(web_server)
-    lane = source[source.index('elif type == "save_config":'):]
-    lane = lane[:lane.index("Config.split_connection_toggles")]
-    assert "new_config = Config.without_route_owned_keys(new_config, stored=existing)" in lane
-    assert "existing = Config.load()" in lane
+def test_a_save_strips_against_the_config_it_loaded():
+    """By source, before the switches are split off. MUTATION: `stored={}`, or the call moved
+    behind `split_connection_toggles`. That both lanes run this one function is pinned by
+    tests/test_settings_save_one_lane.py."""
+    src = inspect.getsource(Config.apply_settings_save)
+    src = src[src.index("before = cls.load()"):src.index("cls.split_connection_toggles(")]
+    assert "body = cls.without_route_owned_keys(body, stored=before)" in src
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])
@@ -241,9 +233,8 @@ def test_both_lanes_pass_the_config_they_loaded():
                          ids=["local_admin", "second_admin", "non_admin"])
 def test_a_stale_page_does_not_bring_back_a_route_written_sub_key(stored, monkeypatch, lane,
                                                                   user):
-    """MUTATIONS: the nested loop out of the strip (every admin case red); the WebSocket lane
-    passing `stored={}` (ws cases red, the sub-keys are wiped); the PATCH lane passing
-    `stored={}` (patch cases red); one pair out of the table (red, naming it); the strip
+    """MUTATIONS: the nested loop out of the strip (every admin case red); the save
+    passing `stored={}` (red, the sub-keys are wiped); one pair out of the table (red, naming it); the strip
     dropping or restoring the whole block (the settings-owned fields below go red)."""
     _save(lane, monkeypatch, user, PAGE)
     raw = stored.raw()
@@ -294,14 +285,16 @@ def test_a_dashboard_mirror_entry_does_not_replace_the_stored_entry(stored, monk
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])
-@pytest.mark.parametrize("case", ["telegram_disconnected", "relay_never_claimed",
+@pytest.mark.parametrize("case", ["telegram_set_up_anew", "relay_never_claimed",
                                   "whatsapp_never_set_up"])
 def test_a_sub_key_the_store_does_not_hold_is_not_created(stored, monkeypatch, lane, case):
-    """A disconnected or never-set-up block gets none of its runtime lists from a save.
+    """A block that is set up anew or never was gets none of its runtime lists from a save.
     MUTATION: keep the sent value when the held block lacks the sub-key."""
+    from vaf.core import channel_secrets
     cfg = copy.deepcopy(STORED)
-    if case == "telegram_disconnected":
+    if case == "telegram_set_up_anew":
         cfg["telegram_config"] = None
+        channel_secrets.set_channel_secret("telegram", "bot_token", BOT_TOKEN)
         block = "telegram_config"
     elif case == "relay_never_claimed":
         del cfg["veyllo_app_config"]["relay_instance_id"]
@@ -321,6 +314,97 @@ def test_a_sub_key_the_store_does_not_hold_is_not_created(stored, monkeypatch, l
         else:
             assert sub not in saved, sub
     assert raw["default_language"] == "de"
+
+
+BOT_TOKEN = "123456789:" + "A" * 35
+BOTS = pytest.mark.parametrize("block", ["telegram_config", "discord_config"])
+
+
+def _disconnect(channel: str, monkeypatch):
+    import asyncio
+    import importlib
+
+    from vaf.api import config_routes
+    monkeypatch.setattr(importlib.import_module(f"vaf.api.{channel}_bridge"), "stop_bridge", lambda: None)
+    asyncio.run(config_routes.disconnect_channel(channel, {"role": "admin"}))
+
+
+@pytest.mark.parametrize("lane", ["patch", "ws"])
+def test_a_stale_page_does_not_bring_back_a_disconnected_bot(stored, monkeypatch, lane):
+    """Both bots are connected, disconnected, and then a page loaded before saves its copy. The
+    browser gets no token, so its blocks carry an empty one. MUTATIONS: the step out of
+    `apply_settings_save`; a login looked for in config.json only - red."""
+    from vaf.core import channel_secrets, security_events
+    for channel in ("telegram", "discord"):
+        channel_secrets.set_channel_secret(channel, "bot_token", BOT_TOKEN)
+        _disconnect(channel, monkeypatch)
+    events = []
+    monkeypatch.setattr(security_events, "log_security_event", lambda kind, **f: events.append((kind, f)))
+    body = copy.deepcopy(PAGE)
+    for block in ("telegram_config", "discord_config"):
+        body[block]["bot_token"] = ""
+    _save(lane, monkeypatch, LOCAL_ADMIN, body)
+    raw = stored.raw()
+    assert (raw["telegram_config"], raw["discord_config"]) == (None, None)
+    assert [e for e in events if e[0].startswith("channel_")] == []
+    assert raw["default_language"] == "de" and raw["whatsapp_config"]["reply_window_hours"] == 24
+
+
+@pytest.mark.parametrize("lane", ["patch", "ws"])
+@BOTS
+def test_a_new_setup_with_its_token_is_stored(stored, monkeypatch, lane, block):
+    """Never set up, or disconnected and now typed again (a page that still holds the typed token
+    is a new connection too). MUTATION: drop a block whenever nothing is stored for it - red."""
+    from vaf.core import channel_secrets
+    stored.write({**stored.raw(), block: None})
+    _save(lane, monkeypatch, LOCAL_ADMIN, {block: {**PAGE[block], "bot_token": BOT_TOKEN}})
+    saved = stored.raw()[block]
+    assert saved["enabled"] is True and saved["verified"] is True and "bot_token" not in saved
+    assert channel_secrets.channel_secret(block[: -len("_config")]) == BOT_TOKEN
+
+
+def test_a_block_is_kept_when_the_key_ring_cannot_say(stored, monkeypatch):
+    """A ring that cannot be read is no proof that the bot was disconnected, and a dropped block
+    would be lost without a word. MUTATION: `has_channel_secret`, which answers no - red."""
+    from vaf.core import data_keyring
+    stored.write({**stored.raw(), "discord_config": None})
+
+    def unreadable(name):
+        raise RuntimeError("the ring cannot be opened")
+
+    monkeypatch.setattr(data_keyring, "peek_data_secret", unreadable)
+    _patch({"discord_config": {"enabled": True, "admin_user_id": "42"}}, LOCAL_ADMIN)
+    assert stored.raw()["discord_config"]["admin_user_id"] == "42"
+
+
+def test_the_veyllo_app_is_saved_without_a_relay(stored):
+    """Its credential is the relay's, and the app works on the own network without one.
+    MUTATION: ask for a login on every channel that has a credential field - red."""
+    stored.write({**stored.raw(), "veyllo_app_config": None})
+    _patch({"veyllo_app_config": {"enabled": False, "device_idle_days": 30}}, LOCAL_ADMIN)
+    assert stored.raw()["veyllo_app_config"]["device_idle_days"] == 30
+
+
+@BOTS
+def test_a_disconnect_that_lands_during_a_save_wins(stored, monkeypatch, block):
+    """The save saw the bot connected; the disconnect is done before the save takes the lock.
+    MUTATION: note every block with a login, not only one for which nothing is stored - red."""
+    from vaf.core import channel_secrets
+    channel = block[: -len("_config")]
+    channel_secrets.set_channel_secret(channel, "bot_token", BOT_TOKEN)
+    real = Config._blocks_with_a_login.__func__
+
+    def then_disconnected(cls, body):
+        found = real(cls, body)
+        # Another request: a thread of its own (this one runs the save's event loop).
+        other = threading.Thread(target=_disconnect, args=(channel, monkeypatch))
+        other.start()
+        other.join(20)
+        return found
+
+    monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(then_disconnected))
+    _patch({block: PAGE[block]}, LOCAL_ADMIN)
+    assert stored.raw()[block] is None
 
 
 def test_the_strip_keeps_its_invariants():

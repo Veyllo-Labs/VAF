@@ -1009,7 +1009,14 @@ class Config:
     def _locked(cls):
         """Cross-process lock for config read-modify-write spans. set() ->
         save() nests cleanly (reentrant). Degrades to unlocked on timeout or
-        when filelock is unavailable - a late write beats no write."""
+        when filelock is unavailable - a late write beats no write.
+
+        The observers of a save made inside are called once the outermost span has let
+        go of the lock: an observer is anybody's code, and one that waits for another
+        thread's config write would stop every writer for as long as the lock is tried."""
+        held = cls._held
+        depth = getattr(held, "depth", 0)
+        held.depth = depth + 1
         lk = None
         try:
             if cls._filelock is None:
@@ -1030,6 +1037,15 @@ class Config:
                     lk.release()
                 except Exception:
                     pass
+            held.depth = depth
+            if not depth:
+                waiting, held.changes = getattr(held, "changes", None) or [], []
+                for change in waiting:
+                    cls.notify_observers(*change)
+
+    # Per thread: how many `_locked()` spans it is in, and the changes its saves have still to
+    # tell the observers.
+    _held = threading.local()
 
     @classmethod
     def _write_config_file(cls, data: dict) -> None:
@@ -1669,8 +1685,8 @@ class Config:
     # Keys a settings save never writes, for ANY caller, each with the one lane that does.
     # A save sends the whole page, so a page loaded before that lane ran writes the old value
     # back, and a non-admin's page holds a scoped VIEW of the per-account lists (written back
-    # whole, it removed the other accounts' entries). Both save lanes (PATCH /api/config, the
-    # WebSocket `save_config`) pass `without_route_owned_keys`; it replaced five hand-written
+    # whole, it removed the other accounts' entries). A save on either lane (PATCH /api/config, the
+    # WebSocket `save_config`) passes `without_route_owned_keys`; it replaced five hand-written
     # strips of the same shape, one per owner. The messenger blocks cannot join this table
     # whole: an admin edits `enabled` and other fields of the same block in Settings, so
     # their route-written sub-keys sit in `ROUTE_OWNED_SUBKEYS` below.
@@ -1962,9 +1978,9 @@ class Config:
     @classmethod
     def split_connection_toggles(cls, existing: dict, body: dict, user_scope_id: Optional[str], *,
                                  is_admin: bool) -> dict:
-        """The one step both save paths (PATCH /api/config, the WebSocket `save_config`) run
-        before merging a body: it takes out what is the saving account's OWN switch, writes it
-        into `existing["connection_enabled_by_scope"]`, and returns the body to merge.
+        """The step of a settings save (`apply_settings_save`) before the merge: it takes out what
+        is the saving account's OWN switch, writes it into
+        `existing["connection_enabled_by_scope"]`, and returns the body to merge.
 
         - A non-admin: `extract_connection_toggles_for_scope` and `filter_for_non_admin` (the
           connection blocks leave the body in every case, their on/off stays).
@@ -1980,7 +1996,7 @@ class Config:
           switch says is written by `set_own_channel_switch`, called here, by the pairings
           and by the WhatsApp switch route.
 
-        The two paths used to carry the non-admin half by hand, one copy each.
+        The two save lanes used to carry the non-admin half by hand, one copy each.
         """
         from vaf.core.channels import CHANNEL_ACCOUNTS
         cls.require_save_object(body)
@@ -2283,6 +2299,79 @@ class Config:
 
         return merged
 
+    # What an installation in server mode never changes through a settings save: the network
+    # is the only way to reach it.
+    SERVER_MODE_LOCKED_KEYS = frozenset({
+        "local_network_enabled", "local_network_tls_enabled", "server_mode"})
+
+    @classmethod
+    def apply_settings_save(cls, body: dict, *, user_scope_id: Optional[str],
+                            is_admin: bool) -> Tuple[dict, dict]:
+        """A settings save, whole: the ONE way both lanes (``PATCH /api/config``, the WebSocket
+        ``save_config``) turn a body into a written config. Returns ``(before, merged)``, the
+        config as loaded and as saved, for what a lane does about a change; both are
+        unfiltered, so neither goes to a client (``config_for_user`` does).
+
+        First, outside the lock because it reaches the key ring: the credentials leave the body
+        for the encrypted store (``api_keys.absorb_config_keys``). Then under one ``_locked()``
+        from load to save, so a write in between is neither lost nor undone: the keys server
+        mode holds, the keys only their own lane writes, the account's own channel switches,
+        the sub-agent gate, a channel without a login, the merge.
+
+        Raises, with nothing of the settings written: ``TypeError`` or ``ValueError`` for a body
+        ``require_save_body`` refuses, ``OSError`` when config.json cannot be read or written,
+        and what the encrypted store raises when it refuses a credential. A credential stored
+        before a refused write stays stored."""
+        from vaf.core.api_keys import absorb_config_keys
+        cls.require_save_body(body)
+        body = absorb_config_keys(body, is_admin=is_admin)
+        with_login = cls._blocks_with_a_login(body)
+        with cls._locked():
+            cls._refuse_if_unreadable()     # load() would answer the last good read, an older one
+            before = cls.load()
+            if before.get("server_mode", False):
+                body = {k: v for k, v in body.items() if k not in cls.SERVER_MODE_LOCKED_KEYS}
+            body = cls.without_route_owned_keys(body, stored=before)
+            body = cls.split_connection_toggles(
+                before, body, str(user_scope_id) if user_scope_id else None, is_admin=is_admin)
+            body = pair_subagent_provider(before, body)
+            body = {k: v for k, v in body.items()
+                    if k in with_login or not cls._needs_a_login(k, before)}
+            merged = cls.merge_preserving_nonempty_sensitive(before, body)
+            cls.save(merged)
+        return before, merged
+
+    @classmethod
+    def _needs_a_login(cls, key: str, stored: dict) -> bool:
+        """True for the block of a channel that runs on a login (a bot token) while none is
+        stored for it: never set up, or disconnected. A channel VAF ships a block for
+        (``DEFAULTS``: the Veyllo App, whose relay is optional) works without one."""
+        from vaf.core.channels import CHANNEL_SECRETS
+        return (key.endswith("_config") and key[: -len("_config")] in CHANNEL_SECRETS
+                and not isinstance(cls.DEFAULTS.get(key), dict)
+                and not isinstance(stored.get(key), dict))
+
+    @classmethod
+    def _blocks_with_a_login(cls, body: dict) -> frozenset:
+        """The channel blocks of this save that set a channel up: nothing is stored for the
+        channel and its login is in the key ring, where this same save has just put it or an
+        earlier one left it. Any other block for a channel without one is the copy of a page
+        loaded before a disconnect, and saved it would show the bot as connected again.
+
+        Asked before the lock is taken, because the key ring can be slow. A disconnect that
+        lands in between is seen there: it clears the login first and the block last, so either
+        this finds no login, or the block was still stored here and is gone under the lock."""
+        from vaf.core.channel_secrets import may_hold_channel_secret
+        stored = None
+        found = set()
+        for key, value in body.items():
+            if not key.endswith("_config") or not isinstance(value, dict):
+                continue
+            stored = cls.load() if stored is None else stored
+            if cls._needs_a_login(key, stored) and may_hold_channel_secret(key[: -len("_config")]):
+                found.add(key)
+        return frozenset(found)
+
     @classmethod
     def apply_veyllo_stt_default(cls, existing: dict, merged: dict) -> dict:
         """Default `speech_stt_provider` to `veyllo` the FIRST time a Veyllo API key
@@ -2562,7 +2651,11 @@ class Config:
             old_val = existing_config.get(key)
             new_val = config.get(key)
             if old_val != new_val:
-                cls.notify_observers(key, new_val, old_val)
+                if getattr(cls._held, "depth", 0):
+                    cls._held.changes = [*(getattr(cls._held, "changes", None) or []),
+                                         (key, new_val, old_val)]
+                else:
+                    cls.notify_observers(key, new_val, old_val)
 
 
 def get_local_admin_scope_id() -> str:
@@ -2960,8 +3053,8 @@ def pair_subagent_provider(existing: Mapping, incoming: dict) -> dict:
 
     A save path that writes ``subagent_provider`` alone leaves the choice inert
     (``subagent_provider_override``); the web settings select did exactly that, so
-    a provider picked there never reached a sub-agent. Called by both save paths
-    (the WebSocket ``save_config`` and ``PATCH /api/config``) after the admin-only
+    a provider picked there never reached a sub-agent. Called by the settings save
+    (``Config.apply_settings_save``) after the admin-only
     keys of a non-admin were dropped, so it can never create a gate its caller was
     not allowed to write.
 

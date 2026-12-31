@@ -212,7 +212,7 @@ def test_the_discord_admin_arrives_through_the_config_patch_and_is_recorded_from
     # And the route calls it after the save, on the config it saved.
     import inspect
     src = inspect.getsource(routes.patch_config)
-    assert src.index("Config.save(merged)") < src.index("_note_discord_admin_change(current, merged, _user)")
+    assert src.index("before, merged = Config.apply_settings_save(") < src.index("_note_discord_admin_change(before, merged, _user)")
 
 
 def test_the_three_state_word_outranks_the_legacy_bool_whatever_order_they_arrive_in(config):

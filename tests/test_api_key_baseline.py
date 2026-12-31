@@ -229,8 +229,9 @@ CALLERS = {
 # file nobody asks any more: the user changes their key, the UI says saved, and the agent
 # goes on using the old one.
 WRITE_SITES = {
-    "vaf/api/config_routes.py",      # HTTP config update -> absorb_config_keys
-    "vaf/harness/web_server.py",        # WebSocket config update -> absorb_config_keys
+    # Both web saves (PATCH /api/config, the WebSocket `save_config`) are one function,
+    # Config.apply_settings_save -> absorb_config_keys (tests/test_settings_save_one_lane.py).
+    "vaf/core/config.py",
     # The key typed in `vaf settings` and in the terminal app's key field -> set_api_key,
     # inside the provider switch both share.
     "vaf/core/provider_switch.py",

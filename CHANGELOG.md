@@ -38,6 +38,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   for every number, and the count covers the entries it may see. Read `GET /api/whatsapp/config` to
   see which numbers are left.
 
+- **A settings save stores Telegram or Discord only with a bot token while the bot is not set up.**
+  Affected: an interface or script of your own that saves `telegram_config` or `discord_config`
+  first and the token in a later save. The block is left out until a token is there, and the save
+  still answers success. Send `bot_token` in the same save.
+
 ### Added
 
 - For applications built on VAF: `vaf.document_text` gives the text of a Word or PowerPoint file
@@ -160,6 +165,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   configuration is damaged. Register your number again then.
 - On Linux, WhatsApp no longer runs twice for one account when a second login folder has the
   account's name in other letter case.
+- A settings page left open no longer brings back a Telegram or Discord bot you disconnected, and two
+  changes to the settings at the same moment no longer overwrite each other.
+- When you add your first Veyllo key in the settings and chose no speech recognition yet, Veyllo's is
+  used from then on. Before, that choice was lost again in the same save.
+- In server mode, a save in the settings window can no longer switch the network off.
 - WhatsApp messages from a person's earlier IDs stay in that person's chat when your account becomes
   an admin. A chat you then assign to a number counts for your own account too.
 - When a long Telegram message with a file breaks off, VAF tells you up to where it arrived, and the

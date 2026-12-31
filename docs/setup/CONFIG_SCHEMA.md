@@ -25,6 +25,14 @@ page loaded before a route ran sends its old copy of the whole block: `telegram_
 `whitelist`, `lid_to_e164`, `lid_to_e164_by_scope`, `lid_learned_by_scope`, `owner_control_by_scope` and `chat_activity`; `discord_config`
 `chat_activity`; `veyllo_app_config` `relay_enabled` and `relay_instance_id`.
 
+Both lanes run one function, `Config.apply_settings_save`, which holds the configuration lock from
+its load to its write, so a change another part of VAF makes meanwhile is kept. While nothing is
+stored for Telegram or Discord (never set up, or disconnected), a save stores their block only with
+a bot token: one in the same save, or one the key ring still holds. A block without one is the copy
+of a page loaded before a disconnect; it is left out, the rest of the save is stored, and the save
+answers success. In [server mode](SERVER_MODE.md#locked-settings) a save leaves the three locked
+keys as they are.
+
 ## How configuration is set
 
 There are two ways to supply configuration, and they compose:
@@ -524,6 +532,7 @@ Most of these are populated by the setup wizard / Connections UI, not hand-edite
 |-----|---------|---------|
 | `inbox_waits_threshold` | `0.6` | The inbox's "waits for you": an inbound message waits when its reply-expectation score (0 to 1, computed from the text without a model: a question mark or a request cue raises it, a thank-you, goodbye or acknowledgement lowers it, emoji do not count as words) is at or above this. Lower it and more chats wait, raise it and fewer do; see [INBOX.md](../integrations/INBOX.md). Not in the UI. |
 | `telegram_config` | `None` | Telegram bot config (set via UI): `enabled`, `verified`; route-written, never by a settings save (`Config.ROUTE_OWNED_SUBKEYS`): `whitelist` (the pairing), `relay_whitelist` (relay contacts, one writer `channel_pairing.pair_telegram_relay` for a code the person sends to the bot and an admin's add by id, plus the remove route, and `channel_pairing.pair_telegram_account`, which drops the relay entry of an id it pairs as an owner; each entry records `paired_by`, `code` or `admin`), `bot_username` (a cache of the bot's `getMe`) and `chat_activity` (the bridge). The bot token is NOT kept here: a `bot_token` written into this block (by hand or by an older release) moves into the encrypted key ring on the next read, and the config API blanks it in what a browser receives (`vaf/core/channel_secrets.py`). |
+| `discord_config` | `None` | Discord bot config (set via UI): `enabled` (the switch), `verified` (the setup window checked the bot), `admin_user_id` (the one Discord account the bot answers; a change is recorded as the security event `channel_paired` or `channel_unpaired`) and `admin_username` (its name as shown). Route-written, never by a settings save (`Config.ROUTE_OWNED_SUBKEYS`): `chat_activity` (the bridge, the newest 20 entries). The bot token is not kept here but in the encrypted key ring, as for `telegram_config`. Not in `DEFAULTS`: the key is absent until Discord is set up, and `None` after a disconnect. Admin-only. |
 | `veyllo_app_config` | `{"enabled": true, "relay_enabled": true, "relay_api_base": "https://veyllo.app", "relay_instance_id": "", "device_idle_days": 90}` | The Veyllo App ([VEYLLO_APP.md](../integrations/VEYLLO_APP.md)). `enabled` is the channel's switch (one relay instance serves every account; admins ride it, every other account has its own switch under `connection_enabled_by_scope`, which a confirmed pairing turns on). `relay_enabled` is the admin's switch for the Veyllo relay: off closes the relay connection and stops relay QR codes, claims and push notices, and keeps the instance, its secret and the devices, so switching it on again needs no new pairing. `relay_enabled` changes only through the relay switch (`PUT /api/app-link/relay`, `vaf relay on/off`), never through a settings save. `relay_api_base` is where the relay's API lives; it comes from this block only, never from a QR code, the app or the model. `relay_instance_id` is learned at the first claim and cleared at a dissolve, never written by a settings save. `device_idle_days`: a device unused for this many days is removed. Only admins write the block (a non-admin save keeps only its own on/off, `Config.CONNECTION_CONFIG_KEYS`, derived from the channel registry). The relay secret is not kept here: it lives in the encrypted key ring (`vaf/core/channel_secrets.py`). |
 | `telegram_debounce_seconds` | `5` | Telegram message debounce. |
 | `telegram_idle_timeout` | `120` | Telegram session idle timeout. |

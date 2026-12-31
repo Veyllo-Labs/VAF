@@ -723,7 +723,9 @@ never reach a browser: `vaf/core/channel_secrets.py` keeps them in the encrypted
 takes them out of every save on both save paths (`api_keys.absorb_config_keys`), blanks
 them in the config the browser receives, and removes them only through
 `DELETE /api/config/channels/{channel}/credentials` (a disconnect), because an empty field
-means "not re-sent". `tests/test_channel_secrets.py` refuses any other module reading a
+means "not re-sent". After a disconnect a settings save stores the block again only with a new
+token, so a page left open does not show the bot as connected (`Config.apply_settings_save`).
+`tests/test_channel_secrets.py` refuses any other module reading a
 credential field out of a config block. A channel's config block reaches an account
 without admin rights only through the view `Config.config_for_user` builds for it, and a
 channel without a view of its own there shows that account its own switch only, so a new

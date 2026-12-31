@@ -8113,30 +8113,23 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         stored_role = manager.get_connection_user_role(websocket) if manager else None
                         is_admin = is_admin_identity(stored_role, user_scope_id)
-                        existing = Config.load()
-                        # Keys only their own lane writes (the profile, the engine, the
-                        # certificate pair, the per-account connection lists):
-                        # `Config.ROUTE_OWNED_KEYS`, for every caller. Inside the messenger
-                        # blocks, the pairings and the relay switch go back to their stored
-                        # value (`Config.ROUTE_OWNED_SUBKEYS`): the page sends its old copy
-                        # of the whole block.
-                        new_config = Config.without_route_owned_keys(new_config, stored=existing)
-                        new_config = Config.split_connection_toggles(
-                            existing, new_config, str(user_scope_id) if user_scope_id else None, is_admin=is_admin)
-                        # A changed sub-agent provider brings its gate along; the Settings
-                        # select writes the name only, which alone is inert.
-                        from vaf.core.config import pair_subagent_provider
-                        new_config = pair_subagent_provider(existing, new_config)
-                        # Keys leave the payload for the encrypted store; see
-                        # api_keys.absorb_config_keys for why the write side had to move in the
-                        # same change as the read side - otherwise a Settings save keeps writing
-                        # to a file nobody asks any more.
-                        from vaf.core.api_keys import absorb_config_keys
                         try:
-                            absorbed = absorb_config_keys(new_config, is_admin=is_admin)
+                            existing, merged = Config.apply_settings_save(
+                                new_config, user_scope_id=user_scope_id, is_admin=is_admin)
+                        except OSError as e:
+                            # config.json cannot be read or written now: answered as below.
+                            log("WebServer", f"Config save refused: {e}")
+                            await websocket.send_json({
+                                "type": "config_saved",
+                                "status": "error",
+                                "error": f"Settings not saved: {describe_error(e)}",
+                                "code": "failed",
+                                "requires_refresh": False,
+                            })
+                            continue
                         except Exception as e:  # noqa: BLE001 - answered below, never raised
                             # A credential the key ring refused (channel_secrets refuses to
-                            # save around it, so config.json keeps the only copy). Nothing is
+                            # save around it, so config.json keeps the only copy). No setting is
                             # saved, and the client hears so: an exception here would end
                             # this whole socket, and the page would keep showing the change
                             # as if it had landed.
@@ -8145,20 +8138,6 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "type": "config_saved",
                                 "status": "error",
                                 "error": describe_error(e),
-                                "code": "failed",
-                                "requires_refresh": False,
-                            })
-                            continue
-                        merged = Config.merge_preserving_nonempty_sensitive(existing, absorbed)
-                        try:
-                            Config.save(merged)
-                        except OSError as e:
-                            # config.json cannot be read or written now: answered as above.
-                            log("WebServer", f"Config save refused: {e}")
-                            await websocket.send_json({
-                                "type": "config_saved",
-                                "status": "error",
-                                "error": f"Settings not saved: {describe_error(e)}",
                                 "code": "failed",
                                 "requires_refresh": False,
                             })

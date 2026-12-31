@@ -587,9 +587,9 @@ def test_make_agent_builds_the_agent_that_serves(world, monkeypatch):
 
 
 def test_the_web_servers_runner_helper_registers_the_control_agent(monkeypatch):
-    """Every start of the runner goes through the web server's helper, which hands the
-    manager's `register_agent` to the runner as its `on_ready`. MUTATION: start the thread
-    without the kwargs - red."""
+    """Every start of the runner goes through the web server's helper, which hands the runner
+    an `on_ready` that registers its agent with the manager. MUTATION: start the thread without
+    the kwargs, or drop `register_agent` from `_agent_ready` - red."""
     import threading
 
     import vaf.harness.web_server as web_server
@@ -610,8 +610,13 @@ def test_the_web_servers_runner_helper_registers_the_control_agent(monkeypatch):
     web_server._ensure_headless_agent_runner(origin="test")
     web_server._ensure_headless_agent_runner(origin="test")     # alive: no second thread
     from vaf.core.headless_runner import run_headless_agent
-    assert started == [(run_headless_agent, {"on_ready": web_server.manager.register_agent},
+    assert started == [(run_headless_agent, {"on_ready": web_server._agent_ready},
                         "HeadlessAgent")]
+    agent = object()
+    monkeypatch.setattr(web_server.manager, "agent_instance", None)
+    monkeypatch.setattr(web_server.manager, "_server_loop", None)
+    web_server._agent_ready(agent)
+    assert web_server.manager.agent_instance is agent
 
 
 def _runner_spawns(tree) -> list:

@@ -103,7 +103,7 @@ def _ensure_headless_agent_runner(origin: str = "web_server") -> None:
     Queue producers (WebSocket/API) run in this process, so the consumer must also
     live here to avoid QUEUE_ADD without QUEUE_GET. Every start of the runner goes
     through here (the web server's Docker start and both tray starts), so its worker 1
-    agent always becomes the web UI's control agent (`on_ready`: `manager.register_agent`).
+    agent always becomes the web UI's control agent (`on_ready`: `_agent_ready`).
     """
     global _headless_agent_thread
     with _headless_agent_lock:
@@ -113,12 +113,22 @@ def _ensure_headless_agent_runner(origin: str = "web_server") -> None:
 
         _headless_agent_thread = threading.Thread(
             target=run_headless_agent,
-            kwargs={"on_ready": manager.register_agent},
+            kwargs={"on_ready": _agent_ready},
             daemon=True,
             name="HeadlessAgent",
         )
         _headless_agent_thread.start()
         log("WebServer", f"Headless agent runner started ({origin})")
+
+
+def _agent_ready(agent) -> None:
+    """The runner's first agent is initialised (called on the runner's thread): register it,
+    then send every open connection its account's own tool list. One that came before the agent
+    has the list of the tool modules only."""
+    manager.register_agent(agent)
+    loop = manager._get_dispatch_loop()
+    if loop is not None:
+        asyncio.run_coroutine_threadsafe(_broadcast_tools_update(manager), loop)
 
 
 async def json_exception_handler(request, exc):
@@ -2403,73 +2413,99 @@ def _attach_learned_states(tools_list: list) -> list:
     return tools_list
 
 
+def _tools_list_for(agent, scope, role) -> List[dict]:
+    """The tool list ONE account is offered: only what it may see and use.
+
+    It feeds the '/' suggestions, the sub-agent hotbar and Settings. Left out are the custom
+    tools shared with others and what the admin took away from the account; the exemptions (no
+    scope, admin) live inside `account_allows_tool`, so this cannot drift from the funnel's own
+    answer. Fails CLOSED per entry, the funnel's polarity: a resolver that crashed must not turn
+    a restricted account into an unrestricted list.
+
+    Without an agent (the server is starting) the tool modules answer, under the same account
+    question. Never call it on the event loop: with a loop running the account's list cannot be
+    read from the database, and an unread list counts as "no restriction" (`_send_tools_list`)."""
+    from types import SimpleNamespace
+
+    from vaf import account_allows_tool
+    from vaf.core.custom_tools_registry import (
+        get_all_custom_tool_names,
+        get_tool_manifest_entry,
+        get_visible_tool_names_for_user,
+    )
+    from vaf.core.tool_contract import tool_list_entry
+
+    def allowed(name: str, tool) -> bool:
+        try:
+            return account_allows_tool(name, scope, role, tool=tool)
+        except Exception:
+            return False
+
+    if not (agent and hasattr(agent, "tools")):
+        return [entry for entry in _scan_tool_modules()
+                if allowed(entry["name"], SimpleNamespace(
+                    account_opt_in=entry.get("account_opt_in", False)))]
+
+    is_admin = is_admin_identity(role, scope)
+    all_custom = set(get_all_custom_tool_names())
+    # None asks for every custom tool, which is the admin's view.
+    visible_custom = set(get_visible_tool_names_for_user(None if is_admin else scope))
+    tools_list = []
+    for name, tool in list(agent.tools.items()):
+        is_custom = name in all_custom
+        if is_custom and not is_admin and name not in visible_custom:
+            continue
+        if not allowed(name, tool):
+            continue
+        entry = {
+            **tool_list_entry(name, tool),
+            # The page renders its management controls from these two.
+            "is_custom": is_custom,
+            "can_manage": is_admin,
+        }
+        meta = get_tool_manifest_entry(name) if is_custom else None
+        if meta:
+            entry["shared_with"] = meta.get("shared_with", ["*"])
+            entry["created_by"] = meta.get("created_by", "")
+            entry["updated_at"] = meta.get("updated_at", "")
+        tools_list.append(entry)
+    return _attach_learned_states(tools_list)
+
+
+async def _send_tools_list(manager, websocket) -> None:
+    """Send one connection its account's tool list. The only sender of `tools_list`.
+
+    Built on a thread, where the account's permissions can be read from the database. An agent
+    that became ready meanwhile has its list sent as well, so a list built without it is built
+    again: sent last, it would replace the complete one."""
+    scope = manager.get_connection_user(websocket)
+    role = manager.get_connection_user_role(websocket)
+    while True:
+        agent = manager.agent_instance
+        tools_list = await asyncio.to_thread(_tools_list_for, agent, scope, role)
+        if manager.agent_instance is agent:
+            break
+    await websocket.send_json({"type": "tools_list", "tools": tools_list})
+
+
 async def _broadcast_tools_update(manager) -> None:
     """
-    Push a refreshed tools_list to every connected WebSocket client.
-    Called after any custom-tool mutation (create / update / delete / permissions)
-    so all open browser tabs see the change without a manual refresh.
+    Send every connection its own account's tool list again: after a custom-tool or MCP
+    server change, and when the agent becomes ready. One list per connection, never one
+    payload for all.
 
-    Each client gets a filtered list based on their own scope/role, which means
-    we must send individual responses rather than one broadcast payload.
+    A connection that is still being set up has no account yet, and no account reads as
+    unrestricted. It is passed over: its first list follows as soon as it has one.
     """
     if not manager:
         return
-    try:
-        from vaf.core.custom_tools_registry import (
-            get_all_custom_tool_names,
-            get_visible_tool_names_for_user,
-            get_tool_manifest_entry,
-        )
-
-        from vaf.core.tool_contract import tool_list_entry
-
-        agent          = manager.agent_instance
-        all_custom     = set(get_all_custom_tool_names())
-
-        # Iterate over all currently connected websockets
-        for ws in list(manager.active_connections):
-            try:
-                _scope = manager.get_connection_user(ws)
-                _role  = manager.get_connection_user_role(ws)
-                _is_admin = is_admin_identity(_role, _scope)
-                _filter_scope = None if _is_admin else _scope
-                visible_custom = set(get_visible_tool_names_for_user(_filter_scope))
-
-                if agent and hasattr(agent, "tools"):
-                    tools_list = []
-                    for name, tool in agent.tools.items():
-                        is_custom = name in all_custom
-                        if is_custom and not _is_admin and name not in visible_custom:
-                            continue
-                        # Same account filter as the get_tools handler - a refreshed
-                        # list must not quietly hand back what the allowlist removed.
-                        try:
-                            from vaf import account_allows_tool
-                            if not account_allows_tool(name, _scope, _role, tool=tool):
-                                continue
-                        except Exception:
-                            continue          # fail closed, like the funnel
-                        entry = {
-                            **tool_list_entry(name, tool, default_description=""),
-                            "is_custom":   is_custom,
-                            "can_manage":  _is_admin,
-                        }
-                        if is_custom:
-                            meta = get_tool_manifest_entry(name)
-                            if meta:
-                                entry["shared_with"] = meta.get("shared_with", ["*"])
-                                entry["created_by"]  = meta.get("created_by", "")
-                                entry["updated_at"]  = meta.get("updated_at", "")
-                        tools_list.append(entry)
-                    _attach_learned_states(tools_list)
-                    await ws.send_json({"type": "tools_list", "tools": tools_list})
-            except Exception:
-                pass  # Ignore disconnected / errored sockets
-    except Exception as exc:
-        import logging
-        logging.getLogger(__name__).warning(
-            "_broadcast_tools_update failed: %s", exc
-        )
+    for ws in list(manager.active_connections):
+        try:
+            if manager.get_connection_user(ws):
+                await _send_tools_list(manager, ws)
+        except Exception as exc:
+            # A connection that is gone, or one list that failed: the others get theirs.
+            log_uvicorn.debug("tools_list not sent: %s", exc)
 
 
 async def _broadcast_skills_update(manager) -> None:
@@ -2548,6 +2584,44 @@ def _scan_tool_modules() -> List[dict]:
         return sorted(tools, key=lambda t: t["name"])
     except Exception:
         return []
+
+# The commands that change the installation's one list of trusted sources, which every
+# account's trusted-only search reads: administrators only.
+TRUSTED_SOURCE_WRITES = ("add_trusted_source", "create_trusted_category",
+                         "delete_trusted_category", "remove_trusted_source")
+
+
+def _trusted_source_domain(url: str) -> Optional[str]:
+    """The domain a trusted source is stored under, or None when `url` names no web host.
+
+    The domain is written into search queries as `site:<domain>`, so nothing but a host name
+    may come out: no blank, quote, bracket or second operator. One leading `www.` is left out,
+    unless only a top-level domain would remain (`www.de` is a site, `de` is a country). A name
+    with letters outside ASCII is stored as the `xn--` form the network uses, by the strict
+    `idna` rules: a look-alike character is refused, not silently turned into another name."""
+    import unicodedata
+    from urllib.parse import urlsplit
+
+    import idna
+
+    from vaf.core.ssh import _HOST_RE
+    try:
+        parts = urlsplit(url if "://" in url else "https://" + url)
+        host = parts.hostname or ""
+        if len(host) > 253:
+            return None
+        if not parts.netloc.isascii():
+            if unicodedata.normalize("NFKC", parts.netloc) != parts.netloc:
+                return None
+            if not host.isascii():
+                host = idna.encode(host).decode("ascii")
+    except ValueError:              # a broken address, and IDNAError
+        return None
+    bare = host.removeprefix("www.")
+    if "." in bare:
+        host = bare
+    return host if _HOST_RE.fullmatch(host) else None
+
 
 def _get_trusted_sources_for_ui():
     """
@@ -3385,8 +3459,9 @@ async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depend
     Admin only, which is what its callers are: sub-agent processes and `vaf workflow` post over
     loopback without a token, and the tokenless local caller is the local admin. An account's
     token reached it too, and it trusts what it is sent - the viewer branch reads the named file
-    into the named session, a `file_record` repoints a session's project folder, and an event
-    without a session goes to every connection.
+    into the named session, and a `file_record` repoints a session's project folder. An event
+    without a session goes to every connection when it is about the machine
+    (`_EVERY_CONNECTION` in web_interface.py), else to nobody.
 
     NAMED BOUNDARY: the session it records into is not checked against an account, because the
     request carries none (the poster is a sub-agent child, the local admin by its loopback).
@@ -6786,34 +6861,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             "type": "stats",
             "stats": stats_to_send
         })
-        # Send tools list (cached or live) so UI has correct count
+        # Send the account its tool list so the UI has the correct count
         try:
-            from vaf.core.tool_contract import tool_list_entry
-            agent = manager.agent_instance
-            if agent and hasattr(agent, "tools"):
-                # The first list a client ever sees. It had NO filter at all, so a
-                # restricted account was offered everything until the next refresh
-                # replaced it - the shortest-lived leak is still a leak.
-                _oc_scope = manager.get_connection_user(websocket)
-                _oc_role = manager.get_connection_user_role(websocket)
-
-                def _oc_allows(_name: str, _tool=None) -> bool:
-                    try:
-                        from vaf import account_allows_tool
-                        return account_allows_tool(_name, _oc_scope, _oc_role, tool=_tool)
-                    except Exception:
-                        return False
-                tools_list = [tool_list_entry(name, tool)
-                              for name, tool in agent.tools.items()
-                              if _oc_allows(name, tool)]
-            elif manager.tools_cache:
-                tools_list = manager.tools_cache
-            else:
-                tools_list = _scan_tool_modules()
-            await websocket.send_json({
-                "type": "tools_list",
-                "tools": tools_list or []
-            })
+            await _send_tools_list(manager, websocket)
         except Exception:
             pass
         # Auto-load latest Web UI session so WebUI gets a valid sessionId immediately (not a channel chat).
@@ -9147,83 +9197,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # Return list of available tools, filtered by the requesting
                     # user's role and custom-tool visibility permissions.
                     try:
-                        from vaf.core.custom_tools_registry import (
-                            get_all_custom_tool_names,
-                            get_visible_tool_names_for_user,
-                            get_tool_manifest_entry,
-                        )
-
-                        _gt_scope = manager.get_connection_user(websocket) if manager else None
-                        _gt_role  = manager.get_connection_user_role(websocket) if manager else None
-                        _gt_is_admin = is_admin_identity(_gt_role, _gt_scope)
-
-                        def _gt_account_allows(_name: str, _tool=None) -> bool:
-                            """The account allowlist, as a LISTING question.
-
-                            Fails CLOSED per entry, the same polarity the funnel uses: a
-                            resolver that crashed must not turn a restricted account into
-                            an unrestricted list. One tool vanishing from a menu is a far
-                            smaller harm than one that should not be there at all."""
-                            try:
-                                from vaf import account_allows_tool
-                                return account_allows_tool(_name, _gt_scope, _gt_role, tool=_tool)
-                            except Exception:
-                                return False
-
-                        # Admins pass None so get_visible_tool_names_for_user returns ALL
-                        _gt_filter_scope = None if _gt_is_admin else _gt_scope
-
-                        all_custom_names   = set(get_all_custom_tool_names())
-                        visible_custom     = set(get_visible_tool_names_for_user(_gt_filter_scope))
-                        from vaf.core.tool_contract import tool_list_entry
-
-                        agent = manager.agent_instance
-                        if agent and hasattr(agent, "tools"):
-                            tools_list = []
-                            for name, tool in agent.tools.items():
-                                is_custom = name in all_custom_names
-                                # Non-admins: skip custom tools they can't see
-                                if is_custom and not _gt_is_admin and name not in visible_custom:
-                                    continue
-                                # ...and skip what the admin took away from this ACCOUNT.
-                                # This list feeds the '/' suggestions and the sub-agent
-                                # hotbar; without the filter a user whose admin disabled
-                                # coding_agent was offered it and only learned at dispatch
-                                # time that it was refused. The exemptions (no scope,
-                                # admin) live inside account_allows_tool, so this cannot
-                                # drift from the funnel's own answer.
-                                if not _gt_account_allows(name, tool):
-                                    continue
-                                entry = {
-                                    **tool_list_entry(name, tool),
-                                    # Frontend uses these two flags to render management controls
-                                    "is_custom":   is_custom,
-                                    "can_manage":  _gt_is_admin,
-                                }
-                                if is_custom:
-                                    meta = get_tool_manifest_entry(name)
-                                    if meta:
-                                        entry["shared_with"]  = meta.get("shared_with", ["*"])
-                                        entry["created_by"]   = meta.get("created_by", "")
-                                        entry["updated_at"]   = meta.get("updated_at", "")
-                                tools_list.append(entry)
-
-                            _attach_learned_states(tools_list)
-                            manager.tools_cache = tools_list
-                            await websocket.send_json({
-                                "type": "tools_list",
-                                "tools": tools_list,
-                            })
-                        elif manager.tools_cache:
-                            await websocket.send_json({
-                                "type": "tools_list",
-                                "tools": manager.tools_cache,
-                            })
-                        else:
-                            await websocket.send_json({
-                                "type": "tools_list",
-                                "tools": _scan_tool_modules(),
-                            })
+                        await _send_tools_list(manager, websocket)
                     except Exception as e:
                         await websocket.send_json({
                             "type": "tools_list",
@@ -10062,21 +10036,25 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "code": "failed"
                         })
 
+                elif type in TRUSTED_SOURCE_WRITES and not manager.connection_is_admin(websocket):
+                    await websocket.send_json({
+                        "type": "trusted_source_updated",
+                        "ok": False,
+                        "error": "Admin permission required to change trusted sources.",
+                        "code": "admin_required"
+                    })
+
                 elif type == "add_trusted_source":
                     try:
-                        from urllib.parse import urlparse
                         category_id = (cmd.get("category_id") or "").strip() or "custom"
                         name = (cmd.get("name") or "").strip()
                         url = (cmd.get("url") or "").strip()
+                        domain = _trusted_source_domain(url)
                         if not name or not url:
                             await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "name and url required", "code": "invalid_command"})
+                        elif domain is None:
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "This is not a web address.", "code": "invalid_command"})
                         else:
-                            try:
-                                parsed = urlparse(url if "://" in url else "https://" + url)
-                                netloc = parsed.netloc or parsed.path.split("/")[0]
-                                domain = netloc.lower().lstrip("www.")
-                            except Exception:
-                                domain = url.replace("https://", "").replace("http://", "").split("/")[0].lower().lstrip("www.")
                             custom = Config.get("trusted_sources_custom") or {}
                             if category_id not in custom:
                                 custom[category_id] = []
@@ -11917,6 +11895,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         # window popped up for a web-launched sub-agent two minutes later (live incident
         # 2026-07-20). It now means "this process serves a web UI", which is a property of
         # the process and is set once at startup.
+    except asyncio.CancelledError:
+        # The server ends this connection while a command or the first frames are at work: left
+        # in the list, it would be sent to and counted for the life of the process.
+        manager.disconnect(websocket)
+        _VOICE_CALLS.pop(id(websocket), None)
+        tray_context.set_websocket_count(len(manager.active_connections))
+        raise
     except Exception as e:
         print(f"WebSocket error: {e}")
         manager.disconnect(websocket)

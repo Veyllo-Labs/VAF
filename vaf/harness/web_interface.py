@@ -177,7 +177,6 @@ class WebInterfaceManager:
         # session (a logout) closes exactly its sockets (vaf/auth/sessions.py).
         self.connection_tokens: Dict[WebSocket, str] = {}
         self.agent_instance = None
-        self.tools_cache: List[Dict[str, str]] = []
         # Queue for incoming chat messages from Web UI -> Main Loop
         self.input_queue = queue.Queue()
         self.log_dir = _resolve_log_dir()
@@ -255,16 +254,11 @@ class WebInterfaceManager:
             pass
 
     def register_agent(self, agent):
-        """Register the active agent instance to allow control from Web UI."""
+        """Register the active agent instance to allow control from Web UI.
+
+        Sends nothing: a tool list belongs to one account, and the server sends each
+        connection its own (web_server.py, `_agent_ready`)."""
         self.agent_instance = agent
-        try:
-            from vaf.core.tool_contract import tool_list_entry
-            if agent and hasattr(agent, "tools"):
-                self.tools_cache = [tool_list_entry(name, tool)
-                                    for name, tool in agent.tools.items()]
-                self.push_update({"type": "tools_list", "tools": self.tools_cache})
-        except Exception:
-            pass
 
     # ═══════════════════════════════════════════════════════════════════════════
     # CONNECTION MANAGEMENT (Session-Scoped)
@@ -547,9 +541,9 @@ class WebInterfaceManager:
         """Broadcast a message to all connected clients (global).
 
         Every global lane ends here: `push_update`, a frame without a chat, and an internal
-        post without an address. So this is the one place that refuses the types that belong
-        to a chat, a room or an account (`_NEVER_BROADCAST`), whoever sends them."""
-        if message.get("type") in _NEVER_BROADCAST:
+        post without an address. So this is the one place that decides what may take it: the
+        machine's own figures (`_EVERY_CONNECTION`) and nothing else, whoever sends it."""
+        if message.get("type") not in _EVERY_CONNECTION:
             append_domain_log("webui", f"[DROP] {message.get('type')} with no address")
             return
         disconnected = []
@@ -811,11 +805,6 @@ class WebInterfaceManager:
         old_loop = self._server_loop
         self._server_loop = loop
         _diag_log(f"[LOOP_SET] new_loop={id(loop)} old_loop={id(old_loop) if old_loop else 'None'} running={loop.is_running()}")
-        if self.tools_cache:
-            asyncio.run_coroutine_threadsafe(
-                self.broadcast({"type": "tools_list", "tools": self.tools_cache}),
-                self._server_loop
-            )
 
     def _get_dispatch_loop(self):
         """Return a live loop for run_coroutine_threadsafe, or None if unavailable."""
@@ -1063,8 +1052,8 @@ class WebInterfaceManager:
             # No session, but a room turn may be the producer (the runner's room
             # frame binds no chat): the room is a full routing anchor of its
             # own. Only a PROVEN room tenant narrows the send. Without one the
-            # global lane is left, which refuses what belongs to a chat, a room or an
-            # account (`_NEVER_BROADCAST`).
+            # global lane is left, which carries the machine's own figures only
+            # (`_EVERY_CONNECTION`).
             room_hint = str(data.get("roomId") or "").strip()
             if not room_hint:
                 room_hint = str(self._room_turn_now()[0] or "").strip()
@@ -1252,13 +1241,6 @@ _LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
 # connection.
 _CHAT_TEXT_FRAMES = frozenset({"agent_message_update", "agent_message_append",
                                "clear_last_assistant", "message_complete"})
-# What belongs to a chat, a room or an account and is never sent to every connection: without
-# one it goes nowhere (`WebInterfaceManager.broadcast`). A tool card carries the name, the input
-# and the result of a tool. A card and a checkpoint go nowhere even when the event names an
-# account: a page takes a frame without a chat for the chat on screen, so a background step would
-# be drawn into another conversation, or the wrong chat's copy dropped. A held draft's signal
-# carries no text and only says "look again", so it goes to the account (`_deliver_frame`).
-_NEVER_BROADCAST = _CHAT_TEXT_FRAMES | {"tool_update", "context_checkpoint", "outbound_held"}
 # What a chat's panels are told to show (vaf/core/agent_events.py, "session view commands"):
 # the Workflow Runtime panel, the document panel (the attachment list, an edit in the editor,
 # the learning cursor) and a piped sub-agent's output lines. An ordered stream (a workflow's
@@ -1272,6 +1254,17 @@ _VIEW_COMMAND_FRAMES = frozenset({"workflow_start", "workflow_update", "workflow
 # The machine's model downloads (`model_download_state.downloading`): the download banner of
 # every connection, like `model_state`.
 _MODEL_DOWNLOAD_FRAMES = frozenset({"model_download_progress", "model_download_done"})
+# What every connection of every account may be sent (`WebInterfaceManager.broadcast`): the
+# figures of the machine all of them share. The model and its downloads, the context figures of
+# no chat, a machine-wide maintenance job, and the loudspeaker of the host. Everything else
+# belongs to a chat, a room or an account and goes nowhere without one, a type nobody listed
+# here included: a new type is closed until it is shown to be the machine's.
+# A tool card and a checkpoint go nowhere even when the event names an account: a page takes a
+# frame without a chat for the chat on screen, so a background step would be drawn into another
+# conversation, or the wrong chat's copy dropped. A held draft's signal carries no text and only
+# says "look again", so it goes to the account (`_deliver_frame`).
+_EVERY_CONNECTION = _MODEL_DOWNLOAD_FRAMES | {"model_state", "stats", "maintenance_progress",
+                                              "tts_state"}
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1550,10 +1543,13 @@ def _deliver_frame(event_type: str, event) -> None:
             if event.user_scope_id:
                 web.push_update_to_user(event.user_scope_id, {"type": event_type, **data})
         elif event_type == "session_unread":
-            # Every connection of every account, as the mark always went; a browser ignores
-            # a chat that is not in its list. Narrowing it to the chat's account is open.
+            # Every screen of the chat's owner, whatever chat it shows. The owner is the
+            # stored chat's, not the event's account, which a publisher may leave empty; a
+            # chat whose owner cannot be proven marks nothing.
             if event.session_id:
-                web.push_update({"type": "session_unread", "sessionId": event.session_id})
+                web.push_update_to_user(web._session_owner_scope(event.session_id),
+                                        {"type": "session_unread",
+                                         "sessionId": event.session_id})
         elif event_type in ("memory_learning", "subagent_output"):
             # The learning banner belongs to the chat that was compacted, and a sub-agent
             # result's output block to the chat its record names: without a chat neither goes

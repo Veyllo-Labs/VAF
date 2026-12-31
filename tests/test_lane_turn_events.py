@@ -737,7 +737,7 @@ def _bubble_cases(m, monkeypatch):
     import vaf.core.thinking_mode as tm
 
     def unread(sid):
-        m.push_update({"type": "session_unread", "sessionId": sid})
+        m.push_update_to_user(ALICE, {"type": "session_unread", "sessionId": sid})
 
     def old(content, sid, kind):
         def run():
@@ -760,7 +760,7 @@ def _bubble_cases(m, monkeypatch):
 
 def test_the_background_bubbles_are_the_old_frames(web, monkeypatch):
     """Through the real listener and the real resolver: the bubble and the unread mark every
-    socket receives are those of the old direct calls, and an automation result lands in the
+    socket receives are those of the direct calls (the mark goes to the chat's owner), and an automation result lands in the
     account's own open chat, never in another account's chat it has open. MUTATION: drop the
     owner check of `_chat_in_view` (the result lands in Bob's chat), or publish `role` "agent"
     - red."""

@@ -122,6 +122,13 @@ The SourceManager is automatically used by:
 - **`research_agent`** - Filters sources by trust score
 - **Trust Map** - Uses JSON sources as primary, falls back to legacy hardcoded list
 
+## Changing the List in the App
+
+An administrator adds and removes sources in the settings (Advanced). The change is stored in
+VAF's settings, not in these files, and applies to every account of the installation; other
+accounts can read the list and not change it. Of an address only the host name counts, without a
+leading `www.`.
+
 ## Adding New Sources
 
 ### 1. Choose the Right File

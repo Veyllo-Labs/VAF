@@ -17,14 +17,16 @@ agent's own listeners hear the event. On every draw it also checks:
 
 * an account type never reaches ``push_update``, ``broadcast`` or ``_push_session_update``;
 * a ``push_update_to_user`` target is the account the publisher named (stripped by the
-  announcers), never the producer's when they differ;
+  announcers), never the producer's when they differ; for ``session_unread`` it is the stored
+  chat's owner instead, whatever the publisher named;
 * nothing escapes the announcers or the listener.
 
 ``test_an_addressed_type_never_leaves_its_audience`` fuzzes where a frame arrives: the real
 manager with sockets of two accounts, every port type and unknown strings, a chat, a room (proven
 or not), an account and data, over the port, a direct ``_push_session_update`` and a post to the
-two internal endpoints. Its oracle is an invariant: for the types that are never broadcast the
-accounts reached are at most the chat's viewers, the room's proven account and, for
+two internal endpoints. Its oracle is an invariant: a type outside `_EVERY_CONNECTION` that
+names neither chat, room nor account reaches nobody, and for the types of a chat, a room or an
+account the accounts reached are at most the chat's viewers, the room's proven account and, for
 ``outbound_held`` on the port, the account the event names.
 
 ``VAF_FUZZ_DRAWS`` (default 400) and ``VAF_FUZZ_SEED`` (default 594) size a larger run
@@ -85,6 +87,11 @@ _ACCOUNT = ("real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_
 _PAYLOAD = ("notification", "speaker_confirm_pending", "rag_results")
 
 
+def _owner_of(chat):
+    """The stored chat's account, which is not always the event's: `chat-b`'s file is broken."""
+    return "A" if chat == "chat-a" else None
+
+
 @pytest.fixture
 def manager(monkeypatch):
     calls = []
@@ -94,6 +101,7 @@ def manager(monkeypatch):
         push_update_to_user=lambda uid, data: calls.append(("push_update_to_user", uid, data)),
         push_update=lambda data: calls.append(("push_update", data)),
         broadcast=lambda data: calls.append(("broadcast", data)),
+        _session_owner_scope=_owner_of,
         _server_loop=object(),
     )
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
@@ -163,7 +171,8 @@ def _expected(stamp):
     if event_type in _ACCOUNT:
         return [("push_update_to_user", uid, {"type": event_type, **data})] if uid else []
     if event_type == "session_unread":
-        return [("push_update", {"type": "session_unread", "sessionId": sid})] if sid else []
+        return [("push_update_to_user", _owner_of(sid),
+                 {"type": "session_unread", "sessionId": sid})] if sid else []
     if event_type == "memory_learning":
         return [("_push_session_update", sid, {"type": event_type, **data})] if sid else []
     if sid:                                                                # outbound_held
@@ -213,7 +222,7 @@ def _run_draw(rng, calls, label):
         assert not [c for c in calls if c[0] in ("push_update", "broadcast",
                                                   "_push_session_update")], case
     for call in calls:
-        if call[0] == "push_update_to_user":
+        if call[0] == "push_update_to_user" and event_type != "session_unread":
             named = str(scope).strip() if route != "publish" else scope
             assert call[1] == named, case
             if producer and str(named).strip() != producer:
@@ -326,6 +335,9 @@ def _run_audience_draws(manager, monkeypatch, seed, draws):
         got = {name for name, sock in manager.socks.items() if sock.raw}
         for sock in manager.socks.values():
             sock.raw.clear()
+        named = draw[1] or draw[2] or (draw[3] and draw[5] == "port")
+        if draw[0] not in web_interface._EVERY_CONNECTION and not named:
+            assert got == set(), (f"seed={seed} draw={i}", draw, got)
         if draw[0] in _ADDRESSED:
             reached += bool(got)
             assert got <= _allowed(draw), (f"seed={seed} draw={i}", draw, got)
@@ -342,6 +354,6 @@ def test_audience_regressions_replay(web, monkeypatch):  # noqa: F811
 
 
 def test_an_addressed_type_never_leaves_its_audience(web, monkeypatch):  # noqa: F811
-    """MUTATION: take any type out of `_NEVER_BROADCAST` - red."""
+    """MUTATION: add a type of `_ADDRESSED` to `_EVERY_CONNECTION` - red."""
     reached = _run_audience_draws(web, monkeypatch, _SEED, _DRAWS)
     assert reached > _DRAWS // 10, "almost nothing arrived: the draws prove nothing"

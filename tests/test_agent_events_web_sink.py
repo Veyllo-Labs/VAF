@@ -15,6 +15,7 @@ import contextvars
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -515,17 +516,47 @@ def test_account_frames_go_only_to_the_account(monkeypatch):
     assert all(list(c[2])[0] == "type" for c in calls), "the type leads the frame"
 
 
-def test_session_unread_needs_a_session(monkeypatch):
-    """The mark goes out exactly as before, to every connection (push_update), with the chat
-    as sessionId and nothing else; without a chat it is nothing. MUTATION: send it without a
-    session, or through push_update_to_user - red."""
-    calls = _recorder(monkeypatch)
-    deliver = web_interface._deliver_agent_event
-    deliver(_event("session_unread", {}, session_id=CHAT_A, user_scope_id=ALICE))
-    deliver(_event("session_unread", {}, session_id=CHAT_B, user_scope_id=None))
-    deliver(_event("session_unread", {}, session_id=None, user_scope_id=ALICE))
-    assert calls == [("push_update", {"type": "session_unread", "sessionId": CHAT_A}),
-                     ("push_update", {"type": "session_unread", "sessionId": CHAT_B})]
+@pytest.fixture
+def stored_chats(monkeypatch, tmp_path):
+    """Real chat files: CHAT_A is ALICE's, CHAT_B is BOB's, `web-chat-old` names no account
+    (the local admin's), and `web-chat-torn` holds no readable JSON."""
+    import vaf.core.config as config
+    from vaf.core import session as session_mod
+    store = session_mod.SessionManager(storage_dir=str(tmp_path / "sessions"))
+    monkeypatch.setattr(session_mod, "get_manager", lambda: store)
+    monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: ALICE)
+    for sid, owner in ((CHAT_A, ALICE), (CHAT_B, BOB), ("web-chat-old", None),
+                       ("web-chat-torn", BOB)):
+        chat = store.new(name=sid)
+        chat.id = sid
+        chat.metadata.pop("user_scope_id", None)
+        if owner:
+            chat.metadata["user_scope_id"] = owner
+        store.save(chat)
+    (torn,) = session_mod.existing_session_files(store.storage_dir, "web-chat-torn", first=True)
+    Path(torn).write_bytes(b'{"id": "web-chat-torn", "metad')
+    return store
+
+
+def test_session_unread_goes_to_the_chats_owner(web, stored_chats):
+    """The mark reaches every screen of the account the STORED chat belongs to, whatever chat
+    each shows, and nobody else, also when the event names no account or another one. Without a
+    chat, or for a chat that is gone or cannot be read, it reaches nobody. MUTATIONS: send it
+    with `push_update`; send it to `event.user_scope_id` - red."""
+    _add_bob_elsewhere(web)
+    alice, bob = {"a", "a2"}, {"b", "c"}
+    for chat, stamp, expected in ((CHAT_A, ALICE, alice), (CHAT_A, None, alice),
+                                  (CHAT_A, BOB, alice), (CHAT_B, None, bob),
+                                  (CHAT_B, ALICE, bob), ("web-chat-old", None, alice),
+                                  ("web-chat-torn", BOB, set()), ("web-chat-gone", ALICE, set()),
+                                  (None, ALICE, set())):
+        web_interface._deliver_agent_event(
+            _event("session_unread", {}, session_id=chat, user_scope_id=stamp))
+        out = _take(web)
+        assert {name for name, raw in out.items() if raw} == expected, (chat, stamp)
+        for name in expected:
+            assert [_pairs(raw) for raw in out[name]] == [
+                [("type", "session_unread"), ("sessionId", chat)]]
 
 
 def test_memory_learning_needs_a_session(monkeypatch):
@@ -597,7 +628,8 @@ def _signal_cases(m):
                                                                "sources": list(_SOURCES)}),
          lambda: agent_events.announce_to_account(ALICE, "rag_results",
                                                   {"sources": list(_SOURCES)})),
-        ("session_unread", lambda: m.push_update({"type": "session_unread", "sessionId": CHAT_A}),
+        ("session_unread", lambda: m.push_update_to_user(ALICE, {"type": "session_unread",
+                                                                 "sessionId": CHAT_A}),
          lambda: agent_events.publish(None, "session_unread", {}, session_id=CHAT_A,
                                       user_scope_id=ALICE)),
         ("memory_learning", lambda: m._push_session_update(CHAT_A, {
@@ -630,11 +662,11 @@ def _add_bob_elsewhere(m):
 
 
 @pytest.mark.parametrize("index", range(11))
-def test_signal_frames_are_byte_identical(web, index):
+def test_signal_frames_are_byte_identical(web, stored_chats, index):
     """For each of the ten new types (memory_learning with and without memories_saved) the
     text every socket receives through the port equals what the deleted path sent: same
     sockets, same keys, order and values. MUTATION: build the frame as {**data, "type": t}, drop
-    session_id from the memory_learning data, or send session_unread only to its account - red."""
+    session_id from the memory_learning data, or send session_unread to everybody - red."""
     _add_bob_elsewhere(web)
     name, old_call, new_call = _signal_cases(web)[index]
     old_call()
@@ -643,10 +675,10 @@ def test_signal_frames_are_byte_identical(web, index):
     after = _take(web)
     assert any(before.values()), f"{name}: the old call reached nobody, the case proves nothing"
     assert after == before, (name, before, after)
-    if name in web_interface._ACCOUNT_FRAMES:
+    if name in web_interface._ACCOUNT_FRAMES or name == "session_unread":
         assert before["b"] == [] and before["c"] == [], f"{name} reached the other account"
     if name == "session_unread":
-        assert all(len(v) == 1 for v in before.values()), "every connection gets the mark"
+        assert len(before["a"]) == len(before["a2"]) == 1, "every screen of the owner gets it"
 
 
 def test_the_ten_types_are_all_covered():
@@ -695,9 +727,58 @@ def _types(out):
     return {name: [json.loads(x)["type"] for x in raw] for name, raw in out.items() if raw}
 
 
-def test_the_addressed_types_are_the_ones_never_broadcast():
-    """MUTATION: add `stats` to `_NEVER_BROADCAST`, or take a type out of it - red."""
-    assert web_interface._NEVER_BROADCAST == set(_ADDRESSED)
+_MACHINE_TYPES = {"model_state", "stats", "maintenance_progress", "tts_state",
+                  "model_download_progress", "model_download_done"}
+
+
+def _wire_types():
+    """Every frame type the server may send, from the frozen wire contract."""
+    contract = json.loads((Path(__file__).parent / "fixtures" / "wire_contract"
+                           / "ws_types.json").read_bytes())
+    return sorted({t for group in contract["server_to_client"].values() for t in group})
+
+
+def test_only_the_machines_figures_go_to_every_connection():
+    """MUTATION: add `subagent_update` to `_EVERY_CONNECTION`, or take `model_state` out - red."""
+    assert web_interface._EVERY_CONNECTION == _MACHINE_TYPES
+    assert _MACHINE_TYPES <= set(_wire_types())
+    assert not _MACHINE_TYPES & set(_ADDRESSED)
+
+
+def test_an_unaddressed_frame_of_the_contract_reaches_nobody(web, monkeypatch):
+    """Every type of the wire contract and one nobody knows, without chat, room or account,
+    through both internal endpoints and through `push_update`: the machine's figures reach every
+    connection, all others none, and each refusal is logged. MUTATIONS: add `subagent_update` to
+    `_EVERY_CONNECTION`; take `model_state` out - red."""
+    _add_bob_elsewhere(web)
+    monkeypatch.setattr(web_server, "manager", web)
+    dropped = []
+    for module in (web_interface, web_server):
+        monkeypatch.setattr(module, "append_domain_log",
+                            lambda lane, text: dropped.append(text) if "[DROP]" in text else None)
+
+    def post(handler, model, frame):
+        asyncio.run_coroutine_threadsafe(handler(model(**frame), _caller={}),
+                                         web._server_loop).result(5)
+
+    lanes = (
+        web.push_update,
+        lambda d: post(web_server.receive_subagent_stream, web_server.SubAgentStreamUpdate, d),
+        lambda d: post(web_server.receive_workflow_update, web_server.WorkflowUpdate, d),
+    )
+    types = _wire_types()
+    assert len(types) > 100
+    for event_type in [*types, "my_own_frame"]:
+        dropped.clear()
+        for lane in lanes:
+            lane({"type": event_type})
+        out = _types(_take(web))
+        if event_type in _MACHINE_TYPES:
+            assert out == {name: [event_type] * 3 for name in web.socks}, event_type
+            assert dropped == []
+        else:
+            assert out == {}, event_type
+            assert len(dropped) == 3 and all(event_type in line for line in dropped), event_type
 
 
 @pytest.mark.parametrize("account", [ALICE, None])
@@ -705,8 +786,8 @@ def test_the_addressed_types_are_the_ones_never_broadcast():
 def test_an_event_without_chat_or_room_never_reaches_another_account(web, event_type, account):
     """A held draft's signal goes to the screens of the account it names, whatever chat they
     show; every other type goes nowhere, also when the event names an account: a page draws a
-    frame without a chat into the chat on screen. MUTATIONS: take the type out of
-    `_NEVER_BROADCAST` (the three that pass the listener); send `outbound_held` through
+    frame without a chat into the chat on screen. MUTATIONS: add the type to
+    `_EVERY_CONNECTION` (the three that pass the listener); send `outbound_held` through
     `push_update` - red."""
     _add_bob_elsewhere(web)
     agent_events.publish(_agent(current_session_id=None, _current_user_scope_id=account),
@@ -771,8 +852,8 @@ def _heard_by(agent, *types):
 def test_a_real_turn_without_a_chat_shows_its_steps_to_nobody(web, account):
     """The real `chat_step` of an agent that was never put on a chat, as a background run whose
     chat could not be loaded: its tool call's name, input and result reach no connection. Its own
-    listeners hear the events, so they were published. MUTATION: take `tool_update` out of
-    `_NEVER_BROADCAST` - red."""
+    listeners hear the events, so they were published. MUTATION: add `tool_update` to
+    `_EVERY_CONNECTION` - red."""
     import vaf
     from vaf.core.identity_binding import Identity, bind_identity
     _add_bob_elsewhere(web)
@@ -792,8 +873,8 @@ def test_a_real_turn_without_a_chat_shows_its_steps_to_nobody(web, account):
 
 def test_a_real_automations_checkpoint_reaches_nobody(web, monkeypatch, tmp_path):
     """The real `run_task`, as the scheduler calls it in the server process: a run without a
-    chat whose model shortens its own conversation. MUTATION: take `context_checkpoint` out of
-    `_NEVER_BROADCAST` - red."""
+    chat whose model shortens its own conversation. MUTATION: add `context_checkpoint` to
+    `_EVERY_CONNECTION` - red."""
     import vaf
     import vaf.core.agent as agent_mod
     from vaf.core import automation

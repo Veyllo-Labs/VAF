@@ -730,6 +730,7 @@ def live_service(monkeypatch, tmp_path):
     import vaf.auth.crypto as crypto
     import vaf.auth.permissions as permissions
     import vaf.auth.sessions as sessions
+    import vaf.harness.web_server as web_server
     from door_harness import serving
     from server_app import shared_app
     from vaf.core.config import get_local_admin_scope_id
@@ -749,7 +750,8 @@ def live_service(monkeypatch, tmp_path):
     monkeypatch.setenv("VAF_WEBUI_ACTIVE", "0")
     manager = get_web_interface()
     monkeypatch.setattr(manager, "_server_loop", manager._server_loop)
-    monkeypatch.setattr(manager, "tools_cache", [{"name": "probe", "description": ""}])
+    monkeypatch.setattr(web_server, "_tools_list_for",
+                        lambda agent, scope, role: [{"name": "probe", "description": ""}])
     token = jwt.encode({"sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
                         "username": "admin", "role": "admin", "type": "access",
                         "is_2fa_verified": True, "this_machine": True},

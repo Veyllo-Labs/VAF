@@ -3826,9 +3826,9 @@ screens with the room; any other agent's events keep their chat, whichever agent
 holds. A chat's text (`agent_message_update`, `agent_message_append`, `clear_last_assistant`,
 `message_complete`) with neither chat nor room goes nowhere, and a frame without a chat
 whose room has no account that can be proven (a deleted room) reaches nobody, and a
-`status_update` without a chat is not sent at all. Its
-exception, besides the machine's figures above: it sends `session_unread` to every
-connection of every account, and a browser ignores a chat that is not in its list.
+`status_update` without a chat is not sent at all. It sends `session_unread` to the screens of
+the account the stored chat belongs to, because the event may name no account, and to nobody
+when that account cannot be proven.
 A `tool_update` or a `context_checkpoint` that names neither chat nor room (a background run
 without a chat) goes to nobody, also when it names an account: a page takes a frame without a chat
 for the chat on screen, so the step would appear in another conversation. An `outbound_held`

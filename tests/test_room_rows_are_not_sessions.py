@@ -1836,7 +1836,8 @@ def test_a_sessionless_room_event_reaches_the_rooms_tenant(monkeypatch):
 def test_a_blank_stamp_is_no_address_at_the_endpoint(monkeypatch):
     """A room stamp of spaces is a room that cannot be proven and a session of spaces is no
     session: the post reaches nobody, never every connection. A post that named neither keeps
-    the global lane. MUTATION: read the stamps without stripping them (str(...) only), or let
+    the global lane when it is about the machine, which is why the frame here is one that may
+    take it. MUTATION: read the stamps without stripping them (str(...) only), or let
     a stamped post without a usable address fall through to manager.broadcast - red."""
     import asyncio
 
@@ -1849,11 +1850,11 @@ def test_a_blank_stamp_is_no_address_at_the_endpoint(monkeypatch):
     monkeypatch.setattr(wi, "room_owner_scope", lambda rid: "scope-a" if rid.strip() else None)
     for stamps in ({"roomId": " "}, {"sessionId": " "}, {"sessionId": " ", "roomId": " "},
                    {"roomId": ""}, {"sessionId": "", "roomId": "  "}):
-        update = ws_mod.SubAgentStreamUpdate(type="browser_frame_update", frame="aGk=", **stamps)
+        update = ws_mod.SubAgentStreamUpdate(type="model_state", status="loaded", **stamps)
         assert asyncio.run(ws_mod.receive_subagent_stream(update)) == {"status": "ok"}
     assert (watcher.received, foreign.received, plain.received) == ([], [], []), (
         "a post with a blank address reached a connection")
-    update = ws_mod.SubAgentStreamUpdate(type="subagent_update", status="legacy")
+    update = ws_mod.SubAgentStreamUpdate(type="model_state", status="loaded")
     asyncio.run(ws_mod.receive_subagent_stream(update))
     assert [len(s.received) for s in (watcher, foreign, plain)] == [1, 1, 1], (
         "an unstamped post no longer takes the global lane")

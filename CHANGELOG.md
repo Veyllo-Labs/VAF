@@ -46,6 +46,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   that switches it through `PATCH /api/config` or `save_config`. The key is left out and the save
   still answers success. Run `vaf server provision` on the machine, or see "Locked Settings" in
   `docs/setup/SERVER_MODE.md`.
+- **A frame posted to `/api/subagent/stream` or `/api/workflow/update` without a chat, a room or an
+  account reaches nobody unless it is about the machine** (`model_state`, `stats`, the model
+  download, `maintenance_progress`, `tts_state`). Affected: a program of your own that posts such
+  frames. Name the chat in `sessionId`.
 
 ### Added
 
@@ -336,6 +340,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A new workflow named like one that comes with VAF gets an ID of its own and no longer replaces it.
   To replace it, type its ID.
 - For applications built on VAF: an agent's own listener also hears a workflow's timeout warning.
+- A trusted source such as `web.de` is stored under its real name. Sites added before the update may
+  be stored without their first letters: remove such an entry and add it again.
+- Two workflows that run at the same time each show their own output until the end.
 
 ### Security
 
@@ -389,6 +396,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   elsewhere is saved in the account's own folder, and the result says where. For the machine
   owner the folders stay the same, with one difference: a missing folder whose name only contains
   a word like `documents` is now made as named.
+- On an installation with several accounts, each account now gets only its own unread marks, its own
+  list of tools and the output of its own workflows. Only an administrator can change the list of
+  trusted sources.
 
 ## [0.1.0a39] - 2026-12-29
 

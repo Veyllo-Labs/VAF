@@ -1431,7 +1431,8 @@ def test_every_file_access_write_tool_is_refused_on_a_request(agent_world):
 _WRITES = re.compile(
     r"""open\([^)]*['"][wax]b?\+?['"]|\.write_text\(|\.write_bytes\(|shutil\.(copy|move|unpack|copytree)"""
     r"""|extractall|"cp",|run_project_git\(|Config\.set\(|os\.replace\(|os\.rename\(|atomic_write"""
-    r"""|\.mkdir\(|makedirs\(|append_codex|append_memory|save_document_model""")
+    r"""|\.mkdir\(|makedirs\(|append_codex|append_memory|save_document_model"""
+    r"""|\b(replace_below|replacing_below|move_below|make_folder|open_for_write)\(""")
 
 # Reviewed: a request may run it although its module writes, with the reason.
 _WRITES_REVIEWED = {

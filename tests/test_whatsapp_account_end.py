@@ -80,6 +80,7 @@ def world(monkeypatch, tmp_path):
     state = {"local_admin_scope_id": ADMIN_SCOPE, "local_admin_username": "admin",
              "whatsapp_config": {"enabled": True}}
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
     monkeypatch.setattr(Config, "APP_DIR", tmp_path / "app")
     monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: state.get(key, default)))
     for name in ("_processes", "_scope_by_user", "_pending_starts", "_self_phone", "_chat_lists",

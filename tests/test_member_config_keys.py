@@ -395,7 +395,9 @@ def test_the_page_offers_an_ordinary_account_no_control_it_cannot_change():
 
 
 def _node(script: str, *args):
-    """The JSON a node script prints; `ts` is the page's own TypeScript."""
+    """The JSON a node script prints; `ts` is the page's own TypeScript. `args` are its
+    `process.argv` from the second on, handed over on stdin: a command line ends at 32766
+    characters on Windows, and one account's settings alone are longer."""
     import shutil
     import subprocess
 
@@ -403,8 +405,10 @@ def _node(script: str, *args):
     if shutil.which("node") is None or not _TS.is_dir():
         pytest.skip("node or web/node_modules/typescript is not installed")
     done = subprocess.run(["node", "-e", "const ts = require(process.argv[1]); const js = (s) => ts.transpileModule(s,"
-                           " {compilerOptions: {module: 1, target: 6, jsx: 2}}).outputText;" + script,
-                           str(_TS), *args], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                           " {compilerOptions: {module: 1, target: 6, jsx: 2}}).outputText;"
+                           " process.argv.push(...JSON.parse(require('fs').readFileSync(0, 'utf8')));" + script,
+                           str(_TS)], input=json.dumps(args), capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 

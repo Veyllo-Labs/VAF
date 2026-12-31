@@ -23,6 +23,7 @@ import os
 import random
 import re
 import sys
+import types
 import unicodedata
 from pathlib import Path
 
@@ -131,11 +132,13 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(credential_cloud, "_store_singleton", None)
     monkeypatch.setattr(user_secrets, "_store_singleton", None, raising=False)
 
+    # In place of the whole package: it does not load on a Python without tarfile's filters.
     ring = {}
-    import keyring
-    monkeypatch.setattr(keyring, "get_password", lambda s, k: ring.get((s, k)))
-    monkeypatch.setattr(keyring, "set_password", lambda s, k, v: ring.__setitem__((s, k), v))
-    monkeypatch.setattr(keyring, "delete_password", lambda s, k: ring.pop((s, k)))
+    monkeypatch.setitem(sys.modules, "keyring", types.SimpleNamespace(
+        get_keyring=lambda: None,
+        get_password=lambda s, k: ring.get((s, k)),
+        set_password=lambda s, k, v: ring.__setitem__((s, k), v),
+        delete_password=lambda s, k: ring.pop((s, k))))
     for module in (credential_store, credential_cloud):
         monkeypatch.setattr(module, "keyring_available", lambda: True)
     monkeypatch.setattr(credential_github, "_keyring_available", lambda: True)
@@ -826,11 +829,9 @@ def test_a_key_in_a_file_does_not_hide_one_in_the_keyring(world, monkeypatch):
     On a machine that never had a keyring the same file ends the account. MUTATION: do not ask
     `keyring_was_used` - red; note nothing when a keyring answers - red; note it and go on
     anyway - red (the machine without one)."""
-    import keyring
     from vaf.core import secure_store
     from vaf.github import credential_github as gh
     alice = world.add("alice")
-    monkeypatch.setattr(keyring, "get_keyring", lambda: None)
     for probe, module in ((secure_store.keyring_available, secure_store), (github_probe, gh)):
         monkeypatch.setattr(module, "_KEYRING_AVAILABLE", None)
         assert not secure_store.keyring_was_used()

@@ -874,7 +874,7 @@ def test_a_line_id_the_account_already_knows_is_replaced(room_home, place):
 
 @pytest.mark.parametrize("line", ["Licht aus", "@VAF wie spät"])
 def test_a_line_whose_id_cannot_be_checked_is_refused_before_anything_goes_out(
-        room_home, monkeypatch, line):
+        room_home, line):
     """The app chat cannot be read while the page's id is checked: the line is refused with
     "failed" before it is stored or delivered. Taking a server id instead sent the line out
     under an id the page does not know, so after a give-up the page could not find it and sent
@@ -886,13 +886,15 @@ def test_a_line_whose_id_cannot_be_checked_is_refused_before_anything_goes_out(
 
     def _unreadable(self, *a, **k):
         raise OSError("disk error")
-    monkeypatch.setattr(SessionManager, "load", _unreadable)
-    with pytest.raises(room.RoomRefused) as refused:
-        room.post(SCOPE_A, "alice", line, client_id=str(_uuid.uuid4()))
-    assert (refused.value.code, refused.value.status) == ("failed", 500)
-    client.pump()
-    assert client.of("room_msg") == [] and _queued() == []
-    monkeypatch.undo()
+    # A patcher of its own: undoing the fixtures' one would put the rest of the test on the
+    # home the whole suite shares, and the device list written there stays for later tests.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SessionManager, "load", _unreadable)
+        with pytest.raises(room.RoomRefused) as refused:
+            room.post(SCOPE_A, "alice", line, client_id=str(_uuid.uuid4()))
+        assert (refused.value.code, refused.value.status) == ("failed", 500)
+        client.pump()
+        assert client.of("room_msg") == [] and _queued() == []
     assert _chat() is None
 
 

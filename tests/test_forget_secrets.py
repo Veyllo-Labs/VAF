@@ -24,6 +24,7 @@ MUTATION: drop the hide in agent_events.publish or the hold at the turn door and
 test goes red; clear the held values at the end of a turn and the next-turn test goes red; make
 the hold also remember() the value and the held-value test goes red.
 """
+import contextvars
 import json
 
 from types import SimpleNamespace
@@ -132,6 +133,29 @@ def _hear_everything(agent, monkeypatch):
 def _turn(agent, model, text=REQUEST):
     agent.test_slot.model = model
     agent.chat_step(user_input=text, stream_callback=lambda t: None)
+
+
+@pytest.mark.parametrize("wrote_it", ["a run", "a timer"])
+def test_a_password_in_a_prompt_nobody_typed_is_hidden_from_observers(agent, monkeypatch, wrote_it):
+    """`vaf prompt` in a script an automation runs, and a timer's task. The turn is no person's,
+    and its events reach the same observers. MUTATION: hold only for a person's turn in
+    `_forget_at_turn_boundary` - red."""
+    from vaf.core import subagent_ipc
+    heard = _hear_everything(agent, monkeypatch)
+    text, value = "Sync the site, the password is Vv7#lantern-Quay42", "Vv7#lantern-Quay42"
+    monkeypatch.setattr(agent, "_turn_is_human", wrote_it != "a timer", raising=False)
+
+    def _call():
+        if wrote_it == "a run":
+            subagent_ipc.set_current_background_run(subagent_ipc.BackgroundRun("automation"))
+        assert agent._turn_is_from_a_person(text) is False, "premise"
+        _turn(agent, _Answer(echo=value), text)
+
+    agent.tools[_EchoTool.name] = _EchoTool()
+    contextvars.copy_context().run(_call)
+    assert any(_EchoTool.name in e[2] for e in heard), "the premise: the model repeated it in a call"
+    assert [e[:2] for e in heard if value in e[2]] == []
+    assert any(value in str(m.get("content")) for m in agent.history), "the chat keeps the text"
 
 
 def _blob(obj):

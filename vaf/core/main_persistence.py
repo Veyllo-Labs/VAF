@@ -161,6 +161,7 @@ class MainPersistenceManager:
             folder, key = FOLDERS_DIR, os.path.normcase(os.path.realpath(os.getcwd()))
             if self.account:
                 key = f"{key}\0{self.account}"
+        self._run_goal: Optional[str] = None    # see set_run_goal
         self.context_dir = store_dir() / folder / self._safe_session_dir(key)
         self.context_dir.mkdir(parents=True, exist_ok=True)
 
@@ -368,7 +369,16 @@ class MainPersistenceManager:
             forget_secrets.scrub_file(path, env)
 
     # --- USER INTENT ---
+    def set_run_goal(self, text: Optional[str]) -> None:
+        """The goal of a turn whose prompt a background run wrote, or None for any other turn.
+        `get_user_intent` answers it while it is set, so the prompt's <user_intent> block, the
+        check of the final answer and the reminders speak of the run's task. Only in memory: the
+        stored goal is a person's and stays for their next turn."""
+        self._run_goal = text
+
     def get_user_intent(self) -> str:
+        if self._run_goal is not None:
+            return self._run_goal
         return self._read(USER_INTENT_FILE, lambda data: data.decode("utf-8"), "")
 
     def update_user_intent(self, content: str):

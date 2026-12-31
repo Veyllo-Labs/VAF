@@ -93,7 +93,9 @@ The handler keeps a list of agents, so that one that was dropped can still be as
 `Agent.shutdown()` takes an agent off that list when it neither uses the local model server nor
 started one that still runs: a VAF that works for weeks with an API provider frees the agents of its
 finished automations and thinking runs. An agent of the local model stays until the process ends, and
-so does one that registered a Windows console handler, because Windows keeps calling into it.
+so does one that registered a Windows console handler, because Windows keeps calling into it. VAF's
+scheduled automations and thinking runs build their agent on a thread of their own, where Python
+registers no signal handler, so no such handler keeps them.
 
 ### 4. **PID File Tracking**
 

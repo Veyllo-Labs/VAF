@@ -18,14 +18,17 @@ MUTATION: write the intent after the prompt build again and the first test goes 
 non-person turn write it and the second goes red; drop the anchor from ContextManager.compress
 and the compression and long-turn tests go red.
 """
+import contextvars
 import re
 
 import pytest
 
 from vaf import ScriptedBackend
 from vaf.core.context import CONTEXT_RESTORED_PREFIX, ContextManager, turn_anchor_index
+from vaf.core.main_persistence import MainPersistenceManager
 from vaf.core.platform import Platform
 from vaf.core.session import turn_context_messages_since_last_user
+from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
 from vaf.tools.base import BaseTool
 
 SESSION = "green123456"
@@ -93,6 +96,49 @@ def test_a_turn_nobody_typed_does_not_become_the_goal(make_agent):
     seen = _turn(agent, "Background command finished: mvn package (exit 0)", _Model()).seen[0]
     assert _intent_block(seen) == "Aufgabe A: bau das Plugin"
     assert agent.main_persistence.get_user_intent() == "Aufgabe A: bau das Plugin"
+
+
+class _StatusReply(_Model):
+    """Answers with a status line and nothing about any task: the shape the final-answer check
+    sends back when it names nothing of the goal."""
+
+    def __call__(self, request):
+        self.main += 1
+        self.seen.append(request.messages)
+        return "Task completed." if self.main == 1 else "Hier ist die Antwort."
+
+
+def _in_a_run(call, kind="automation"):
+    def _body():
+        set_current_background_run(BackgroundRun(kind))
+        return call()
+    return contextvars.copy_context().run(_body)
+
+
+@pytest.mark.parametrize("thinking", [False, True])
+def test_a_runs_prompt_is_judged_by_itself_and_leaves_the_persons_goal(make_agent, thinking):
+    """`vaf prompt` in a background run shares a store with the person's prompts. Its answer was
+    held against the goal the person left there and sent back with it. MUTATIONS: never call
+    `set_run_goal`; drop the `thinking_mode` clause at the final-answer check - red."""
+    agent = make_agent()
+    _turn(agent, "Deploy website", _Model())
+    model = _StatusReply()
+    _in_a_run(lambda: _turn(agent, "Confirm the backup task completed", model,
+                            thinking_mode=thinking), "thinking" if thinking else "automation")
+    assert model.main == 1, model.seen[-1][-1]
+    assert _intent_block(model.seen[0]) == (
+        "Deploy website" if thinking else "Confirm the backup task completed")
+    # On disk nothing changed, and the next turn nobody typed keeps the chat's goal.
+    assert MainPersistenceManager(session_id=SESSION).get_user_intent() == "Deploy website"
+    agent._turn_is_human = False
+    seen = _turn(agent, "Background command finished", _Model()).seen[0]
+    assert _intent_block(seen) == "Deploy website"
+
+
+def test_a_persons_status_reply_is_still_sent_back(make_agent):
+    """MUTATION: let the final-answer check pass everything - red."""
+    model = _turn(make_agent(), "Deploy website", _StatusReply())
+    assert model.main == 2 and "Deploy website" in str(model.seen[1][-2:])
 
 
 def test_the_goal_is_the_persons_own_words(make_agent):

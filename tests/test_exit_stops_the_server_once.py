@@ -11,6 +11,7 @@ A process whose agents neither used that server nor started it does none of it: 
 another program's.
 """
 import gc
+import signal
 import subprocess
 import sys
 import threading
@@ -305,6 +306,26 @@ def test_a_finished_agent_without_a_server_is_freed(ending):
     del agent
     gc.collect()
     assert gone() is None
+
+
+def test_the_agent_of_a_scheduled_run_registers_no_signal_and_is_freed(ending):
+    """Automations and thinking runs build theirs with `register_signals` left at True, on a
+    thread of their own, where Python refuses a handler. The handlers of the process stay, and
+    none of them holds the agent. MUTATION: keep every agent on the list - red."""
+    before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
+    gone = []
+
+    def _run():
+        agent = agent_module.Agent(backend=vaf.ScriptedBackend(["ok"]), run_kind="automation")
+        gone.append(weakref.ref(agent))
+        agent.shutdown()
+
+    run = threading.Thread(target=_run)
+    run.start()
+    run.join(120)
+    gc.collect()
+    assert gone and gone[0]() is None
+    assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)] == before
 
 
 @pytest.mark.parametrize("started, used", [(False, True), (True, False)])

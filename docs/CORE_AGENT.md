@@ -54,8 +54,11 @@ no-op - embedded config is caller-controlled.
 Unlike the facade, constructing `CoreAgent` directly does **not** set
 `VAF_NONINTERACTIVE`: set the env var yourself for headless use. An agent built with
 `run_kind="automation"` is non-interactive without it: no plan gate, no question on the store of
-open questions, and its workflows open no file or folder on the desktop. That holds for this
-agent alone, so a chat beside it in the same process still asks.
+open questions, and its workflows open no file or folder on the desktop. So is every agent in a
+program that one of VAF's automations started, whatever its `run_kind`. That holds for these
+agents alone, so a chat beside them in the same process still asks. The links of a web search
+(`ux_auto_open_links`) and the research agent's output go by the declared run, not by the agent's
+kind: for a scheduler of your own, turn that setting off or set the variable.
 
 ## Lifecycle
 
@@ -557,8 +560,10 @@ still runs a hidden tool, but never one outside the allowed set.
   its `shutdown()` anyway: `__init__` hands it to the process's one exit handler
   (`_stop_server_at_exit`), which keeps a list of the agents it may have to stop a model
   server for. `shutdown()` takes an agent off that list when it neither uses the local model
-  server nor started one, so an API agent you drop after it is freed; one with a part in the
-  server stays for the life of the process.
+  server nor started one, so an API agent you drop after it is freed. One with a part in the
+  server stays for the life of the process, and so does one that registered signal handlers
+  (`register_signals=True` on the main thread), which hold it; off the main thread none are
+  registered.
   Deliberately NOT on the public facade: it declines for every agent built with config
   overrides, which is every agent an embedder builds the documented way. See
   `tests/test_api_backend_broadcast.py` and the boundary in `docs/EMBEDDING.md`.

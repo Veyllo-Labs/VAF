@@ -339,17 +339,23 @@ def _beside_an_automation(call):
         return automation_run.result(150), chat.result(150)
 
 
-@pytest.mark.parametrize("kind_in_the_run", ["automation", None])
+@pytest.mark.parametrize("kind_in_the_run", ["automation", None, "chat"])
 def test_an_automations_agent_has_nobody_to_ask(no_variable, kind_in_the_run):
-    """No plan gate and no question, also for one built without a kind inside the run. A chat's
-    agent built at the same time keeps both. MUTATION: read only the variable in
-    `Agent.__init__` - red."""
+    """No plan gate and no question, also for one built without a kind inside the run, or as a
+    chat's by a program of the run. A chat's agent built at the same time keeps both.
+    MUTATIONS in `Agent.__init__`: read only the variable; drop `in_automation_run()` - red."""
     def _built():
         kind = kind_in_the_run if in_automation_run() else "chat"
         agent = RealAgent(backend=ScriptedBackend(["ok"]), register_signals=False, run_kind=kind)
         return agent._noninteractive, agent._plan_gate_state()[0]
 
     assert _beside_an_automation(_built) == ((True, False), (False, True))
+
+
+def test_the_kind_alone_is_enough(no_variable):
+    """An embedder's own scheduler declares no run. MUTATION: ask only the declared run - red."""
+    assert RealAgent(backend=ScriptedBackend(["ok"]), register_signals=False,
+                     run_kind="automation")._noninteractive is True
 
 
 def test_the_variable_still_speaks_for_every_agent(monkeypatch):
@@ -416,6 +422,40 @@ def test_no_panel_is_drawn_for_an_automation(no_variable, monkeypatch):
     screen = SimpleNamespace(is_terminal=True, is_jupyter=False, isatty=lambda: True)
     assert _beside_an_automation(lambda: agent_panels.terminal_is_ours(
         console=screen, stdout=screen)) == (False, True)
+
+
+@pytest.mark.parametrize("run", [BackgroundRun("automation"),
+                                 BackgroundRun("thinking", "runS0001"), None])
+def test_a_tool_called_through_the_sandbox_bridge_belongs_to_the_run(iso, run):  # noqa: F811
+    """`python_sandbox(with_vaf_tools=True)`: the script calls VAF's tools over HTTP, and the
+    server answers on a thread of its own. The call is the run's, and the chat's. MUTATION: serve
+    on a bare thread in `ToolBridgeServer.start` - red."""
+    import urllib.request
+
+    from vaf.core.subagent_ipc import get_current_session_id, set_current_session_id
+    from vaf.core.tool_bridge import ToolBridgeServer
+    seen = []
+
+    def _tool(name, args):
+        seen.append((get_current_background_run(), agent_env().get("VAF_BACKGROUND_RUN"),
+                     get_current_session_id()))
+        return "done"
+
+    def _call():
+        set_current_background_run(run)
+        set_current_session_id("green123456")
+        bridge = ToolBridgeServer(_tool, lambda: ["probe"], "t0ken")
+        bridge.start()
+        try:
+            body = json.dumps({"tool": "probe", "args": {}, "token": "t0ken"}).encode()
+            with urllib.request.urlopen(f"http://127.0.0.1:{bridge.port}/call", data=body,
+                                        timeout=30) as answer:
+                return json.loads(answer.read())
+        finally:
+            bridge.stop()
+
+    assert contextvars.copy_context().run(_call) == {"result": "done"}
+    assert seen == [(run, run.kind if run else None, "green123456")]
 
 
 def test_a_command_gets_the_run_but_not_its_provider(iso):  # noqa: F811

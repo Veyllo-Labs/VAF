@@ -51,8 +51,9 @@ The observers also get what the person TYPED before any tool declared it secret.
 in the turn's prompt from its start (the stored intent) and the context gauge publishes that
 prompt before the model is even called; measured before this existed, it was the one event of
 such a turn that carried the value to every listener and to the web chat's tabs. So the turn's
-door (`Agent._forget_at_turn_boundary`) reads the person's message (`user_secrets.typed_values`)
-and HOLDS what it finds for the chat's observers (`hold_typed`). Held values are never written
+door (`Agent._forget_at_turn_boundary`) reads the turn's input, a person's message or a prompt VAF
+or a background run wrote (`user_secrets.typed_values`), and HOLDS what it finds for the chat's
+observers (`hold_typed`). Held values are never written
 to the registry the saves read: the chat, its saved file and the model keep the text as typed,
 and a word mistaken for a credential costs a masked word in an observer's copy, never the
 conversation. A held value shows as `[redacted]`, a forgotten one as its `[NAME]`. A held
@@ -281,7 +282,7 @@ def hold_typed(session_id: Optional[str], text: Any, *, agent: Any = None) -> in
     """Keep the credential values `text` hands over (`user_secrets.typed_values`) for this
     chat's OBSERVERS: from now on `hide` replaces them in every copy an observer is given.
 
-    Called at the start of a person's turn, before anything of it is published. Keyed by the
+    Called at the start of every turn with an input, before anything of it is published. Keyed by the
     chat; without one (an application's agent that serves no session) on the agent itself.
     Never written to the registry the saves read: the chat, its saved file and what the model
     is sent keep the text as typed, so a word mistaken for a credential costs a masked word in

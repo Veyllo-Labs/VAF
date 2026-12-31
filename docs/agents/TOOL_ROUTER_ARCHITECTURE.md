@@ -267,6 +267,7 @@ ToolBridgeServer (random port, daemon)  ←── vaf_tools.call("web_search", �
 | Token | `secrets.token_hex(16)` per execution - rejected on mismatch (HTTP 403) |
 | Binding | `0.0.0.0` on host, random free port - not exposed beyond local network |
 | Trust gates | All calls go through `agent.execute_tool()` - full VAF gate pipeline applies |
+| Whose call | The server runs in a copy of the caller's context, so a call belongs to the chat, the account and the background run that started the script |
 | Cleanup | `bridge.stop()` in `finally` block - no port leak even on crash |
 
 ### Host gateway resolution

@@ -35,6 +35,7 @@ Security
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import threading
@@ -230,8 +231,11 @@ class ToolBridgeServer:
         self._port = server.server_address[1]
         self._server = server
 
+        # In the caller's context: the calls are its chat's, its account's and its run's. A bare
+        # thread starts without one, and a tool of an automation then took itself for a chat's.
         self._thread = threading.Thread(
-            target=server.serve_forever, daemon=True, name="vaf-tool-bridge"
+            target=contextvars.copy_context().run, args=(server.serve_forever,),
+            daemon=True, name="vaf-tool-bridge"
         )
         self._thread.start()
         logger.info("ToolBridge started on port %d", self._port)

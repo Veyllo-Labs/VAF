@@ -242,11 +242,8 @@ def test_a_refused_move_changes_nothing(lab, disks, case):
     assert _tree(lab.home) == before
 
 
-@pytest.mark.parametrize("kind", ["file", "folder"])
-def test_the_case_of_a_name_can_be_changed(lab, monkeypatch, kind):
-    """A disk that ignores case finds the source under the new name too. Simulated: only the
-    questions about what is there answer so. MUTATION: no `_same_file` in `MoveFileTool.run` -
-    red."""
+def _notes(lab, monkeypatch, kind):
+    """`Notes`, a file or a folder, and `notes`, which the questions of the tool find too."""
     src = lab.one / "Notes" if kind == "folder" else _file(lab.one / "Notes")
     if kind == "folder":
         _file(src / "f.txt")
@@ -256,9 +253,131 @@ def test_the_case_of_a_name_can_be_changed(lab, monkeypatch, kind):
         monkeypatch.setattr(os.path, "isdir", lambda p: isdir(src if str(p) == str(dst) else p))
         monkeypatch.setattr(os.path, "samefile", lambda a, b: samefile(*(
             src if str(p) == str(dst) else p for p in (a, b))))
+    return src, dst
+
+
+def _ignores_case(monkeypatch, fail=()):
+    """A rename to the same name in another case does nothing and says nothing, as on Linux in a
+    folder that ignores case. ``fail``: the names nothing can be renamed to by way of a third."""
+    real, calls = os.replace, []
+
+    def replace(src, dst, **kwargs):
+        a, b = (os.path.basename(os.fspath(p)) for p in (src, dst))
+        calls.append((a, b))
+        if a != b and a.lower() == b.lower():
+            return
+        if b in fail:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        real(src, dst, **kwargs)
+    monkeypatch.setattr(path_jail.os, "replace", replace)
+    return calls
+
+
+KINDS = pytest.mark.parametrize("kind", ["file", "folder"])
+
+
+@KINDS
+def test_the_case_of_a_name_can_be_changed(lab, monkeypatch, kind):
+    """A disk that ignores case finds the source under the new name too. Simulated: only the
+    questions about what is there answer so. MUTATION: no `_same_file` in `MoveFileTool.run` -
+    red."""
+    src, dst = _notes(lab, monkeypatch, kind)
     said = _move(src, dst)
     assert said.startswith("Moved "), said
     assert "notes" in os.listdir(lab.one) and "Notes" not in os.listdir(lab.one)
+
+
+@KINDS
+def test_a_rename_that_changes_nothing_goes_by_a_third_name(lab, monkeypatch, kind):
+    """MUTATION, one each - red: no `_respell_entry` in `move_below`; the third name not renamed
+    to the new one."""
+    src, dst = _notes(lab, monkeypatch, kind)
+    before, calls = _tree(lab.one), _ignores_case(monkeypatch)
+    said = _move(src, dst)
+    assert said.startswith("Moved "), said
+    assert _tree(lab.one) == {k.replace("Notes", "notes"): v for k, v in before.items()}
+    assert len(calls) == 3
+
+
+@KINDS
+def test_a_rename_that_worked_is_not_done_again(lab, monkeypatch, kind):
+    """The old name still finds the entry there, as on macOS and Windows. MUTATION: the folder is
+    not asked for its spelling - red."""
+    src, dst = _notes(lab, monkeypatch, kind)
+    real, entry_stat, calls = os.replace, path_jail._entry_stat, []
+
+    def replace(a, b, src_dir_fd=None, dst_dir_fd=None):
+        """Changes the case on every disk, also where Linux would not."""
+        calls.append((a, b))
+        between = os.path.join(os.path.dirname(b), "between")
+        real(a, between, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        real(between, b, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
+    monkeypatch.setattr(path_jail.os, "replace", replace)
+    monkeypatch.setattr(path_jail, "_entry_stat", lambda folder, fd, name: entry_stat(
+        folder, fd, "notes" if calls and name == "Notes" else name))
+    assert _move(src, dst).startswith("Moved ")
+    assert "notes" in os.listdir(lab.one) and len(calls) == 1
+
+
+@KINDS
+def test_a_name_that_cannot_be_respelled_stays(lab, monkeypatch, kind):
+    """MUTATION: no way back after the second step - red."""
+    src, dst = _notes(lab, monkeypatch, kind)
+    before = _tree(lab.home)
+    _ignores_case(monkeypatch, fail=("notes",))
+    said = _move(src, dst)
+    assert "Error: " in said and os.strerror(errno.EACCES) in said, said
+    assert _tree(lab.home) == before
+
+
+@KINDS
+def test_an_entry_without_a_way_back_is_named(lab, monkeypatch, kind):
+    """MUTATION: the failed way back is passed over in silence - red."""
+    src, dst = _notes(lab, monkeypatch, kind)
+    _ignores_case(monkeypatch, fail=("notes", "Notes"))
+    said = _move(src, dst)
+    (left,) = [n for n in os.listdir(lab.one) if n.startswith("vaf_")]
+    assert "Error: " in said and left in said and str(lab.one) not in said.split("failed: ")[1], said
+
+
+@KINDS
+@pytest.mark.parametrize("taken", ["new name", "third name"])
+def test_respelling_replaces_nothing(lab, monkeypatch, kind, taken):
+    """An entry that somebody puts at one of the two names. MUTATION: `rename` without the look
+    at the new name - red."""
+    src, dst = _notes(lab, monkeypatch, kind)
+    _ignores_case(monkeypatch)
+    theirs = lab.one / ("notes" if taken == "new name" else "vaf_0.tmp")
+
+    def third_name():
+        if taken == "third name":
+            theirs.write_bytes(b"theirs")
+        return "vaf_0.tmp"
+    monkeypatch.setattr(path_jail, "_temporary_name", third_name)
+    if taken == "new name":
+        step = path_jail.os.replace
+
+        def replace(a, b, **kwargs):
+            step(a, b, **kwargs)
+            if os.path.basename(os.fspath(b)) == "vaf_0.tmp":
+                theirs.write_bytes(b"theirs")
+        monkeypatch.setattr(path_jail.os, "replace", replace)
+    said = _move(src, dst)
+    assert "Error: " in said, said
+    assert theirs.read_bytes() == b"theirs"
+    (mine,) = [n for n in os.listdir(lab.one) if n not in ("a.txt", theirs.name)]
+    # Where the disk itself ignores case, the old name is taken as well.
+    assert mine == "Notes" or (mine == "vaf_0.tmp" and mine in said), said
+
+
+def test_a_folder_that_keeps_its_own_spelling_says_so(lab, monkeypatch):
+    """A share that turns every name into capitals. MUTATION: no second look at the names - red."""
+    src, dst = _notes(lab, monkeypatch, "file")
+    _ignores_case(monkeypatch)
+    listdir = os.listdir
+    monkeypatch.setattr(path_jail.os, "listdir", lambda p: [n.upper() for n in listdir(p)])
+    said = _move(src, dst)
+    assert "Error: " in said and "its own spelling" in said, said
 
 
 @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,

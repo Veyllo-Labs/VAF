@@ -1289,6 +1289,57 @@ def _put_entry(folder: str, fd: Optional[int], name: str,
     _retry_sharing_violation(put)
 
 
+def _respell_entry(folder: str, fd: Optional[int], name: str, to_name: str) -> None:
+    """After ``name`` was renamed to ``to_name`` in one folder: give the entry that spelling when
+    the folder still holds the old one. Linux renames "Notes" to "notes" without an error and
+    without a change where a folder ignores case. It is then renamed twice, by a free name.
+
+    What the folder lists decides, not the kind of disk. An entry that appears at ``to_name``
+    between the look and the rename is replaced, as in `move_below`."""
+    def nfd(text):
+        return unicodedata.normalize("NFD", text)
+
+    def names():
+        return os.listdir(folder_below(folder, ()) if fd is None else fd)
+
+    def spelled(found) -> bool:                 # HFS+ keeps every name in NFD
+        return any(n == to_name or (n != name and nfd(n) == nfd(to_name)) for n in found)
+
+    def rename(old: str, new: str) -> None:
+        try:
+            _entry_stat(folder, fd, new)
+        except FileNotFoundError:
+            _put_entry(folder, fd, old, folder, fd, new)
+        else:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+
+    try:
+        _entry_stat(folder, fd, name)
+        found = names()
+    except (OSError, PathEscape):               # gone from the old name, or nothing to compare
+        return
+    if spelled(found):
+        return
+    old = name if name in found else next((n for n in found if _same_entry(n, name)), name)
+    between = _temporary_name()
+    rename(name, between)
+    try:
+        rename(between, to_name)
+    except BaseException:
+        try:
+            rename(between, old)
+        except (OSError, PathEscape):
+            raise OSError(f"{old} is called {between} in its folder now, and could get neither "
+                          "the new name nor its old one back") from None
+        raise
+    try:
+        found = names()
+    except (OSError, PathEscape):
+        return
+    if not spelled(found):
+        raise OSError("the folder keeps its own spelling of this name")
+
+
 def _discard_entry(folder: str, fd: Optional[int], name: str) -> None:
     """Remove a temporary file, link or folder tree from the folder it was made in. Best effort."""
     try:
@@ -1399,7 +1450,9 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     For folders somebody else can change meanwhile: everything goes relative to one handle of each
     folder, whose kernel path must be the one given. A link is moved as a link, never followed. A
     file or a link that is at ``dst_name`` is replaced; with ``replace=False`` whatever is there is
-    a ``FileExistsError``.
+    a ``FileExistsError``. A name can change its case only, also in a folder that ignores case
+    (`_respell_entry`); if neither the new name nor the old one can be given to the entry, the
+    error says what it is called.
 
     To another file system the entry is copied under a temporary name in ``dst_folder`` first
     (`_copy_entry`: links as links, permissions and times kept), put in place, and only then is the
@@ -1440,10 +1493,14 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
                         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
                 try:
                     _put_entry(src_folder, src, entry, dst_folder, dst, target)
-                    return
                 except OSError as e:
                     if e.errno != errno.EXDEV:
                         raise
+                else:
+                    if entry != target and os.path.samefile(
+                            *((src_folder, dst_folder) if src is None else (src, dst))):
+                        _respell_entry(src_folder, src, entry, target)
+                    return
                 temporary = _temporary_name()
                 try:
                     if dst is None:

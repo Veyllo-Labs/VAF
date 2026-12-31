@@ -311,10 +311,22 @@ def device_authority(home):
         pki.device_ca
 
 
+def summarized_chats(home):
+    from vaf.memory import rag
+    rag._save_compaction_state({"web_green123456": 30})
+
+    def summarized():
+        state = rag._load_compaction_state()
+        rag._save_compaction_state({**state, "web_ab12cd34": 15})
+    return home / "app" / "compaction_state.json", rag._load_compaction_state, \
+        {"web_green123456": 30}, summarized
+
+
 STORES = [chat, chat_list, settings, room, bundles, devices, spooled_file, notifications,
           reminders, ftp_servers, briefing, grants, custom_tools, skills, mcp_servers, spend,
           credentials, github_tokens, certificate_authority, suggestions, retrain_queue, run_log, mail_sign_ins,
-          cloud_sign_ins, learned_document, tool_knowledge, device_authority]
+          cloud_sign_ins, learned_document, tool_knowledge, device_authority,
+          summarized_chats]
 
 
 @pytest.mark.parametrize("store", STORES, ids=lambda s: s.__name__)
@@ -1003,6 +1015,19 @@ def test_a_reader_waits_a_short_time_and_once(home, monkeypatch):
     monkeypatch.setattr(secure_store, "_on_windows", lambda: False)
     monkeypatch.setattr(secure_store, "_stays_refused", set())
     assert refusal_costs() == 0 and secure_store._stays_refused == set()
+
+
+def test_an_empty_queue_is_not_called_unreadable(home, monkeypatch):
+    """The end of an account looks twice at a queue file that reads as empty, and the second look
+    can meet a writer too. MUTATION: `file.read_bytes()` in `_say_unreadable` - red."""
+    from vaf.core.subagent_ipc import SubAgentIPC
+    path = home / "data" / "pending.json"
+    secure_store._atomic_write_bytes(path, b"[]")
+    seam, writer = windows_file_semantics.write_until_the_first_retry(
+        monkeypatch, home, path, lambda: secure_store._atomic_write_bytes(path, b"[]"))
+    SubAgentIPC._say_unreadable(path)
+    writer.join(10)
+    assert seam.refusals >= 1, "the reader never met the writer"
 
 
 def test_a_missing_file_is_answered_without_a_wait(home, monkeypatch):

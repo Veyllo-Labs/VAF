@@ -1590,28 +1590,25 @@ def _parse_memory_reply(reply: str) -> List[Tuple[str, List[str]]]:
 
 
 def _load_compaction_state() -> Dict[str, int]:
-    """Load last_compaction_at_turn per session_id from compaction_state.json."""
+    """Load last_compaction_at_turn per session_id from compaction_state.json. Raises OSError
+    when the file is there and cannot be read: the caller writes the state back, and an empty
+    one would take the count of every other chat with it."""
+    import json
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        from pathlib import Path
-        path = Path(Config.APP_DIR) / "compaction_state.json"
-        if path.exists():
-            with open(path, "r", encoding="utf-8") as f:
-                import json
-                return json.load(f)
-    except Exception:
-        pass
-    return {}
+        state = json.loads(read_past_a_writer(Path(Config.APP_DIR) / "compaction_state.json"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
 
 
 def _save_compaction_state(state: Dict[str, int]) -> None:
     """Save compaction state to compaction_state.json."""
     try:
-        from pathlib import Path
         import json
+        from vaf.core.secure_store import atomic_write_bytes
         path = Path(Config.APP_DIR) / "compaction_state.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
+        atomic_write_bytes(path, json.dumps(state, indent=2).encode("utf-8"), keep_mode=True)
     except Exception as e:
         logger.warning("Failed to save compaction state: %s", e)
 

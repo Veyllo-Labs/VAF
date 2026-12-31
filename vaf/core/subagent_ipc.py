@@ -555,8 +555,9 @@ class SubAgentIPC:
     @staticmethod
     def _say_unreadable(file: Path) -> None:
         from vaf.core import data_files
+        from vaf.core.secure_store import read_past_a_writer
         try:
-            text = data_files.decrypt_bytes(file.read_bytes()).strip()
+            text = data_files.decrypt_bytes(read_past_a_writer(file)).strip()
             if text and json.loads(text) != []:
                 raise ValueError("not a list")
         except FileNotFoundError:

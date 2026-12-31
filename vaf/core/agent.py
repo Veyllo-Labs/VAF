@@ -11637,6 +11637,8 @@ class Agent:
         # chat's goal. A thinking pass keeps it in its prompt too, for its long prompt would stand
         # there twice; only the check of its answer reads the prompt (below). The goal ends with
         # the run: a turn without an input goes on with it inside the run and drops it outside.
+        # Such a turn keeps the prompt that was built last, so its <user_intent> block still names the
+        # run's; the next turn with an input builds it anew.
         # Said to both stores: the prompt block reads the prompt's own, which is another object in an
         # automation started from a chat in its own process (the context names the chat, the agent
         # is bound to none).

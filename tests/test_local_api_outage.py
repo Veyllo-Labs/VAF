@@ -222,6 +222,7 @@ def test_only_a_failed_connect_counts_as_down():
 
     def _reset():
         conn, _ = server.accept()
+        conn.recv(1)  # the client is through its connect; an earlier reset would fail that
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         conn.close()
 

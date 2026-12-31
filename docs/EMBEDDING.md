@@ -4292,7 +4292,9 @@ failed: the platform got the whole file and did not answer, and a long Telegram 
 its first parts. `send_telegram_message` answers both with `(False, reason)`, `send_discord_dm` the
 first with `False`. Pass `raise_unclear=True` to tell them apart: they then raise
 `vaf.core.outgoing_file.ArrivalUnknown` (the file may have arrived, do not send it again unasked) and
-`PartlySent` (`until` holds the last words that arrived, send only the rest).
+`PartlySent`. Its `arrived` is the beginning of your text that got through, exactly as you passed it,
+so `text[len(e.arrived):]` is the rest, and `until` holds the last words of it. When `unclear` is
+true, the part after `arrived` was sent and nobody confirmed it: ask before you send it again.
 `send_with_confirmation` returns `SEND_UNCONFIRMED` for a document nobody confirmed.
 `vaf.core.whatsapp_send.send_with_confirmation` is different: a WhatsApp message leaves
 through the Node process of the account, which only VAF's WhatsApp bridge runs, and that

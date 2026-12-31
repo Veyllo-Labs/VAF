@@ -546,7 +546,10 @@ def _sender_loop(bot_token: str):
     is sent as text instead: the person gets the answer either way. Documents do not come this
     way (`telegram_send.send_telegram_message`).
     NAMED BOUNDARY: the queue has no upper bound. An entry is one text, posted in
-    parts Telegram takes, and holds no open file."""
+    parts Telegram takes, and holds no open file.
+    NAMED BOUNDARY: a text that breaks off after its first parts is only logged. Its caller
+    has had its answer since the text was queued, and the history holds all of it; telling
+    the person or the caller needs an answer from the queue."""
     global _outgoing_queue
     while True:
         try:

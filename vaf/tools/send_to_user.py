@@ -69,6 +69,15 @@ class SendToUserTool(BaseTool):
         "required": ["message"],
     }
 
+    def budget_seconds(self, args):
+        # A long text, a large file after it and a note about either: at most 220 s over
+        # Telegram (`telegram_send._WAIT_LIMIT`). An abandoned call keeps sending while its
+        # step counts as failed, and the result would go out a second time.
+        if not str(args.get("file_path") or "").strip():
+            return None
+        from vaf.core.bounded_run import default_timeout_seconds
+        return max(default_timeout_seconds(), 240)
+
     def run(self, **kwargs) -> str:
         message = (kwargs.get("message") or "").strip()
         if not message:
@@ -115,8 +124,12 @@ class SendToUserTool(BaseTool):
         channel = done.channel
         if done.sent and channel:
             label = channel_label(channel)
-            cut = (f' Only its beginning arrived, up to "{done.text_cut}". Send the rest, not all of it again.'
-                   if done.text_cut else "")
+            cut = ""
+            if done.text_unclear:
+                cut = (f' Its beginning arrived, up to "{done.text_cut}"; nobody confirmed the part after '
+                       "it. Ask the user where the text ends before you send the rest.")
+            elif done.text_cut:
+                cut = f' Only its beginning arrived, up to "{done.text_cut}". Send the rest, not all of it again.'
             if attach and done.file_unconfirmed:
                 # The words an automation reads as "do not attach it again", in front of the name:
                 # the turn's summary keeps only the first 200 characters.

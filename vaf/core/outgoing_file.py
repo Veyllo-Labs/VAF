@@ -55,12 +55,16 @@ class ArrivalUnknown(Exception):
 
 
 class PartlySent(Exception):
-    """A long text went out in parts and broke off: the first ones arrived. ``until`` holds their
-    last words, so that only the rest is sent again. ``str()`` is the reason."""
+    """A long text went out in parts and broke off: the first ones arrived. ``arrived`` is the
+    beginning of the text up to the end of the last part the platform confirmed, ``until`` its
+    last words, so that only the rest is sent again. ``unclear``: the next part was sent and
+    nobody confirmed it, so it may have arrived too. ``str()`` is the reason."""
 
-    def __init__(self, last_part: str, reason: str):
+    def __init__(self, arrived: str, reason: str, unclear: bool = False):
         super().__init__(reason)
-        self.until = " ".join(last_part.split())[-60:]
+        self.arrived = arrived
+        self.until = " ".join(arrived.split())[-60:]
+        self.unclear = unclear
 
 
 class OutgoingFile:

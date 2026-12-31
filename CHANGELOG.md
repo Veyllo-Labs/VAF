@@ -122,6 +122,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- When a long Telegram message with a file breaks off, VAF tells you up to where it arrived, and the
+  chat history holds only what arrived. A large file after a long text no longer runs into the time
+  limit of 120 seconds.
+- For applications built on VAF: `PartlySent` has two new fields, `arrived` and `unclear`
+  (`docs/EMBEDDING.md`).
 - After an update that failed its last check, the version before runs again. Until now the new one
   could go on running over the old files. `vaf update --recover` restarts a VAF that is running.
 - With `memory_compaction_interval` set to `0` the context gauge gets its figures too.

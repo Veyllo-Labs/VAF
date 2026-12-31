@@ -1058,6 +1058,9 @@ class Delivery:
     text_cut: str = ""
     """The last words that arrived when a long text broke off after its first parts; "" when all
     of it arrived. `sent` is true then: send only the rest."""
+    text_unclear: bool = False
+    """With `text_cut`: the part after those words was sent and nobody confirmed it, so it may
+    have arrived. Do not send it again unasked."""
 
     @property
     def file_unconfirmed(self) -> bool:
@@ -1128,7 +1131,9 @@ def deliver_to_main_messenger(
     never reports the whole delivery as failed. `Delivery.file_error` says why the file did not
     go out in one plain sentence, the technical reason goes to the log, and the person reads it
     on the same channel ("report.pdf could not be sent: ..."), which is recorded like the
-    message. Only a document that may have arrived (`Delivery.file_unconfirmed`: uploaded, and no
+    message. A long Telegram text that breaks off after its first parts is told the same way, with
+    the last words that arrived (`Delivery.text_cut`), and the history holds what arrived; when
+    that note does not go out either, it becomes a notification in the web UI. Only a document that may have arrived (`Delivery.file_unconfirmed`: uploaded, and no
     answer came) is reported to the caller alone.
 
     ``text`` may be EMPTY when ``file_path`` names an existing file: the delivery is then
@@ -1221,6 +1226,8 @@ def _via_discord(bot_token: str, user_id: str) -> "tuple[Callable, Callable]":
     from vaf.core.discord_send import send_discord_dm
 
     def send_text(text: str) -> bool:
+        # NAMED BOUNDARY: a long text of which a later part fails counts as not sent, although
+        # its beginning arrived. Discord's sender has no `PartlySent`.
         return bool(send_discord_dm(bot_token, user_id, text, chunk=True))
 
     def send_file(caption: str, file: OutgoingFile) -> str:
@@ -1301,39 +1308,73 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
         together = main == "veyllo_app" and attach is not None and not error
         if together:
             error = try_file()
-        cut = ""
+        cut = None
         try:
             delivered = bool((together and not error) or (text and send_text(text)))
         except PartlySent as e:
-            delivered, cut = True, e.until
+            delivered, cut = True, e
         if text and not delivered:
             return Delivery(False, None)
         if attach and not error and not together:
             error = try_file()
             delivered = bool(text) or not error
         if delivered and record:
-            _record_outbound(main, str(endpoint), text or caption, uname, user_scope_id,
-                             None if error else attach, kind=kind)
+            _record_outbound(main, str(endpoint), (cut.arrived if cut else text) or caption, uname,
+                             user_scope_id, None if error else attach, kind=kind)
+
+        def tell(note: str) -> bool:
+            return _tell_person(main, str(endpoint), note, send_text, uname, user_scope_id, record)
+
+        if cut:
+            _tell_text_cut(cut, tell, user_scope_id)
         if error:
-            _tell_file_error(main, str(endpoint), name, error, send_text, uname, user_scope_id, record)
-        return Delivery(delivered, main if delivered else None, error, cut)
+            _tell_file_error(main, name, error, tell)
+        return Delivery(delivered, main if delivered else None, error,
+                        cut.until if cut else "", bool(cut and cut.unclear))
     except Exception:
         return Delivery(False, None)
 
 
-def _tell_file_error(channel: str, endpoint: str, name: str, error: str, send_text: Callable,
-                     uname: str, user_scope_id: Any, record: bool) -> None:
+def _tell_person(channel: str, endpoint: str, note: str, send_text: Callable, uname: str,
+                 user_scope_id: Any, record: bool) -> bool:
+    """``note`` on the channel of a delivery that did not fully arrive, recorded like a message.
+    Whether it went out; never raises."""
+    try:
+        if not send_text(note):
+            return False
+    except Exception:
+        return False
+    if record:
+        _record_outbound(channel, endpoint, note, uname, user_scope_id)
+    return True
+
+
+def _tell_text_cut(cut: PartlySent, tell: Callable, user_scope_id: Any) -> None:
+    """The person reads up to where a text that broke off arrived: an unattended run has nobody
+    else to tell them. In the web UI when the channel does not take the note either."""
+    if cut.unclear:
+        note = (f'The message above may be incomplete after "{cut.until}". If something is '
+                "missing, ask me for it.")
+    else:
+        note = (f'The message above is incomplete. It arrived up to "{cut.until}". If the rest '
+                "does not follow, ask me for it.")
+    if tell(note):
+        return
+    try:
+        from vaf.core.user_notifications import append_notification
+        append_notification(user_scope_id, kind="channel_reply", title="Message incomplete",
+                            status="skipped", summary=note)
+    except Exception:
+        pass
+
+
+def _tell_file_error(channel: str, name: str, error: str, tell: Callable) -> None:
     """The person reads on the same channel that a file did not come, and why. Best effort. Not
     for a document that may have arrived: only the caller is told."""
     _log_file(name, channel_label(channel), error)
     if error == UNCONFIRMED:
         return
-    note = f"{name} could not be sent: {error} {person_step(error)}"
-    try:
-        if send_text(note) and record:
-            _record_outbound(channel, endpoint, note, uname, user_scope_id)
-    except Exception:
-        pass
+    tell(f"{name} could not be sent: {error} {person_step(error)}")
 
 
 def get_contact_whitelist_telegram_entry(telegram_user_id: str) -> Optional[Dict[str, Any]]:

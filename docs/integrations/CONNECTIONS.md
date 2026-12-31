@@ -669,7 +669,12 @@ delivery RULE is channel-agnostic and exists exactly once:
   Discord: `ArrivalUnknown` after a read timeout; WhatsApp: `SEND_UNCONFIRMED`) may have
   arrived: `Delivery.file_unconfirmed` is true, only the caller is told, and nothing sends it a
   second time by itself. `Delivery.text_cut` holds the last words that arrived when a long
-  Telegram text broke off after its first parts; `sent` is true then.
+  Telegram text broke off after its first parts; `sent` is true then. `Delivery.text_unclear`
+  adds that the part after them was sent and nobody confirmed it. The person reads either on the
+  same channel, or as a notification in the web UI when the channel does not take that message,
+  and the mirrored history holds the beginning that arrived. Only a text sent with a file can
+  report this: one without a file goes through the Telegram bridge's queue, which only logs a
+  break, and Discord's sender answers "not sent" when a later part fails.
   `send_to_main_messenger` is the same call for a caller that needs only `(sent, channel)`.
   An EMPTY text with an existing file delivers attachment-only - the document goes
   out as the only message (filename caption) and its send decides success; the

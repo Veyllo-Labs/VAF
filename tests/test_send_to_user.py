@@ -578,6 +578,209 @@ def test_a_text_that_breaks_off_is_not_sent_again_from_the_start(accounts, said,
     assert auto._delivered_via_send_step(steps) and auto._delivered_via_agent_history(history)
 
 
+# ── a text that breaks off: what arrived, and who is told ────────────────────
+
+#: Three parts with white space between them that no part carries.
+PARTS = ["first " + "a" * 4000, "second " + "b" * 4000, "third " + "c" * 4000]
+TEXT = "\n\n\n".join(PARTS)
+CUT = 'The message above is incomplete. It arrived up to "{}". If the rest does not follow, ask me for it.'
+UNCLEAR = 'The message above may be incomplete after "{}". If something is missing, ask me for it.'
+REFUSED = SimpleNamespace(ok=False, status_code=500, text="no")
+
+
+def _answers(monkeypatch, **odd):
+    """Telegram's answer to the nth text (``n2=...``): a response, or an exception to raise.
+    Every other one arrives. ``rest`` answers all from the first odd one on."""
+    from vaf.core import telegram_send
+    post, count = telegram_send.requests.post, []
+
+    def posting(url, json=None, files=None, **kw):
+        if not files and "text" in (json or {}):
+            count.append(json["text"])
+            verdict = odd.get(f"n{len(count)}")
+            if "rest" in odd and len(count) > min(int(key[1:]) for key in odd if key != "rest"):
+                verdict = odd["rest"]
+            if isinstance(verdict, Exception):
+                raise verdict
+            if verdict is not None:
+                return verdict
+        return post(url, json=json, files=files, **kw)
+    monkeypatch.setattr(telegram_send.requests, "post", posting)
+    return count
+
+
+def _timed_out():
+    from vaf.core import telegram_send
+    return telegram_send.requests.ReadTimeout("HTTPSConnectionPool(host='x'): Read timed out.")
+
+
+@pytest.fixture
+def stored(said, monkeypatch):  # noqa: F811
+    """What the channel's message store keeps, and the notifications of the web UI."""
+    out = SimpleNamespace(rows=[], notices=[])
+    monkeypatch.setattr("vaf.core.channel_message_store.append_message", lambda **row: out.rows.append(row["body"]))
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda scope, **k: out.notices.append((scope, k["title"], k["summary"])))
+    return out
+
+
+@pytest.mark.parametrize("arrived,why", [(1, "refused"), (2, "no connection")])
+def test_the_person_reads_up_to_where_a_text_arrived(accounts, said, stored, monkeypatch, arrived, why):  # noqa: F811
+    """After the text, once, and the file still follows. The history holds exactly the beginning
+    that arrived, then the note. MUTATION: leave out the note in `_to_main_messenger` - red;
+    record ``text`` there, or only the last part in `post_text` - red; call every
+    exception there unclear - red."""
+    from vaf.core import telegram_send
+    odd = REFUSED if why == "refused" else telegram_send.requests.ConnectTimeout("no route")
+    _answers(monkeypatch, **{f"n{arrived + 1}": odd})
+    done = said.push("telegram", TEXT, _pair(accounts, "f.txt"))
+    note = CUT.format(PARTS[arrived - 1][-60:])
+    assert said.read == PARTS[:arrived] + [note]
+    assert said.world.sent
+    whole = "\n\n\n".join(PARTS[:arrived])
+    assert TEXT.startswith(whole) and [text for _sid, text in said.kept] == stored.rows == [whole, note]
+    assert (done.sent, done.text_cut, done.text_unclear) == (True, PARTS[arrived - 1][-60:], False)
+    assert stored.notices == []
+
+
+def test_a_note_of_an_unrecorded_delivery_is_not_recorded(accounts, said, stored, monkeypatch):  # noqa: F811
+    """MUTATION: ignore ``record`` in `_tell_person` - red."""
+    import vaf.core.messaging_connections as mc
+    _answers(monkeypatch, n2=REFUSED)
+    path = str(_pair(accounts, "f.txt"))
+    _main_lane(said.world, "telegram", lambda: mc.deliver_to_main_messenger(
+        ALICE, "alice", TEXT, file_path=path, record=False))
+    assert said.read[-1].startswith("The message above") and said.kept == stored.rows == []
+
+
+def test_a_later_part_without_an_answer_may_have_arrived(accounts, said, stored, monkeypatch):  # noqa: F811
+    """The person and the agent read that, and no automation sends the report again. MUTATION: do
+    not ask for `ReadTimeout` in `post_text` - red; word both cases alike in `_tell_text_cut` or
+    in `SendToUserTool` - red."""
+    import vaf.core.automation as auto
+    _answers(monkeypatch, n2=_timed_out())
+    monkeypatch.setitem(CALLER, "message", TEXT)
+    answer = _main("telegram")(said.world, _pair(accounts, "f.txt"))
+    end = PARTS[0][-60:]
+    assert answer.endswith(f' Its beginning arrived, up to "{end}"; nobody confirmed the part after it. '
+                           "Ask the user where the text ends before you send the rest.")
+    assert "Send the rest, not all" not in answer
+    assert said.read == [PARTS[0], UNCLEAR.format(end)]
+    assert [text for _sid, text in said.kept] == [PARTS[0], UNCLEAR.format(end)]
+    assert auto._delivered_via_send_step([{"tool": "send_to_user", "status": "success", "result": answer}])
+
+
+def test_a_first_part_without_an_answer_is_a_failure(accounts, said, stored, monkeypatch):  # noqa: F811
+    """As for every short text. MUTATION: raise `PartlySent` when nothing arrived - red."""
+    from vaf.core import telegram_send
+    _answers(monkeypatch, n1=_timed_out(), n2=_timed_out())
+    ok, reason = telegram_send.post_text("token", "77", TEXT)
+    assert ok is False and "timed out" in reason
+    done = said.push("telegram", TEXT, _pair(accounts, "f.txt"))
+    assert (done.sent, done.channel, done.text_cut) == (False, None, "")
+    assert said.read == said.kept == stored.rows == []
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["refused", "unclear"])
+def test_a_note_the_channel_does_not_take_becomes_a_notification(accounts, said, stored, monkeypatch, silent):  # noqa: F811
+    """One, for that account, and the history does not claim the note. MUTATION: ignore the answer
+    of `_tell_person` - red."""
+    _answers(monkeypatch, n2=_timed_out() if silent else REFUSED, rest=_timed_out())
+    said.push("telegram", TEXT, _pair(accounts, "f.txt"))
+    note = (UNCLEAR if silent else CUT).format(PARTS[0][-60:])
+    assert stored.notices == [(ALICE, "Message incomplete", note)]
+    assert [text for _sid, text in said.kept] == [PARTS[0]]
+
+
+def test_a_text_that_arrives_whole_has_no_note(accounts, said, stored, monkeypatch):  # noqa: F811
+    """MUTATION: always send the note - red."""
+    done = said.push("telegram", TEXT, _pair(accounts, "f.txt"))
+    assert said.read == PARTS and [text for _sid, text in said.kept] == stored.rows == [TEXT]
+    assert (done.sent, done.text_cut, done.text_unclear, stored.notices) == (True, "", False, [])
+
+
+@pytest.mark.parametrize("each,sent", [(46.0, 1), (44.0, 2), (20.0, 3)])
+def test_no_part_starts_once_the_text_took_too_long(monkeypatch, each, sent):
+    """The first one is always tried. MUTATION: remove the deadline in `post_text` - red; count it
+    before the first part - red."""
+    from vaf.core import telegram_send
+    clock, texts = [1000.0], []
+
+    def post(_url, json=None, **_k):
+        texts.append(json["text"])
+        clock[0] += each
+        return SimpleNamespace(ok=True, status_code=200, text="")
+    monkeypatch.setattr(telegram_send.requests, "post", post)
+    monkeypatch.setattr(telegram_send, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    if sent == 3:
+        assert telegram_send.post_text("token", "77", TEXT) == (True, "")
+    else:
+        with pytest.raises(telegram_send.PartlySent, match="it took too long") as cut:
+            telegram_send.post_text("token", "77", TEXT)
+        assert cut.value.unclear is False and cut.value.arrived == "\n\n\n".join(PARTS[:sent])
+    assert texts == PARTS[:sent]
+
+
+def test_a_call_with_a_file_has_time_for_all_of_it(monkeypatch):
+    """MUTATION: return 120 from `budget_seconds` - red; answer 240 without a file, or over a
+    higher configured value - red."""
+    from vaf.core import telegram_send
+    from vaf.core.bounded_run import tool_budget_seconds
+    from vaf.core.config import Config
+    from vaf.core.outgoing_file import channels
+    seconds = {"value": 120}
+    real = Config.get
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda _cls, key, *a: seconds["value"] if key == "tool_timeout_seconds" else real(key, *a)))
+    tool, with_file = SendToUserTool(), {"message": "x", "file_path": "/home/user/f.txt"}
+    assert tool_budget_seconds(tool, with_file) == 240
+    assert tool_budget_seconds(tool, {"message": "x"}) == tool_budget_seconds(tool, {"file_path": " "}) == 120
+    seconds["value"] = 600
+    assert tool_budget_seconds(tool, with_file) == 600
+
+    part = 2 * telegram_send._PART_TIMEOUT
+    text = telegram_send._TEXT_LIMIT_S + part + telegram_send._WAIT_LIMIT + part
+    upload = sum(telegram_send._upload_timeout(channels.CHANNEL_FILE_LIMITS["telegram"]))
+    assert text + upload + part < 240
+
+
+def _cut_mismatches(draws, seed):
+    """Random texts in small parts with a random failing one: the texts whose `arrived` is not
+    the beginning of the text, or holds something else than the parts that arrived."""
+    import random
+
+    from vaf.core import telegram_send
+    from vaf.core.outgoing_file import PartlySent
+    rng, wrong, cuts = random.Random(seed), [], 0
+    squeeze = lambda value: "".join(value.split())  # noqa: E731
+    with pytest.MonkeyPatch.context() as patch:
+        for _ in range(draws):
+            text = "".join(rng.choices("ab \t\n", weights=(5, 3, 3, 1, rng.choice((1, 6))), k=rng.randint(0, 120)))
+            patch.setattr(telegram_send, "TEXT_LIMIT", rng.randint(2, 30))
+            fails, sent = rng.randint(1, 8), []
+
+            def post(_url, json=None, **_k):
+                if len(sent) + 1 == fails:
+                    return REFUSED
+                sent.append(json["text"])
+                return SimpleNamespace(ok=True, status_code=200, text="")
+            patch.setattr(telegram_send.requests, "post", post)
+            try:
+                telegram_send.post_text("token", "77", text)
+            except PartlySent as cut:
+                cuts += 1
+                if not (text.startswith(cut.arrived) and cut.arrived.endswith(sent[-1])
+                        and squeeze(cut.arrived) == squeeze("".join(sent))):
+                    wrong.append((text, sent, cut.arrived))
+    return wrong, cuts
+
+
+def test_what_arrived_is_the_beginning_of_any_text():
+    """MUTATION: search from the start of the text again in `post_text` - red."""
+    wrong, cuts = _cut_mismatches(300, seed=967)
+    assert wrong == [] and cuts > 100
+
+
 def test_an_unconfirmed_document_after_a_text_that_broke_off_tells_both(monkeypatch):
     import vaf.core.messaging_connections as mc
     from vaf.core.outgoing_file import OutgoingFile

@@ -128,9 +128,14 @@ def without_token(text: Any, bot_token: str) -> str:
     return out
 
 
-#: The most one text waits in all when Telegram asks for a pause. With the 105 s of the largest
-#: upload after it that stays inside the 120 s a tool call has.
+#: The most one text waits in all when Telegram asks for a pause, and the seconds after which no
+#: further part of it starts. The part that runs then may take two tries of 20 s and the pause;
+#: with the 105 s of the largest upload and a note taken at the first try (20 s) that is 220 s,
+#: inside the 240 s of a `send_to_user` call with a file (`SendToUserTool.budget_seconds`).
 _WAIT_LIMIT = 10.0
+_TEXT_LIMIT_S = 45.0
+#: The seconds one sendMessage has to connect, and again for the answer.
+_PART_TIMEOUT = 10
 
 
 def _pause(seconds: float) -> None:
@@ -146,9 +151,9 @@ def _asked_wait(resp) -> float:
 
 
 def _post_part(url: str, chat_id: str, part: str):
-    resp = requests.post(url, json=text_payload(chat_id, part), timeout=10)
+    resp = requests.post(url, json=text_payload(chat_id, part), timeout=_PART_TIMEOUT)
     if _markup_refused(resp):
-        resp = requests.post(url, json={"chat_id": chat_id, "text": part}, timeout=10)
+        resp = requests.post(url, json={"chat_id": chat_id, "text": part}, timeout=_PART_TIMEOUT)
     return resp
 
 
@@ -156,14 +161,24 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
     """sendMessage, formatted when the text carries markup, and once more as plain text when
     Telegram cannot parse the markup. A text over TEXT_LIMIT goes out in parts, in order; the
     first part that fails ends it. A part Telegram puts off (429) is sent once more after the
-    pause it names, when that is at most _WAIT_LIMIT. ``(True, "")`` on success, else
+    pause it names, when that is at most _WAIT_LIMIT, and no further part starts after
+    _TEXT_LIMIT_S. ``(True, "")`` on success, else
     ``(False, reason)``: ``"<status> <body>"`` (the body cut at 200 characters) or the
     exception's text, with the bot token taken out of it. Raises `PartlySent` with that reason
-    when parts before the failed one arrived."""
+    when parts before the failed one arrived; it is ``unclear`` when the failed one was sent and
+    no answer came in time.
+    NAMED BOUNDARY: a first part without an answer is a plain failure, as every short text is.
+    The caller then reports or repeats it, and a second copy is better than a lost message."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendMessage"
-    arrived, spare = "", _WAIT_LIMIT
+    text = str(text or "")
+    # `end`: how much of the text arrived. The parts are pieces of it in order, with nothing but
+    # white space left out between them.
+    end, spare, unclear, started = 0, _WAIT_LIMIT, False, time.monotonic()
     try:
-        for part in chunk_whatsapp_text(str(text or ""), TEXT_LIMIT) or [""]:
+        for part in chunk_whatsapp_text(text, TEXT_LIMIT) or [""]:
+            if end and time.monotonic() - started > _TEXT_LIMIT_S:
+                error = "it took too long"
+                break
             resp = _post_part(url, chat_id, part)
             wait = _asked_wait(resp)
             if 0 < wait <= spare:
@@ -173,21 +188,22 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
             if not resp.ok:
                 error = _failure(resp)
                 break
-            arrived = part
+            end = text.find(part, end) + len(part)
         else:
             return True, ""
     except Exception as e:
-        error = without_token(e, bot_token)
-    if arrived:
-        raise PartlySent(arrived, error)
+        error, unclear = without_token(e, bot_token), isinstance(e, requests.ReadTimeout)
+    if end:
+        raise PartlySent(text[:end], error, unclear)
     return False, error
 
 
 def _upload_timeout(size: int) -> Tuple[float, float]:
     """The seconds for a document of ``size`` bytes: to connect and upload it, and then for the
-    answer (urllib3 uploads under the connect timeout). 30 s and one more per MiB, at most 75, so
-    that the upload, the answer and a text before it stay inside the 120 s a tool call has. At
-    the 50 MB limit that asks for about 5.5 Mbit/s of upload."""
+    answer (urllib3 uploads under the connect timeout). 30 s and one more per MiB, at most 75:
+    105 s together with the answer, inside the 120 s a tool call has by default. `_WAIT_LIMIT`
+    adds up the call that sends a text before it. At the 50 MB limit that asks for about
+    5.5 Mbit/s of upload."""
     return min(75.0, 30.0 + size / (1024 * 1024)), 30.0
 
 

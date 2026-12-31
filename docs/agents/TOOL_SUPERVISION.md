@@ -82,7 +82,9 @@ timeout (up to 300 s) plus 30, and for a root command in a sandbox environment t
 hand-back of `/workspace` may take on top; `run_tests` its test timeout (default 180 s) plus
 everything around it (`PREPARATION_SECONDS`: creating the run folder, copying the project in,
 the pytest probe, installing pytest on the fallback image, removing the copy, each on its own
-clock); `python_exec` its own timeout plus 15. These were
+clock); `python_exec` its own timeout plus 15. `send_to_user` with a `file_path` has at least
+240 s, because a long text in parts, a large upload and a note about either can take 220 over
+Telegram; an abandoned call would keep sending. These were
 tool NAMES in `bounded_run.py` before, which a tool registered by an embedder could never join.
 A small set of tools manage their own lifecycle and are deliberately **not** wrapped - each
 declares `self_supervised = True` on its class: `browser_agent` (its own in-loop stop

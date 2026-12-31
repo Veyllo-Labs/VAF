@@ -579,12 +579,14 @@ def test_a_full_disk_on_the_first_folder_is_what_is_reported(world, monkeypatch)
     import errno
     from vaf.core.path_jail import PathEscape
     answers = [OSError(errno.ENOSPC, "No space left on device"), PathEscape("a link")]
+    asked = []
 
     def refused(*a, **k):
-        raise answers.pop(0) if len(answers) > 1 else answers[0]
+        asked.append(a)
+        raise answers[min(len(asked), len(answers)) - 1]
     monkeypatch.setattr("vaf.core.path_jail.open_for_write", refused)
     world.run(world.mine.as_posix() + "/Documents/Weekly")
-    assert len(answers) == 1, "only one folder was tried"
+    assert len(asked) > 1, "only one folder was tried"
     assert world.status == "failed" and "No space left" in world.sent[0][0]
 
 

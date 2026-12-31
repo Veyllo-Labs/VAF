@@ -99,6 +99,20 @@ def account_stands(user_scope_id) -> bool:
     return False
 
 
+def account_unknown(user_scope_id) -> bool:
+    """Whether the account directory cannot say anything about this account now: one is
+    registered, it answers with no account at all (its store is not up yet, or cannot be
+    reached), and the scope is not the machine owner's. For work that can wait: a finished
+    result stays where it is until the directory answers, instead of going out on
+    `account_stands`' desktop default."""
+    from vaf.core import tool_dispatch
+    from vaf.core.trust import _scope_key
+    return bool(_key(user_scope_id)
+                and tool_dispatch.has_account_directory()
+                and _scope_key(user_scope_id) != "default"
+                and not tool_dispatch.resolve_account_directory())
+
+
 def add_revocation_listener(listener: Callable[[str], None]) -> None:
     """`listener(user_scope_id)` runs when an account's work is stopped; it must not raise
     (an exception is swallowed). The web server registers one that closes the sockets."""

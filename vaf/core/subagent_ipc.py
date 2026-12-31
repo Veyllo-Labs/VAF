@@ -219,7 +219,10 @@ class SubAgentTask:
         # handling: the dataclass defaults already cover a record written before a field
         # existed. Boundary coercion, the same rule PausedWorkflow.from_dict states below.
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in (data or {}).items() if k in known})
+        record = cls(**{k: v for k, v in (data or {}).items() if k in known})
+        if not isinstance(record.automation, dict):
+            record.automation = None
+        return record
 
 
 @dataclass
@@ -265,14 +268,21 @@ class PausedWorkflow:
         return cls(**{k: v for k, v in (data or {}).items() if k in known})
 
 
+# The error of an automation's helper that had not finished when VAF stopped (clear_unfinished).
+INTERRUPTED = "interrupted by a restart of VAF"
+
+
 def _deliverable(record: Dict[str, Any]) -> bool:
     """A finished result somebody waits for: it names a chat or an automation. Such a result
-    outlives the process that wrote it. A `timeout` does not: it is the note a clean-up wrote
-    about work that never ended."""
-    return bool(record.get('completed_at')
-                and record.get('status') in (SubAgentStatus.COMPLETED.value,
-                                             SubAgentStatus.FAILED.value)
-                and (record.get('session_id') or record.get('automation')))
+    outlives the process that wrote it. A `timeout`, the note a clean-up wrote about work that
+    never ended, does so only for an automation: nobody watched that helper, so its account
+    hears of it here or never."""
+    automation = isinstance(record.get('automation'), dict)
+    told = (SubAgentStatus.COMPLETED.value, SubAgentStatus.FAILED.value)
+    if automation:
+        told += (SubAgentStatus.TIMEOUT.value,)
+    return bool(record.get('completed_at') and record.get('status') in told
+                and (record.get('session_id') or automation))
 
 
 def _queue_log(message: str) -> None:
@@ -1223,20 +1233,27 @@ class SubAgentIPC:
     def clear_unfinished(self) -> Dict[str, int]:
         """Drop what no process works on any more, at the start of the process that delivers
         results. Finished results that name a chat or an automation stay (`_deliverable`), and
-        so do the paused workflows waiting for one of them. How many were kept and dropped."""
+        so do the paused workflows waiting for one of them. An automation's unfinished task
+        becomes a failed result (`INTERRUPTED`), which the drain delivers like any other: its
+        run already said that the work has started. How many were kept and dropped."""
         with self._mutation_guard():
-            unfinished = len(self._read_json(self.pending_file)) + len(
-                self._read_json(self.active_file))
+            unfinished = self._read_json(self.pending_file) + self._read_json(self.active_file)
+            interrupted = [dict(t, status=SubAgentStatus.FAILED.value, error=INTERRUPTED,
+                                completed_at=datetime.now().isoformat())
+                           for t in unfinished if isinstance(t.get('automation'), dict)]
             results = self._read_json(self.results_file)
             paused = self._read_json(self.paused_workflows_file)
             kept = [r for r in results if _deliverable(r)]
             ids = {r.get('task_id') for r in kept}
             waiting = [wf for wf in paused if wf.get('waiting_for_task_id') in ids]
+            # The failed results first: a stop between two writes then repeats a report, it
+            # never loses one.
+            self._write_json(self.results_file, kept + interrupted)
             self._write_json(self.pending_file, [])
             self._write_json(self.active_file, [])
-            self._write_json(self.results_file, kept)
             self._write_json(self.paused_workflows_file, waiting)
-        return {"unfinished": unfinished, "results_kept": len(kept),
+        return {"unfinished": len(unfinished), "interrupted_reported": len(interrupted),
+                "results_kept": len(kept),
                 "results_dropped": len(results) - len(kept),
                 "workflows_kept": len(waiting),
                 "workflows_dropped": len(paused) - len(waiting)}

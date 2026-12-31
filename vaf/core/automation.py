@@ -189,6 +189,10 @@ class AutomationTask:
     # for the same task, as every write treated them before.
     incarnation: Optional[str] = None
 
+    # The file names another account than its directory (`_record_in_directory`), so the task
+    # reads as switched off. A fact about the file, never written into it.
+    foreign_record: bool = False
+
     def __post_init__(self):
         # The data-model boundary: every constructor and every file loaded through
         # from_dict pass here, so a record written before the coercion (a day of "15")
@@ -222,6 +226,7 @@ class AutomationTask:
         # Don't save next_run - it's calculated dynamically
         if "next_run" in data:
             del data["next_run"]
+        data.pop("foreign_record", None)
         data["format"] = AUTOMATION_FORMAT
         return data
     
@@ -245,6 +250,14 @@ class AutomationTask:
         call sites, and every one of them would have raised on a record with no clock."""
         when = self.calculate_next_run()
         return when.strftime("%Y-%m-%d %H:%M") if when else "-"
+
+    @property
+    def off_reason(self) -> str:
+        """Why a task that nobody switched off is off, as a person reads it; "" otherwise."""
+        if self.enabled or not self.foreign_record:
+            return ""
+        return (f"switched off because its file names another account; "
+                f"`vaf automation enable {self.id}` makes it yours")
 
     @property
     def schedule_label(self) -> str:
@@ -783,11 +796,12 @@ def _push_result_to_web_ui(
     Returns True once the result is stored in a chat (and published for it).
 
     VAF's own file link in ``summary`` (a workflow names its folder and report with one) is
-    shown as the path it opens before anything is cut, stored, shown or sent
-    (``own_links_as_labels``), so the stored chat copy holds what the browser showed.
+    shown as the path it opens before anything is cut, stored, shown or sent, and a helper's
+    notes for the model stay out (``person_text``), so the stored chat copy holds what the
+    browser showed.
     """
-    from vaf.core.terminal_text import own_links_as_labels
-    summary = own_links_as_labels(summary)
+    from vaf.core.terminal_text import person_text
+    summary = person_text(summary)
     wants_file = bool(output_file) and (deliver_messenger or not file_delivered_in_run)
     attachment = _open_sendable(output_file, task.user_scope_id) if wants_file else None
     # What the notification adds when the file did not reach the messenger.
@@ -897,14 +911,22 @@ def deliver_helper_result(record) -> bool:
     `record` carries the automation (`SubAgentIPC.mark_automation`), so this also works for a
     task that is gone by now: the work was ordered. Taking the result out of the queue is the
     claim, before anything is sent, so of two drains one delivers. A stop between the two loses
-    this one result; the other order would deliver it twice."""
+    this one result; the other order would deliver it twice. While the account directory
+    answers nothing about another account, the result stays in the queue for a later pass
+    (`account_unknown`).
+
+    Whether the helper did its work is read from its answer, as every loop reads it
+    (`tool_call_failed`): one that gives up completes its task with the reason as its answer."""
     from vaf.core.completion import strip_think_blocks
-    from vaf.core.revocation import account_stands
-    from vaf.core.subagent_ipc import SubAgentStatus, get_ipc
+    from vaf.core.revocation import account_stands, account_unknown
+    from vaf.core.subagent_ipc import INTERRUPTED, SubAgentStatus, get_ipc
+    from vaf.core.tool_dispatch import tool_call_failed
 
     mark = record.automation
     task = AutomationTask(id=str(mark.get("id") or ""), name=str(mark.get("name") or ""),
                           user_scope_id=mark.get("user_scope_id"))
+    if account_unknown(task.user_scope_id):
+        return False
     stands = account_stands(task.user_scope_id)
     record = get_ipc().consume_result(record.task_id)
     if record is None:
@@ -914,11 +936,43 @@ def deliver_helper_result(record) -> bool:
                                             f"'{task.name}' ({task.id}) is not delivered: its "
                                             f"account has no access.")
         return False
-    if record.status == SubAgentStatus.COMPLETED.value:
-        status, text = "success", strip_think_blocks(str(record.result or "")) or "Completed"
+    done = record.status == SubAgentStatus.COMPLETED.value
+    answer = strip_think_blocks(str((record.result if done else record.error) or "")).strip()
+    if done and not tool_call_failed(None, answer, content_carrying=True):
+        return _push_result_to_web_ui(task, "success", answer or "Completed")
+    if record.status == SubAgentStatus.TIMEOUT.value:
+        reason = "Er wurde nicht rechtzeitig fertig."
+    elif not done and answer == INTERRUPTED:
+        reason = "VAF wurde neu gestartet, bevor sein Ergebnis da war."
     else:
-        status, text = "error", f"{FAILED_LEAD}{record.error or record.status}"
-    return _push_result_to_web_ui(task, status, text)
+        reason = answer.removeprefix("[ERROR]").strip() or "Er nannte keinen Grund."
+    kind = str(record.agent_type or "")
+    name = _HELPER_NAMES.get("workflow" if kind.startswith("workflow:") else kind, "ein Helfer")
+    text = (f"Die Automation hatte Arbeit weitergegeben, die nicht fertig wurde ({name})."
+            f"\n\n{reason}")
+    hint = _helper_run_hint(task.id, mark.get("frequency"))
+    return _push_result_to_web_ui(task, "error", f"{text}\n\n{hint}" if hint else text)
+
+
+# How a person's message names the helper that failed.
+_HELPER_NAMES = {
+    "coding_agent": "Coding-Agent", "research_agent": "Recherche-Agent",
+    "document_agent": "Dokument-Agent", "librarian_agent": "Bibliothekar",
+    "browser_agent": "Browser-Agent", "learn_agent": "Lern-Agent", "workflow": "Workflow",
+}
+
+
+def _helper_run_hint(task_id: str, frequency) -> str:
+    """`_next_run_hint` for an automation whose own run ended a while ago: as the task stands
+    now. Nothing for one that is gone or switched off meanwhile, because it does not run again
+    (a one-time task is always gone by now, and says so)."""
+    if frequency == Frequency.ONCE:
+        return _next_run_hint(frequency)
+    try:
+        task = AutomationManager().get(task_id)
+    except OSError:
+        return ""           # the result is out of the queue by now: told without the hint
+    return _next_run_hint(task.frequency) if task is not None and task.enabled else ""
 
 
 def _file_note(name: str, reason: str) -> str:
@@ -1372,10 +1426,10 @@ def _record_in_directory(record: Dict[str, Any], scope: Optional[str]) -> Dict[s
     change the owner makes, such as switching it on, saves it as the owner's."""
     from vaf.core.config import get_local_admin_scope_id
     named = record.get("user_scope_id")
-    out = dict(record, user_scope_id=scope)
+    out = dict(record, user_scope_id=scope, foreign_record=False)
     if scope is None and isinstance(named, str) and named \
             and named != get_local_admin_scope_id():
-        out["enabled"] = False
+        out["enabled"], out["foreign_record"] = False, True
     return out
 
 
@@ -2166,7 +2220,8 @@ vaf automation restore <id>  # Bring back from the trash
         process exclude each other because each acquisition opens its own descriptor.
         Reentrant within one thread: only the outermost entry takes the lock.
 
-        A LEAF: while it is held, code reads the task record, changes it, writes it, and moves
+        A LEAF (only a restore out of the root trash holds two of them, the root's first): while
+        it is held, code reads the task record, changes it, writes it, and moves
         or unlinks that task's files, nothing else. It never refreshes the scheduler, mirrors
         into the thinking workspace or takes the run lock, so every lock order that exists is
         "another lock, then this one" (the handoff's decision lock, the scheduler's manager
@@ -2642,7 +2697,10 @@ vaf automation restore <id>  # Bring back from the trash
             filepath = self._path_for_task(task).parent / trash_path.name
             filepath.parent.mkdir(parents=True, exist_ok=True)
             import shutil
-            with self._store_lock(filepath.parent):
+            # The store the file comes from too: an account's task can lie in the root trash, where
+            # a delete of a root task of the same id replaces it under the root lock. Always the
+            # source first, and nobody else holds two stores, so no order can be reversed.
+            with self._store_lock(trash_path.parent.parent), self._store_lock(filepath.parent):
                 # The trash copy as it is NOW: while this restore waited for the lock, another
                 # lane may have restored it, run it and moved it back with its mark.
                 task = self._trash_task(trash_path)
@@ -3342,7 +3400,8 @@ vaf automation restore <id>  # Bring back from the trash
                         from vaf.core.subagent_ipc import get_ipc
                         get_ipc().mark_automation(_helpers, {
                             "id": task.id, "name": task.name,
-                            "user_scope_id": task.user_scope_id})
+                            "user_scope_id": task.user_scope_id,
+                            "frequency": task.frequency})
                     except Exception as e:
                         # The run did its work; only the way back of its helpers is lost.
                         append_domain_log_always(

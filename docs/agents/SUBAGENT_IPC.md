@@ -159,13 +159,17 @@ active **push**, modelled on the harness `<task-notification>`:
 - **A result an automation ordered goes to that automation's account.** A scheduled run serves no
   chat, so its helpers' records name none. When the run's turn is over, `run_task` marks the
   helpers it leaves behind (`SubAgentIPC.mark_automation`: the automation's id, name and
-  `user_scope_id`, in `SubAgentTask.automation`), and the drain hands a finished record that
+  `user_scope_id` and `frequency`, in `SubAgentTask.automation`), and the drain hands a finished record that
   carries the mark to `automation.deliver_helper_result`, the automation's own way to the
   account's chat and messenger, without a model turn. Marked at the end of the turn and not at
   the spawn: until then the turn may still take the result into its own answer. Taking the result
   out of the queue (`consume_result`) is the claim, before anything is sent, so of two drains one
   delivers; a stop between the two loses that one result, the other order would deliver it twice.
-  An account without access (`account_stands`) gets nothing, and the result is dropped.
+  An account without access (`account_stands`) gets nothing, and the result is dropped. While a
+  registered account directory names no account at all, a result for another account than the
+  machine owner's stays in the queue (`account_unknown`). Whether the helper succeeded is read
+  from its answer (`tool_call_failed`), and the person gets that answer without its status tag
+  and its notes for the model (`person_text`; a helper writes such a note with `for_model`).
 - A result that names neither a session nor an automation (started in an agent room's turn, which
   carries the room instead) is delivered into no chat. The drain leaves it pending,
   logged once as `[DRAIN] no chat for this result`, and shows its running state in no chat's
@@ -439,7 +443,7 @@ own file link shown as its path (`_clean_drain_text`); a reply a guard retracted
 lane, and the stream, the stored copy and the messenger all address the chat the turn was bound to. When
 sanitization empties the summary, a deterministic localized fallback (head + result excerpt,
 one helper for the chat and the messenger, `_drain_fallback_message`, with VAF's own file
-link shown as its path before the excerpt is cut at 2000 characters) is sent instead - never a noise placeholder, never a skipped send (the drain owns delivery).
+link shown as its path and the notes for the model left out before the excerpt is cut at 2000 characters) is sent instead - never a noise placeholder, never a skipped send (the drain owns delivery).
 The WebUI/session lane is exempt from the new guard: the browser already streamed the
 original text and must not see it retro-edited. On `provider=local` the block and hint
 are simply absent (no new gating of messages): the single llama server would otherwise serve
@@ -957,8 +961,9 @@ any more (`SubAgentIPC.clear_unfinished`): every pending and active task, and ev
 names neither a chat nor an automation. A finished result (`completed` or `failed`) of a chat or
 an automation stays and the drain delivers it, with the paused workflow that waits for it, so
 what was finished before a restart or while VAF was off is not lost. Results older than seven days
-(`RESULT_KEEP_HOURS`) go first. A `timeout` record does not stay: a clean-up wrote it about work
-that never ended. One log line says what was kept and dropped.
+(`RESULT_KEEP_HOURS`) go first. A chat's `timeout` record does not stay: a clean-up wrote it about
+work that never ended. An automation's does, and its unfinished tasks become failed results
+(`INTERRUPTED`): its run said that the work had started, and nobody watched the helper. One log line says what was kept and dropped.
 
 ---
 

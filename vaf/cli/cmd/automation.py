@@ -79,6 +79,9 @@ def list_automations():
             )
 
     console.print(table)
+    for task in tasks:
+        if task.off_reason:
+            console.print(f"{task.id}: {task.off_reason}", style="yellow", markup=False)
 
 
 @automation_app.command("create")
@@ -227,7 +230,10 @@ def delete_automation(
             console.print("[yellow]Cancelled.[/yellow]")
             return
     
-    manager.delete(task_id)
+    if not manager.delete(task_id):
+        console.print(f"[red]Not deleted: {escape_markup(task.name)}. Its file is in use, cannot "
+                      f"be moved, or is gone already.[/red]")
+        raise typer.Exit(1)
     console.print(f"[green]✓ Deleted: {escape_markup(task.name)}[/green]")
     console.print(f"[dim]It is in the trash. Bring it back with: vaf automation restore "
                   f"{escape_markup(task.id)}[/dim]")
@@ -247,12 +253,12 @@ def list_trash():
         return
 
     table = Table(title="Deleted Automations", show_header=True)
-    for heading in ("ID", "Name", "When", "Status"):
+    for heading in ("ID", "Name", "When", "After restore"):
         table.add_column(heading)
     for task in tasks:
         # The names come from files a person or a model wrote: text, never markup.
         table.add_row(Text(task.id), Text(task.name[:40]), Text(task.schedule_label),
-                      "Active" if task.enabled else "Disabled")
+                      "on" if task.enabled else "off")
     console.print(table)
     console.print("[dim]Bring one back with: vaf automation restore <id>[/dim]")
 
@@ -268,6 +274,7 @@ def restore_automation(task_id: str = typer.Argument(..., help="Task ID to resto
     trashed = next((t for t in manager.list_trash() if t.id == task_id), None)
     if trashed is None:
         console.print(f"[red]Not in the trash: {escape_markup(task_id)}[/red]")
+        console.print("[dim]See what is there with: vaf automation trash[/dim]")
         raise typer.Exit(1)
     if _once_already_ran(trashed):
         console.print(f"[red]Not restored: {escape_markup(trashed.name)} is a one-time automation "
@@ -282,6 +289,8 @@ def restore_automation(task_id: str = typer.Argument(..., help="Task ID to resto
     console.print(f"[green]✓ Restored: {escape_markup(task.name)}[/green]")
     if task.enabled:
         console.print(f"It is switched on. Next run: {escape_markup(task.next_run_label)}")
+    elif task.off_reason:
+        console.print(f"It is {task.off_reason}.", markup=False)
     else:
         console.print(f"It is still switched off. Switch it on with: vaf automation enable "
                       f"{escape_markup(task.id)}")

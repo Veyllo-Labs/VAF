@@ -289,8 +289,37 @@ def test_a_restored_task_that_is_off_is_reported_as_off(store):
     assert "switched on" in RestoreAutomationTool().run(task_id=A_ID, **mine)
 
 
+def test_a_restore_out_of_the_root_trash_holds_both_stores(store, monkeypatch):
+    """A root task of the same id deleted meanwhile would replace the file under the root lock,
+    and the restore would move the owner's task into the account. MUTATION: hold the account's
+    lock only."""
+    import threading
+    file = _path(store, A_ID)
+    (store / "trash").mkdir(exist_ok=True)
+    file.replace(store / "trash" / file.name)
+    monkeypatch.setattr(auto_mod, "_STORE_LOCK_TIMEOUT_S", 0.2)
+    real, answers = AutomationManager._trash_task, []
+
+    def another_lane():
+        try:
+            with AutomationManager._store_lock(store):
+                answers.append("got in")
+        except auto_mod.AutomationStoreBusy:
+            answers.append("waits")
+
+    def checked(self, path):
+        lane = threading.Thread(target=another_lane)
+        lane.start()
+        lane.join(10)
+        return real(self, path)
+    monkeypatch.setattr(AutomationManager, "_trash_task", checked)
+    assert AutomationManager(user_scope_id=TENANT_A).restore_from_trash(A_ID) and file.exists()
+    assert answers[0] == "got in" and answers[-1] == "waits", answers
+
+
 def test_the_terminal_lists_and_restores_the_trash(store, monkeypatch):
-    """MUTATIONS: print the same sentence whether it is on or off; drop either command."""
+    """MUTATIONS: print the same sentence whether it is on or off; drop either command; say
+    "Deleted" whatever `delete` answered."""
     from typer.testing import CliRunner
     import vaf.cli.cmd.automation as cli
 
@@ -303,12 +332,18 @@ def test_the_terminal_lists_and_restores_the_trash(store, monkeypatch):
     deleted = run("delete", A_ID, "--force")
     assert "trash" in deleted.output and f"restore {A_ID}" in " ".join(deleted.output.split())
     shown = run("trash")
-    assert A_ID in shown.output and "Disabled" in shown.output
+    assert A_ID in shown.output and "After restore" in shown.output and "off" in shown.output
     back = run("restore", A_ID)
     assert back.exit_code == 0 and "still switched off" in back.output, back.output
     assert _path(store, A_ID).exists()
     missing = run("restore", UNKNOWN_ID)
     assert missing.exit_code == 1 and "Not in the trash" in missing.output
+    assert "vaf automation trash" in missing.output
+    with monkeypatch.context() as patched:
+        patched.setattr(AutomationManager, "delete", lambda self, task_id: False)
+        stuck = run("delete", A_ID, "--force")
+    assert stuck.exit_code == 1 and "Not deleted" in stuck.output, stuck.output
+    assert "It is in the trash" not in stuck.output
 
     AutomationManager().update(A_ID, enabled=True)
     AutomationManager().delete(A_ID)
@@ -338,6 +373,17 @@ def test_a_root_file_is_the_machine_owners_whatever_it_names(store, monkeypatch,
     assert "0dd00002" not in {t.id for t in AutomationAccess(TENANT_A, "user").list()}
     assert ("0dd00002" in {t.id for t in AutomationManager().list(enabled_only=True)}) is on
     assert ("__global__" in auto_mod._slot_occupancy(store).get(("13:30", "daily"), set())) is on
+    # Why it is off, in the terminal and to the agent; never in the file.
+    from typer.testing import CliRunner
+    import vaf.cli.cmd.automation as cli
+    from vaf.tools.automation import ListAutomationsTool, ReadAutomationTool
+    monkeypatch.setattr(cli, "_manager", None)
+    listed = " ".join(CliRunner().invoke(cli.automation_app, ["list"]).output.split())
+    for said in (listed, ListAutomationsTool().run(user_scope_id=LOCAL),
+                 ReadAutomationTool().run(task_id="0dd00002", user_scope_id=LOCAL)):
+        assert ("its file names another account" in said) is not on, said
+        assert ("vaf automation enable 0dd00002" in said) is not on, said
+    assert "foreign_record" not in shown.to_dict()
     assert _snapshot(store.parent) == before
 
     assert AutomationManager().delete("0dd00002")
@@ -345,6 +391,14 @@ def test_a_root_file_is_the_machine_owners_whatever_it_names(store, monkeypatch,
     [trashed] = AutomationManager().list_trash()
     assert trashed.user_scope_id is None and trashed.enabled is on
     assert AutomationManager().restore_from_trash("0dd00002") and file.exists()
+    if named and not on and not auto_mod._is_scope_name(named):
+        # In the root trash as an earlier delete left it: the restore says why it is off.
+        file.replace(store / "trash" / file.name)
+        trashed_as_it_was = dict(record, user_scope_id=named)
+        (store / "trash" / file.name).write_text(json.dumps(trashed_as_it_was), encoding="utf-8")
+        monkeypatch.setattr(cli, "_manager", None)
+        back = CliRunner().invoke(cli.automation_app, ["restore", "0dd00002"]).output
+        assert "its file names another account" in " ".join(back.split()), back
 
     assert AutomationManager().update("0dd00002", enabled=True)
     assert AutomationManager().get("0dd00002").enabled is True

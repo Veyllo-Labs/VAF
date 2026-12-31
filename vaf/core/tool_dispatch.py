@@ -1384,6 +1384,12 @@ def resolve_account_directory() -> list:
     return out
 
 
+def has_account_directory() -> bool:
+    """Internal: whether an account directory is registered at all. An empty
+    ``resolve_account_directory()`` means "no accounts here" only when none is."""
+    return _account_directory_resolver is not None
+
+
 def account_directory_index() -> AccountDirectoryIndex:
     """Internal: the directory indexed by scope and by name (`AccountDirectoryIndex`).
     Inside an ``account_directory_once()`` block the index is built once from the block's

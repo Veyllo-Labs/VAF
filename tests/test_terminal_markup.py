@@ -1214,7 +1214,7 @@ def automation_cli(monkeypatch):
 
     task = SimpleNamespace(id="a1", name="[i]daily [/x]", enabled=True, frequency="daily",
                            time="06:00", schedule_label="daily 06:00",
-                           next_run_label="tomorrow")
+                           next_run_label="tomorrow", off_reason="")
     listed = SimpleNamespace(**{**vars(task), "name": "[i]daily"})
 
     def run_task(t, callback=None, new_terminal=False, **k):

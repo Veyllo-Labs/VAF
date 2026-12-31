@@ -1016,6 +1016,8 @@ class ListAutomationsTool(BaseTool):
                 result += f"  Next: {task.next_run_label}\n"
                 result += f"  Today (local): **{today_line}**\n"
                 result += f"  Status: {status}\n"
+                if task.off_reason:
+                    result += f"  Why: {task.off_reason}\n"
                 result += f"  **Prompt:** {task.prompt[:100]}{'...' if len(task.prompt) > 100 else ''}\n"
                 if task.parameters:
                     result += f"  **Parameters:** {json.dumps(task.parameters, ensure_ascii=False)}\n"
@@ -1072,7 +1074,7 @@ class ReadAutomationTool(BaseTool):
             result = f"""**📄 Automation Details: {task.name}**
 
 **ID:** {task.id}
-**Status:** {'✅ Active' if task.enabled else '⏸️ Disabled'}
+**Status:** {'✅ Active' if task.enabled else '⏸️ Disabled'}{f" ({task.off_reason})" if task.off_reason else ""}
 **Schedule:** {task.schedule_label}
 **Next Run:** {task.next_run_label}
 **Last Run:** {task.last_run or 'Never'}
@@ -1437,7 +1439,7 @@ Use this when user wants to recover a previously deleted automation."""
 **Schedule:** {task.schedule_label}
 **Next Run:** {task.next_run_label}
 
-The automation is back and {'switched on' if task.enabled else 'still switched off'}."""
+The automation is back and {'switched on' if task.enabled else (task.off_reason or 'still switched off')}."""
             else:
                 return f"Error: Failed to restore automation '{task_id}'."
                 

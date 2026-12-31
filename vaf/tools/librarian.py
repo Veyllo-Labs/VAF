@@ -17,12 +17,14 @@ from vaf.core.completion import is_failure_chunk
 from vaf.core.helper_answer import helper_answer
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.progress import StatePublisher, resolve_ui_session_id
+from vaf.core.provider_registry import provider_label_line
 from vaf.core.text_match import compile_de
 from vaf.core.tool_call_recovery import read_answer, refuse_unstarted_calls
+from vaf.core.tool_dispatch import decode_arguments
 import sys
 import subprocess
 import platform
-from vaf.core.cost import usage_lane, was_truncated
+from vaf.core.cost import ended_by_model, usage_lane
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -2335,7 +2337,7 @@ Remove duplicates and ensure smooth flow.
         return helper_answer(report, (advice, ""))
     
     def _format_connection_error(self, error: str, task: str) -> str:
-        """Format connection error with helpful context."""
+        """The local model server did not answer. An API provider has `_format_provider_error`."""
         report = f"""[ERROR] **Librarian Agent Connection Error**
 
 **Error:** {error}
@@ -2358,6 +2360,25 @@ Remove duplicates and ensure smooth flow.
             "\n- The server might be down or not responding\n",
             (advice, "\n"),
             "**Note:** The librarian agent needs the LLM server to process complex queries.\n",
+        )
+
+    def _format_provider_error(self, error: str, task: str, provider: str) -> str:
+        """An API provider failed the request, or it could not be made (no key)."""
+        return helper_answer(
+            f"""[ERROR] **Librarian Agent Error**
+
+**Error:** {error}
+
+**Original Task:** "{task}"
+
+**What happened:**
+- The request to {provider_label_line(provider)} failed, so the task was not finished.
+""",
+            ("""
+**Suggestions for Main Agent:**
+1. **Read the error above** - A missing key or a used-up balance does not go away by trying again
+2. **Use alternative approach** - Consider using direct file operations if possible
+""", ""),
         )
     
     # ═══════════════════════════════════════════════════════════════════════════
@@ -2511,6 +2532,8 @@ home: {self.home}
         
         # Reduced max steps
         max_steps = 5
+        last_result = None      # of a call that arrived whole; a refused call found nothing
+        refusal = None
         
         # Descriptive status messages
         # ASCII-only status strings for maximum terminal compatibility
@@ -2588,12 +2611,12 @@ home: {self.home}
                             c for c in chunks if c is not failure)
                         tool_calls = [tc for tc in tool_calls if tc["function"]["name"]]
                         if failure and not tool_calls:
-                            return self._format_connection_error(failure, task)
-                        # Cut at the cap, failed on the way, or ended without a word about its
-                        # end: arguments that are missing then never arrived.
+                            return self._format_provider_error(failure, task, provider)
+                        # Cut at the cap, stopped by a filter or an error, or ended without a
+                        # word about its end: arguments missing then never arrived.
                         finish = (getattr(backend, "last_request_usage", None) or {}).get(
                             "finish_reason")
-                        cut = bool(failure) or not finish or was_truncated(finish)
+                        cut = bool(failure) or not ended_by_model(finish)
 
                         response_msg = {"role": "assistant", "content": full_content}
                         if tool_calls:
@@ -2631,7 +2654,7 @@ home: {self.home}
                             refuse_unstarted_calls(response_msg.get("tool_calls") or [])
 
                     except Exception as e:
-                        return self._format_connection_error(f"API Error: {str(e)}", task)
+                        return self._format_provider_error(f"API Error: {str(e)}", task, provider)
 
                 # ---------------------------------------------------------------
                 # 2. Local Server Path (Fallback)
@@ -2664,7 +2687,7 @@ home: {self.home}
                             
                         choice = res.json()['choices'][0]
                         response_msg = choice['message']
-                        if was_truncated(choice.get('finish_reason')):
+                        if not ended_by_model(choice.get('finish_reason')):
                             refuse_unstarted_calls(response_msg.get('tool_calls') or [])
                         
                     except requests.exceptions.RequestException as e:
@@ -2823,6 +2846,10 @@ home: {self.home}
                     # The model's text as it arrived: the funnel refuses one that is not a
                     # JSON object instead of running the tool without its arguments.
                     result = caller.execute(fn_name, tc['function']['arguments'])
+                    if decode_arguments(fn_name, tc['function']['arguments'])[1]:
+                        refusal = str(result)
+                    else:
+                        last_result = str(result)
                     
                     history.append({
                         "role": "tool",
@@ -2837,8 +2864,13 @@ home: {self.home}
                 return f"Error: {e}"
 
         # Extract last result if available
-        for m in reversed(history):
-            if m.get('role') == 'tool':
-                return f"### Librarian Report\n\n{m.get('content', '')[:1000]}"
-        
+        if last_result is not None:
+            return f"### Librarian Report\n\n{last_result[:1000]}"
+        if refusal:
+            return helper_answer(
+                "Error: Librarian could not complete the task. No tool call of the model arrived "
+                "whole, so nothing was run.",
+                (f" The last one: {refusal[:1000]} Give the librarian a smaller task, or use the "
+                 "file tools yourself.", ""))
+
         return "Error: Librarian could not complete the task."

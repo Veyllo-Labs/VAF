@@ -106,12 +106,13 @@ def cache_usage(read=None, write=None, *, in_input: bool = True) -> dict:
 
 
 # Provider spellings for "the output limit ended this, not the model". OpenAI and
-# every OpenAI-shaped gateway say "length", Anthropic says "max_tokens", Google
-# says "MAX_TOKENS". One set rather than a per-provider table, because the value
+# every OpenAI-shaped gateway say "length", Anthropic says "max_tokens" (or
+# "model_context_window_exceeded" when the window was full first), Google says
+# "MAX_TOKENS". One set rather than a per-provider table, because the value
 # is only ever read back: an unknown spelling degrades to "not truncated", which
 # is the safe direction for a signal whose whole job is to be believed when it
 # fires.
-_TRUNCATED_REASONS = frozenset({"LENGTH", "MAX_TOKENS"})
+_TRUNCATED_REASONS = frozenset({"LENGTH", "MAX_TOKENS", "MODEL_CONTEXT_WINDOW_EXCEEDED"})
 
 
 def was_truncated(finish_reason) -> bool:
@@ -120,14 +121,31 @@ def was_truncated(finish_reason) -> bool:
     Takes the raw value, including an SDK enum, because str() is what every one
     of them renders to. Never raises: this decides a log field, not a bill.
     """
+    return _reason_word(finish_reason) in _TRUNCATED_REASONS
+
+
+# How a model ends an answer itself: "stop" and "tool_calls" (OpenAI shape, with the older
+# "function_call"), "end_turn", "tool_use" and "stop_sequence" (Anthropic), "STOP" (Google).
+_MODEL_ENDINGS = frozenset({"STOP", "TOOL_CALLS", "FUNCTION_CALL", "END_TURN", "TOOL_USE",
+                            "STOP_SEQUENCE"})
+
+
+def ended_by_model(finish_reason) -> bool:
+    """True when the model ended the answer itself. Everything else, no reason at all included,
+    stopped it from outside (the output limit, a content filter, an error), and what is missing
+    in it may simply not have arrived. An unknown word counts as stopped."""
+    return _reason_word(finish_reason) in _MODEL_ENDINGS
+
+
+def _reason_word(finish_reason) -> str:
     try:
         raw = str(getattr(finish_reason, "name", None) or finish_reason or "")
         # An SDK enum renders as "FinishReason.MAX_TOKENS"; a plain string does
         # not. Taking the last dot-segment reads both without asking which one
         # this provider hands back.
-        return raw.strip().upper().rsplit(".", 1)[-1] in _TRUNCATED_REASONS
+        return raw.strip().upper().rsplit(".", 1)[-1]
     except Exception:
-        return False
+        return ""
 
 
 def blank_request_usage() -> dict:

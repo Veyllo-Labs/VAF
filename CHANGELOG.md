@@ -236,7 +236,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the file or folder the model had named.
 - The librarian's report no longer ends in `{"finish_reason": "stop"}`, and a provider's error is
   reported as an error, not as what the librarian found. When its answer stops in the middle of a
-  tool call, that tool does not run and the model is asked to call it again.
+  tool call, that tool does not run and the model is asked to call it again. In the chat this now
+  holds for Anthropic's models too.
 - **Tools work with Google's current models.** Several tool calls in one answer no longer get mixed
   up, and VAF returns the signature Google requires.
 - The coding agent works with Claude Opus 4.8 again.

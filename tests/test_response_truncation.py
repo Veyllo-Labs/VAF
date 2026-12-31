@@ -23,7 +23,7 @@ user as text. That exact defect has been fixed twice in this repo already.
 import pytest
 
 from member_save import admin_only
-from vaf.core.cost import blank_request_usage, was_truncated
+from vaf.core.cost import blank_request_usage, ended_by_model, was_truncated
 
 _MSGS = [{"role": "user", "content": "hi"}]
 
@@ -43,6 +43,7 @@ class _Enum:
 
 
 @pytest.mark.parametrize("value", ["length", "LENGTH", "max_tokens", "MAX_TOKENS",
+                                   "model_context_window_exceeded",
                                    _Enum("MAX_TOKENS"), "FinishReason.MAX_TOKENS"])
 def test_the_vocabulary_reads_every_provider_spelling(value):
     """Three providers, three words, one enum wrapper. MUTATION: compare the raw
@@ -56,6 +57,16 @@ def test_a_normal_ending_is_not_a_truncation(value):
     """An unknown spelling degrades to "not truncated", which is the safe
     direction: this signal exists to be believed when it fires."""
     assert was_truncated(value) is False
+
+
+@pytest.mark.parametrize("value,ended", [
+    ("stop", True), ("tool_calls", True), ("function_call", True), ("end_turn", True),
+    ("tool_use", True), ("stop_sequence", True), (_Enum("STOP"), True),
+    ("FinishReason.STOP", True), ("length", False), ("content_filter", False),
+    ("error", False), (_Enum("SAFETY"), False), (None, False), ("", False), (object(), False)])
+def test_only_the_models_own_ending_counts_as_one(value, ended):
+    """MUTATION: treat an unknown word as an ending; or leave one of the six out."""
+    assert ended_by_model(value) is ended
 
 
 def test_the_blank_shape_carries_a_finish_reason():

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from vaf.core.helper_answer import person_text
 from vaf.core.tool_call_recovery import refuse_unstarted_calls
 from vaf.tools.base import BaseTool
 from vaf.tools.librarian import LibrarianTool
@@ -120,7 +121,7 @@ def _done(provider, text="The notes say 42."):
 class _Run:
     """One librarian run against scripted answers: the tools it ran, what it said, what it sent."""
 
-    def __init__(self, provider, *answers):
+    def __init__(self, provider, *answers, broken=False):
         self.ran, self.sent = [], []
         answers = list(answers)
 
@@ -130,12 +131,17 @@ class _Run:
             return httpx.Response(200, text=answers.pop(0),
                                   headers={"content-type": "text/event-stream"}, request=request)
 
+        def key(*_a, **_k):
+            if broken:
+                raise ValueError("no key")
+            return "not-a-key"
+
         librarian = LibrarianTool()
         librarian.tools = {n: _Tool(n, self.ran) for n in ("read_file", "tree")}
         config = {"provider": provider, "model": MODELS[provider],
                   f"api_model_{provider}": MODELS[provider]}
         with patch("httpx.HTTPTransport.handle_request", serve), \
-             patch("vaf.core.api_keys.resolve_api_key", lambda *a, **k: "not-a-key"), \
+             patch("vaf.core.api_keys.resolve_api_key", key), \
              patch("vaf.core.config.Config.load", classmethod(lambda cls: dict(config))):
             self.said = librarian._execute_with_llm("what do the notes say?",
                                                     caller=librarian._make_caller())
@@ -203,10 +209,11 @@ def test_the_report_holds_the_models_text_only(provider):
     (_pieces(READ, TREE)[:-2], [READ]),                       # inside the second call
     (_pieces(READ, TREE)[:len(_pieces(READ)) + 1], [READ]),   # before its first argument
 ])
-@pytest.mark.parametrize("ending", [{"finish": "length"}, {"finish": None}, {"error": True}],
-                         ids=["at the cap", "no end", "error"])
+@pytest.mark.parametrize("ending", [
+    {"finish": "length"}, {"finish": "content_filter"}, {"finish": "error"}, {"finish": None},
+    {"error": True}], ids=["at the cap", "filter", "error word", "no end", "error"])
 def test_a_call_that_did_not_arrive_whole_is_answered_and_not_run(frames, ran, ending):
-    """MUTATION: drop refuse_unstarted_calls; or one of the three signs of an early end;
+    """MUTATION: drop refuse_unstarted_calls; or one of the signs of an early end;
     or leave the provider's error in the text."""
     run = _Run("openai", _openai(frames, **ending), _done("openai"))
     assert run.ran == _as_run(*ran)
@@ -217,11 +224,12 @@ def test_a_call_that_did_not_arrive_whole_is_answered_and_not_run(frames, ran, e
     assert run.said == REPORT
 
 
+@pytest.mark.parametrize("stop", ["max_tokens", "model_context_window_exceeded"])
 @pytest.mark.parametrize("args", ["", '{"path": "/no', '{"path": "/notes/a.md", "fir'])
-def test_anthropics_completed_arguments_are_not_taken_for_whole(args):
+def test_anthropics_completed_arguments_are_not_taken_for_whole(args, stop):
     """Its SDK closes cut arguments to an object. MUTATION: hand over the input of a cut call;
     or send the text that stands for it back as the input."""
-    run = _Run("anthropic", _anthropic(READ, ("tree", args), stop="max_tokens"),
+    run = _Run("anthropic", _anthropic(READ, ("tree", args), stop=stop),
                _done("anthropic"))
     assert run.ran == _as_run(READ)
     said, = [m for m in run.sent[-1]["messages"] if m["role"] == "assistant"]
@@ -248,6 +256,31 @@ def test_an_answer_that_failed_without_a_call_is_no_report():
     run = _Run("openai", _openai(text="The notes", error=True))
     assert run.ran == [] and "Librarian Report" not in run.said
     assert run.said.startswith("[ERROR]") and "upstream went away" in run.said
+    # The provider failed, not the server on this machine.
+    assert "OpenAI" in run.said and "127.0.0.1" not in run.said
+    assert "connect" not in run.said.lower() and "Main Agent" not in person_text(run.said)
+
+
+def test_a_request_that_could_not_be_made_names_the_provider():
+    """MUTATION: use the local server's wording for an exception on the API lane."""
+    run = _Run("openai", broken=True)
+    assert "OpenAI" in run.said and "no key" in run.said and "127.0.0.1" not in run.said
+
+
+def test_a_run_whose_every_call_was_cut_is_no_report():
+    """MUTATION: report the last tool message whatever it says."""
+    cut = _openai(_pieces(READ)[:3], finish="length")
+    run = _Run("openai", *[cut] * 5)
+    assert run.ran == [] and run.left == []
+    assert run.said.startswith("Error:") and "nothing was run" in run.said
+    assert "'read_file' call are not valid JSON" in run.said    # the model reads why
+    assert "JSON" not in person_text(run.said)
+
+
+def test_what_a_whole_call_found_is_still_reported_after_cut_ones():
+    """MUTATION: forget the result of the call that ran."""
+    run = _Run("openai", _openai(_pieces(READ)), *[_openai(_pieces(TREE)[:3], finish="length")] * 4)
+    assert run.said == "### Librarian Report\n\noutput of read_file"
 
 
 def test_a_call_without_a_name_is_left_out():

@@ -164,6 +164,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(ContextManager, "ARCHIVE_DIR", tmp_path / "context_archive")
     monkeypatch.setattr(cross_chat, "_contact_endpoints", lambda *a, **k: set())
     monkeypatch.setattr(config_module, "get_local_admin_scope_id", lambda: OWNER_SCOPE)
+    # Importing vaf.main registers the installation's account directory for the whole process.
+    monkeypatch.setattr("vaf.core.tool_dispatch._account_directory_resolver", None)
     rooms = tmp_path / "rooms"
     rooms.mkdir()
     monkeypatch.setattr(store_mod, "rooms_root",

@@ -939,6 +939,34 @@ def pool_status() -> dict:
     return out
 
 
+def remove_profile(scope: str) -> str:
+    """Remove the personal browser of an account that is deleted for good: its container, its
+    profile volume (logins, history, downloads) and its network. Returns why something is
+    left, or "" when nothing is. A machine without a docker client never had one."""
+    scope = str(scope or "").strip()
+    if not scope:
+        raise ValueError("no account to remove the browser of")
+    key = containers.scope_hash(scope)
+    pool = get_browser_pool()
+    with pool._lock:
+        pool._instances.pop(scope, None)
+    try:
+        containers.docker(["rm", "-f", _NAME_PREFIX + key], timeout=60)
+    except FileNotFoundError:
+        return ""
+    except Exception:                                                     # noqa: BLE001
+        return "Docker does not answer"
+    if not containers.container_gone(_NAME_PREFIX + key):
+        return "Docker does not answer, or did not remove its container"
+    if not containers.volume_removed(_VOLUME_PREFIX + key):
+        return "Docker did not remove its volume"
+    try:
+        containers.docker(["network", "rm", _NETWORK_PREFIX + key], timeout=30)
+    except Exception:                                                     # noqa: BLE001
+        pass                                    # an empty network holds nothing of anybody
+    return ""
+
+
 def get_browser_pool() -> BrowserPool:
     global _pool
     with _pool_lock:

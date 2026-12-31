@@ -1336,7 +1336,7 @@ def test_the_revocation_does_not_wait_for_the_end(world, monkeypatch):
 
     def broken(self, accounts=None):
         raise account_end.AccountEndError("busy")
-    monkeypatch.setattr(account_end.AccountEnd, "finish", broken)
+    monkeypatch.setattr(account_end.AccountEnd, "end_access", broken)
     answer = world.delete("alice")
     assert revocation.is_revoked(alice)
     assert answer["left"][0]["what"] == "the end of the account"
@@ -1788,8 +1788,8 @@ def test_a_step_of_the_application(world, monkeypatch):
     _put(world.app_users, "alice", "hers")
     answer = world.delete("alice")
     assert calls == [(alice, "alice", False)]
-    assert answer["left"] == [{"what": "the tickets", "why": "still open"},
-                              {"what": "the calendar", "why": "no"}]
+    assert [(row["what"], row["why"]) for row in answer["left"]] == [
+        ("the tickets", "still open"), ("the calendar", "no")]
     assert not (world.app_users / "alice").exists()
     stuck.clear()
     assert vaf.resume_account_ends() == 0 and len(calls) == 2

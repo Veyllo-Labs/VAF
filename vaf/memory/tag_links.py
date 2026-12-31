@@ -87,6 +87,16 @@ def _load(user_scope_id: Any) -> List[Tuple[str, str]]:
         return []
 
 
+def forget_account(user_scope_id: Any) -> None:
+    """Remove every link of an account that is deleted for good. Raises when the file is there
+    and cannot be read or written."""
+    def everything(links: List[Tuple[str, str]]) -> bool:
+        there = bool(links)
+        links.clear()
+        return there
+    _change(user_scope_id, everything)
+
+
 def _change(user_scope_id: Any, change: Callable[[List[Tuple[str, str]]], bool]) -> bool:
     """Apply `change` to one account's list and store the file when it says it changed something.
     From the read to the write under one lock, and replaced whole, so neither a parallel change

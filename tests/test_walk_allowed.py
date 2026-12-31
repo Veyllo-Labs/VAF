@@ -911,9 +911,7 @@ _WALKS = {"walk", "fwalk", "rglob", "glob", "iglob", "iterdir", "scandir", "list
 # (file, function) -> (calls, why they may). A walk over a folder somebody named goes through
 # `walk_allowed`; what stays here looks at VAF's own folders. THIS LIST MAY ONLY SHRINK.
 OWN_WALKS = {
-    ("vaf/core/environments.py", "EnvironmentManager._clear_orphans"):
-        (1, "VAF's own records of its environments"),
-    ("vaf/core/environments.py", "EnvironmentManager.readopt"):
+    ("vaf/core/environments.py", "EnvironmentManager._recorded_ids"):
         (1, "VAF's own records of its environments"),
     ("vaf/tools/agent_workflow_builder.py", "AgentWorkflowBuilderTool._list_agent_workflows"):
         (1, "the names in VAF's own workflows folder"),

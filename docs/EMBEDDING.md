@@ -4308,21 +4308,33 @@ for row in report["left"]:
 vaf.resume_account_ends()                        # once, when your application starts
 ```
 
-- **`begin_account_end(user_scope_id, username)`** raises `vaf.AccountEndError` when the record
+- **`begin_account_end(user_scope_id, username, delete_data=False)`** writes the record, with the
+  choice about what the account stored: kept, or deleted for good. Ask the person every time and
+  let "keep" be what is chosen beforehand. It raises `vaf.AccountEndError` when the record
   cannot be written or read (its `file` names a file that cannot be read), or the config cannot
   be read. Delete nothing then. The scope `"default"` is refused: it stands for the machine owner.
+  With `delete_data=True` the data of the machine owner, also under an earlier scope of theirs,
+  raises `AccountEndError` too: it is never deleted with an account.
 - **`finish(accounts=None)`** revokes the account, removes its logins, stored passwords, keys,
   tool grants, paired devices and registered numbers, and sets aside what lies under its name
-  (`alice.ended-<UTC time>`). Its data is kept, and no later account opens it. `accounts` are the
+  (`alice.ended-<UTC time>`). What it stored is kept, and no later account opens it, or it is
+  removed after that when you chose so: folders, chats, rooms nobody else is in, sandbox
+  environments, the browser profile, memories and the entry itself. `accounts` are the
   accounts that still stand, as `(username, user_scope_id)` pairs; VAF needs them to leave a
   folder alone that another account opens as well. Without it your directory resolver
   (`set_account_directory_resolver`) is asked, and while that answers nothing, what lies under
-  the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`, with `"file"` in
+  the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`; `data` is
+  `"deleted"` when all of it is gone and `"partly_deleted"` while something of it is left. A row
+  has `"shared": True` for what another account uses as well (it stays, and no other try changes
+  that), `"file"` in
   a row when a stored file could not be read, and `"entries"` (places in the settings, as
   `github_config_by_user > alice`) when the system's keyring does not answer and may hold the keys
   of the connections listed there. A step that fails is in `left` and does not raise.
   An account that still stands does (`AccountEndError`), and then nothing was changed: it is not
-  revoked either.
+  revoked either. It blocks for as long as the files take. To free a lock of your own in between,
+  call its two halves: `end_access(accounts)`, then `remove_data(accounts)`, which gives the answer.
+  An application without VAF's memory database sets `memory_enabled` to `False` in the config; with
+  it on, a database out of reach leaves the end `"partly_deleted"`.
 - **`leave()`** on what `begin_account_end` returned: call it instead of `withdraw()` when you
   cannot tell whether your account row is gone. The record stays, and `resume_account_ends`
   decides when your directory answers again.
@@ -4331,12 +4343,19 @@ vaf.resume_account_ends()                        # once, when your application s
   account row may still go, so the record stays and counts as unfinished. It returns how many are still unfinished. It needs the directory
   resolver.
 - **`add_account_end_step(name, fn)`** adds what only your application knows, as
-  `fn(user_scope_id, username, delete_data)`; `delete_data` is `False` when the data is kept.
+  `fn(user_scope_id, username, delete_data)`; `delete_data` is the choice. It is called with
+  `True` as well when kept data is deleted later.
   Return what you could not end, as text or `{"what", "why"}` rows, or nothing. The step can run
   again for the same account and must then find nothing to do.
 - **`ended_accounts()`** lists the entries: `id`, `name`, `user_scope_id`, `at`, `state`
-  (`"ending"` or `"kept"`), `folders`, `left`. The scope is in it, so show the list to an
-  administrator only.
+  (`"ending"`, `"kept"`, or `"deleting"` while a chosen deletion is not finished), `folders`,
+  `left`, and `can_be_deleted`, `False` for the machine owner's data. The scope is in it, so show
+  the list to an administrator only. An entry without a scope is what an account that ended without
+  a record left under its name.
+- **`delete_kept_data(entry_id)`** deletes for good what one entry kept, or tries again what was
+  left of it, and answers like `finish`. When nothing is left the entry goes too, and names like
+  the account's are free again. It raises `AccountEndError` for an id that is not there, for the
+  machine owner's data, and while nobody can say which accounts stand. It does not ask who calls.
 
 Your own account names have rules VAF cannot check for you. Two stores look a file up under a
 form of the name without dots, spaces and other signs, so `al.ice` and `alice` share
@@ -4347,8 +4366,7 @@ aside may have no room for its suffix.
 VAF does not decide who may delete an account, and the account of the machine owner is special:
 its data is the machine's own, so `finish` moves nothing of it. The table of what is kept and what
 goes is in "The end of an account" in
-[USER_ISOLATION.md](security/USER_ISOLATION.md#the-end-of-an-account). NAMED BOUNDARY: deleting the
-kept data for good is not on the facade.
+[USER_ISOLATION.md](security/USER_ISOLATION.md#the-end-of-an-account).
 
 **The Veyllo App link is not on the facade (named boundary).** `vaf/core/app_link/` pairs a
 device with an account and carries its chat over the Veyllo relay or a direct WebSocket. It is
@@ -5206,11 +5224,13 @@ Stable public surface (safe to build on):
   include_subagents=True)` / `vaf.add_revocation_listener(fn)` /
   `vaf.remove_revocation_listener(fn)` - making an access change reach work already
   running. See "Taking access away" above.
-- `vaf.begin_account_end(user_scope_id, username)` with `.id`, `.withdraw()` and
-  `.finish(accounts=None)` / `vaf.resume_account_ends()` / `vaf.ended_accounts()` /
-  `vaf.add_account_end_step(name, fn)` / `vaf.AccountEndError` - the end of an account. The
+- `vaf.begin_account_end(user_scope_id, username, delete_data=False)` with `.id`, `.withdraw()`,
+  `.leave()`, `.finish(accounts=None)` and its halves `.end_access(accounts=None)` and
+  `.remove_data(accounts=None)` / `vaf.delete_kept_data(entry_id)` /
+  `vaf.resume_account_ends()` / `vaf.ended_accounts()` / `vaf.add_account_end_step(name, fn)` / `vaf.AccountEndError` - the end of an account. The
   promise: the record before anything else and no change without it, the answer's keys `data` and
-  `left`, nothing of a standing account moved, a failed step named and not raised, and every call
+  `left`, data deleted only when `delete_data` or `delete_kept_data` said so and never the machine
+  owner's, nothing of a standing account moved or removed, a failed step named and not raised, and every call
   safe to repeat. New keys may join the answers, and `data` may get further values. See "When an
   account is deleted" above.
 - `vaf.mark_trusted_dir` / `vaf.set_tool_policy` / `vaf.list_standing_grants` /

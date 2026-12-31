@@ -97,6 +97,19 @@ def container_gone(name: str) -> bool:
     return "no such object" in err or "no such container" in err
 
 
+def volume_removed(name: str) -> bool:
+    """Remove a volume; True only when docker says it is not there (any more). Like
+    `container_gone`, a daemon that does not answer is not a removal."""
+    try:
+        r = docker(["volume", "rm", "-f", name], timeout=60)
+        if r.returncode == 0 or "no such volume" in (r.stderr or "").lower():
+            r = docker(["volume", "inspect", name], timeout=20)
+            return r.returncode != 0 and "no such volume" in (r.stderr or "").lower()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
 def count_running(name_prefix: str) -> Optional[int]:
     """How many running containers carry this name prefix. Counted at docker, not in
     memory, so containers another VAF process started count too. None when docker does

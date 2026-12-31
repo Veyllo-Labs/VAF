@@ -20,6 +20,11 @@ The end has an order, and each step leaves something the next start can finish:
    name them, because a keyring cannot be listed; what lies under the name is set aside
    (``alice.ended-<UTC time>``), nothing of it is deleted. The entry is `kept`.
 
+That is the end with either choice. With ``delete_data=True``, or later through
+`delete_kept_data`, the entry is `deleting` instead, everything the account stored is removed
+(`vaf/core/account_data.py`), and the entry goes when nothing is left. The data of the machine
+owner is refused before anything happens: it is the unscoped data of this machine.
+
 `resume_account_ends` finishes at the next start what a crash or an unreachable account store
 left unfinished, and withdraws a record whose account still stands. `free_the_name` does the
 name half before a name is given again, also for accounts that ended without a record.
@@ -35,8 +40,11 @@ NAMED BOUNDARIES:
   desktop without a sign-in works on. Its running work and what the registered steps know of
   end; everything else stays where it is, and `free_the_name` never sees the name, because
   account creation refuses it.
-- The profile volume of a personal browser (``vaf-browser-profile-*``) stays. It is addressed
-  by the scope, so no other account opens it.
+- The profile volume of a personal browser (``vaf-browser-profile-*``) of kept data stays. It is
+  addressed by the scope, so no other account opens it.
+- Once the data is deleted for good nothing records the account any more. While no account
+  directory answers, `revocation.account_stands` then answers for its scope as for any unknown
+  one.
 - `front_office.json` and `contacts.json` are looked up under a reduced form of the name
   ("al.ice" opens the folder "alice"), so two accounts from before `free_the_name` refused
   such a pair can share one. Whose such a file is cannot be told from the file: while a
@@ -70,7 +78,7 @@ logger = logging.getLogger("vaf.core.account_end")
 # The format tag of the record; a file without it is refused, not treated as empty.
 ENDED_FORMAT = "ended-accounts-1-5be3d0"
 
-ENDING, KEPT = "ending", "kept"
+ENDING, KEPT, DELETING = "ending", "kept", "deleting"
 _LOCK_SECONDS = 60
 
 # What `secure_store.set_aside` makes of a folder here. No account may be called like one.
@@ -102,6 +110,14 @@ class AccountEndError(RuntimeError):
         super().__init__(message)
         self.file = file
         self.entries = list(entries)
+
+
+class NoSuchEnd(AccountEndError):
+    """No recorded end has this id (any more)."""
+
+
+class OwnersData(AccountEndError):
+    """The data is the machine owner's and is never deleted with an account."""
 
 
 class NameReserved(AccountEndError):
@@ -261,6 +277,16 @@ def _machine_owner() -> Standing:
     except Exception as e:                                                # noqa: BLE001
         raise AccountEndError(f"the configuration cannot be read ({describe_error(e)})") from e
     return Standing(_text(get_local_admin_username()), _text(get_local_admin_scope_id()))
+
+
+def owners_scopes() -> Tuple[str, ...]:
+    """The scopes whose data is the machine owner's: the present one and the earlier ones."""
+    from vaf.core.config import former_owner_scopes
+    return (_machine_owner().scope, *former_owner_scopes())
+
+
+def _is_the_owners(scope: str) -> bool:
+    return any(_same_scope(scope, s) for s in owners_scopes())
 
 
 def _standing(accounts: Optional[Iterable[Any]], ended: str = "") -> Optional[List[Standing]]:
@@ -527,14 +553,15 @@ _NOBODYS_ARCHIVE, _NO_OWNER = "ended", "no-owner"
 
 
 def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[str]],
-                     ended_scope: str) -> List[Dict[str, str]]:
+                     ended_scope: str, memories: Set[str]) -> List[Dict[str, str]]:
     """Move the messenger and mail chats `whose_archive(id, metadata)` gives a scope for into
     that scope's archive (`SessionManager.archive_dir`), and their working memory out of its
     place; None leaves a chat alone. Such a chat's id is built from the account name or the
     messenger's own id, so the next account of that name, or the next to pair that messenger,
     would continue it. The files are moved unchanged; an archived chat is read by the owner it
     names alone, so one that is nobody's ("") is put with the chats of `ended_scope`, where
-    nobody reads it."""
+    nobody reads it. The new names of the working memories are added to `memories`: a name says
+    whose chat it was only by the chat's id, which another account can have by now."""
     from vaf.core.main_persistence import SESSIONS_DIR, MainPersistenceManager, store_dir
     from vaf.core.session import (CHAT_REWRITE_LOCK, InvalidSessionId, SessionManager,
                                   default_sessions_dir, existing_session_files,
@@ -575,7 +602,7 @@ def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[str
             target = manager.archive_dir(scope)
             memory = store_dir() / SESSIONS_DIR / MainPersistenceManager._safe_session_dir(sid)
             if os.path.lexists(memory):
-                _aside(memory, "ended")
+                memories.add(_aside(memory, "ended").name)
             os.rename(path, _free_chat_place(target, "" if owner else _NO_OWNER,
                                              path.name))
             note_transcript_changed(sid)
@@ -807,7 +834,8 @@ _steps_lock = threading.Lock()
 
 def add_account_end_step(name: str, fn: Callable[[str, str, bool], Any]) -> None:
     """Have ``fn(user_scope_id, username, delete_data)`` run at the end of every account, for
-    what only that part of an application knows (a process, a login of its own). It returns
+    what only that part of an application knows (a process, a login of its own, data of its own
+    when ``delete_data`` is true). It returns
     what it could not end, as text or as ``{"what", "why"}`` rows; None or [] when nothing is
     left. It can run again for the same account and must then find nothing to do. The same name
     replaces the step. An exception is reported as left over and stops no other step."""
@@ -815,13 +843,13 @@ def add_account_end_step(name: str, fn: Callable[[str, str, bool], Any]) -> None
         _steps[str(name)] = fn
 
 
-def _run_steps(scope: str, name: str) -> List[Dict[str, str]]:
+def _run_steps(scope: str, name: str, delete_data: bool) -> List[Dict[str, str]]:
     left: List[Dict[str, str]] = []
     with _steps_lock:
         steps = list(_steps.items())
     for what, fn in steps:
         try:
-            rows = fn(scope, name, False) or []
+            rows = fn(scope, name, delete_data) or []
         except Exception as e:                                            # noqa: BLE001
             logger.warning("The step %r at the end of an account failed: %s", what,
                            describe_error(e))
@@ -912,12 +940,15 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
                 key.startswith(others) or whose.stands(meta.get("username")))):
             return owner
         return None
+    memories = set(entry.get("memories") or [])
     try:
-        stuck = _set_chats_aside(whose_archive, scope)
+        stuck = _set_chats_aside(whose_archive, scope, memories)
         left += stuck
         again = again or bool(stuck)
     except OSError as e:
         failed("the messenger and mail chats", e)
+    if memories:
+        entry["memories"] = sorted(memories)
     try:
         stays, retry = _set_folders_aside(entry, _Folders(standing), word, login_may_run)
         left += stays
@@ -928,7 +959,8 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
 
 
 def _finish(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[str, Any]:
-    """Steps 3 and 4 for one entry, under the lock. Stores and returns it."""
+    """The end of the access and of the name for one entry, under the lock. Stores and returns
+    it; one whose data is to be deleted is `deleting` afterwards, for `_delete_data`."""
     entries = _load()
     stored = next((e for e in entries if e["id"] == entry["id"]), None)
     entry = stored or entry
@@ -940,16 +972,18 @@ def _finish(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[st
         raise AccountEndError("the account still exists")
     left: List[Dict[str, str]] = []
     owner = _machine_owner()
+    deleting = entry["choice"] == "delete" and not (scope and _is_the_owners(scope))
     if _same_scope(owner.scope, scope):
-        left += _run_steps(scope, name)
+        left += _run_steps(scope, name, False)
         entry.update(state=ENDING if left else KEPT, left=left, name_freed=True)
         _put(entry)
         return entry
     again = False
     if scope:
-        left += _run_steps(scope, name)
+        left += _run_steps(scope, name, deleting)
         left += _end_access(scope, standing or [owner])
         again = bool(left)
+    shared = list(entry.get("shared") or [])        # what a standing account uses as well
     if standing is None:
         left.append(_left("what lies under the account's name",
                           "the list of accounts could not be read"))
@@ -958,16 +992,72 @@ def _finish(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[st
         word = "ended" if scope else "previous"
         _adopt_moved(entry, entries, word)
         stays, retry = _free_name(entry, standing, word, login_may_run="whatsapp" in _steps)
-        left += stays
         again = again or retry
         entry["name_freed"] = not retry
-    entry.update(state=ENDING if again else KEPT, left=left)
+        if deleting and not retry:
+            shared = stays
+        else:
+            left += stays
     entry.pop("by", None)                      # the row is gone; whoever comes next goes on
+    if deleting:
+        # Without the list of accounts nothing is removed: it says what is somebody else's too.
+        entry.update(state=DELETING, left=left, shared=shared, listed=standing is not None)
+        _put(entry)
+        return entry
+    entry.update(state=ENDING if again else KEPT, left=left)
     if not scope and not again and not entry["folders"]:
         _save([e for e in _load() if e["id"] != entry["id"]])
     else:
         _put(entry)
     return entry
+
+
+_removing = threading.Lock()
+
+
+def _delete_data(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[str, Any]:
+    """Remove for good what a `deleting` entry's account stored, and the entry with it when
+    nothing is left. Without `names_held`, because it takes as long as the files take: what is
+    removed is found by the scope, or lies in folders whose names no account can get. Returns
+    the entry; `left` says what remains."""
+    from vaf.core.account_data import remove_account_data
+    if not entry.get("listed"):
+        return entry
+    access = list(entry["left"])               # of this run; the stored row may be another's
+    with _removing:                            # one at a time in this process
+        with names_held():
+            entries = _load()
+            entry = next((e for e in entries if e["id"] == entry["id"]), entry)
+            standing = _standing(accounts, entry["scope"])
+        if standing is None:
+            return entry
+        rows = remove_account_data(entry, standing,
+                                   [e for e in entries if e["id"] != entry["id"]])
+        with names_held():
+            entry["left"] = access + rows
+            entries = _load()
+            if not entry["left"]:
+                _save([e for e in entries if e["id"] != entry["id"]])
+            elif any(e["id"] == entry["id"] for e in entries):
+                _put(entry)
+    return entry
+
+
+def _report(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """What `finish` answers. What a standing account uses as well is named, and does not make
+    a deletion a partial one: it is not this account's alone."""
+    left = _left_rows(entry)
+    if entry["state"] != DELETING:
+        return {"data": "kept", "left": left}
+    return {"data": "partly_deleted" if entry["left"] else "deleted", "left": left}
+
+
+def _left_rows(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What is left, with ``shared`` in a row about something a standing account uses as well:
+    no other try changes that. In a finished end every row is one (`_free_name`)."""
+    rows = [{**row, **({"shared": True} if entry["state"] == KEPT else {})}
+            for row in entry.get("left") or []]
+    return rows + [{**row, "shared": True} for row in entry.get("shared") or []]
 
 
 class AccountEnd:
@@ -1000,8 +1090,18 @@ class AccountEnd:
         what lies under the name waits for `resume_account_ends`.
 
         ``{"data": "kept", "left": [{"what", "why"}]}``, a row with ``"file"`` when a stored file
-        could not be read; never raises for a step that failed, only when the account still
+        could not be read, with ``"shared": True`` for what a standing account uses as well. When the data was to be deleted, ``data`` is ``"deleted"``, or
+        ``"partly_deleted"`` while something is left; the record stays then, and
+        `resume_account_ends` and `delete_kept_data` try again. Blocks for as long as the
+        files take. Never raises for a step that failed, only when the account still
         stands (then nothing was changed) or the record cannot be written."""
+        accounts = None if accounts is None else list(accounts)
+        self.end_access(accounts)
+        return self.remove_data(accounts)
+
+    def end_access(self, accounts: Optional[Iterable[Tuple[str, str]]] = None) -> None:
+        """The first half of `finish`: everything but the removal of the data. For a caller that
+        holds `names_held` around it and not around the removal, which can take minutes."""
         from vaf.core import revocation
         from vaf.core.tool_dispatch import _read_account_directory
         scope = self._entry["scope"]
@@ -1017,12 +1117,20 @@ class AccountEnd:
                 self._entry = _finish(self._entry, accounts)
         finally:
             _begun.discard(self.id)
-        return {"data": "kept", "left": [dict(row) for row in self._entry["left"]]}
+
+    def remove_data(self, accounts: Optional[Iterable[Tuple[str, str]]] = None) -> Dict[str, Any]:
+        """The second half of `finish`, and its answer. Nothing is removed when the data is kept."""
+        if self._entry["state"] == DELETING:
+            self._entry = _delete_data(self._entry, accounts)
+        return _report(self._entry)
 
 
-def begin_account_end(user_scope_id: Any, username: str) -> AccountEnd:
-    """Write down that this account is about to end, and touch nothing else. Raises
-    `AccountEndError` when that cannot be written: delete nothing then. Next remove the account
+def begin_account_end(user_scope_id: Any, username: str,
+                      delete_data: bool = False) -> AccountEnd:
+    """Write down that this account is about to end, and touch nothing else. ``delete_data``
+    is the choice about what the account stored: kept, or deleted for good. Raises
+    `AccountEndError` when that cannot be written, and `OwnersData` for the machine owner's data
+    with ``delete_data``: delete nothing then. Next remove the account
     row, then call ``finish()``, or ``withdraw()`` when the row could not be removed. A process
     that dies in between is finished by `resume_account_ends`, which leaves the record alone
     while this process lives and has done neither."""
@@ -1035,9 +1143,12 @@ def begin_account_end(user_scope_id: Any, username: str) -> AccountEnd:
     pid, started = _own_identity()
     with names_held():
         _machine_owner()                       # an unreadable config is found out before, not after
+        if delete_data and _is_the_owners(scope):
+            raise OwnersData("this is the data of the machine owner")
         entry = next((e for e in _load() if e["state"] == ENDING
                       and _same_scope(e["scope"], scope) and e["name"] == name), None)
-        entry = {**(entry or _new_entry(scope, name)), "by": {"pid": pid, "started": started}}
+        entry = {**(entry or _new_entry(scope, name)), "by": {"pid": pid, "started": started},
+                 "choice": "delete" if delete_data else "keep"}
         _put(entry)
         _begun.add(entry["id"])
         return AccountEnd(entry)
@@ -1045,17 +1156,82 @@ def begin_account_end(user_scope_id: Any, username: str) -> AccountEnd:
 
 def ended_accounts() -> List[Dict[str, Any]]:
     """The deleted accounts whose data is kept, or whose end is not finished: ``id``, ``name``,
-    ``at`` (UTC), ``state`` ("kept" or "ending"), ``folders`` set aside, and ``left``. An entry
-    without a scope is what an account that ended without a record left under its name."""
+    ``at`` (UTC), ``state`` ("kept", "ending" or "deleting"), ``folders`` set aside, ``left``, and
+    ``can_be_deleted``, which is false for the machine owner's data. An entry without a scope is
+    what an account that ended without a record left under its name."""
     with names_held():
+        owners = owners_scopes()
         return [{"id": e["id"], "name": e.get("name", ""), "at": e.get("at", ""),
                  "user_scope_id": e.get("scope", ""), "state": e.get("state", ENDING),
                  "folders": list(e.get("folders") or []),
-                 "left": [dict(row) for row in e.get("left") or []]} for e in _load()]
+                 "can_be_deleted": not any(_same_scope(e.get("scope"), s) for s in owners),
+                 "left": _left_rows(e)} for e in _load()]
+
+
+def delete_kept_data(entry_id: str) -> Dict[str, Any]:
+    """Delete for good what the deleted account of one entry of `ended_accounts` stored, or try
+    again what was left of it. Answers like `AccountEnd.finish`. Raises `NoSuchEnd` for an entry
+    that is not there, `OwnersData` for the machine owner's data, and `AccountEndError` when
+    the account still stands, when nobody can say which accounts stand, or when the record cannot
+    be written; nothing was changed then. Who may ask is the application's question."""
+    from vaf.core import revocation
+    with names_held():
+        entry = next((e for e in _load() if e["id"] == _text(entry_id)), None)
+        if entry is None:
+            raise NoSuchEnd("there is no kept data under this id")
+        if entry["scope"] and _is_the_owners(entry["scope"]):
+            raise OwnersData("this is the data of the machine owner")
+        standing = _standing(None)
+        if standing is None:
+            raise AccountEndError("the list of accounts could not be read")
+        if entry["scope"] and any(_same_scope(s.scope, entry["scope"]) for s in standing):
+            raise AccountEndError("the account still exists")
+        if entry["state"] == KEPT:
+            # What the end left over then is a standing account's as well (`_free_name`).
+            entry.update(state=DELETING, shared=entry["left"], left=[])
+        entry["choice"] = "delete"
+        _put(entry)
+    if entry["scope"]:
+        revocation.revoke_account(entry["scope"])
+    with names_held():
+        entry = _finish(entry, None)
+    return _report(_delete_data(entry, None))
+
+
+def forget_connections(entry: str) -> None:
+    """Remove one entry of a connection list in the settings ("github_config_by_user > alice"),
+    as `AccountEndError.entries` and a row of `left` name it: the entry of a deleted account
+    whose passwords may be in a keyring that never answers again. Until then the entry is kept,
+    because it is the only way to them; a password that is still in that keyring stays there and
+    nothing in VAF names it any more. Raises `AccountEndError` for anything but an entry
+    nobody who stands uses.
+
+    NAMED BOUNDARY: not on the facade, like `free_the_name`: the lists are the settings of VAF's
+    own connections."""
+    from vaf.core.config import Config
+    list_name, sep, who = _text(entry).partition(" > ")
+    if not sep or not who or list_name not in _CONNECTION_LISTS:
+        raise AccountEndError("this is not an entry of a list of connections")
+    with names_held():
+        standing = _standing(None)
+        if standing is None:
+            raise AccountEndError("the list of accounts could not be read")
+        whose = _Whose("", "", standing)
+        if whose.stands(who) or who.casefold() in whose.live:
+            raise AccountEndError("this connection belongs to an account that exists")
+        with Config._locked():
+            Config._read_config_file(last_good=False)
+            config = Config.load()
+            block = config.get(list_name)
+            if not isinstance(block, dict) or who not in block:
+                raise NoSuchEnd("this entry is not there any more")
+            config[list_name] = {k: v for k, v in block.items() if k != who}
+            Config.save(config)
 
 
 def resume_account_ends() -> int:
-    """Finish what a crash or an unreachable account store left unfinished. An entry whose
+    """Finish what a crash or an unreachable account store left unfinished, a deletion of the
+    data included; kept data stays kept. An entry whose
     account still stands is withdrawn when the process that began it is gone: it died before the
     row was. While that process lives the row may still go, so the entry stays and counts. While
     the account directory answers nothing, nothing is decided. Call it when an application
@@ -1063,7 +1239,7 @@ def resume_account_ends() -> int:
     if not os.path.lexists(_record_path()):
         return 0
     with names_held():
-        waiting = [e for e in _load() if e["state"] == ENDING]
+        waiting = [e for e in _load() if e["state"] != KEPT]
     unfinished = 0
     for entry in waiting:
         with names_held():
@@ -1083,7 +1259,9 @@ def resume_account_ends() -> int:
             revocation.revoke_account(entry["scope"])
         with names_held():
             entry = _finish(entry, None)
-        unfinished += entry["state"] == ENDING
+        if entry["state"] == DELETING:
+            entry = _delete_data(entry, None)
+        unfinished += entry["state"] != KEPT and bool(entry["left"])
     return unfinished
 
 
@@ -1119,7 +1297,7 @@ def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
         _refuse_a_shared_name(name, standing, entries)
         problems: List[Dict[str, str]] = []
         for entry in entries:
-            if entry["state"] != ENDING or entry["name_freed"] or entry["scope"].casefold() in live \
+            if entry["state"] == KEPT or entry["name_freed"] or entry["scope"].casefold() in live \
                     or portable_name_key(entry["name"]) != key:
                 continue
             word = "ended" if entry["scope"] else "previous"
@@ -1128,7 +1306,7 @@ def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
             entry["name_freed"] = not retry
             entry["left"] = stays
             if entry["scope"] or retry or entry["folders"]:
-                if not entry["scope"] and not retry:
+                if not entry["scope"] and not retry and entry["state"] == ENDING:
                     entry["state"] = KEPT               # its name was all there was to end
                 _put(entry)
             else:

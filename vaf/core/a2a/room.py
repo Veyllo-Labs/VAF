@@ -2407,6 +2407,12 @@ class Room:
                 "only the machine hosting a room can delete it; leaving is `leave`")
         if not self.closed:
             self.close(identity, reason=reason or self.TERMINATED_BY_USER)
+        return self.destroy_with_files()
+
+    def destroy_with_files(self) -> bool:
+        """The second half of `delete`: the shared folder and the room itself go, without a
+        farewell. On its own only for a room whose host has no seat in it any more (the end of
+        an account, vaf/core/account_data.py); who may do that is the CALLER's question."""
         place = None
         try:
             from vaf.core.path_jail import remove_below

@@ -67,7 +67,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "add_revocation_listener", "advise_tools",
         "announce_change", "announce_document", "announce_file", "answer_confirmation",
         "begin_account_end", "build_capability_addendum", "code_audit", "contained_path", "current_work_folder",
-        "derive_peer_id", "describe_error", "describe_room_entry", "document_text", "edit_workbook",
+        "delete_kept_data", "derive_peer_id", "describe_error", "describe_room_entry", "document_text", "edit_workbook",
         "egress_session", "ended_accounts",
         "extract_pdf_markdown",
         "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
@@ -139,6 +139,7 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.begin_account_end is ae.begin_account_end
     assert vaf.add_account_end_step is ae.add_account_end_step
     assert vaf.ended_accounts is ae.ended_accounts
+    assert vaf.delete_kept_data is ae.delete_kept_data
     assert vaf.resume_account_ends is ae.resume_account_ends
     assert issubclass(vaf.AccountEndError, RuntimeError)
     assert callable(vaf.account_allows_tool)

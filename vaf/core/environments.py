@@ -412,6 +412,12 @@ class EnvironmentManager:
         except Exception:
             return None
 
+    def _recorded_ids(self) -> List[str]:
+        """The ids of all records. `<id>.procs.json` is the process record of an environment, not
+        an environment, and its stem never matches an id: taken for one, every live
+        environment's process records were deleted on each pass."""
+        return sorted(f.stem for f in self._state_dir().glob("*.json") if _ID_RE.match(f.stem))
+
     def _write_state(self, env: Environment) -> None:
         data = asdict(env)
         data.pop("state", None)
@@ -1229,6 +1235,41 @@ class EnvironmentManager:
             raise EnvironmentRefused(f"environment {env_id} could not be removed: docker still "
                                      f"lists its container; try again")
         return env
+
+    def delete_everything_of(self, owner_scope: Any) -> List[str]:
+        """Every environment of an account that is deleted for good, also one whose container is
+        gone while its volume and record remain. Returns the ids docker did not remove; raises
+        `EnvironmentsUnlisted` while docker does not answer. A machine without a docker client
+        and without a record of this account has none. No blank scope: that is the machine
+        owner."""
+        if not str(owner_scope or "").strip():
+            raise EnvironmentRefused("no account to delete the environments of")
+        owner = containers.scope_hash(str(owner_scope).strip())
+        recorded = {}
+        for env_id in self._recorded_ids():
+            state = self._read_state(env_id)
+            if state and state.get("owner") == owner:
+                recorded[env_id] = state
+        try:
+            rows = self._docker_rows(owner, strict=True)
+        except FileNotFoundError as e:
+            if not recorded:
+                return []
+            raise EnvironmentsUnlisted("docker is not installed any more, and there are records "
+                                       "of environments") from e
+        failed = [row["id"] for row in rows if not self._remove(self._from_row(row))]
+        for env_id, state in recorded.items():
+            if any(row["id"] == env_id for row in rows):
+                continue
+            # Only the names VAF gives this id, as in `_clear_orphans`.
+            if state.get("volume") and not containers.volume_removed(f"vaf-env-vol-{env_id}"):
+                failed.append(env_id)
+                continue
+            if state.get("net"):
+                containers.docker(["network", "rm", f"vaf-env-net-{env_id}"], timeout=30)
+            with self._locked():
+                self._delete_state(env_id)
+        return failed
 
     def _remove(self, env: Environment) -> bool:
         """Container, then volume, network, record and mark. False, with the record and the
@@ -2221,13 +2262,7 @@ class EnvironmentManager:
         gone."""
         cleared = 0
         try:
-            for f in self._state_dir().glob("*.json"):
-                env_id = f.stem
-                # `<id>.procs.json` is the process record of an environment, not an
-                # environment: its stem never matches an id, and treating it as one
-                # deleted every live environment's process records on each pass.
-                if f.name.endswith(".procs.json") or not _ID_RE.match(env_id):
-                    continue
+            for env_id in self._recorded_ids():
                 if env_id in live_ids:
                     continue
                 st = self._read_state(env_id) or {}
@@ -2271,9 +2306,8 @@ class EnvironmentManager:
         live = {row["id"] for row in self._docker_rows(strict=True)}
         out: Dict[str, List[str]] = {"readopted": [], "dropped": [], "missing_folder": [],
                                      "failed": []}
-        for f in sorted(self._state_dir().glob("*.json")):
-            env_id = f.stem
-            if f.name.endswith(".procs.json") or not _ID_RE.match(env_id) or env_id in live:
+        for env_id in self._recorded_ids():
+            if env_id in live:
                 continue
             st = self._read_state(env_id) or {}
             if st.get("kind") not in KINDS:

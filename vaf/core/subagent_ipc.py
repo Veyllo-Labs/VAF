@@ -16,6 +16,7 @@ Architecture:
 import contextvars
 import json
 import os
+import re
 import uuid
 import time
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ except ImportError:
         HAS_MSVCRT = True
     except ImportError:
         HAS_MSVCRT = False
-from typing import Optional, Dict, Any, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from datetime import datetime
 from dataclasses import dataclass, asdict, field, fields
 from enum import Enum
@@ -550,6 +551,34 @@ class SubAgentIPC:
             self._write_json(self.pending_file, pending)
 
         return task_id
+
+    def forget_account(self, is_theirs: Callable[[Any], bool], session_ids: Set[str],
+                       room_ids: Set[str]) -> None:
+        """Remove what the queue holds of an account that is deleted for good: the records of its
+        chats, its rooms and its automations, with the texts stored for them. ``is_theirs``
+        answers for a stored scope; a record that names another account's stays, whatever chat
+        it names."""
+        def gone(record: Dict[str, Any]) -> bool:
+            automation = record.get("automation")
+            scope = record.get("user_scope_id") or (
+                automation.get("user_scope_id") if isinstance(automation, dict) else None)
+            if scope:
+                return is_theirs(scope)
+            return record.get("session_id") in session_ids or record.get("room_id") in room_ids
+        with self._mutation_guard():
+            for file in (self.pending_file, self.results_file, self.active_file,
+                         self.paused_workflows_file):
+                if not file.exists():
+                    continue
+                records = self._read_json(file)
+                theirs = [r for r in records if isinstance(r, dict) and gone(r)]
+                if not theirs:
+                    continue
+                for record in theirs:
+                    task = str(record.get("task_id") or "")
+                    if re.fullmatch(r"[A-Za-z0-9-]+", task):
+                        (self.task_payloads_dir / f"{task}.txt").unlink(missing_ok=True)
+                self._write_json(file, [r for r in records if r not in theirs])
 
     def store_task_payload(self, task_id: str, payload: str) -> bool:
         """Store the text a sub-agent works on (its task, a job spec, a workflow's values) in a

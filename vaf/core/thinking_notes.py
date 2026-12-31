@@ -157,6 +157,21 @@ def build_notes_prompt(scope_key: str) -> str:
     return "\n".join(lines)
 
 
+def forget_account(scope_key: str) -> None:
+    """Delete an account's notes when it is deleted for good. Unlike `delete_all_notes` a failure
+    raises: whoever deletes an account has to say what is left. Without a store there is
+    nothing, and none is made."""
+    if not _db_path().exists():
+        return
+    conn = _connect()
+    try:
+        conn.execute("PRAGMA secure_delete = ON")     # the text goes from the file's free pages too
+        with conn:
+            conn.execute("DELETE FROM thinking_notes WHERE lower(scope_key) = lower(?)", (scope_key,))
+    finally:
+        conn.close()
+
+
 def delete_all_notes(scope_key: str) -> int:
     """Delete all notes for a user. Returns number of deleted rows. No-op on error."""
     try:

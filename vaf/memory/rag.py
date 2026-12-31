@@ -1616,6 +1616,23 @@ def _save_compaction_state(state: Dict[str, int]) -> None:
         logger.warning("Failed to save compaction state: %s", e)
 
 
+async def delete_account_memories(user_scope_id: Any) -> int:
+    """Delete every memory of one account for good (vaf/core/account_data.py); chunks and
+    connections go with them (ON DELETE CASCADE). The account is a filter of the statement and
+    the session's row-level scope, never one of the two alone. Without an account, or with a
+    scope the column cannot hold, nothing is deleted: rows without a scope are nobody's."""
+    text_scope = str(user_scope_id or "").strip()
+    if not text_scope:
+        raise ValueError("the memories of no account cannot be deleted")
+    try:
+        scope = UUID(text_scope)
+    except ValueError:
+        return 0                                # the column holds UUIDs: it has no memory
+    async with get_db(user_scope_id=str(scope)) as db:
+        result = await db.execute(delete(Memory).where(Memory.user_scope_id == scope))
+        return result.rowcount or 0
+
+
 def forget_compaction_state(session_ids: List[str]) -> None:
     """These chats are gone from their place: a new chat that gets such an id counts its turns
     from the start, and the old number would keep it from being summarized until it passed it."""

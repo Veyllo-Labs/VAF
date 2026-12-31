@@ -97,6 +97,10 @@ suppressed volume surfaced as `[... N lines skipped]`. The 400-line client cap i
 limit, not the protection - the protection has to be at the emit site, because the damage is
 the frame rate on the socket.
 
+**The panel shows its own run's output only.** Several chats work in one server process; what
+another chat, or another workflow, prints meanwhile never reaches this panel. The lines of a
+workflow started inside a step do.
+
 ### SubAgentWindow
 
 Located at `web/components/SubAgentWindow.tsx`

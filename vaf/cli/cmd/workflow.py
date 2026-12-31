@@ -277,10 +277,11 @@ def run_workflow(
 
         if session_id:
             # interactive=None keeps the REAL stream's isatty(): this lane owns a visible
-            # terminal window, so its Rich TUI and colours must survive.
+            # terminal window, so its Rich TUI and colours must survive. whole_process: this process
+            # is the run, so every thread's output is the panel's.
             workflow_output_enabled = True
-            sys.stdout = MirroredStdout(sys.stdout, send_web_line)
-            sys.stderr = MirroredStdout(sys.stderr, send_web_line)
+            sys.stdout = MirroredStdout(sys.stdout, send_web_line, whole_process=True)
+            sys.stderr = MirroredStdout(sys.stderr, send_web_line, whole_process=True)
 
         # Send initial workflow structure
         if session_id:

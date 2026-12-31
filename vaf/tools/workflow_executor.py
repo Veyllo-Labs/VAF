@@ -12,7 +12,6 @@ Allows the Main Agent to manually execute a workflow when:
 
 import contextvars
 import os
-import sys
 import threading
 import time
 import uuid
@@ -547,8 +546,6 @@ class ExecuteWorkflowTool(BaseTool):
             engine._session_id = session_id
             engine._ui_workflow_id = wf_id
 
-            _orig_stdout = sys.stdout
-            _orig_stderr = sys.stderr
             _prev_wf_terminal = os.environ.get("VAF_IN_WORKFLOW_TERMINAL")
             _prev_tool_model = os.environ.get("VAF_TOOL_MODEL")
             from vaf.core.config import subagent_model_for as _sa_model_for
@@ -558,6 +555,7 @@ class ExecuteWorkflowTool(BaseTool):
             _subagent_model = _sa_model_for(config=_agent_cfg if isinstance(_agent_cfg, dict) else None)
             _exec_result = [None]
             _exec_error  = [None]
+            _mirrors = []
             _wf_log(wf_run_id, "ENGINE_START")
             try:
                 # interactive=False is the actual fix for the 2026-07-20 frame storm: Rich
@@ -568,10 +566,9 @@ class ExecuteWorkflowTool(BaseTool):
                 # on_activity feeds the silence watchdog: it must fire for every raw line,
                 # including the ones the rate cap drops, or throttling would look like a hang.
                 _mirror_send = _send_wf_line if session_id else None
-                sys.stdout = MirroredStdout(sys.stdout, _mirror_send,
-                                            interactive=False, on_activity=_touch)
-                sys.stderr = MirroredStdout(sys.stderr, _mirror_send,
-                                            interactive=False, on_activity=_touch)
+                for _name in ("stdout", "stderr"):
+                    _mirrors.append((_name, MirroredStdout.install(
+                        _name, _mirror_send, interactive=False, on_activity=_touch)))
                 os.environ["VAF_IN_WORKFLOW_TERMINAL"] = "1"
                 if _subagent_model:
                     os.environ["VAF_TOOL_MODEL"] = _subagent_model
@@ -589,15 +586,12 @@ class ExecuteWorkflowTool(BaseTool):
                 _wf_log(wf_run_id, "ENGINE_EXCEPTION", error=str(exc)[:300])
             finally:
                 _stop_event.set()   # always stop watchdog when execution ends
-                # Flush the mirrors' tails BEFORE restoring, or the last partial line and a
-                # pending "N lines skipped" notice are lost.
-                for _w in (sys.stdout, sys.stderr):
+                # Flushes each mirror's tail and takes it off, whichever run ends first.
+                for _name, _mirror in _mirrors:
                     try:
-                        _w.close_ticker()
+                        _mirror.uninstall(_name)
                     except Exception:
                         pass
-                sys.stdout = _orig_stdout
-                sys.stderr = _orig_stderr
                 if _prev_wf_terminal is None:
                     os.environ.pop("VAF_IN_WORKFLOW_TERMINAL", None)
                 else:

@@ -26,12 +26,24 @@ Ticker semantics, enforced at the emit site:
   - cap the run: at most max_lines_per_run sends in total
   - never drop silently: suppressed lines are counted and surfaced
 
+A mirror replaces a stream of the whole process, but it shows only the output of the run that
+installed it. Several chats work in one process, and everything any of them prints passes
+through every installed mirror; the text of another chat, which may be another account's,
+belongs in no panel but its own. The run is a context variable: `bounded_run` copies the
+context into its threads, so a step and a nested workflow carry it.
+
+NAMED BOUNDARY: a thread started without a copy of the run's context prints to the real
+stream only, and does not count as a sign of life for the run's watchdog.
+
 STDLIB ONLY, on purpose: this module is imported from vaf.cli.*, vaf.tools.* and
 vaf.core.platform, so a vaf-internal import here could create a cycle.
 """
 import re
+import sys
+import threading
 import time
 from collections import deque
+from contextvars import ContextVar
 from typing import Callable, Optional
 
 # Narrower on purpose: the full definition is vaf.core.terminal_text.ESCAPE_SEQUENCE_RE, which
@@ -42,6 +54,13 @@ from typing import Callable, Optional
 ANSI_RE = re.compile(
     r"\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-B])"
 )
+
+# The mirrors whose run this context belongs to: one key per installed mirror. A tuple, so a
+# nested workflow carries the outer run's keys as well and its lines reach both panels.
+_RUN_KEYS: ContextVar[tuple] = ContextVar("vaf_mirrored_runs", default=())
+
+# Two runs can start or end at the same moment, and both read and replace sys.stdout.
+_SWAP_LOCK = threading.Lock()
 
 
 class WebTicker:
@@ -167,7 +186,14 @@ class WebTicker:
 
 class MirroredStdout:
     """A file-like stdout/stderr replacement: the real stream still gets everything, the
-    browser gets the ticker's filtered view.
+    browser gets the ticker's filtered view of what its own run printed.
+
+    `install()` puts a mirror in place of `sys.stdout` or `sys.stderr`, `uninstall()` takes it
+    away again. Runs may overlap and end in any order, so a run never writes back a stream it
+    saved at its start: that stream can be another run's mirror, or miss one.
+
+    `whole_process=True` is for a process that is itself the run (`vaf workflow run` in its own
+    terminal window): there every line is the run's, whichever thread prints it.
 
     `interactive` decides what isatty() reports, and it is NOT a constant:
 
@@ -190,6 +216,7 @@ class MirroredStdout:
         on_activity: Optional[Callable[[], None]] = None,
         dedup_window: int = 0,
         max_lines_per_run: int = 4000,
+        whole_process: bool = False,
     ):
         self._stream = stream
         self._ticker = (
@@ -202,6 +229,39 @@ class MirroredStdout:
             if send_line is not None else None
         )
         self._interactive = interactive
+        self._whole_process = whole_process
+        self._closed = False
+        self._key = object()
+        if self._ticker is not None:
+            _RUN_KEYS.set(_RUN_KEYS.get() + (self._key,))
+
+    @classmethod
+    def install(cls, name: str, send_line: Optional[Callable[[str], None]] = None,
+                **options) -> "MirroredStdout":
+        """Mirror `sys.<name>` ("stdout" or "stderr") for the run of the calling context.
+        `options` are the constructor's. End it with `uninstall(name)` on the returned mirror."""
+        with _SWAP_LOCK:
+            mirror = cls(getattr(sys, name), send_line, **options)
+            setattr(sys, name, mirror)
+        return mirror
+
+    def uninstall(self, name: str) -> None:
+        """Flush the tail and take this mirror off `sys.<name>`.
+
+        With another run's mirror on top this one stays below it as a plain pass-through: the
+        run on top still needs the way down to the real stream. The last one to end then puts
+        back the nearest stream below that is not such a leftover."""
+        self.close_ticker()
+        with _SWAP_LOCK:
+            if getattr(sys, name) is not self:
+                return
+            below = self._stream
+            while isinstance(below, MirroredStdout) and below._closed:
+                below = below._stream
+            setattr(sys, name, below)
+
+    def _is_this_run(self) -> bool:
+        return self._whole_process or self._key in _RUN_KEYS.get()
 
     def write(self, data):
         try:
@@ -209,8 +269,9 @@ class MirroredStdout:
             self._stream.flush()
         except Exception:
             pass
-        if self._ticker is not None:
-            self._ticker.feed(data)
+        ticker = self._ticker       # another thread may close the mirror meanwhile
+        if ticker is not None and self._is_this_run():
+            ticker.feed(data)
 
     def flush(self):
         try:
@@ -219,10 +280,13 @@ class MirroredStdout:
             pass
 
     def close_ticker(self):
-        """Flush the mirror's tail. Must be called before the original stream is restored,
-        or the last partial line (and a pending suppression notice) is lost."""
-        if self._ticker is not None:
-            self._ticker.close()
+        """Flush the mirror's tail (the last partial line, a pending suppression notice) and
+        end the mirroring: from here on every write goes to the real stream only."""
+        ticker, self._ticker = self._ticker, None
+        self._closed = True
+        if ticker is not None:
+            ticker.close()
+        _RUN_KEYS.set(tuple(key for key in _RUN_KEYS.get() if key is not self._key))
 
     def isatty(self):
         if self._interactive is not None:

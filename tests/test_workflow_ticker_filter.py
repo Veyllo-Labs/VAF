@@ -16,10 +16,23 @@ advanced or closed the Workflow Runtime panel was then broadcast to zero subscri
 
 So the filter now lives in exactly one place (vaf/core/web_ticker.py) and this pins both its
 contract and the fact that no lane may reimplement it.
+
+The mirror replaces a stream of the whole process, so it also pins whose lines it shows: its own
+run's, never another chat's that prints meanwhile, and that overlapping runs give the streams
+back whichever ends first. `VAF_FUZZ_DRAWS` (default 200) and `VAF_FUZZ_SEED` (default 621) size
+a larger run of that fuzz outside the suite.
 """
 import ast
+import os
+import random
+import sys
+import threading
 from pathlib import Path
 
+import pytest
+
+from test_agent_events_web_sink import web  # noqa: F401 - a fixture
+from test_view_commands_on_the_port import _run_temp, _saved_run, world  # noqa: F401 - a fixture
 from vaf.core.web_ticker import MirroredStdout, WebTicker
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -205,8 +218,244 @@ def test_the_visible_terminal_lane_keeps_its_tty():
     window whose entire purpose is to be watched, and would also skip the auto-close
     countdown, which reads sys.stdout.isatty()."""
     src = _source("vaf/cli/cmd/workflow.py")
-    assert "MirroredStdout(sys.stdout, send_web_line)" in src
+    # whole_process: the process is the run, so a line of any of its threads is the panel's.
+    assert "MirroredStdout(sys.stdout, send_web_line, whole_process=True)" in src
+    assert "MirroredStdout(sys.stderr, send_web_line, whole_process=True)" in src
     assert "interactive=False" not in src
+
+
+# ── whose lines a mirror shows ────────────────────────────────────────────────
+
+class _Real:
+    """The process's real stream."""
+
+    def __init__(self):
+        self.text = ""
+
+    def write(self, data):
+        self.text += data
+
+    def flush(self):
+        pass
+
+
+def _real_streams(monkeypatch):
+    """Two real streams in place of sys.stdout and sys.stderr. Called in the test's body, not a
+    fixture: pytest puts its own capture there between the setup and the call."""
+    out, err = _Real(), _Real()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    return out, err
+
+
+def _on_a_thread(fn):
+    """Run `fn` on a thread of its own, which starts without this context, as another chat's
+    worker does."""
+    failed = []
+
+    def go():
+        try:
+            fn()
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            failed.append(exc)
+    thread = threading.Thread(target=go)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive() and not failed, failed
+
+
+def test_only_the_run_itself_reaches_its_panel(monkeypatch):
+    """A print of another chat's thread is in the log and not in the panel, and is no sign of
+    life for the run's watchdog; the prints of the run are, also from the threads of
+    `run_bounded` and from a nested workflow, whose lines both panels show. MUTATION: remove the
+    context check in `write` - red."""
+    from vaf.core.bounded_run import run_bounded
+    streams = _real_streams(monkeypatch)
+    panel, inner_panel, beats = [], [], []
+    run = MirroredStdout.install("stdout", panel.append, interactive=False,
+                                 on_activity=lambda: beats.append(1))
+    print("step one")
+    _on_a_thread(lambda: print("another chat's password"))
+    run_bounded(lambda: print("a bounded step"), timeout=10, label="test")
+
+    def nested():
+        inner = MirroredStdout.install("stdout", inner_panel.append, interactive=False)
+        print("nested step")
+        _on_a_thread(lambda: print("another chat again"))
+        inner.uninstall("stdout")
+    run_bounded(nested, timeout=10, label="test")
+    print("the end")
+    run.uninstall("stdout")
+    print("after the run")
+    assert panel == ["step one", "a bounded step", "nested step", "the end"]
+    assert len(beats) == 4
+    assert inner_panel == ["nested step"]
+    assert streams[0].text.splitlines() == [
+        "step one", "another chat's password", "a bounded step", "nested step",
+        "another chat again", "the end", "after the run"]
+    assert sys.stdout is streams[0]
+
+
+def test_a_mirror_of_the_whole_process_shows_every_thread(monkeypatch):
+    """The separate terminal's lane. MUTATION: drop `whole_process` from the check - red."""
+    _real_streams(monkeypatch)
+    panel = []
+    mirror = MirroredStdout(sys.stdout, panel.append, whole_process=True)
+    _on_a_thread(lambda: mirror.write("a thread of this run\n"))
+    assert panel == ["a thread of this run"]
+
+
+@pytest.mark.parametrize("first_ends_first", [True, False])
+def test_overlapping_runs_keep_their_lines_and_give_the_streams_back(monkeypatch, first_ends_first):
+    """Two runs on threads of their own, in both orders of ending: each panel and each watchdog
+    hears its run until its end and nothing of the other, and afterwards both streams are the
+    original objects. MUTATION: put the stream saved at the start back in `uninstall`,
+    whatever lies on top - red."""
+    streams = _real_streams(monkeypatch)
+    panels, beats = {"A": [], "B": []}, {"A": 0, "B": 0}
+    turns = {name: threading.Semaphore(0) for name in panels}
+    done = threading.Semaphore(0)
+
+    def run(name):
+        def beat():
+            beats[name] += 1
+        turns[name].acquire()
+        mirrors = [(s, MirroredStdout.install(s, panels[name].append, interactive=False,
+                                              on_activity=beat)) for s in ("stdout", "stderr")]
+        for n in range(3):
+            print(f"{name} out {n}")
+            print(f"{name} err {n}", file=sys.stderr)
+            done.release()
+            turns[name].acquire()
+        for stream, mirror in mirrors:
+            mirror.uninstall(stream)
+        done.release()
+
+    def step(name):
+        turns[name].release()
+        assert done.acquire(timeout=10)
+
+    threads = [threading.Thread(target=run, args=(n,), daemon=True) for n in panels]
+    for thread in threads:
+        thread.start()
+    first, second = ("A", "B") if first_ends_first else ("B", "A")
+    for name in ("A", "B", first, first, first, second, second, second):
+        step(name)                      # a run's fourth turn is its end
+    for thread in threads:
+        thread.join(10)
+    for name in panels:
+        assert panels[name] == [f"{name} {s} {n}" for n in range(3) for s in ("out", "err")]
+        assert beats[name] == 6
+    assert (sys.stdout, sys.stderr) == streams
+
+
+@pytest.mark.parametrize("site", [_run_temp, _saved_run], ids=["run_temp", "execute_workflow"])
+def test_the_tools_show_their_own_run_only(web, world, monkeypatch, site):  # noqa: F811
+    """The two real tools, while another chat prints and a second run starts inside theirs and
+    outlives them: the panel gets the run's line and no foreign one, and the streams come back.
+    MUTATION: let the tool write a saved stream back, or never uninstall - red."""
+    import vaf.workflows.engine as engine_mod
+    from test_agent_events_web_sink import _agent
+    from vaf.core import agent_events
+    streams = _real_streams(monkeypatch)
+    run_tool, _ = site(monkeypatch, world)
+    plain = engine_mod.WorkflowEngine.execute
+    other = {}
+
+    def execute(self, steps, **kwargs):
+        def another_chat():
+            print("another chat's password")
+            other["mirror"] = MirroredStdout.install("stdout", other.setdefault(
+                "panel", []).append, interactive=False)
+        _on_a_thread(another_chat)
+        return plain(self, steps, **kwargs)
+    monkeypatch.setattr(engine_mod.WorkflowEngine, "execute", execute)
+    lines = []
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: lines.append(e.data["line"]) if e.type == "workflow_output_stream" else None,))
+    with agent_events.producing(_agent()):
+        run_tool()
+    assert "hallo aus dem Schritt" in lines
+    assert not [line for line in lines if "another chat" in line]
+    assert "another chat's password" in streams[0].text
+    assert sys.stdout is other["mirror"], "the other run still needs its mirror"
+    assert sys.stderr is streams[1]
+    other["mirror"].uninstall("stdout")
+    assert sys.stdout is streams[0]
+    assert other["panel"] == []
+
+
+# (seed, draw) pairs that once failed; replayed first on every run.
+_MIRROR_REGRESSIONS: list = []
+
+
+def _overlap_draw(rng, monkeypatch):
+    """Up to four runs on threads of their own that start, print and end in a drawn order. A
+    start and an end can also fall together with the next action, which then races it."""
+    real = _Real()
+    monkeypatch.setattr(sys, "stdout", real)
+    count = rng.randint(1, 4)
+    todo = [n for n in range(count) for _ in range(rng.randint(2, 6))]
+    rng.shuffle(todo)
+    race = [rng.random() < 0.3 for _ in todo]
+    panels = {n: [] for n in range(count)}
+    said = {n: [] for n in range(count)}
+    turns = {n: threading.Semaphore(0) for n in range(count)}
+    done = threading.Semaphore(0)
+
+    def run(name, actions):
+        turns[name].acquire()
+        mirror = MirroredStdout.install("stdout", panels[name].append)
+        done.release()
+        for n in range(actions - 2):
+            turns[name].acquire()
+            line = f"run {name} line {n}"
+            said[name].append(line)
+            sys.stdout.write(line + "\n")
+            done.release()
+        turns[name].acquire()
+        mirror.uninstall("stdout")
+        done.release()
+
+    threads = [threading.Thread(target=run, args=(n, todo.count(n)), daemon=True)
+               for n in range(count)]
+    for thread in threads:
+        thread.start()
+    waiting = 0
+    for name, together in zip(todo, race):
+        turns[name].release()
+        waiting += 1
+        if not together:
+            while waiting:
+                assert done.acquire(timeout=10)
+                waiting -= 1
+    for thread in threads:
+        thread.join(10)
+        assert not thread.is_alive()
+    return panels, said, real
+
+
+def _check_overlap(rng, monkeypatch, label):
+    panels, said, real = _overlap_draw(rng, monkeypatch)
+    assert panels == said, label
+    assert sys.stdout is real, label
+    assert sorted(real.text.split("\n")[:-1]) == sorted(
+        line for lines in said.values() for line in lines), label
+
+
+def test_drawn_overlaps_keep_every_line_in_its_panel(monkeypatch):
+    """MUTATIONS: remove the context check in `write`; put the saved stream back in `uninstall` -
+    red."""
+    # A mirror's rate cap belongs to other tests; the draws print more than it lets through.
+    monkeypatch.setattr(WebTicker, "MAX_LINES_PER_WINDOW", 10_000)
+    for seed, draw in _MIRROR_REGRESSIONS:
+        rng = random.Random(seed)
+        for i in range(draw + 1):
+            _check_overlap(rng, monkeypatch, f"seed={seed} draw={i}")
+    seed = int(os.environ.get("VAF_FUZZ_SEED", "621"))
+    rng = random.Random(seed)
+    for i in range(int(os.environ.get("VAF_FUZZ_DRAWS", "200"))):
+        _check_overlap(rng, monkeypatch, f"seed={seed} draw={i}")
 
 
 def test_a_quiet_heavy_step_is_not_killed_as_stuck():

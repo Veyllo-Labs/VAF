@@ -768,7 +768,6 @@ class AgentWorkflowBuilderTool(BaseTool):
         workflow_output_stream WebSocket events so the VAFWorkflowRuntime panel
         opens and shows live step progress — identical to a persistent workflow.
         """
-        import sys
 
         name      = (kwargs.get("name") or "Agent Temp Workflow").strip()
         desc      = (kwargs.get("description") or "").strip()
@@ -1053,7 +1052,7 @@ class AgentWorkflowBuilderTool(BaseTool):
             except Exception:
                 return False
 
-        _orig_stdout = sys.stdout
+        _mirror = None
         # Capture ONLY stdout into the workflow terminal. That is where the intended workflow
         # output lives: the engine's Rich `UI.event(...)` step markers (the Console has no
         # explicit file → it writes to the current sys.stdout), and the "[Coder] …" lines VAF's
@@ -1077,9 +1076,8 @@ class AgentWorkflowBuilderTool(BaseTool):
             # Shared, rate-capped mirror. interactive=False stops Rich from starting a
             # Live animation behind the Web UI: its redraws are what flooded the socket.
             # stdout ONLY here, deliberately - see the comment above about stderr.
-            sys.stdout = MirroredStdout(sys.stdout,
-                                        _send_wf_line if session_id else None,
-                                        interactive=False)
+            _mirror = MirroredStdout.install("stdout", _send_wf_line if session_id else None,
+                                             interactive=False)
             os.environ["VAF_IN_WORKFLOW_TERMINAL"] = "1"
             if _subagent_model:
                 os.environ["VAF_TOOL_MODEL"] = _subagent_model
@@ -1090,11 +1088,11 @@ class AgentWorkflowBuilderTool(BaseTool):
         except Exception as exc:
             _wf_exc = exc
         finally:
-            try:
-                sys.stdout.close_ticker()   # flush the tail before restoring
-            except Exception:
-                pass
-            sys.stdout = _orig_stdout
+            if _mirror is not None:
+                try:
+                    _mirror.uninstall("stdout")     # flushes the tail too
+                except Exception:
+                    pass
             if _prev_wf_terminal is None:
                 os.environ.pop("VAF_IN_WORKFLOW_TERMINAL", None)
             else:

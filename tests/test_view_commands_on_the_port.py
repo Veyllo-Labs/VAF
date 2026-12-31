@@ -453,7 +453,7 @@ def workflow_cli(monkeypatch):
     monkeypatch.setenv("VAF_SESSION_ID", "web-chat-w")
     monkeypatch.setattr(sys, "stdout", sys.stdout)
     monkeypatch.setattr(sys, "stderr", sys.stderr)
-    monkeypatch.setattr(wf_cli, "MirroredStdout", lambda stream, callback: stream)
+    monkeypatch.setattr(wf_cli, "MirroredStdout", lambda stream, callback, **k: stream)
     ended = []
     monkeypatch.setattr(wf_cli, "finish_terminal", lambda **kw: ended.append(kw))
     monkeypatch.setattr("vaf.core.subagent_debug.get_subagent_logger_from_env",

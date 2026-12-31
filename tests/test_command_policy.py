@@ -1495,11 +1495,18 @@ def test_a_drive_is_protected_from_removal(target):
     "D:/build", "D:/build/*", "'D:\\build'", "'C:\\Users\\alice\\project'",
     "C:/Users/alice/project/build", '"$BUILD_DIR"', "a:b", "c:build",
 ])
-def test_an_ordinary_removal_passes(target):
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+def test_an_ordinary_removal_passes(monkeypatch, target, windows):
     """A refusal cannot be confirmed away, so ordinary work must not meet one. MUTATIONS: allow
     the `*` rule below every root or below every folder of a drive; judge `$HOME/x` like `~/x`;
-    let _NAMED_HOME_RE take any character - red."""
-    assert classify_command(f"rm -rf {target}", profile="host").categories == []
+    let _NAMED_HOME_RE take any character - red. On Windows //?/ is a device path and noted as
+    one, which stops nothing in this profile. MUTATION: put share_path among the host profile's
+    blocked categories - red."""
+    from vaf.core import command_policy
+    monkeypatch.setattr(command_policy, "_windows_host", lambda: windows)
+    verdict = classify_command(f"rm -rf {target}", profile="host")
+    assert verdict.categories == (["share_path"] if windows and target.startswith("//?/") else [])
+    assert not verdict.blocked
 
 
 @pytest.mark.parametrize("cmd, named", [

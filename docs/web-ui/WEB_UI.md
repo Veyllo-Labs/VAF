@@ -939,7 +939,7 @@ The Code Viewer is a Monaco-based (VS Code engine) code editor in the right pane
 button (graduation-cap icon, next to the delete button, in the viewer's
 document list). It is disabled until the attachment indexing reports ready
 (`attachment_indexed`); the click is the confirmation and sends
-`learn_document_start {sessionId, name}`. The server resolves the PERSISTED
+`learn_document_start {sessionId, name, id}` (two attachments can have one name). The server resolves the PERSISTED
 file itself (a client-supplied path is never trusted: the document must carry a
 real path inside the session's attachments directory, to a file the account may
 read; the answer is `no_persisted_file` otherwise), gates on session

@@ -18,6 +18,7 @@ import base64
 import contextvars
 import json
 import mimetypes
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ import vaf.harness.web_interface as web_interface
 from _value_types import assert_conforms
 from test_agent_events_web_sink import ALICE, BOB, CHAT_A, _agent, _take, web  # noqa: F401 (fixture)
 from vaf.core import agent_events
+from vaf.core.attachment_list import document_id
 from vaf.harness.web_server import SubAgentStreamUpdate, WorkflowUpdate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,7 +106,7 @@ def _viewer(monkeypatch, tmp_path):
                         lambda self, path, **k: "hallo als Text")
     monkeypatch.setattr("vaf.memory.attachment_rag.index_session_attachments_sync",
                         lambda **k: None)
-    entry = {"name": "notes.txt", "content": "hallo als Text", "path": str(doc),
+    entry = {"id": document_id(os.path.realpath(doc)), "name": "notes.txt", "content": "hallo als Text", "path": str(doc),
              "data": base64.b64encode(b"hallo").decode("ascii"),
              "mimeType": mimetypes.guess_type(str(doc))[0]}
     return (lambda: DocumentViewerTool()._open_in_viewer(walk_allowed(str(doc)).start()),
@@ -128,7 +130,8 @@ def _cloud(monkeypatch, tmp_path):
     monkeypatch.setattr(cloud, "create_cloud_provider", lambda *a, **k: _Provider())
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
                         lambda self, path, **k: "Plan als Text")
-    entry = {"name": "plan.pdf", "content": "Plan als Text",
+    entry = {"id": document_id("cloud:nextcloud:acc-1:f-1"),
+             "name": "plan.pdf", "content": "Plan als Text",
              "data": base64.b64encode(b"%PDF-1.4").decode("ascii"),
              "mimeType": "application/pdf", "path": "Cloud (nextcloud): plan.pdf"}
     return (lambda: cloud._action_show_in_viewer("alice", "acc-1", "nextcloud", "f-1"),

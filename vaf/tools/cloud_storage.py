@@ -706,7 +706,9 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
         import base64
         import mimetypes
         mime_type = meta.mime_type or mimetypes.guess_type(meta.name)[0] or "application/octet-stream"
+        from vaf.core.attachment_list import document_id, with_ids
         new_doc = {
+            "id": document_id(f"cloud:{provider}:{account_id}:{file_id}"),
             "name": meta.name,
             "content": content,
             "data": base64.b64encode(raw).decode("ascii"),
@@ -733,8 +735,13 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
                                               name=f"Session {session_id}")
             if not getattr(session, "runtime_state", None):
                 session.runtime_state = {}
-            sidebar = session.runtime_state.get("sidebar_documents") or []
-            if any(d.get("name") == meta.name for d in sidebar):
+            stored = session.runtime_state.get("sidebar_documents") or []
+            sidebar = with_ids(stored)
+            # `path` names only the provider and the file's name here, so it decides only for
+            # an entry stored before documents had ids.
+            if any(d["id"] == new_doc["id"] for d in sidebar) or any(
+                    isinstance(d, dict) and not d.get("id") and d.get("path") == new_doc["path"]
+                    for d in stored):
                 return f'Document "{meta.name}" is already open in the Document Viewer (Anhänge).'
             sidebar.append(new_doc)
             session.runtime_state["sidebar_documents"] = sidebar

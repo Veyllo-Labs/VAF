@@ -32,6 +32,7 @@ import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
 import { refusalText as apiRefusalText } from '@/lib/apiRefusal';
+import { documentsToSend, mergeDocuments, restoreDocuments, type AnsweredDocument } from '@/lib/sidebarDocuments';
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
@@ -72,7 +73,7 @@ import { formatVersion } from '@/lib/version';
 import { decideAnnouncement, acknowledgedVersion, latestEntry, type AnnouncementKind } from '@/lib/changelog';
 import SubAgentWindow, { type BrowserViewState, type CoderViewState, type DocumentViewState, type LibrarianViewState, type ResearchViewState } from '@/components/SubAgentWindow';
 import DocumentEditor from '@/components/DocumentEditor';
-import DocumentViewer, { CHIP_BG_CLASSES, type InsertedSelectionRange } from '@/components/DocumentViewer';
+import DocumentViewer, { CHIP_BG_CLASSES, type DocumentViewerDocument, type InsertedSelectionRange } from '@/components/DocumentViewer';
 import CodeViewer, { isCodeFile, isTextFile } from '@/components/CodeViewer';
 import HtmlViewer, { isHtmlFile } from '@/components/HtmlViewer';
 import SpreadsheetViewer, { isSpreadsheetFile } from '@/components/SpreadsheetViewer';
@@ -3339,7 +3340,7 @@ function VAFDashboardContent() {
     const isStoppingGenerationRef = useRef(false);
     const sidebarListRef = useRef<HTMLDivElement>(null);
     const sidebarDocsSyncedForSessionRef = useRef<string | null>(null);
-    type DocumentViewerDoc = { id: string; name: string; mimeType?: string; data?: string; content?: string; htmlContent?: string; path?: string };
+    type DocumentViewerDoc = DocumentViewerDocument;
 
     const [ws, setWs] = useState<WebSocket | null>(null);
     const wsSocketRef = useRef<WebSocket | null>(null); // so cleanup can close when effect re-runs before async completes
@@ -4695,9 +4696,9 @@ function VAFDashboardContent() {
             if (isBinaryDoc) {
                 entry = { id: crypto.randomUUID(), name, mimeType, data: dataUri };
             } else if (isImage) {
-                entry = { id: crypto.randomUUID(), name, mimeType, content: dataUri, data: dataUri };
+                entry = { id: crypto.randomUUID(), name, mimeType, content: dataUri, data: dataUri, ownText: true };
             } else {
-                entry = { id: crypto.randomUUID(), name, mimeType, content: await blob.text(), data: dataUri };
+                entry = { id: crypto.randomUUID(), name, mimeType, content: await blob.text(), data: dataUri, ownText: true };
             }
             setDocumentViewerState(prev => {
                 const newList = [...prev.documents.filter(d => d.name !== name), entry];
@@ -4708,7 +4709,7 @@ function VAFDashboardContent() {
                     ws.send(JSON.stringify({
                         type: 'set_sidebar_documents',
                         sessionId: currentSessionId,
-                        documents: newList.filter(d => d.data).map(d => ({ name: d.name, data: d.data, mimeType: d.mimeType })),
+                        documents: documentsToSend(newList),
                     }));
                     sidebarDocsSyncedForSessionRef.current = currentSessionId;
                 }
@@ -7182,40 +7183,14 @@ function VAFDashboardContent() {
                     setInsertedSelections(prev => prev.filter((_, i) => i !== selectionIndex));
                 }
                 else if (data.type === 'sidebar_documents_set') {
-                    const contents = (data.contents || []) as Array<{ name: string; content: string; data?: string; mimeType?: string; htmlContent?: string; path?: unknown }>;
+                    const contents = (data.contents || []) as AnsweredDocument[];
                     const sid = data.sessionId || activeSessionId;
                     clearDocPreviewWait(sid);
-                    const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => {
-                        if (contents.length === 0) return { ...prev, documents: [] };
-                        return {
-                            ...prev,
-                            isOpen: true,
-                            documents: contents.map((c, i) => {
-                                const prevDoc = prev.documents[i];
-                                // Keep locally-loaded clean content (e.g. a workspace-opened
-                                // markdown file) for DISPLAY: the backend's extracted text is
-                                // LLM-formatted ("## File: <tmpname>" + a ``` code fence) and
-                                // would render as a code block. Normal attachments have no
-                                // local content, so they fall back to the backend extraction.
-                                const localContent = prevDoc?.name === c.name
-                                    && typeof prevDoc?.content === 'string' && prevDoc.content.length > 0
-                                    ? prevDoc.content : null;
-                                return {
-                                    ...(prevDoc || {}),
-                                    id: (prev.documents.length === contents.length && prevDoc?.name === c.name && prevDoc?.id)
-                                        ? prevDoc.id
-                                        : `doc-${i}-${crypto.randomUUID().slice(0, 8)}`,
-                                    name: c.name,
-                                    content: localContent ?? c.content ?? prevDoc?.content ?? '',
-                                    ...(c.data != null && { data: c.data }),
-                                    ...(c.mimeType != null && { mimeType: c.mimeType }),
-                                    ...(typeof c.htmlContent === 'string' && c.htmlContent.length > 0 && { htmlContent: c.htmlContent }),
-                                    // The persisted file: an attached workbook is drawn from it.
-                                    ...(typeof c.path === 'string' && { path: c.path }),
-                                };
-                            }),
-                        };
-                    };
+                    const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => ({
+                        ...prev,
+                        isOpen: contents.length > 0 || prev.isOpen,
+                        documents: mergeDocuments(prev.documents, contents, { stored: !data.error }),
+                    });
                     if (sid) setDocumentViewerStateForSession(sid, updater);
                     else setDocumentViewerState(updater);
                     if (contents.length > 0) {
@@ -7228,21 +7203,12 @@ function VAFDashboardContent() {
                     // Server sends previously-saved sidebar documents when a session is loaded
                     // (e.g. after page refresh). Only restore if the sidebar is currently empty
                     // so we don't overwrite a freshly-attached document.
-                    const contents = (data.contents || []) as Array<{ name: string; content: string; mimeType?: string; path?: unknown }>;
+                    const contents = (data.contents || []) as AnsweredDocument[];
                     const sid = data.sessionId || activeSessionId;
                     if (contents.length > 0) {
                         const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => {
                             if (prev.documents.length > 0) return prev; // already has docs, don't overwrite
-                            return {
-                                isOpen: true,
-                                documents: contents.map((c, i) => ({
-                                    id: `doc-${i}-${crypto.randomUUID().slice(0, 8)}`,
-                                    name: c.name,
-                                    content: c.content ?? '',
-                                    ...(c.mimeType != null && { mimeType: c.mimeType }),
-                                    ...(typeof c.path === 'string' && { path: c.path }),
-                                })),
-                            };
+                            return { isOpen: true, documents: restoreDocuments(contents) };
                         };
                         if (sid) setDocumentViewerStateForSession(sid, updater);
                         else setDocumentViewerState(updater);
@@ -9511,7 +9477,7 @@ function VAFDashboardContent() {
                     ws.send(JSON.stringify({
                         type: 'set_sidebar_documents',
                         sessionId: currentSessionId,
-                        documents: newList.map(d => ({ name: d.name, data: d.data, mimeType: d.mimeType })),
+                        documents: documentsToSend(newList),
                     }));
                     sidebarDocsSyncedForSessionRef.current = currentSessionId;
                 }
@@ -9567,7 +9533,7 @@ function VAFDashboardContent() {
             ws.send(JSON.stringify({
                 type: 'set_sidebar_documents',
                 sessionId: currentSessionId,
-                documents: newList.map(d => ({ name: d.name, data: d.data, mimeType: d.mimeType })),
+                documents: documentsToSend(newList),
             }));
             sidebarDocsSyncedForSessionRef.current = currentSessionId;
             return { ...prev, documents: newList };
@@ -9577,12 +9543,11 @@ function VAFDashboardContent() {
     const handleDocumentViewerRemove = (id: string) => {
         setDocumentViewerState(prev => {
             const newList = prev.documents.filter(d => d.id !== id);
-            const withData = newList.filter(d => d.data);
             if (ws && currentSessionId) {
                 ws.send(JSON.stringify({
                     type: 'set_sidebar_documents',
                     sessionId: currentSessionId,
-                    documents: withData.map(d => ({ name: d.name, data: d.data, mimeType: d.mimeType })),
+                    documents: documentsToSend(newList),
                 }));
             }
             return { ...prev, documents: newList };
@@ -9604,12 +9569,12 @@ function VAFDashboardContent() {
     useEffect(() => {
         if (!currentSessionId || !ws || sidebarDocsSyncedForSessionRef.current === currentSessionId) return;
         if (ws.readyState !== WebSocket.OPEN) return; // avoid "Still in CONNECTING state" when adding attachment early
-        const withData = documentViewerState.documents.filter(d => d.data);
-        if (withData.length === 0) return;
+        // A chat whose documents the server all has needs nothing: coming back to it sends no list.
+        if (documentViewerState.documents.every(d => d.saved)) return;
         ws.send(JSON.stringify({
             type: 'set_sidebar_documents',
             sessionId: currentSessionId,
-            documents: withData.map(d => ({ name: d.name, data: d.data, mimeType: d.mimeType })),
+            documents: documentsToSend(documentViewerState.documents),
         }));
         sidebarDocsSyncedForSessionRef.current = currentSessionId;
     }, [currentSessionId, ws, documentViewerState.documents]);
@@ -13075,12 +13040,13 @@ function VAFDashboardContent() {
                                     onDownload={safeDownloadFile}
                                     onEditSpreadsheet={openSpreadsheetEditor}
                                     canClose={!isIndexing}
-                                    onLearnDocument={(name) => {
+                                    onLearnDocument={(name, id) => {
                                         if (ws && currentSessionId) {
                                             ws.send(JSON.stringify({
                                                 type: 'learn_document_start',
                                                 sessionId: currentSessionId,
                                                 name,
+                                                id,
                                             }));
                                             setLearnDocStates(prev => ({ ...prev, [name]: 'learning' }));
                                         }

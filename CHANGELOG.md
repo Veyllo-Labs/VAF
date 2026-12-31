@@ -120,6 +120,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   smaller when at least 64 MiB in it are unused.
 - Deleting a chat discards its messages that still wait for your decision. Archiving it keeps them,
   and the automatic cleanup leaves such a chat alone.
+- For interfaces built on VAF: a document in `set_sidebar_documents` may carry an `id`, and one the
+  chat already has is kept without sending `data` again. The answers name each document's `id`, and
+  `learn_document_start` takes one. Existing interfaces keep working.
 
 ### Fixed
 
@@ -199,6 +202,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   a copy. Before, saving removed them without a word. The same holds for headers and footers that only
   the first page or the even pages have.
 - A save that failed is now said in every editor, also while another notice about the file is showing.
+- Attachments of a chat stay complete after the page is reloaded: adding a file no longer empties the
+  earlier ones, and removing one no longer removes the others. Two files of the same name are no longer
+  mixed up.
+- The agent reads the text of an attached OpenDocument file (`.odt`, `.ods`, `.odp`) from its
+  converted form, and says so when the converter is not running.
 
 ### Security
 

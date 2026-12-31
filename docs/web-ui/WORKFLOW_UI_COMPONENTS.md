@@ -178,7 +178,7 @@ See also: [DOCUMENT_EDITOR_NATIVE_DOCX.md](../documents/DOCUMENT_EDITOR_NATIVE_D
 - Header: title "Anhänge", dropdown to select current document, "Dokument hinzufügen" and per-document remove
 - Read-only extracted text (or image) for the selected document with persistent highlights
 - **Quote from document**: Selecting text inserts it as a quote chip above the chat input; each selection gets a distinct highlight color (dark, orange, pink, blue, green) and a matching chip; click chip to remove
-- Frontend sends `set_sidebar_documents` with document list; backend replies with `sidebar_documents_set`; `chat` messages include `sidebarDocuments` so the LLM receives attachment content
+- Frontend sends `set_sidebar_documents` with document list, each document with its `id` and with its `data` only while the chat does not have it yet (`web/lib/sidebarDocuments.ts`); backend replies with `sidebar_documents_set`; `chat` messages include `sidebarDocuments` so the LLM receives attachment content
 - State is stored per session (`sessionViewerState`); not cleared on `history_update`
 - User messages show an "Anhänge" indicator (document names) under the bubble when the panel is closed
 
@@ -195,7 +195,7 @@ The attachments panel (paperclip). Displays uploaded documents with:
 - **Document list**: Collapsible sidebar (overlays when expanded; compact strip when collapsed)
 - **Quote from document**: Text selection inserts a chip; each selection gets a distinct highlight color
 
-Backend `sidebar_documents_set` payload: `contents: [{ name, content, data?, mimeType?, htmlContent? }]`. With Gotenberg, Office docs are converted to PDF for native display. Fallback: `htmlContent` for Office, or mammoth.js for DOCX when `data` is present.
+Backend `sidebar_documents_set` payload: `contents: [{ id, name, content, data?, mimeType?, htmlContent?, path?, kept? }]` (fields in [WEBUI_WEBSOCKET_FLOW.md](WEBUI_WEBSOCKET_FLOW.md)). With Gotenberg, Office docs are converted to PDF for native display. Fallback: `htmlContent` for Office, or mammoth.js for DOCX when `data` is present.
 
 **Shared exports:** `InsertedSelectionRange`, `DocumentViewerDocument`, `CHIP_BG_CLASSES`, `INSERTION_COLOR_CLASSES` for use by DocumentEditor and chat input chips.
 
@@ -227,7 +227,7 @@ Backend `sidebar_documents_set` payload: `contents: [{ name, content, data?, mim
 | `subagent_output_stream` | Sub-agent output (routed to workflow terminal when running) |
 | `document_ready` | Open DocumentEditor with generated file |
 | `set_sidebar_documents` | Client → Server: set/clear sidebar documents for Document Viewer (attachments panel) |
-| `sidebar_documents_set` | Server → Client: extracted contents (`name`, `content`, optional `data`, `mimeType`, `htmlContent`) for Document Viewer display |
+| `sidebar_documents_set` | Server → Client: extracted contents (`id`, `name`, `content`, optional `data`, `mimeType`, `htmlContent`) for Document Viewer display |
 
 ## Store Structure
 

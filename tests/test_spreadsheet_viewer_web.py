@@ -927,10 +927,13 @@ def test_page_wiring():
     assert "spreadsheetViewerState.isOpen" in src[src.index("const anyViewerOpen ="):src.index("const anyDockPanelOpen =")]
     assert src.count("documentEditorState.isOpen || documentViewerState.isOpen") == 1
     assert len(re.findall(r"!documentEditorState\.isOpen && !documentViewerState\.isOpen", src)) == 0
-    for handler in ("sidebar_documents_set", "sidebar_documents_restored"):
+    # An attached workbook is drawn from its `path`, so both frames must carry it on. That they do
+    # is run in tests/test_sidebar_documents_web.py; here, that the page uses that code.
+    for handler, call in (("sidebar_documents_set", "mergeDocuments(prev.documents, contents"),
+                          ("sidebar_documents_restored", "restoreDocuments(contents)")):
         body = src[src.index(f"else if (data.type === '{handler}')"):]
         body = body[:body.index("else if (data.type ===", 10)]
-        assert "...(typeof c.path === 'string' && { path: c.path })" in body, handler
+        assert call in body, handler
     assert src.count("onDownload={safeDownloadFile}") == 3
     # Every session transition closes the workbook of the chat before.
     assert re.search(r"spreadsheetSessionRef\.current = currentSessionId;\s+if \(previous === null\) return;\s+"

@@ -70,6 +70,10 @@ export type DocumentViewerDocument = {
      *  the spreadsheet viewer from it. Without a saved file it holds the server's "no local
      *  path" sentence, which is not a path. */
     path?: string;
+    /** The chat has it: a list sent to the server names it without its bytes. */
+    saved?: boolean;
+    /** `content` is the file's own text, loaded by the page, not the server's reading of it. */
+    ownText?: boolean;
 };
 
 /** One inserted selection: text plus range in a specific document, for persistent highlight. */
@@ -103,7 +107,7 @@ export type DocumentViewerProps = {
     /** Start the batched learn job for one document (by NAME - the server resolves
      *  the persisted file itself; a client-supplied path is never trusted). The
      *  button appears once indexing is ready; the click is the confirmation. */
-    onLearnDocument?: (name: string) => void;
+    onLearnDocument?: (name: string, id: string) => void;
     /** Per-document learn state (keyed by name), driven by learn_state frames. */
     learnStates?: Record<string, 'learning' | 'learned' | 'error' | undefined>;
     /** DURABLE "indexing finished this session": the transient indexStatus
@@ -647,6 +651,9 @@ export default function DocumentViewer({
     const hasDocuments = documents.length > 0;
     // A workbook card is as wide as the panel (no page width), so the open list needs room.
     const hasSheetCard = documents.some(doc => sheetPathOf(doc) !== null);
+    // A page can be scrolled clear of the open list; one line that says why there is no page
+    // would run under it.
+    const hasReasonOnly = documents.some(doc => !!doc.htmlContent && !doc.data);
     useEffect(() => {
         const el = contentAreaRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
@@ -738,7 +745,8 @@ export default function DocumentViewer({
                         // A workbook card spans the panel: the open list would cover its
                         // toolbar, its scrollbar and its right columns, so its width is
                         // kept free (a page-like card is centred and clears it).
-                        listExpanded && hasSheetCard && 'lg:pr-[280px]'
+                        listExpanded && hasSheetCard && 'lg:pr-[280px]',
+                        listExpanded && hasReasonOnly && 'md:pr-[280px]'
                     )}
                 >
                     <div className="flex h-12 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 shrink-0">
@@ -968,7 +976,7 @@ export default function DocumentViewer({
                                                 type="button"
                                                 onClick={(e) => {
                                                     e.stopPropagation();
-                                                    if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') onLearnDocument(doc.name);
+                                                    if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') onLearnDocument(doc.name, doc.id);
                                                 }}
                                                 disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}
                                                 className="rounded p-1 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"

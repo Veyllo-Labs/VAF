@@ -39,6 +39,7 @@ from vaf.cli import history as _terminal_history  # noqa: F401
 import json
 from vaf.core.config import Config, is_admin_identity
 from vaf.core import inference_profile as _inference_profile
+from vaf.core.attachment_list import document_id, match, with_ids
 from vaf.core.channels import CHAT_SESSION_PREFIXES
 from vaf.core.channel_secrets import has_channel_secret
 from vaf import __version__
@@ -2041,7 +2042,7 @@ def _open_question(loaded, sid: str) -> Optional[dict]:
 def _sidebar_restored(loaded, sid: str) -> Optional[dict]:
     """The chat's sidebar documents, without their base64 data (too large): the page shows the
     attached names again from these slim entries."""
-    saved = (getattr(loaded, "runtime_state", None) or {}).get("sidebar_documents") or []
+    saved = _stored_sidebar_documents(loaded)
     if not saved:
         return None
     return {
@@ -3277,7 +3278,8 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
     """Open a freshly-created report (e.g. from research_agent) in the Document Viewer (sidebar) rather
     than the editor: render + RAG-index it like an attachment and broadcast sidebar_documents_set so the
     read-only viewer shows it. Mirrors the set_sidebar_documents WS handler. Existing sidebar attachments
-    are preserved (merge + de-dup by name); falls back silently if anything fails.
+    are preserved, one of the same name too; the same report opened again takes the place it had. Falls
+    back silently if anything fails.
 
     It never creates the chat. The request names no account (the poster is a loopback
     sub-agent, see `receive_workflow_update`), so an owner written here would be a guess, and
@@ -3317,7 +3319,8 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
         # Without a session id broadcast_to_session would widen to every connection, so
         # no event goes out then (the route always passes one).
         contents = await process_files_to_sidebar_list(
-            [{"name": name, "data": data_b64, "mimeType": mime}], user_scope_id=user_scope_id,
+            [{"id": document_id(os.path.realpath(p)), "name": name, "data": data_b64,
+              "mimeType": mime}], user_scope_id=user_scope_id,
             notify=(functools.partial(manager.broadcast_to_session, session_id)
                     if session_id else None))
         if not contents:
@@ -3327,12 +3330,14 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
             raise PermissionError("the chat belongs to another account now")
         if not getattr(loaded, "runtime_state", None):
             loaded.runtime_state = {}
-        existing = [d for d in (loaded.runtime_state.get("sidebar_documents") or []) if d.get("name") != name]
+        existing = _stored_sidebar_documents(loaded)
+        new = contents[0]
+        at = next((i for i, d in enumerate(existing) if d["id"] == new["id"]), len(existing))
         # Persist a SLIM copy (drop the big base64 'data') to keep the session JSON small, but BROADCAST the
         # full contents WITH 'data' (the Gotenberg-rendered PDF). Without 'data' the viewer falls back to the
         # raw extracted text; with it, the docx renders natively as A4 pages -- exactly like a manual attach.
-        slim_new = [{k: v for k, v in c.items() if k != "data"} for c in contents]
-        loaded.runtime_state["sidebar_documents"] = existing + slim_new
+        existing[at:at + 1] = [_slim_sidebar_document(new)]
+        loaded.runtime_state["sidebar_documents"] = existing
         session_mgr.save(loaded, sync_state=False)
         if bool(Config.get("attachment_rag_enabled", False)):
             try:
@@ -3342,7 +3347,7 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
                 log("WebServer", f"report viewer RAG index failed: {e}")
         await manager.broadcast_to_session(session_id, {
             "type": "sidebar_documents_set",
-            "contents": existing + contents,
+            "contents": existing[:at] + [new] + existing[at + 1:],
             "sessionId": session_id,
         })
     except Exception as e:
@@ -8511,7 +8516,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                         stored=_stored_sidebar_documents(_chat))
                                     manager.record_live(session_id, {"type": "sidebar_documents_set"})
                                     if contents:
-                                        _slim = [{k: v for k, v in doc.items() if k != "data"} for doc in contents]
+                                        _slim = [_slim_sidebar_document(doc) for doc in contents]
                                         loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
                                                                          name=f"Session {session_id}")
                                         if not getattr(loaded, "runtime_state", None):
@@ -8658,6 +8663,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     session_id = cmd.get("sessionId") or manager.get_session_for_connection(websocket)
                     user_scope_id = manager.get_connection_user(websocket)
                     doc_name = str(cmd.get("name") or "").strip()
+                    # The document's `id` when the client sends one: two attachments can
+                    # have the same name.
+                    doc_id = cmd.get("id")
 
                     def _deny(reason: str):
                         return websocket.send_json({
@@ -8677,11 +8685,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # session's attachments dir - never a client-supplied path.
                     _doc_path = ""
                     try:
-                        _docs = ((getattr(_loaded_sess, "runtime_state", None) or {})
-                                 .get("sidebar_documents") or [])
-                        for _d in _docs:
-                            if str((_d or {}).get("name") or "") == doc_name:
-                                _doc_path = str((_d or {}).get("path") or "")
+                        for _d in _stored_sidebar_documents(_loaded_sess):
+                            if (_d["id"] == doc_id if doc_id
+                                    else str(_d.get("name") or "") == doc_name):
+                                _doc_path = str(_d.get("path") or "")
                                 break
                     except Exception:
                         _doc_path = ""
@@ -8902,9 +8909,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 continue
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}
-                            # Strip base64 data before persisting to session runtime_state.
-                            # The 'data' field can be 10-25 MB for large PDFs, bloating the
-                            # session JSON file and slowing every subsequent session read/write.
+                            # Stored without the base64 data (see _slim_sidebar_document).
                             # The frontend already received 'data' in the WS response below;
                             # the headless_runner only needs 'content' (extracted text).
                             def _sanitize_str(s):
@@ -8915,7 +8920,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 return s.encode("utf-8", errors="replace").decode("utf-8")
                             _slim = [
                                 {k: (_sanitize_str(v) if k == "content" else v)
-                                 for k, v in doc.items() if k != "data"}
+                                 for k, v in _slim_sidebar_document(doc).items()}
                                 for doc in contents
                             ]
                             loaded.runtime_state["sidebar_documents"] = _slim
@@ -12423,8 +12428,14 @@ def _discard_sidebar_uploads(contents, session_id, user_scope_id) -> int:
 
 
 def _stored_sidebar_documents(chat) -> list:
-    """The attachments a chat has saved, or none."""
-    return list((getattr(chat, "runtime_state", None) or {}).get("sidebar_documents") or [])
+    """The attachments a chat has saved, each with its `id`, or none."""
+    return with_ids((getattr(chat, "runtime_state", None) or {}).get("sidebar_documents"))
+
+
+def _slim_sidebar_document(entry: dict) -> dict:
+    """An answered attachment as the chat stores it: without the bytes, which can be 10-25 MB
+    in the chat's file, and without `kept`, which says something about one answer only."""
+    return {k: v for k, v in entry.items() if k not in ("data", "kept")}
 
 
 def _is_pdf_named_office(data: bytes, suffix: str) -> bool:
@@ -12438,17 +12449,26 @@ def _is_pdf_named_office(data: bytes, suffix: str) -> bool:
 async def process_files_to_sidebar_list(files: list, session_id: str = None,
                                         *, user_scope_id, notify=None, stored=()) -> list:
     """
-    Process uploaded files and return a list of {name, content, data?, mimeType?, path?} for sidebar_documents.
+    Process uploaded files and return a list of {id, name, content, data?, mimeType?, path?} for sidebar_documents.
     Uses same Librarian extraction as process_uploaded_files.
     Passes through data (base64) and mimeType for PDF display.
 
-    A client sends the whole list again when it changes, each document as it was answered. An
-    Office file shown as the PDF made of it so comes back as that PDF under its Office name.
-    `stored` is the chat's own list as saved, handed over by a caller that opened the chat for
-    this account: an entry of the same name whose `previewSha256` is the digest of these bytes
-    is answered with its stored text and path, nothing read, converted or saved again. The
-    digest, not the name, decides, so of two files of one name neither gets the other's text.
-    A PDF under an Office name that matches no entry is taken for the PDF it is.
+    A client sends the whole list again when it changes. `stored` is the chat's own list as
+    saved (`_stored_sidebar_documents`), handed over by a caller that opened the chat for this
+    account. An entry that names one of those documents (`attachment_list.match`: by `id`, or by
+    name when it has neither an id nor `data`) is answered with the stored fields and `kept`,
+    without `data`: nothing is read, converted or saved again, and whatever else the client
+    says about it is ignored. An entry that names a document the chat no longer has is left out.
+
+    A client that knows no ids sends each document again as it was answered. An Office file
+    shown as the PDF made of it so comes back as that PDF under its Office name: an entry of
+    the same name whose `previewSha256` is the digest of these bytes is answered with its
+    stored text and path. The digest, not the name, decides, so of two files of one name
+    neither gets the other's text. A PDF under an Office name that matches no entry is taken
+    for the PDF it is.
+
+    An OpenDocument file has no reader here, so its text is read from the PDF made of it, and
+    without one `content` says why there is none.
 
     An Office document's preview waits in the `gotenberg` queue under `user_scope_id`, and
     every document is read under it too. It is required and keyword-only: None is the local
@@ -12485,12 +12505,38 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
         except Exception:
             attach_dir = None
 
+    async def _text_of(path: str) -> str:
+        """The file's text for the agent."""
+        from vaf.tools.librarian import LibrarianTool
+        librarian = LibrarianTool()
+        # Run in a thread - PDF parsing (PyPDF2) is CPU-bound and blocks the
+        # event loop, which delays WebSocket streaming for the entire duration.
+        # Under the uploader's scope, as process_uploaded_files reads.
+        text = await asyncio.to_thread(
+            lambda: librarian._read_file(Path(path), True, queue_key=user_scope_id))
+        # Strip lone Unicode surrogates (e.g. \u{DE16} from PDF emoji).
+        # They survive json.dumps but crash UTF-8 encoding in WebSocket sends,
+        # session file writes, and API request serialization.
+        return (text or "").encode("utf-8", errors="replace").decode("utf-8")
+
     results = []
-    renderings = [doc for doc in stored if isinstance(doc, dict) and doc.get("previewSha256")]
-    for file_obj in files:
+    stored = with_ids(stored)
+    matches = match(files, stored)
+    kept_ids = {m.kept["id"] for m in matches if m.kept is not None}
+    renderings = [doc for doc in stored
+                  if doc.get("previewSha256") and doc["id"] not in kept_ids]
+    for file_obj, meant in zip(files, matches):
+        if meant.kept is not None:
+            results.append({**_slim_sidebar_document(meant.kept), "kept": True})
+            continue
+        if not meant.new_id:
+            log("WebServer", "sidebar_documents: left out an entry the chat no longer has")
+            continue
+        new_id = meant.new_id
+        sent_name = str(file_obj.get("name") or "unknown")
         try:
-            filename = file_obj.get("name", "unknown")
-            file_data = file_obj.get("data", "")
+            filename = sent_name
+            file_data = file_obj["data"]
             mime_type = file_obj.get("mimeType", "")
 
             base64_part = file_data
@@ -12512,6 +12558,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
             # dropped the whole connection with no message.
             if len(decoded_data) > _MAX_ATTACH_BYTES:
                 results.append({
+                    "id": new_id,
                     "name": filename,
                     "content": (f"[ERROR] {filename} exceeds the "
                                 f"{_MAX_ATTACH_BYTES // (1024 * 1024)} MB upload limit "
@@ -12532,6 +12579,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
             _verdict = _inspect_attachment(decoded_data, filename, "web_chat")
             if _verdict.blocked:
                 results.append({
+                    "id": new_id,
                     "name": filename,
                     "content": f"[BLOCKED] {_verdict.message(filename)}",
                     "path": "Blocked by the security scanner (not saved)",
@@ -12540,8 +12588,11 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
 
             if _is_pdf_named_office(decoded_data, file_ext):
                 digest = hashlib.sha256(decoded_data).hexdigest()
-                own = next((doc for doc in renderings if doc.get("name") == filename
-                            and doc["previewSha256"] == digest), None)
+                # Only for a client without ids: one that sends an id of its own waits for
+                # the answer under that id.
+                own = None if file_obj.get("id") == new_id else next(
+                    (doc for doc in renderings if doc.get("name") == filename
+                     and doc["previewSha256"] == digest), None)
                 if own is not None:
                     renderings.remove(own)
                     results.append({**own, "data": base64_part, "mimeType": "application/pdf"})
@@ -12553,21 +12604,12 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                 temp_path = temp_file.name
 
             try:
-                from vaf.tools.librarian import LibrarianTool
-                librarian = LibrarianTool()
-                # Run in a thread — PDF parsing (PyPDF2) is CPU-bound and blocks the
-                # event loop, which delays WebSocket streaming for the entire duration.
-                # Under the uploader's scope, as process_uploaded_files reads.
-                content = await asyncio.to_thread(
-                    lambda: librarian._read_file(Path(temp_path), True, queue_key=user_scope_id))
-                # Strip lone Unicode surrogates (e.g. \u{DE16} from PDF emoji).
-                # They survive json.dumps but crash UTF-8 encoding in WebSocket sends,
-                # session file writes, and API request serialization.
-                if content:
-                    content = content.encode("utf-8", errors="replace").decode("utf-8")
+                suf = file_ext.lower()
+                opendocument = _PREVIEW_KINDS.get(suf) == "OpenDocument"
+                content = "" if opendocument else await _text_of(temp_path)
 
                 # Classify content type for diagnostics
-                _ctype = "TEXT"
+                _ctype = "FROM_PREVIEW" if opendocument else "TEXT"
                 if "[ERROR]" in (content or "")[:80]:
                     _ctype = "ERROR"
                 elif ("[No text layer" in (content or "")[:400]
@@ -12602,6 +12644,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                         log("WebServer", f"attach document to file failed ({filename}): {_pe}")
 
                 entry = {
+                    "id": new_id,
                     "name": filename,
                     "content": (content or "") + _advisory_note(_verdict),
                     "path": persisted_path or "Hochgeladen über Web-UI (kein lokaler Pfad)",
@@ -12610,7 +12653,6 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     entry["data"] = base64_part
                 if mime_type:
                     entry["mimeType"] = mime_type
-                suf = file_ext.lower()
                 # A workbook with a real path is drawn by the spreadsheet viewer from that
                 # path (/api/file/xlsx-model): no preview is converted for it, which saves a
                 # Gotenberg slot and seconds per upload for a picture nobody would see.
@@ -12625,8 +12667,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     entry.pop("mimeType", None)
                     entry["htmlContent"] = _preview_html(
                         f"<p>{_escape_html(filename)}: {_escape_html(refusal)}</p>")
-                    if _PREVIEW_KINDS[suf] == "OpenDocument":
-                        # No reader of its own: the text above is the package read as text.
+                    if opendocument:
                         entry["content"] = (f"[ERROR] {filename}: {refusal}"
                                             + _advisory_note(_verdict))
                 elif converted:
@@ -12695,6 +12736,22 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                                 entry["htmlContent"] = _preview_html(html_body)
                         except Exception as e:
                             log("WebServer", f"Office to HTML failed for {filename}: {e}")
+                    if opendocument:
+                        if pdf_bytes:
+                            with tempfile.NamedTemporaryFile(prefix="vaf_", suffix=".pdf",
+                                                             delete=False) as pdf_file:
+                                pdf_file.write(pdf_bytes)
+                            try:
+                                text = await _text_of(pdf_file.name)
+                            finally:
+                                os.unlink(pdf_file.name)
+                        elif preview_busy:
+                            text = (f"[ERROR] {filename}: the document converter is busy. "
+                                    "Attach the file again in a moment.")
+                        else:
+                            text = (f"[ERROR] {filename}: this OpenDocument file cannot be read "
+                                    "while the document converter is not running.")
+                        entry["content"] = text + _advisory_note(_verdict)
                 results.append(entry)
             finally:
                 try:
@@ -12703,11 +12760,12 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     pass
         except Exception as e:
             import traceback as _tb2
-            err_name = file_obj.get("name", "unknown")
+            err_name = sent_name
             if _is_temp_like_filename(err_name):
                 err_name = "Dokument" + (Path(err_name).suffix or ".txt")
             log_attachment("FILE_ERROR", name=err_name, error=str(e), tb=_tb2.format_exc()[-300:])
             results.append({
+                "id": new_id,
                 "name": err_name,
                 "content": f"[ERROR] Failed to process file: {describe_error(e)}",
                 "path": "Hochgeladen über Web-UI (kein lokaler Pfad)",

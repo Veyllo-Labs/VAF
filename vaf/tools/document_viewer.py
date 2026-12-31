@@ -12,6 +12,7 @@ Two tools for the Web UI document panel:
 """
 import base64
 import mimetypes
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -133,6 +134,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
 
         try:
             from vaf.core.agent_events import publish
+            from vaf.core.attachment_list import document_id, with_ids
             from vaf.core.subagent_ipc import get_current_session_id
             from vaf.core.path_jail import PathEscape, describe_error
             from vaf.core.session import SessionManager
@@ -160,8 +162,9 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
                 raw = f.read()
         except (PathEscape, OSError) as e:
             return f"Error: Could not read file: {describe_error(e)}"
-        new_doc = {"name": name, "content": content, "path": str(path),
-                   "data": base64.b64encode(raw).decode("ascii")}
+        # The file, not its name, is what can be open already.
+        new_doc = {"id": document_id(os.path.realpath(path)), "name": name, "content": content,
+                   "path": str(path), "data": base64.b64encode(raw).decode("ascii")}
         mime_type, _ = mimetypes.guess_type(str(path))
         if mime_type:
             new_doc["mimeType"] = mime_type
@@ -174,8 +177,8 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
                                               name=f"Session {session_id}")
             if not getattr(session, "runtime_state", None):
                 session.runtime_state = {}
-            sidebar = session.runtime_state.get("sidebar_documents") or []
-            if any(d.get("name") == name for d in sidebar):
+            sidebar = with_ids(session.runtime_state.get("sidebar_documents"))
+            if any(d["id"] == new_doc["id"] or d.get("path") == new_doc["path"] for d in sidebar):
                 return f'Document "{name}" is already open in the Document Viewer (Anhänge).'
             sidebar.append(new_doc)
             session.runtime_state["sidebar_documents"] = sidebar

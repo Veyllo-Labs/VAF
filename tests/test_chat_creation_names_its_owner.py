@@ -307,7 +307,8 @@ def test_a_document_in_a_message_is_looked_up_in_the_chats_own_list(web, monkeyp
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and not web.tq.is_busy_for_session(FRESH):
             time.sleep(0.02)
-    assert seen == [[own]]
+    (stored,), = seen
+    assert stored == {**own, "id": stored["id"]}
 
 
 # ── T3: the tools ─────────────────────────────────────────────────────────────────────────

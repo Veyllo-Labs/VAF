@@ -229,10 +229,11 @@ def _odt_bytes():
     return buf.getvalue()
 
 
-def test_busy_odt_shows_its_text(upload, monkeypatch):
-    """An ODT has no HTML converter of its own: on busy it carries no htmlContent, so
-    the viewer shows its extracted text, and never the "not reachable" literal, which
-    would not be true. MUTATION: keep the German literal on busy - red."""
+def test_busy_odt_says_the_converter_is_busy(upload, monkeypatch):
+    """An ODT has no reader and no HTML converter of its own: on busy it carries no
+    htmlContent, so the viewer shows the sentence the agent gets too, and never the "not
+    running" one, which would not be true. MUTATIONS: read the file itself - red; one sentence
+    for both cases - red."""
     from vaf.harness import web_server as ws
 
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
@@ -242,7 +243,8 @@ def test_busy_odt_shows_its_text(upload, monkeypatch):
                             "application/vnd.oasis.opendocument.text")
     entry = out[0]
     assert "htmlContent" not in entry, entry.get("htmlContent")
-    assert entry["content"].startswith("extracted text of the document")
+    assert entry["content"] == ("[ERROR] notes.odt: the document converter is busy. "
+                                "Attach the file again in a moment.")
     assert entry["mimeType"] == "application/vnd.oasis.opendocument.text"
 
 
@@ -745,7 +747,8 @@ class _Renderings:
 
 
 def _again(entries, stored):
-    """The list as the page sends it when it changes: each document as it was answered."""
+    """The list as a client that knows no ids sends it when it changes: each document as it was
+    answered. (VAF's page names the ones the chat has: tests/test_attachment_identity.py.)"""
     from vaf.harness import web_server as ws
     return asyncio.run(ws.process_files_to_sidebar_list(
         [{k: entry[k] for k in ("name", "data", "mimeType")} for entry in entries],
@@ -783,7 +786,7 @@ def test_of_two_files_of_one_name_each_keeps_its_own_text(upload, monkeypatch, t
     assert _again([one, two], [one, two]) == [one, two]
     assert _again([two], [one, two]) == [two]
     assert _again([two, one], [one, two]) == [two, one]
-    twin = {**one, "path": two["path"]}
+    twin = {**one, "id": two["id"], "path": two["path"]}
     assert _again([one, twin], [one, twin]) == [one, twin]
 
 

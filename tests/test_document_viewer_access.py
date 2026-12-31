@@ -265,3 +265,29 @@ def test_the_scope_still_reaches_attachment_indexing(tmp_path, monkeypatch, sess
     assert indexed.get("user_scope_id") == SCOPE, (
         "indexing ran without the caller's scope, so what it learns is filed under nobody"
     )
+
+
+# ── which file is open already ───────────────────────────────────────────────
+
+def test_a_second_file_of_the_same_name_opens_too(tmp_path, monkeypatch, session):
+    """"Already open" is said of the file, however its path is written, also for an entry stored
+    before documents had ids. MUTATIONS: decide by name - red; by id alone - red."""
+    home = tmp_path / "home"
+    one, two = (home / "Documents" / folder / "report.txt" for folder in ("a", "b"))
+    for path in (one, two):
+        path.parent.mkdir(parents=True)
+        path.write_text(f"in {path.parent.name}")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(pathlib.Path, "home", staticmethod(lambda: home))
+
+    assert "has been opened" in _open(one, session)[0]
+    result, docs, _ = _open(two, session)
+    assert "has been opened" in result
+    assert [base64.b64decode(d["data"]) for d in docs] == [b"in a", b"in b"]
+    assert docs[0]["id"] != docs[1]["id"] and docs[0]["name"] == docs[1]["name"]
+
+    assert "already open" in _open(two.parent / "." / "report.txt", session)[0]
+    for doc in session.runtime_state["sidebar_documents"]:
+        del doc["id"]
+    result, docs, _ = _open(two, session)
+    assert "already open" in result and len(docs) == 2

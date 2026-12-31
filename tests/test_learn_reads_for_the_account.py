@@ -74,10 +74,12 @@ def _pages(text: str, count: int):
 def store(accounts, monkeypatch):
     """What reached the database (``texts``, ``scopes``, ``offsets``), what was deleted, and
     what was spawned. ``after(n)`` is called once the n-th batch is stored."""
-    seen = SimpleNamespace(texts=[], scopes=[], offsets=[], deleted=[], spawned=[],
+    seen = SimpleNamespace(texts=[], scopes=[], origins=[], offsets=[], deleted=[], spawned=[],
                            after=lambda _n: None, inline=False, owner=None)
 
-    async def ingest(_db, *, content_markdown, user_scope_id, section_offset=0, **_kwargs):
+    async def ingest(_db, *, content_markdown, user_scope_id, section_offset=0,
+                     request_origin=None, **_kwargs):
+        seen.origins.append(request_origin)
         seen.texts.append(content_markdown)
         seen.scopes.append(user_scope_id)
         seen.offsets.append(section_offset)
@@ -595,3 +597,37 @@ def test_the_checksum_is_of_the_whole_open_file():
     fh = io.BytesIO(b"abc" * 1000)
     fh.seek(5)
     assert file_sha256(fh) == hashlib.sha256(b"abc" * 1000).hexdigest()
+
+
+# -- who asked for it ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("lane", ["a file", "text only"])
+@pytest.mark.parametrize("asked_by", ["veyllo_app", None])
+def test_what_another_agent_asked_to_learn_carries_its_origin(accounts, store, monkeypatch,
+                                                              lane, asked_by):
+    """The chat's attachments, through the real dispatcher: with a file (the learn job, in a
+    child) and with the stored text alone. An origin among the model's own arguments counts for
+    nothing. MUTATION: drop "request_origin" from the tool's `identity_kwargs` - red; leave it out
+    of either call in `LearnAttachedKnowledgeTool.run` - red for that lane; hand over a fixed
+    value - red."""
+    from vaf.core.tool_dispatch import ToolCaller
+    path = _pair(accounts)
+    document = {"name": "Book", "path": str(path) if lane == "a file" else "", "content": MINE}
+    monkeypatch.setattr("vaf.core.session.SessionManager.load", lambda _self, _chat: SimpleNamespace(
+        runtime_state={"sidebar_documents": [document]}))
+    monkeypatch.setattr("vaf.core.trust.get_tool_policy", lambda *_a, **_k: "always")
+
+    class _WithAgent(LearnAttachedKnowledgeTool):
+        """`_agent` is the chat agent's own lane key; the caller here has no agent to give."""
+        def run(self, **kwargs):
+            return super().run(**{**kwargs, "_agent": AGENT})
+
+    tool = _WithAgent()
+    answer = ToolCaller({tool.name: tool}, user_scope_id=ALICE, user_role="user", session_id=CHAT,
+                        request_origin=asked_by).execute(
+        tool.name, {"confirm_learn": True, "request_origin": "somebody"})
+    if lane == "a file":
+        [(payload, env)] = store.spawned
+        answer = _child(payload, env)
+    assert "Learned" in answer
+    assert store.texts == [MINE] and store.origins == [asked_by]

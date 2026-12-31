@@ -61,7 +61,7 @@ For active Web UI work with attached documents, VAF uses a **separate ephemeral 
 | Mechanism | What it does | Where it's documented |
 |-----------|--------------|------------------------|
 | **Attachment index (ephemeral)** | On sidebar document updates, extracted content is indexed with `source=attachment_ephemeral`, scoped by `session_id + user_scope_id`, and expires via TTL (default 24h). Retrieval injects top-k snippets into the current turn. | [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md), [WEBUI_WEBSOCKET_FLOW.md](../web-ui/WEBUI_WEBSOCKET_FLOW.md) |
-| **learn_attached_knowledge tool** | Transfers selected attachment knowledge into long-term memory only after explicit confirmation (`confirm_learn=true`). Created memories use `type=knowledge` and origin metadata (attachment transfer). | [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md), tool `learn_attached_knowledge` |
+| **learn_attached_knowledge tool** | Transfers selected attachment knowledge into long-term memory only after explicit confirmation (`confirm_learn=true`). Created memories use `type=knowledge` and origin metadata (attachment transfer); learned at the request of the Veyllo App's agent they also carry `metadata.origin`, as with `learn_document`. | [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md), tool `learn_attached_knowledge` |
 
 **Effect over time:** During active sessions, large attachments are handled via snippet retrieval (not full prepend), reducing token pressure. Important knowledge can be promoted intentionally into durable memory as `knowledge` nodes.
 

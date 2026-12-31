@@ -71,7 +71,7 @@ def _drive_transfer(make_transfer) -> "int | str":
 class LearnAttachedKnowledgeTool(BaseTool):
     name = "learn_attached_knowledge"
     category    = "memory"
-    identity_kwargs = ("user_scope_id", "user_role", "session_id")
+    identity_kwargs = ("user_scope_id", "user_role", "session_id", "request_origin")
     permission_level = "write"
     side_effect_class = "irreversible"
     description = (
@@ -115,6 +115,9 @@ class LearnAttachedKnowledgeTool(BaseTool):
         except ValueError as e:
             return f"Error: {e}"
 
+        # Who asked, when it was another agent: every memory made here carries it.
+        request_origin = kwargs.get("request_origin") or None
+
         max_items = int(kwargs.get("max_items", 3) or 3)
         max_items = max(1, min(10, max_items))
         title_prefix = (kwargs.get("title") or "Attachment knowledge").strip()
@@ -157,6 +160,7 @@ class LearnAttachedKnowledgeTool(BaseTool):
                     user_scope_id=kwargs.get("user_scope_id"),
                     user_role=kwargs.get("user_role"),
                     session_id=session_id,
+                    request_origin=request_origin,
                     _agent=kwargs.get("_agent"),
                 ))
             if not entries:
@@ -216,6 +220,7 @@ class LearnAttachedKnowledgeTool(BaseTool):
                         extra_tags=tags,
                         attachment_name=att_name,
                         session_id=session_id,
+                        request_origin=request_origin,
                     )
                     created += int(res.get("created", 0))
             _emit_cursor("end")

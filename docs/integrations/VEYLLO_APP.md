@@ -364,7 +364,7 @@ differences (`vaf/core/app_link/bridge.py`, `vaf/core/agent_origin.py`):
   else cannot be prepared, it is not sent either, and the app's agent is told so.
 - **What stays possible, deliberately.** Everything else the app chat may do without a
   confirmation: reading your mail, calendar and contacts; memory entries (`memory_save`,
-  `memory_update`, `learn_document`), which carry a mark of their origin and come back inside
+  `memory_update`, `learn_document`, `learn_attached_knowledge`), which carry a mark of their origin and come back inside
   the same fence in every later turn and background run (the chat's own memory learning skips
   these requests and their answers); the app chat's own goal and plan
   (`update_intent`, `update_working_memory`), which later turns of that chat read unfenced (so

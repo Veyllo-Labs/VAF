@@ -80,8 +80,8 @@ NAMED BOUNDARIES, measured on a chat agent's full registry (141 tools):
 - the fence reduces confusion, it does not contain. What the app chat may do without a
   confirmation stays reachable for such a request: it is the user's own paired device, and it
   cannot carry more rights than the account already has in that chat;
-- ``memory_save``, ``memory_update`` and ``learn_document`` stay allowed (memory entries need
-  no confirmation); their rows carry the origin mark and come back fenced, in every later turn
+- ``memory_save``, ``memory_update``, ``learn_document`` and ``learn_attached_knowledge`` stay
+  allowed (memory entries need no confirmation); their rows carry the origin mark and come back fenced, in every later turn
   and background run. They are the memory store, not files: ``update_codex`` and ``add_memory``,
   which write files the coder reads back as its own context, are refused (``refuse_standing``);
 - no request writes a ``VAF.md`` (the project context every later turn of a chat in that

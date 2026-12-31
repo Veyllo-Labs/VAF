@@ -436,9 +436,9 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
     remove even after its retry. A request whose unlink was refused after it was read keeps its
     marker as the record that it was handed out, so it is never sent twice. No marker is ever
     aged out: each of these cases leaves its marker (and, unless it was unlinked, its request)
-    in the folder for good, and costs one refused exclusive create per poll. `.claimed` files
-    left by the rename claim of an older version are not read (they were never delivered then
-    either).
+    in the folder for good, and costs one refused exclusive create per poll.
+
+    The result goes only into the results folder (`_result_path`).
 
     The item's tenth element says whether the sender loop must ask the reply rule
     (`_needs_reply_check`): the producer cannot, since the rule needs this process's LID map
@@ -477,7 +477,6 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
                 _drop_claim(marker)
             if not isinstance(data, dict):
                 continue
-            response_path_str = str(data.get("response_path") or "").strip()
             return (
                 str(data.get("username") or "").strip(),
                 str(data.get("chat_jid") or "").strip(),
@@ -485,13 +484,35 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
                 str(data.get("voice_path") or "").strip() or None,
                 str(data.get("req_id") or "").strip() or None,
                 str(data.get("document_path") or "").strip() or None,
-                Path(response_path_str) if response_path_str else None,
+                _result_path(data.get("response_path")),
                 str(data.get("origin") or "").strip() or None,
                 str(data.get("user_scope_id") or "").strip() or None,
                 _needs_reply_check(data),
             )
     except Exception:
         return None
+    return None
+
+
+def _result_path(value: Any) -> Optional[Path]:
+    """Where the result of a request file is written: the path it names when that is a file
+    directly in the results folder, else None. Then no result is written, the message is still
+    sent and its sender hears that nobody confirmed it: writing a result replaces the file, so
+    a path that leads elsewhere must not decide which one."""
+    from vaf import PathEscape, contained_path, is_overlong_path
+    given = str(value or "").strip()
+    if not given:
+        return None
+    try:
+        results = whatsapp_send.ipc_results_dir()
+        if not is_overlong_path(given):
+            target = contained_path(results, Path(given).name)
+            if target.parent == results.resolve() and Path(given).resolve() == target:
+                return target
+    except (PathEscape, OSError, ValueError, RuntimeError):
+        pass
+    logger.warning("WhatsApp: a send request names a result path outside the results folder; "
+                   "no result is written")
     return None
 
 

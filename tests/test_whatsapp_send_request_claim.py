@@ -28,6 +28,7 @@ import random
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -308,7 +309,7 @@ def test_a_request_that_cannot_be_read_yet_waits_for_the_next_pass(ipc, tmp_path
         taken.set()
         release.wait(10)
     seam = windows_file_semantics.install(monkeypatch, tmp_path, pause=hold)
-    result = tmp_path / "data" / "result.json"
+    result = whatsapp_send.ipc_results_dir() / "r1.json"
     whatsapp_send.write_json_atomic(ipc / "0000000000000000001_r1.json", {
         "req_id": "r1", "username": "alice", "chat_jid": "491700000042@s.whatsapp.net",
         "text": "hi", "response_path": str(result)})
@@ -384,3 +385,97 @@ def test_a_marker_a_scanner_holds_is_dropped_after_the_retry(ipc, tmp_path, monk
     monkeypatch.setattr(wa, "_claim_request_file", real_claim)
     item = wa._dequeue_external_send_request(threading.Event())
     assert item is not None and item[4] == "after-the-scan"
+
+
+# -- Where the result goes ------------------------------------------------------------------------
+
+def _request_naming(ipc, response_path):
+    whatsapp_send.write_json_atomic(ipc / "0000000000000000001_r1.json", {
+        "req_id": "r1", "username": "alice", "chat_jid": "491700000042@s.whatsapp.net",
+        "text": "hi", "response_path": response_path})
+    item = wa._dequeue_external_send_request()
+    assert item is not None and item[2] == "hi" and _leftovers(ipc) == [], "the request itself is served"
+    return item[6]
+
+
+def test_a_result_goes_to_the_results_folder_only(ipc, tmp_path):
+    """Writing a result replaces the file it goes to. A request that names another file is still
+    sent, and no result is written. MUTATION: `Path(response_path)` unchecked -> the outside
+    rows go red. MUTATION: take only the name of the given path -> red."""
+    results = whatsapp_send.ipc_results_dir()
+    good = results / "r1.json"
+    assert _request_naming(ipc, str(good)) == good.resolve()
+    victim = tmp_path / "data" / "config.json"
+    victim.write_text("keep", encoding="utf-8")
+    outside = [str(victim), str(results / ".." / ".." / "config.json"), str(results), "r1.json",
+               str(results / "sub" / "r1.json"), "", str(tmp_path / "r1.json")]
+    for given in outside:
+        path = _request_naming(ipc, given)
+        assert path is None, given
+        wa._complete_send_request("r1", True, response_path=path)
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert list(results.iterdir()) == []
+
+
+def _drawn_result_path(rng, results, outside):
+    """One drawn value: a file of the folder, a way out of it, a link, or text no path can be."""
+    name = rng.choice(["r.json", "..", ".", "a b.json", "\u00e4.json", "x" * rng.choice([10, 300, 5000]),
+                       "nul\x00.json", "link.json", "dirlink", "sub", " r.json ", "~", "C:evil.json"])
+    sep = rng.choice(["/", "\\"])
+    parts = [rng.choice(["..", ".", "sub", "dirlink", "", "results", "requests"]) for _ in range(rng.randint(0, 4))]
+    base = rng.choice([str(results), str(results.parent), str(outside), "", "/", "C:\\", "\\\\host\\share", "file://"])
+    if rng.random() < 0.3:
+        return str(results / rng.choice(["r.json", "ok-1.json", uuid.UUID(int=rng.getrandbits(128)).hex + ".json"]))
+    return rng.choice([sep.join([base, *parts, name]), name, None, 7, ["r.json"], {"a": 1}, b"r.json"])
+
+
+def _result_path_fuzz(tmp_path, draws, seed):
+    results, outside = whatsapp_send.ipc_results_dir(), tmp_path / "outside"
+    outside.mkdir()
+    (outside / "target.json").write_text("keep", encoding="utf-8")
+    (results / "sub").mkdir()
+    try:
+        os.symlink(outside / "target.json", results / "link.json")
+        os.symlink(outside, results / "dirlink", target_is_directory=True)
+    except OSError:
+        pass  # no right to make links here: those names are then ordinary missing files
+    rng = random.Random(seed)
+    bad, inside = [], 0
+    for i in range(draws):
+        value = _drawn_result_path(rng, results, outside)
+        try:
+            got = wa._result_path(value)
+        except Exception as e:  # noqa: BLE001 - "nothing raises" is the property
+            bad.append((i, value, repr(e)[:80]))
+            continue
+        if got is None:
+            continue
+        inside += 1
+        if os.path.dirname(os.path.realpath(got)) != os.path.realpath(results) or os.path.islink(got):
+            bad.append((i, value, str(got)))
+    assert bad == [], (seed, len(bad), bad[:5])
+    return inside
+
+
+def test_result_path_fuzz(ipc, tmp_path):
+    """Seeded draws of what a request may name (absolute, `..`, links, NUL, too long, both
+    separators, no text at all). Oracle: the operating system's own `realpath`: the answer is
+    None or a file directly in the results folder, and nothing raises. `VAF_FUZZ_DRAWS` raises
+    the draw count outside the suite. MUTATION: `Path(value)` unchecked -> red."""
+    inside = _result_path_fuzz(tmp_path, int(os.environ.get("VAF_FUZZ_DRAWS", "300")), 489)
+    assert inside > 50, "the draws hardly ever name a file of the folder"
+
+
+def test_the_producers_own_path_is_accepted(ipc, monkeypatch):
+    """What `send_with_confirmation` writes comes back as its own path, or no send over a request
+    file would ever be confirmed. MUTATION: refuse every path -> red."""
+    monkeypatch.setattr(whatsapp_send, "read_bridge_state",
+                        lambda: {"running": True, "usernames": ["alice"], "reply_rule": True})
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    waited = []
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result",
+                        lambda path, **k: waited.append(path) or whatsapp_send.SENT_TEXTS[0])
+    whatsapp_send.send_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
+                                         user_scope_id="ab12cd34-0000-4000-8000-000000000001")
+    item = wa._dequeue_external_send_request()
+    assert item[6] == Path(waited[0]).resolve()

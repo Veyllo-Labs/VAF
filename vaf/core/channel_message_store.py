@@ -403,7 +403,7 @@ def mark_channel_seen(username: str, channel: str, user_scope_id: Optional[str] 
                        AND NOT (SELECT l.direction = 'out' AND COALESCE(l.sender_jid, '') = ? FROM channel_messages l
                                 WHERE l.username = chat_marks.username AND l.channel = chat_marks.channel
                                 AND l.chat_id = chat_marks.chat_id AND COALESCE(l.content_type, 'text') != 'deleted'
-                                ORDER BY l.ts DESC LIMIT 1)))
+                                ORDER BY l.ts DESC, l.rowid DESC LIMIT 1)))
             """,
             (at, u, ch, at, *excl_param, OWNER_SENDER),
         )
@@ -1007,7 +1007,7 @@ def search_messages(
         if chat_id:
             sql += " AND chat_id = ?"
             params.append(chat_id)
-        sql += " ORDER BY ts DESC LIMIT ?"
+        sql += " ORDER BY ts DESC, rowid DESC LIMIT ?"
         params.append(min(max(limit, 1), 100))
         cur = conn.execute(sql, params)
         return [dict(row) for row in cur.fetchall()]
@@ -1048,7 +1048,7 @@ def chat_overview(
         same_chat = "n.username = m.username AND n.channel = m.channel AND n.chat_id = m.chat_id"
         live = "COALESCE(n.content_type, 'text') != 'deleted'"
         newest = (f"(SELECT n.{{col}} FROM channel_messages n WHERE {same_chat} AND {live} "
-                  f"ORDER BY n.ts DESC LIMIT 1)")
+                  f"ORDER BY n.ts DESC, n.rowid DESC LIMIT 1)")
         within = "NULL"
         window_param: List[Any] = []
         if reply_window_seconds is not None and float(reply_window_seconds) > 0:
@@ -1068,7 +1068,7 @@ def chat_overview(
                    SUM(CASE WHEN m.direction = 'in' AND m.ts > COALESCE(k.seen_ts, 0) THEN 1 ELSE 0 END) AS unread,
                    k.seen_ts AS seen_ts, k.done_ts AS done_ts, k.owner_asked_ts AS owner_asked_ts,
                    (SELECT n.chat_name FROM channel_messages n WHERE {same_chat} AND n.chat_name IS NOT NULL
-                    AND n.chat_name != '' ORDER BY n.ts DESC LIMIT 1) AS chat_name,
+                    AND n.chat_name != '' ORDER BY n.ts DESC, n.rowid DESC LIMIT 1) AS chat_name,
                    {newest.format(col='body')} AS last_body,
                    {newest.format(col='direction')} AS last_direction,
                    {newest.format(col='sender_jid')} AS last_sender,

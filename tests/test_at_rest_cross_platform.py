@@ -826,6 +826,19 @@ def test_messages_of_one_clock_tick_all_stay(tmp_path, monkeypatch):
     rows = store.get_chat_messages("bob", "42", user_scope_id=scope, channel="telegram")
     assert [row["body"] for row in rows] == [f"message {n}" for n in (4, 3, 2, 1, 0)]
     assert all(row["message_id"].startswith("_1767225600.5_out") for row in rows)
+    # The chat list and the search agree. MUTATION: `ts` alone in either query - "message 0", red.
+    (chat,) = store.chat_overview("bob", scope)
+    assert chat["last_body"] == "message 4"
+    found = store.search_messages("bob", "message", user_scope_id=scope, channel="telegram")
+    assert [row["body"] for row in found] == [row["body"] for row in rows]
+    # So does "mark all as read": the person's own reply came last, so nothing waits there.
+    # MUTATION: `ts` alone in `mark_channel_seen` - 1, red.
+    store.append_message("bob", "44", "question", user_scope_id=scope)
+    store.append_message("bob", "44", "answer", direction="out", sender_jid=store.OWNER_SENDER,
+                         user_scope_id=scope)
+    store.mark_seen("bob", "whatsapp", "44", scope, ts=1767225600.5)
+    store.mark_owner_asked("bob", "whatsapp", "44", scope, ts=1767225601)
+    assert store.mark_channel_seen("bob", "whatsapp", scope, ts=1767225602) == 0
     for _ in range(2):
         store.append_message("bob", "43", "imported", ts=1767225000, user_scope_id=scope)
     found = store.search_messages("bob", "imported", user_scope_id=scope)   # as the store holds them

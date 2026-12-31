@@ -297,8 +297,7 @@ def test_probe_counts_the_answer_the_chat_shows(text):
     assert _final_answer_probe(text) != ""
 
 
-def _redacted_shapes():
-    n = 128 * 1024
+def _redacted_shapes(n=128 * 1024):
     unit = "<redacted_reasoning>"
     return {
         "unclosed-openers": "Answer. " + unit * (n // len(unit)),
@@ -311,15 +310,20 @@ def _redacted_shapes():
 
 @pytest.mark.parametrize("name", list(_redacted_shapes()))
 def test_redacted_strip_is_linear(name):
-    """About 128 KB each. Measured: the lazy redacted regex, run twice, took 4.6 to 8.2 s per
-    call on these, in the cleaner and the probe alike; the walk takes milliseconds."""
-    import time
+    """About 128 KB each, against an eighth of it. Measured: the lazy redacted regex, run twice,
+    took 4.6 to 8.2 s per call on these, in the cleaner and the probe alike; the walk takes
+    milliseconds. MUTATION: run the lazy regex as well - red."""
+    from command_cost import best_cpu_time, cpu_clock_step
     from vaf.core.agent import _final_answer_probe
-    text = _redacted_shapes()[name]
-    started = time.perf_counter()
-    assert _clean(text) == "Answer."
-    _final_answer_probe(text)
-    assert time.perf_counter() - started < 2.0
+    long, short = _redacted_shapes()[name], _redacted_shapes(16 * 1024)[name]
+    assert _clean(long) == "Answer."
+
+    def work(text):
+        _clean(text)
+        _final_answer_probe(text)
+    small = max(best_cpu_time(lambda: work(short)), 4 * cpu_clock_step(), 0.005)
+    bound = 24 * small
+    assert best_cpu_time(lambda: work(long), bound=bound) <= bound
 
 
 @pytest.mark.parametrize("name", list(ANSWERS))

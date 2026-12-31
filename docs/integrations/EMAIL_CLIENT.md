@@ -428,6 +428,18 @@ not), in the card's words (`chat_draft`): a released op the outbox has not deliv
 `INTERRUPTED_SEND`). A confirmed failure is sent again from the card: the op goes back to
 `held` and through `release_held_draft` like any draft.
 
+**A decided mail keeps its words, not its message.** An op holds the built RFC822 message
+(`raw_b64` in its payload, attachments included) for as long as it can be sent: `held`,
+`pending`, `sending` and `failed`, the last without a time limit, because the person can still
+retry it. The UPDATE that sets `done`, `discarded` or `cancelled` removes the message
+(`MailStore.mark_op`, `discard_op`, `cancel_op`), so a crash leaves the old state with the
+message or the new one without it. The Sent copy is filed before `done`. Recipients, subject,
+text and the names of the files stay in the row, and the card and `list_drafts` read those.
+Nothing leaves one of the three states: every state change names the state it starts from.
+Every connection sets `PRAGMA secure_delete`, so removed content is overwritten. A VAF backup
+taken before the decision holds the message until that backup is rotated.
+Guarded by `tests/test_mail_decided_messages.py`.
+
 The agent stamps `username` + `user_scope_id` into tool kwargs at dispatch
 (`agent.py`) and the workflow engine does the same (`workflows/engine.py`); tools
 never trust model-provided identity. Whether a caller may be served at all is

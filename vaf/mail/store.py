@@ -209,6 +209,10 @@ def normalize_subject(subject: str) -> str:
 #: for it, never "failed".
 INTERRUPTED_SEND = "interrupted mid-send; not auto-retried"
 
+# The op states nothing leaves again: the message can no longer be sent, so its bytes go with
+# the UPDATE that sets one of them. `failed` is not among them: the person can still retry it.
+_FINAL_STATES = ("done", "discarded", "cancelled")
+
 
 class MailStore:
     """One instance per (user scope). Connections are per-call; SQLite WAL keeps
@@ -238,6 +242,8 @@ class MailStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=15000")
+            # Deleted content is overwritten, also where SQLite was built without that default.
+            conn.execute("PRAGMA secure_delete=ON")
             self._local.conn = conn
         return conn
 
@@ -1529,16 +1535,20 @@ class MailStore:
 
         `replaced_by` names the newer draft that took its place (`mail:13`), for a draft the
         agent rewrote before anybody decided on it. It is still a discard, so every reader
-        of the op state keeps its meaning; the name only says why."""
+        of the op state keeps its meaning; the name only says why.
+
+        The message bytes go in the same UPDATE, as in `mark_op`."""
         conn = self._conn()
         if replaced_by:
             cur = conn.execute(
                 "UPDATE ops SET state='discarded', updated_at=?, "
-                "payload=json_set(payload, '$.replaced_by', ?) WHERE id=? AND state='held'",
+                "payload=json_remove(json_set(payload, '$.replaced_by', ?), '$.raw_b64') "
+                "WHERE id=? AND state='held'",
                 (_now(), str(replaced_by), int(op_id)))
         else:
             cur = conn.execute(
-                "UPDATE ops SET state='discarded', updated_at=? WHERE id=? AND state='held'",
+                "UPDATE ops SET state='discarded', updated_at=?, "
+                "payload=json_remove(payload, '$.raw_b64') WHERE id=? AND state='held'",
                 (_now(), int(op_id)))
         conn.commit()
         return cur.rowcount == 1
@@ -1627,20 +1637,26 @@ class MailStore:
         """Transition an op's state. With expect_state set, the UPDATE only
         applies when the op is still in that state (guards against clobbering a
         row another actor changed meanwhile, e.g. overwriting 'cancelled' with
-        'done'). attempts is NOT incremented here - that happens at claim_op."""
+        'done'). attempts is NOT incremented here - that happens at claim_op.
+
+        A final state takes the message bytes (`raw_b64`, attachments included) along in the
+        same UPDATE, so a crash leaves both or neither. What the card shows stays: the
+        recipients, the subject, the text and the names of the files."""
         conn = self._conn()
-        payload_patch = ""
+        payload = "payload"
         args: List[Any] = [state, _now()]
         if error is not None:
-            payload_patch = ", payload=json_set(payload, '$.last_error', ?)"
+            payload = "json_set(payload, '$.last_error', ?)"
             args.append(error[:500])
+        if state in _FINAL_STATES:
+            payload = f"json_remove({payload}, '$.raw_b64')"
         args.append(op_id)
         guard = ""
         if expect_state is not None:
             guard = " AND state=?"
             args.append(expect_state)
         cur = conn.execute(
-            f"UPDATE ops SET state=?, updated_at=?{payload_patch} "
+            f"UPDATE ops SET state=?, updated_at=?, payload={payload} "
             f"WHERE id=?{guard}", args)
         conn.commit()
         return cur.rowcount > 0
@@ -1650,7 +1666,8 @@ class MailStore:
         (updated_at older than the lease). Idempotent kinds (flags/move/append)
         go back to 'pending' for a safe retry; 'send' is PARKED as 'failed'
         (SMTP has no idempotency key - an interrupted send may already have been
-        delivered, so it must never be auto-retried). Returns reclaimed count."""
+        delivered, so it must never be auto-retried). One that finished after it was
+        read here keeps its state. Returns reclaimed count."""
         conn = self._conn()
         cutoff = (datetime.now(timezone.utc) - timedelta(seconds=lease_seconds)).isoformat()
         rows = conn.execute(
@@ -1661,16 +1678,18 @@ class MailStore:
             if r["kind"] == "send":
                 conn.execute(
                     "UPDATE ops SET state='failed', updated_at=?, "
-                    "payload=json_set(payload, '$.last_error', ?) WHERE id=?",
+                    "payload=json_set(payload, '$.last_error', ?) WHERE id=? AND state='sending'",
                     (_now(), INTERRUPTED_SEND, int(r["id"])))
             else:
-                conn.execute("UPDATE ops SET state='pending', updated_at=? WHERE id=?",
+                conn.execute("UPDATE ops SET state='pending', updated_at=? "
+                             "WHERE id=? AND state='sending'",
                              (_now(), int(r["id"])))
         conn.commit()
         return len(rows)
 
     def cancel_op(self, op_id: int, account_pk: Optional[int] = None) -> bool:
-        """Cancel a pending op (undo-send). Only pending ops can be cancelled."""
+        """Cancel a pending op (undo-send). Only pending ops can be cancelled. The message
+        bytes go in the same UPDATE, as in `mark_op`."""
         conn = self._conn()
         args: List[Any] = [_now(), op_id]
         acct_clause = ""
@@ -1678,7 +1697,8 @@ class MailStore:
             acct_clause = " AND account_id=?"
             args.append(account_pk)
         cur = conn.execute(
-            f"UPDATE ops SET state='cancelled', updated_at=? "
+            f"UPDATE ops SET state='cancelled', updated_at=?, "
+            f"payload=json_remove(payload, '$.raw_b64') "
             f"WHERE id=? AND state='pending'{acct_clause}", args)
         conn.commit()
         return cur.rowcount > 0

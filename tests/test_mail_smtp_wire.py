@@ -149,7 +149,7 @@ def test_wire_equals_stored_modulo_line_ends():
 @pytest.mark.parametrize("shape", ["plain", "attach", "utf8", "revised"])
 def test_strict_stub_takes_every_shape(svc, stub, shape):
     """Through `queue_send` and the outbox drain: a server that refuses bare LF answers 250,
-    and the stored bytes are what was queued."""
+    and what it got is what was queued."""
     s = stub(smtputf8=True, strict=True)
     if shape == "utf8":
         out = svc.queue_send(OWN, "Иван <иван@пример.рф>", "Привет", "Текст\nещё", undo_seconds=0)
@@ -170,7 +170,7 @@ def test_strict_stub_takes_every_shape(svc, stub, shape):
     assert outcome["state"] == "done" and outcome["delivery"] == "sent", outcome
     assert s.message and _clean(s.message)
     assert len(verb_lines(s, b"MAIL")) == 1 and len(verb_lines(s, b"RCPT")) == 1
-    assert _raw(svc, out["op_id"]) == stored
+    assert s.message.replace(b"\r\n", b"\n").rstrip() == _old_wire(stored).rstrip()
 
 
 def _plain_msg(port: int, to: str = "anna@example.org"):

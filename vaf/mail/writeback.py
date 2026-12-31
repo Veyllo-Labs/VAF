@@ -111,7 +111,9 @@ class OpExecutor:
                 continue
             # Cap BEFORE claiming so a capped op is parked without burning a claim.
             if int(op.get("attempts") or 0) >= MAX_ATTEMPTS:
-                self.store.mark_op(op["id"], "failed", error="max attempts reached")
+                if not self.store.mark_op(op["id"], "failed", error="max attempts reached",
+                                          expect_state="pending"):
+                    continue  # taken back or claimed since it was listed
                 if kind == "send":
                     # Only transient refusals before the hand-off re-pend a send, so a
                     # capped one never left.
@@ -120,7 +122,8 @@ class OpExecutor:
                 continue
             handler = getattr(self, f"_op_{kind}", None)
             if handler is None:
-                self.store.mark_op(op["id"], "failed", error=f"unknown kind {kind}")
+                self.store.mark_op(op["id"], "failed", error=f"unknown kind {kind}",
+                                   expect_state="pending")
                 stats["failed"] += 1
                 continue
             # Atomic claim: exactly ONE executor runs this op. The loser (another

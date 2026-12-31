@@ -196,7 +196,7 @@ The thinking-mode prompt allows the agent to perform **at most one** targeted we
 
 ## Proactive profile evolution (`save_thinking_suggestion`)
 
-The agent can call **`save_thinking_suggestion`** (thinking-mode only) to propose updates to the user profile (e.g. *"User cares about package tracking"*). Suggestions are stored, but nothing reads the store yet (no Settings view, no reader in the code), and the tool receives no scope, so every suggestion lands in `thinking_suggestions/_default/`; the agent does not overwrite identity or preferences without the user approving. See `vaf/tools/thinking_suggestion.py` and `vaf/core/thinking_suggestions.py`.
+The agent can call **`save_thinking_suggestion`** (thinking-mode only) to propose updates to the user profile (e.g. *"User cares about package tracking"*). Suggestions are stored per account (`thinking_suggestions/<scope>/`), but nothing reads the store yet (no Settings view, no reader in the code); the agent does not overwrite identity or preferences without the user approving. See `vaf/tools/thinking_suggestion.py` and `vaf/core/thinking_suggestions.py`.
 
 ---
 
@@ -834,7 +834,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | `thinking_last_completed.json` | Per-user timestamp of last completed run (for cooldown) |
 | `thinking_declined_questions.json` | Per-user list of refused questions (auto-expire 30 days) |
 | `thinking_notes.db` | Per-user SQLite DB of persistent agent notes (auto-expire 30 days), owner-only modes set by its writer |
-| `thinking_suggestions/` | Profile suggestions from `save_thinking_suggestion`. Nothing reads the store yet, and the tool receives no scope, so it writes under `_default` |
+| `thinking_suggestions/` | Profile suggestions from `save_thinking_suggestion`. Stored per account (`thinking_suggestions/<scope>/suggestions.json`); nothing reads the store yet |
 | `thinking_requests/<scope>/requests.json` | Per-user background requests + status (`asked`/`replied`/`done`/`declined`; `confirmed` legacy) from `ask_user` or the `thinking_done(message=)` fallback. Fields incl. `kind` (`null` for a question, `getto`, `relevance`, `inbox`, `memory_tidy`; see the kinds table in [Proactive intelligence](#proactive-intelligence-level-2)), `proposed_action`, `details` (real content for the handoff), `source_note_id`/`source_todo_id`, `user_reply`/`main_reply` (the captured triple for outcome classification), `needs_reconfirm`, `original_question` (the subject a follow-up would otherwise have overwritten - see [Follow up](#proactive-intelligence-level-2)), `reported` (the tokens a notice or an offer named, written by the run in code). The ask back-off is derived from this file; there is no store of its own |
 | `thinking_run_seq.json` | Per-user monotonic run counter (drives the "recently asked" window and the gate's "this run" boundary) |
 | `automation_planner/<scope>/notes.json` · `todos.json` | Per-user notes/todos - the Level-0 ledger source; a note is cleared by delete or `handled`, a todo by delete or `done` |
@@ -853,7 +853,7 @@ Debug log: `logs/vaf_think_YYYY-MM-DD.log` (human-readable, all users in one fil
 | Loop & run | `vaf/core/thinking_mode.py` | `start_thinking_mode_background()`, `thinking_loop_iteration()`, `maybe_start_thinking_for_user()`, `_run_thinking_for_user()` (thread target) -> `_thinking_pass()` (the body, in its own context) |
 | Run declaration | `vaf/core/subagent_ipc.py` | `BackgroundRun`, `set_current_background_run()`, `get_current_background_run()`, `in_thinking_run()`, `in_automation_run()` - which background run (kind `thinking` or `automation`) a call belongs to, per context; read by the DeepSeek Auto resolver, `_emit_to_web_ui()`, `update_intent` / `update_working_memory` and `deliver_tracked_message()`; `BackgroundRun.child_env()` is what a sub-agent of the run starts with (merged in `Platform.open_new_terminal`) |
 | Context-copying worker | `vaf/core/bounded_run.py` | `run_on_worker()`, `call_with_deadline()`, `run_coroutine_on_new_loop()` - a model call on a thread of its own, in the caller's context (the tool router, the validation call, the failover's first chunk, `complete()`, `generate_text`, the research workers, the attachment and learn lanes) |
-| Scope / key | `vaf/core/thinking_mode.py` | `_key()`, `scope_storage_key()`, `scope_data_id()` (the owner's scope id for the request and handoff stores), `get_idle_user_scope_ids()` |
+| Scope / key | `vaf/core/thinking_mode.py` | `_key()`, `scope_storage_key()`, `scope_data_id()` (the owner's scope id for the request, handoff and planner stores), `get_idle_user_scope_ids()` |
 | Cooldown | `vaf/core/thinking_mode.py` | `_last_completed_path()`, `_set_last_run_completed()`, `_minutes_since_last_run()` |
 | Declined questions | `vaf/core/thinking_mode.py` | `_declined_path()`, `_save_declined_entry()`, `_get_declined_questions_prompt()` |
 | Reply classification | `vaf/core/thinking_mode.py` | `_classify_replied_requests()`, `_classify_reply_outcome()`; `agent._generate_for_classification()` |

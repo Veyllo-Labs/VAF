@@ -4614,9 +4614,9 @@ def scope_data_id(user_scope_id: Any) -> str:
     """The scope id a raw-keyed per-user store files the caller's records under.
 
     The owner test is `scope_storage_key`'s, so these stores (`thinking_requests`,
-    `handoff_bundle`) and the stores keyed by `scope_storage_key` (the waiting record, the
-    last reply) agree on who the machine owner is: no scope, ``"default"`` and the configured
-    local-admin scope. The owner's records live under the configured scope id, because every
+    `handoff_bundle`, `automation_planner`) and the stores keyed by `scope_storage_key` (the
+    waiting record, the last reply) agree on who the machine owner is: no scope, ``"default"``
+    and the configured local-admin scope. The owner's records live under the configured scope id, because every
     writer resolves to it before writing (`deliver_tracked_message`, the `thinking_done`
     fallback, `handoff_bundle.deliver_handoff`). Any other scope is returned stripped, and a
     blank one as ``""`` (not the owner, the same answer `scope_storage_key` gives); the store
@@ -4631,8 +4631,8 @@ def scope_data_id(user_scope_id: Any) -> str:
     NAMED BOUNDARY: the other per-user keys that collapse the owner by hand
     (`thinking_workspace`, `cost`, `trust`, `user_notifications`, which disagree on a blank
     scope; `last_interaction`, `reminders`; the inline ``or get_local_admin_scope_id()``
-    resolutions; `automation_planner` and `thinking_suggestions`, which still file no scope
-    under ``_default``) are separate stores off this path and are not converted here.
+    resolutions; `thinking_suggestions`, which files no scope under ``_default``) are
+    separate stores off this path and are not converted here.
     """
     key = _key(user_scope_id)
     if key != "default":

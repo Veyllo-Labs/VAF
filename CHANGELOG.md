@@ -321,6 +321,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   changes that file.
 - The agent reads the text of an attached OpenDocument file (`.odt`, `.ods`, `.odp`) from its
   converted form, and says so when it could not be converted.
+- Notes and to-dos saved without an account now appear in the calendar of the machine's owner,
+  including those already stored.
 
 ### Security
 

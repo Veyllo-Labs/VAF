@@ -962,6 +962,19 @@
     "title": "FileSaveRequest",
     "type": "object"
    },
+   "ForgetConnection": {
+    "properties": {
+     "entry": {
+      "title": "Entry",
+      "type": "string"
+     }
+    },
+    "required": [
+     "entry"
+    ],
+    "title": "ForgetConnection",
+    "type": "object"
+   },
    "FrontOfficeMailUpdate": {
     "properties": {
      "reply_mode": {
@@ -14484,6 +14497,117 @@
     ]
    }
   },
+  "/api/users/ended": {
+   "get": {
+    "operationId": "list_ended_accounts_api_users_ended_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    },
+    "summary": "List Ended Accounts",
+    "tags": [
+     "users"
+    ]
+   }
+  },
+  "/api/users/ended/forget-connection": {
+   "post": {
+    "operationId": "forget_connection_api_users_ended_forget_connection_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ForgetConnection"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Forget Connection",
+    "tags": [
+     "users"
+    ]
+   }
+  },
+  "/api/users/ended/retry": {
+   "post": {
+    "operationId": "retry_account_ends_api_users_ended_retry_post",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    },
+    "summary": "Retry Account Ends",
+    "tags": [
+     "users"
+    ]
+   }
+  },
+  "/api/users/ended/{entry_id}": {
+   "delete": {
+    "operationId": "delete_ended_account_api_users_ended__entry_id__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "entry_id",
+      "required": true,
+      "schema": {
+       "title": "Entry Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Delete Ended Account",
+    "tags": [
+     "users"
+    ]
+   }
+  },
   "/api/users/tool-universe": {
    "get": {
     "operationId": "tool_universe_api_users_tool_universe_get",
@@ -14512,6 +14636,20 @@
       "required": true,
       "schema": {
        "title": "User Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "data",
+      "required": false,
+      "schema": {
+       "default": "keep",
+       "enum": [
+        "keep",
+        "delete"
+       ],
+       "title": "Data",
        "type": "string"
       }
      }

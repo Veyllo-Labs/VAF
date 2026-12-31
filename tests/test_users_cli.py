@@ -1010,3 +1010,150 @@ def test_an_account_deleted_just_before_the_write_is_named_as_gone(store, monkey
     assert "No account named 'alice' any more, so nothing was changed." in said
     assert "could not be reset" not in said
     assert store.sessions() and all(s.is_active for s in store.sessions())
+
+
+# ── deleting an account and kept data ────────────────────────────────────────
+
+ALICE = "11111111-0000-4000-8000-0000000000a1"
+
+
+@pytest.fixture
+def ends(world, monkeypatch):
+    """`world` with a service that answers what a test says, and the shared functions recorded."""
+    import requests
+
+    from vaf.auth import user_admin
+    calls = {"http": [], "here": [], "answer": None, "kept": [
+        {"id": "e1", "name": "zoe", "at": "2026-12-30T10:00:00Z", "state": "kept", "left": [],
+         "can_be_deleted": True, "name_only": False},
+        {"id": "e2", "name": "olga", "at": "2026-12-01T10:00:00Z", "state": "kept", "left": [],
+         "can_be_deleted": False, "name_only": False}]}
+
+    def _request(self, method, url, params=None, timeout=None):
+        assert self.trust_env is False
+        calls["http"].append((method, url.split("/api/")[1], dict(params or {})))
+        if isinstance(calls["answer"], BaseException):
+            raise calls["answer"]
+        status, body = calls["answer"]
+        return SimpleNamespace(status_code=status, json=lambda: body)
+
+    async def _delete(_db, user, *, caller, delete_data, by):
+        from vaf.core.config import get_local_admin_scope_id
+        assert caller == (None, str(get_local_admin_scope_id()))
+        calls["here"].append((user.username, delete_data))
+        return {"data": "deleted" if delete_data else "kept", "left": [], "kept_id": "x"}
+
+    async def _delete_kept(entry_id, *, by):
+        calls["here"].append(entry_id)
+        return {"data": "deleted", "left": []}
+
+    async def _view():
+        return calls["kept"]
+    monkeypatch.setattr(requests.Session, "request", _request)
+    monkeypatch.setattr(user_admin, "delete_account", _delete)
+    monkeypatch.setattr(user_admin, "delete_kept_data", _delete_kept)
+    monkeypatch.setattr(user_admin, "ended_accounts_view", _view)
+    monkeypatch.setattr("vaf.cli.gate.require_admin_password", lambda: True)
+    calls["refused"] = requests.exceptions.ConnectionError(
+        "refused", ConnectionRefusedError(111, "refused"))
+    calls["refused"].__cause__ = ConnectionRefusedError(111, "refused")
+    calls["slow"] = requests.exceptions.ReadTimeout("slow")
+    calls["hung"] = requests.exceptions.ConnectTimeout("hung")
+    world["answers"] = ["the-real-key"]
+    return calls
+
+
+def _said(result):
+    return " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("typed, args, wanted", [
+    ("\ny\n", [], "keep"), ("1\ny\n", [], "keep"), ("x\n2\nalice\n", [], "delete"),
+    ("alice\n", ["--delete-data"], "delete")])
+def test_the_deletion_goes_through_the_running_vaf(ends, typed, args, wanted):
+    """Enter keeps the data. MUTATION: make 2 the default, or send no `data` - red."""
+    ends["answer"] = (200, {"data": "kept" if wanted == "keep" else "deleted", "left": []})
+    r = _run(["delete", "alice", "--recovery-key", *args], input_text=typed)
+    assert r.exit_code == 0, r.output
+    assert ends["http"] == [("DELETE", f"users/{ALICE}", {"data": wanted})] and ends["here"] == []
+    assert ("kept" if wanted == "keep" else "deleted for good") in _said(r)
+    assert r.output.isascii()
+
+
+@pytest.mark.parametrize("typed, args", [
+    ("1\nn\n", []), ("2\nbob\n", []), ("\n", ["--delete-data"]), ("", []),
+    ("y\n", ["--delete-data"])])
+def test_a_deletion_that_is_not_confirmed(ends, typed, args):
+    """The name has to be typed for good, "yes" is not it. MUTATION: take any answer - red."""
+    r = _run(["delete", "alice", "--recovery-key", *args], input_text=typed)
+    assert r.exit_code == 0 and "Nothing was deleted" in _said(r)
+    assert ends["http"] == [] and ends["here"] == []
+
+
+def test_without_a_running_vaf_the_command_does_it(ends):
+    """Only a refused connection means that. MUTATION: do nothing then - red."""
+    ends["answer"] = ends["refused"]
+    r = _run(["delete", "alice", "--recovery-key", "--delete-data"], input_text="alice\n")
+    assert r.exit_code == 0, r.output
+    assert ends["here"] == [("alice", True)]
+
+
+@pytest.mark.parametrize("answer, text", [
+    ("slow", "not known whether something was deleted"), ("hung", "Nothing was changed"),
+    ((400, {"detail": "Cannot delete the last active admin account."}), "last active admin"),
+    ((500, None), "answered 500")])
+def test_a_vaf_that_does_not_do_it(ends, answer, text):
+    """A VAF that is slow is running: two processes must not both delete.
+    MUTATION: treat a timeout like a refused connection - red."""
+    ends["answer"] = ends[answer] if isinstance(answer, str) else answer
+    r = _run(["delete", "alice", "--recovery-key"], input_text="1\ny\n")
+    assert r.exit_code == 1 and text in _said(r) and ends["here"] == []
+
+
+def test_what_is_left_is_named(ends):
+    ends["answer"] = (200, {"data": "partly_deleted", "left": [
+        {"what": "the browser profile", "why": "Docker does not answer"}]})
+    r = _run(["delete", "alice", "--recovery-key", "--delete-data"], input_text="alice\n")
+    assert r.exit_code == 0 and "still there: the browser profile (Docker does not answer)" in _said(r)
+
+
+@pytest.mark.parametrize("args", [["delete", "alice"], ["delete-kept", "1"]])
+@pytest.mark.parametrize("who", ["the agent", "a script", "a guess"])
+def test_only_an_administrator_deletes(ends, world, monkeypatch, args, who):
+    """MUTATION: take the terminal door instead of `_proof` - red."""
+    import vaf.cli.gate as gate
+    if who == "the agent":
+        from vaf.core.processes import AGENT_COMMAND_ENV
+        monkeypatch.setenv(AGENT_COMMAND_ENV, "1")
+    elif who == "a script":
+        monkeypatch.setattr(gate, "is_interactive", lambda: False)
+    else:
+        world["answers"] = ["guessed"]
+    r = _run([*args, "--recovery-key"], input_text="2\nalice\n")
+    assert r.exit_code == 1 and ends["http"] == [] and ends["here"] == []
+
+
+def test_the_kept_list_and_its_deletion(ends, world, monkeypatch):
+    """By the number the list shows, with the name typed; the machine owner's data is refused.
+    MUTATION: take the number as an index from 0 - red."""
+    r = _run(["kept"])
+    assert "1 zoe, deleted 2026-12-30 10:00, data kept" in _said(r) and "2 olga" in _said(r)
+    ends["answer"] = (200, {"data": "deleted", "left": []})
+    r = _run(["delete-kept", "1", "--recovery-key"], input_text="zoe\n")
+    assert r.exit_code == 0 and ends["http"] == [("DELETE", "users/ended/e1", {})], r.output
+    for number, text in (("2", "computer's owner"), ("0", "no number"), ("3", "no number")):
+        world["answers"] = ["the-real-key"]
+        r = _run(["delete-kept", number, "--recovery-key"], input_text="olga\n")
+        assert r.exit_code == 1 and text in _said(r)
+    ends["answer"], world["answers"] = ends["refused"], ["the-real-key"]
+    assert _run(["delete-kept", "1", "--recovery-key"], input_text="zoe\n").exit_code == 0
+    assert len(ends["http"]) == 2 and ends["here"] == ["e1"]
+    ends["kept"] = []
+    assert "No data of deleted accounts" in _said(_run(["kept"]))
+
+
+def test_the_kept_list_is_behind_the_terminal_door(ends, monkeypatch):
+    """MUTATION: drop the door - red."""
+    monkeypatch.setattr("vaf.cli.gate.require_admin_password", lambda: False)
+    r = _run(["kept"])
+    assert r.exit_code == 1 and "zoe" not in r.output

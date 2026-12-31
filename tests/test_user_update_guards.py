@@ -30,10 +30,10 @@ import textwrap
 from vaf.api.user_routes import (
     caller_identity,
     count_other_active_admins,
-    delete_user,
     refuse_dangerous_user_change,
     update_user,
 )
+from vaf.auth.user_admin import delete_account
 
 ME = "11111111-0000-4000-8000-000000000001"
 OTHER = "22222222-0000-4000-8000-000000000002"
@@ -185,11 +185,11 @@ def test_the_update_route_consults_the_guard():
     assert {"caller_id", "caller_scope", "other_active_admins"} <= kw
 
 
-def test_the_delete_route_consults_the_same_guard_and_declares_deletion():
+def test_the_deletion_consults_the_same_guard_and_declares_deletion():
     """Deleting is the third door; a delete route with its own private rule is how the
     hole existed in the first place."""
-    calls = _calls_guard(delete_user)
-    assert calls, "delete_user no longer consults refuse_dangerous_user_change"
+    calls = _calls_guard(delete_account)      # the one function behind the route and the terminal
+    assert calls, "delete_account no longer consults refuse_dangerous_user_change"
     kw = {k.arg for k in calls[0].keywords}
     assert "deleting" in kw and "other_active_admins" in kw
 
@@ -215,7 +215,7 @@ def test_no_route_counts_admins_by_existence_anymore():
         "again, which is what let the last ACTIVE admin be deleted"
     )
 
-    for fn in (update_user, delete_user):
+    for fn in (update_user, delete_account):
         src = inspect.getsource(fn)
         assert 'LocalUser.role == "admin"' not in src, (
             f"{fn.__name__} counts admins itself again instead of using "

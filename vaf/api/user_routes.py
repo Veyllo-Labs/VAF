@@ -9,7 +9,11 @@ Endpoints:
 - POST /api/users         - Create new user (Admin only)
 - GET  /api/users/{id}    - Get user details (Admin only)
 - PUT  /api/users/{id}    - Update user (Admin only)
-- DELETE /api/users/{id}  - Delete user (Admin only)
+- DELETE /api/users/{id}  - Delete user, keeping or deleting its data (Admin only)
+- GET  /api/users/ended   - Deleted accounts whose data is kept (Admin only)
+- DELETE /api/users/ended/{id} - Delete that data for good (Admin only)
+- POST /api/users/ended/retry - Finish what was left of deletions (Admin only)
+- POST /api/users/ended/forget-connection - Drop a deleted account's connection entry (Admin only)
 - POST /api/users/{id}/sign-out - End every session of the user and close its sockets (Admin only)
 """
 
@@ -22,7 +26,7 @@ from vaf import describe_error
 def _utc_now_naive():
     """Return naive UTC datetime for DB columns that use DateTime without timezone."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.responses import JSONResponse
@@ -35,6 +39,7 @@ from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
 from vaf.auth import account_seal, owner_password, user_admin
 from vaf.auth.caller import UNLINKED_SIGN_IN, caller_is_admin, request_account  # noqa: F401
+from vaf.auth.user_admin import count_other_active_admins, refuse_dangerous_user_change
 from vaf.core.config import get_local_admin_scope_id, is_admin_identity
 
 logger = logging.getLogger(__name__)
@@ -56,23 +61,6 @@ def require_admin(request: Request) -> Dict[str, Any]:
 
 # --- Request/Response Models ---
 
-async def count_other_active_admins(db, target_id) -> int:
-    """How many ACTIVE admins besides this one - the number both lockout guards need.
-
-    Shared rather than written twice: the two call sites disagreeing about whether
-    ``is_active`` counts is exactly how the delete route ended up permitting the lockout
-    the update route refuses.
-    """
-    result = await db.execute(
-        select(LocalUser).where(
-            LocalUser.role == "admin",
-            LocalUser.is_active == True,  # noqa: E712 - SQLAlchemy column comparison
-            LocalUser.id != target_id,
-        )
-    )
-    return len(result.scalars().all())
-
-
 def _refuse_unsealed(user, where: str) -> None:
     """An admin edit of a row changed outside VAF would re-seal whatever was put there:
     refused (409); deleting the account stays possible, and the terminal can reset it."""
@@ -91,59 +79,6 @@ def caller_identity(caller: dict) -> tuple:
     """
     caller = caller or {}
     return caller.get("user_id") or caller.get("sub"), caller.get("user_scope_id")
-
-
-def refuse_dangerous_user_change(*, caller_id, caller_scope, target_id, target_scope,
-                                 target_role, target_active, other_active_admins: int,
-                                 new_role=None, new_is_active=None, deleting: bool = False):
-    """Refusal reasons for changes that would saw off the branch someone sits on.
-
-    ONE function for both the update and the delete route, because they can reach the same
-    lockout by three different doors - deactivate, demote, delete - and a rule that lives
-    in only one of them is not a rule. (Measured: the delete route's own guard counted
-    admin rows by EXISTENCE, so deleting the last ACTIVE admin was allowed whenever a
-    deactivated admin row remained. That leaves an instance where no admin can sign in,
-    which flips it back to "needs setup" and re-opens the unauthenticated bootstrap
-    endpoint to the LAN.)
-
-    Self-protection: you cannot deactivate, demote or delete YOUR OWN account - the
-    session issuing the request would keep rights its account no longer has, and another
-    admin can always do it for you. Last-admin protection: nobody may deactivate, demote
-    or delete the last ACTIVE admin. "Active" is the operative word - an
-    existing-but-deactivated admin cannot log in to repair anything, so counting rows
-    would call a system repairable that is not.
-
-    Self is matched by id AND by scope; see :func:`caller_identity`. Returns a readable
-    reason, or None to allow.
-    """
-    is_admin_target = (target_role or "").lower() == "admin"
-    losing_access = deleting or (new_is_active is False and bool(target_active))
-    demoting = (
-        not deleting
-        and new_role is not None
-        and str(new_role).lower() != "admin"
-        and is_admin_target
-    )
-    if not losing_access and not demoting:
-        return None
-
-    is_self = bool(
-        (caller_id and target_id and str(caller_id) == str(target_id))
-        or (caller_scope and target_scope and str(caller_scope) == str(target_scope))
-    )
-    if is_self and deleting:
-        return "You cannot delete your own account - another admin can."
-    if is_self and losing_access:
-        return "You cannot deactivate your own account - another admin can."
-    if is_self and demoting:
-        return "You cannot remove your own admin role - another admin can."
-    if is_admin_target and other_active_admins == 0:
-        return (
-            "Cannot delete the last active admin account."
-            if deleting else
-            "Cannot deactivate or demote the last active admin account."
-        )
-    return None
 
 
 class UserCreate(BaseModel):
@@ -230,6 +165,7 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
         except Exception:
             pass
         admin_scope = str(get_local_admin_scope_id())
+        can_be_deleted = user_admin.data_can_be_deleted()
 
         def _is_online(u) -> bool:
             uscope = str(u.user_scope_id) if u.user_scope_id else ""
@@ -251,6 +187,8 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
                     "is_active": user.is_active,
                     "online": _is_online(user),
                     "requires_2fa_setup": user.requires_2fa_setup,
+                    # Whether DELETE with data=delete is possible: never for the machine owner's.
+                    "data_can_be_deleted": can_be_deleted(user.user_scope_id),
                     "sealed": account_seal.is_sealed(user),
                     "tools": user.permissions.get("tools", []) if user.permissions else [],
                     "workflows": user.permissions.get("workflows", []) if user.permissions else [],
@@ -311,6 +249,43 @@ async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admi
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create user: {describe_error(e)}"
         )
+
+
+# Before `/{user_id}`, which would take "ended" for an id.
+@router.get("/ended")
+async def list_ended_accounts(_: Dict[str, Any] = Depends(require_admin)):
+    """The deleted accounts whose data is kept, or whose end is not finished (admin only)."""
+    try:
+        return {"accounts": await user_admin.ended_accounts_view()}
+    except user_admin.UserAdminError as e:
+        return _refusal(e)
+
+
+@router.post("/ended/retry")
+async def retry_account_ends(_: Dict[str, Any] = Depends(require_admin)):
+    """Try again to finish what is left of deleted accounts (admin only): what the start does.
+    Kept data stays kept."""
+    return await _to_its_end(user_admin.retry_account_ends, "finish the deletions")
+
+
+class ForgetConnection(BaseModel):
+    """One entry of a connection list, as ``entries`` of a refusal or of a ``left`` row names it."""
+    entry: str
+
+
+@router.post("/ended/forget-connection")
+async def forget_connection(data: ForgetConnection, admin: Dict[str, Any] = Depends(require_admin)):
+    """Remove a deleted account's entry from a connection list whose keyring never answers again
+    (admin only)."""
+    return await _to_its_end(lambda: user_admin.forget_connection(
+        data.entry, by=str(admin.get("username") or "")), "remove the connection")
+
+
+@router.delete("/ended/{entry_id}")
+async def delete_ended_account(entry_id: str, admin: Dict[str, Any] = Depends(require_admin)):
+    """Delete the kept data of a deleted account for good, or try again what was left (admin only)."""
+    return await _to_its_end(lambda: user_admin.delete_kept_data(
+        entry_id, by=str(admin.get("username") or "")), "delete the kept data")
 
 
 @router.get("/{user_id}")
@@ -629,20 +604,39 @@ def _refusal(e: user_admin.UserAdminError) -> JSONResponse:
     old connections, when that is the reason."""
     return JSONResponse(status_code=e.http_status, content={
         "detail": e.message, "code": e.code, **({"file": e.file} if e.file else {}),
-        **({"entry": e.entry} if e.entry else {})})
+        **({"entry": e.entry, "entries": list(e.entries)} if e.entry else {})})
+
+
+async def _to_its_end(work, doing: str):
+    """Run one step of a deletion as a task of its own: a client that hangs up in the middle must
+    not leave an account half ended."""
+    import asyncio
+    import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
+    try:
+        task = asyncio.create_task(work())
+        _deletions.add(task)
+        task.add_done_callback(_deletions.discard)
+        return await asyncio.shield(task)
+    except HTTPException:
+        raise
+    except user_admin.UserAdminError as e:
+        return _refusal(e)
+    except Exception as e:
+        logger.error(f"Failed to {doing}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to {doing}: {describe_error(e)}"
+        )
 
 
 @router.delete("/{user_id}")
-async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admin)):
+async def delete_user(user_id: str, data: Literal["keep", "delete"] = "keep",
+                      admin: Dict[str, Any] = Depends(require_admin)):
     """Delete a user account (admin only). Its logins, passwords, keys and registered numbers go
-    with it; its data is kept where no later account reaches it. ``message`` as ever, ``data``
-    ("kept"), ``left`` (what could not be ended yet) and ``kept_id``.
-
-    Runs as a task of its own: a client that hangs up in the middle must not leave an account
-    half ended."""
-    import asyncio
-    import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
-
+    with it. ``data`` says what becomes of what it stored: ``keep`` (also without the parameter)
+    keeps it where no later account reaches it, ``delete`` removes it for good. ``message`` as
+    ever, ``data`` ("kept", "deleted" or "partly_deleted"), ``left`` (what could not be ended or
+    removed yet) and, while there is a record, its ``kept_id``."""
     async def _run() -> Dict[str, Any]:
         async with get_auth_db() as db:
             result = await db.execute(
@@ -655,40 +649,9 @@ async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admi
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="User not found"
                 )
-
-            # Same three rules as the update route, through the same function: deleting is
-            # the third door to the identical lockout, and this guard used to count admin
-            # ROWS - so with a deactivated admin row present, the last ACTIVE admin could
-            # be deleted and nobody could sign in to repair it.
-            caller_id, caller_scope = caller_identity(admin)
-            reason = refuse_dangerous_user_change(
-                caller_id=caller_id,
-                caller_scope=caller_scope,
-                target_id=user.id,
-                target_scope=user.user_scope_id,
-                target_role=user.role,
-                target_active=user.is_active,
-                deleting=True,
-                other_active_admins=await count_other_active_admins(db, user.id),
-            )
-            if reason:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason)
-
-            report = await user_admin.delete_account(db, user, by=str(admin.get("username") or ""))
+            report = await user_admin.delete_account(
+                db, user, caller=caller_identity(admin), delete_data=data == "delete",
+                by=str(admin.get("username") or ""))
             return {"message": "User deleted successfully", **report}
 
-    try:
-        task = asyncio.create_task(_run())
-        _deletions.add(task)
-        task.add_done_callback(_deletions.discard)
-        return await asyncio.shield(task)
-    except HTTPException:
-        raise
-    except user_admin.UserAdminError as e:
-        return _refusal(e)
-    except Exception as e:
-        logger.error(f"Failed to delete user: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete user: {describe_error(e)}"
-        )
+    return await _to_its_end(_run, "delete user")

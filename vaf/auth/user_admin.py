@@ -76,7 +76,7 @@ import logging
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from sqlalchemy import func, select
 
@@ -105,13 +105,14 @@ class UserAdminError(Exception):
     """
 
     def __init__(self, code: str, message: str, http_status: int = 400, *, file: str = "",
-                 entry: str = ""):
+                 entry: str = "", entries: Tuple[str, ...] = ()):
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = http_status
         self.file = file                # the stored file that could not be read, if that is it
         self.entry = entry              # the places in config.json that name old connections
+        self.entries = tuple(entries)   # the same, one by one (`forget_connection` takes one)
 
 
 _RECORD_FILE = "ended_accounts.json"
@@ -164,10 +165,12 @@ def _name_refusal(e: Exception) -> UserAdminError:
             "keyring_silent",
             "The keyring of this computer does not answer, and it may still hold passwords and "
             "sign-ins of an earlier account with this user name. Start VAF where the keyring is "
-            "unlocked and create the account again. If that keyring is gone for good, quit VAF "
-            f"and remove this entry from config.json: {entry}. Remove only that; the other entries "
-            "of the same list belong to other accounts. Or choose another user name.", 500,
-            entry=entry)
+            "unlocked and create the account again. If that keyring is gone for good, "
+            "remove the old connection in VAF's settings, where the users are: this message offers "
+            f"it there. By hand it is this entry in config.json, with VAF quit: {entry}. Remove only "
+            "that; the other entries of the same list belong to other accounts. Or choose another "
+            "user name.", 500,
+            entry=entry, entries=tuple(sorted(set(e.entries))))
     return UserAdminError(
         "login_leftover",
         "What an earlier account left under this user name could not be set aside "
@@ -383,21 +386,107 @@ async def _names_and_scopes(db) -> List[Tuple[str, str]]:
     return [(str(u.username or ""), str(u.user_scope_id or "")) for u in rows]
 
 
-async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]:
-    """Remove one account for good; its data is kept where no later account finds it
-    (vaf/core/account_end.py). The caller has decided that this account may go.
+def refuse_dangerous_user_change(*, caller_id, caller_scope, target_id, target_scope,
+                                 target_role, target_active, other_active_admins: int,
+                                 new_role=None, new_is_active=None, deleting: bool = False):
+    """Refusal reasons for changes that would saw off the branch someone sits on.
+
+    ONE function for both the update and the delete route, because they can reach the same
+    lockout by three different doors - deactivate, demote, delete - and a rule that lives
+    in only one of them is not a rule. (Measured: the delete route's own guard counted
+    admin rows by EXISTENCE, so deleting the last ACTIVE admin was allowed whenever a
+    deactivated admin row remained. That leaves an instance where no admin can sign in,
+    which flips it back to "needs setup" and re-opens the unauthenticated bootstrap
+    endpoint to the LAN.)
+
+    Self-protection: you cannot deactivate, demote or delete YOUR OWN account - the
+    session issuing the request would keep rights its account no longer has, and another
+    admin can always do it for you. Last-admin protection: nobody may deactivate, demote
+    or delete the last ACTIVE admin. "Active" is the operative word - an
+    existing-but-deactivated admin cannot log in to repair anything, so counting rows
+    would call a system repairable that is not.
+
+    Self is matched by id AND by scope; see :func:`caller_identity`. Returns a readable
+    reason, or None to allow.
+    """
+    is_admin_target = (target_role or "").lower() == "admin"
+    losing_access = deleting or (new_is_active is False and bool(target_active))
+    demoting = (
+        not deleting
+        and new_role is not None
+        and str(new_role).lower() != "admin"
+        and is_admin_target
+    )
+    if not losing_access and not demoting:
+        return None
+
+    is_self = bool(
+        (caller_id and target_id and str(caller_id) == str(target_id))
+        or (caller_scope and target_scope and str(caller_scope) == str(target_scope))
+    )
+    if is_self and deleting:
+        return "You cannot delete your own account - another admin can."
+    if is_self and losing_access:
+        return "You cannot deactivate your own account - another admin can."
+    if is_self and demoting:
+        return "You cannot remove your own admin role - another admin can."
+    if is_admin_target and other_active_admins == 0:
+        return (
+            "Cannot delete the last active admin account."
+            if deleting else
+            "Cannot deactivate or demote the last active admin account."
+        )
+    return None
+
+
+async def count_other_active_admins(db, target_id) -> int:
+    """How many ACTIVE admins besides this one - the number both lockout guards need.
+
+    Shared rather than written twice: the two call sites disagreeing about whether
+    ``is_active`` counts is exactly how the delete route ended up permitting the lockout
+    the update route refuses.
+    """
+    result = await db.execute(
+        select(LocalUser).where(
+            LocalUser.role == "admin",
+            LocalUser.is_active == True,  # noqa: E712 - SQLAlchemy column comparison
+            LocalUser.id != target_id,
+        )
+    )
+    return len(result.scalars().all())
+
+
+async def delete_account(db, user: LocalUser, *, caller: Tuple[Any, Any],
+                         delete_data: bool = False, by: str = "") -> Dict[str, Any]:
+    """Remove one account for good, the one function behind the page, the route and the terminal.
+    ``caller`` is the (id, scope) of who asks: nobody deletes their own account or the last
+    active admin (`refuse_dangerous_user_change`). That the caller is an administrator is the
+    door's check. What the account stored is kept where no later account finds it, or with
+    ``delete_data`` deleted for good (vaf/core/account_end.py); the machine owner's data never is.
 
     The order is the point: the record first, then the row, then everything else. Without the
     record nothing is deleted (`UserAdminError`, 500). Once the row is gone the deletion stands,
     whatever fails after it: what is left is in the answer and in the record, and the next start
-    tries again. ``{"data": "kept", "left": [...], "kept_id": <id in ended_accounts>}``.
-    ``by`` is who deleted it, for the security log."""
+    tries again. ``{"data": "kept" | "deleted" | "partly_deleted", "left": [...], "kept_id": <id in
+    ended_accounts, while there is one>}``. ``by`` is who deleted it, for the security log."""
     import asyncio
-    from vaf.core.account_end import AccountEndError, begin_account_end
-    from vaf.core.security_events import log_security_event
+    from vaf.core.account_end import AccountEndError, OwnersData, begin_account_end
+    caller_id, caller_scope = caller
+    # Counted by ACTIVE admins: by rows, a deactivated admin's row let the last active one be
+    # deleted, and nobody could sign in to repair it.
+    reason = refuse_dangerous_user_change(
+        caller_id=caller_id, caller_scope=caller_scope, target_id=user.id,
+        target_scope=user.user_scope_id, target_role=user.role, target_active=user.is_active,
+        deleting=True, other_active_admins=await count_other_active_admins(db, user.id))
+    if reason:
+        raise UserAdminError("own_account" if reason.startswith("You ") else "last_admin",
+                             reason, 400)
     scope, username = str(user.user_scope_id or ""), str(user.username or "")
     try:
-        end = await asyncio.to_thread(begin_account_end, scope, username)
+        end = await asyncio.to_thread(begin_account_end, scope, username, bool(delete_data))
+    except OwnersData as e:
+        raise UserAdminError("owners_data", f"The account was not deleted. {OWNERS_DATA}",
+                             400) from e
     except (AccountEndError, OSError) as e:
         if getattr(e, "file", ""):
             raise _unreadable(e.file, "The account was not deleted. ") from e
@@ -435,21 +524,147 @@ async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]
             try:
                 accounts: Optional[List[Tuple[str, str]]] = await _names_and_scopes(db)
             except Exception as e:                                        # noqa: BLE001
-                # `finish` asks the directory itself then; while that is silent too, only the
+                # `end_access` asks the directory itself then; while that is silent too, only the
                 # access ends, and what lies under the name waits for the next start.
                 logger.warning("The accounts could not be read after a deletion: %s",
                                describe_error(e))
                 accounts = None
-            report = await held.run(end.finish, accounts)
+            await held.run(end.end_access, accounts)
+        # Without the lock: it takes as long as the files take.
+        report = await asyncio.to_thread(end.remove_data, accounts)
     except Exception as e:                                                # noqa: BLE001
         logger.error("The end of a deleted account is not finished: %s", describe_error(e))
-        report = {"data": "kept", "left": [
+        report = {"data": "partly_deleted" if delete_data else "kept", "left": [
             {"what": "the end of the account", "why": f"{describe_error(e)}; the next start of "
                                                       "VAF tries again"}]}
+    _log_deletion(username, report, by)
+    return _answer(report, end.id)
+
+
+# What a row of ``left`` is about, for an interface that says it in its own language: the first
+# word found in `what`. `what` itself is English and names folders. A new step: "other".
+_PARTS = (("password", "sign_ins"), ("sign-in", "sign_ins"), ("login", "sign_ins"),
+          ("access", "sign_ins"),
+          ("grant", "sign_ins"), ("device", "sign_ins"), ("key", "sign_ins"),
+          ("connection", "connections"), ("address", "connections"), ("browser", "browser"),
+          ("room", "rooms"), ("environment", "environments"), ("memories", "memories"),
+          ("project", "projects"), ("chat", "chats"), ("folder", "files"), ("file", "files"),
+          ("users/", "files"))
+
+
+def left_part(what: str) -> str:
+    """``sign_ins``, ``connections``, ``chats``, ``rooms``, ``browser``, ``environments``,
+    ``memories``, ``projects``, ``files`` or ``other``."""
+    return next((part for word, part in _PARTS if word in what), "other")
+
+
+def _with_parts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{**row, "part": left_part(str(row.get("what") or ""))} for row in rows]
+
+
+def _answer(report: Dict[str, Any], entry_id: str) -> Dict[str, Any]:
+    return {**report, "left": _with_parts(report["left"]),
+            **({} if report["data"] == "deleted" else {"kept_id": entry_id})}
+
+
+def data_can_be_deleted() -> Callable[[Any], bool]:
+    """Asked with an account's scope: whether deleting it may delete its data for good. False for
+    the machine owner's, and for everybody while the settings cannot be read."""
+    from vaf.core.account_end import AccountEndError, owners_scopes
+    try:
+        owners = {str(s or "").strip().casefold() for s in owners_scopes()}
+    except (AccountEndError, OSError):
+        return lambda scope: False
+    return lambda scope: str(scope or "").strip().casefold() not in owners
+
+
+OWNERS_DATA = ("The data of this account is the data of this computer's owner, so it is never "
+                "deleted with the account.")
+
+
+def _log_deletion(username: str, report: Dict[str, Any], by: str, later: bool = False) -> None:
+    from vaf.core.security_events import log_security_event
+    words = {"kept": "data kept", "deleted": "data deleted for good",
+             "partly_deleted": "data deleted in part"}[report["data"]]
     log_security_event("account_deleted", username=username,
-                       detail="data kept" + (f", by {by}" if by else "")
+                       detail=("deleted earlier, now " if later else "") + words
+                       + (f", by {by}" if by else "")
                        + (f", {len(report['left'])} left over" if report["left"] else ""))
-    return {**report, "kept_id": end.id}
+
+
+async def ended_accounts_view() -> List[Dict[str, Any]]:
+    """The deleted accounts for an administrator's screen: no scope and no folder of this
+    machine. ``name_only`` marks one an earlier version deleted, of which only what lay under the
+    name is known."""
+    import asyncio
+    from vaf.core.account_end import AccountEndError, ended_accounts
+    try:
+        entries = await asyncio.to_thread(ended_accounts)
+    except (AccountEndError, OSError) as e:
+        raise _kept_refusal(e) from e
+    return [{"id": e["id"], "name": e["name"], "at": _iso_time(e["at"]), "state": e["state"],
+             "left": _with_parts(e["left"]), "can_be_deleted": e["can_be_deleted"],
+             "name_only": not e["user_scope_id"]}
+            for e in sorted(entries, key=lambda e: e["at"], reverse=True)]
+
+
+def _iso_time(at: str) -> str:
+    from datetime import datetime
+    try:
+        return datetime.strptime(at, "%Y%m%dT%H%M%SZ").strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return ""
+
+
+def _kept_refusal(e: Exception) -> UserAdminError:
+    from vaf.core.account_end import NoSuchEnd, OwnersData
+    if isinstance(e, NoSuchEnd):
+        return UserAdminError("not_there", "This entry is not there any more.", 404)
+    if isinstance(e, OwnersData):
+        return UserAdminError("owners_data", OWNERS_DATA, 400)
+    if getattr(e, "file", ""):
+        return _unreadable(e.file, "Nothing was changed. ")
+    return UserAdminError("nothing_changed", f"Nothing was changed: {describe_error(e)}. Try again "
+                                             "in a moment.", 500)
+
+
+async def delete_kept_data(entry_id: str, *, by: str = "") -> Dict[str, Any]:
+    """Delete the kept data of a deleted account for good, or try again what was left of it. The
+    same function for the page and the terminal; the answer is `delete_account`'s."""
+    import asyncio
+    from vaf.core import account_end
+    try:
+        entries = await asyncio.to_thread(account_end.ended_accounts)
+        report = await asyncio.to_thread(account_end.delete_kept_data, entry_id)
+    except (account_end.AccountEndError, OSError) as e:
+        raise _kept_refusal(e) from e
+    name = next((e["name"] for e in entries if e["id"] == entry_id), "")
+    _log_deletion(name, report, by, later=True)
+    return _answer(report, entry_id)
+
+
+async def retry_account_ends() -> Dict[str, Any]:
+    """Try again what is left of every deletion. ``{"unfinished": n, "accounts": [...]}``."""
+    import asyncio
+    from vaf.core.account_end import AccountEndError, resume_account_ends
+    try:
+        unfinished = await asyncio.to_thread(resume_account_ends)
+    except (AccountEndError, OSError) as e:
+        raise _kept_refusal(e) from e
+    return {"unfinished": unfinished, "accounts": await ended_accounts_view()}
+
+
+async def forget_connection(entry: str, *, by: str = "") -> Dict[str, Any]:
+    """Remove a deleted account's entry from a connection list in the settings
+    (`account_end.forget_connections`), and finish the deletion that waited for it."""
+    import asyncio
+    from vaf.core.account_end import AccountEndError, forget_connections
+    try:
+        await asyncio.to_thread(forget_connections, entry)
+    except (AccountEndError, OSError) as e:
+        raise _kept_refusal(e) from e
+    logger.warning("A deleted account's connection entry was removed by %s", by or "an admin")
+    return await retry_account_ends()
 
 
 def apply_terminal_reset(user: LocalUser, new_password: str) -> None:

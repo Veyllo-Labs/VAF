@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from vaf.auth import user_admin
 from vaf.core import revocation
 from vaf.core.session import TurnStatus
 
@@ -222,6 +223,7 @@ def _fake_user_route(monkeypatch, *, active=True, role="user", tools=None):
 
     monkeypatch.setattr(ur, "get_auth_db", _db)
     monkeypatch.setattr(ur, "count_other_active_admins", _others)
+    monkeypatch.setattr(user_admin, "count_other_active_admins", _others)
     monkeypatch.setattr(permissions, "invalidate_permissions_cache",
                         lambda scope=None: calls.append("invalidate"))
     monkeypatch.setattr(revocation, "revoke_account", lambda s: calls.append("revoke"))

@@ -107,6 +107,16 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   error answers of `/api/whatsapp/qr`, carry a `code` and its values next to the English text. A
   request the sign-in turns away before the routes (401, 403) has none. An admin's start or restart
   names the accounts it left out in `refused_accounts` (`docs/integrations/WHATSAPP_INTEGRATION.md`).
+- Deleting an account asks whether its data is kept or deleted for good. Kept data is listed below
+  the user table, in Settings, Local Network, and can be deleted later; what could not be removed
+  yet is named and can be tried again. Also in the terminal: `vaf users delete`, `kept` and
+  `delete-kept`. The data of the owner of the computer is never deleted with an account.
+- For interfaces built on VAF: `DELETE /api/users/{id}` takes `data=keep` or `data=delete`. Without
+  it the data is kept, and the answer says so. `GET /api/users/ended` and the calls below it list
+  kept data, delete it and try again (wire contract `a0c04f4a6d88`). `docs/BUILD_YOUR_OWN_UI.md`
+  says how to ask.
+- For applications built on VAF: `vaf.begin_account_end` takes `delete_data`, and
+  `vaf.delete_kept_data` deletes kept data later (`docs/EMBEDDING.md`).
 - `vaf automation trash` and `vaf automation restore` bring back deleted automations. One deleted in
   the terminal is now in its owner's trash.
 
@@ -505,7 +515,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A new account no longer finds what a deleted account of the same name left: identity, assistant
   instructions, front office briefing, contacts, connections, and messenger and mail chats. The
   registered numbers, stored passwords and keys are removed when the account is deleted; its data
-  is kept, and now also the files of its messages that were still waiting to be sent.
+  is kept unless you choose otherwise, and now also the files of its messages that were still waiting to be sent.
   Folders from earlier deletions are set aside when the name is used again.
   The deleted account's own name can be used again. Otherwise a new user name has at most 50
   characters and must differ from every other account's, and from a deleted one's whose data is
@@ -513,7 +523,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Accounts that exist keep their names. While a file of stored passwords or the list of deleted
   accounts cannot be read, no account can be created; the message names the file and what to do.
   The same holds for one name while the computer's keyring does not answer and may still hold
-  passwords of an earlier account with it.
+  passwords of an earlier account with it. An old connection whose keyring is gone for good can be
+  removed on the page.
   A sign-in at a mail, cloud, GitHub or tool server that comes back after its account was deleted
   or switched off is refused, and nothing of it is kept when that happens while VAF gets the tokens.
   `DELETE /api/users/{id}` now also answers `data`, `left` (what could not be ended yet) and

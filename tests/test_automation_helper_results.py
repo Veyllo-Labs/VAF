@@ -193,6 +193,11 @@ def _answers():
                              ("DeepSeek could not be reached", "1/2 tasks completed",
                               "Write script.js", "/srv/project"),
                              ("coding_agent(", "resume=true", "continue with")),
+        "coder unfinished, no plan yet": (_unfinished_outcome(
+                                              "Error: DeepSeek could not be reached.", "", [],
+                                              "/srv/project", None, call), False,
+                                          ("DeepSeek could not be reached", "/srv/project"),
+                                          ("coding_agent(", "To continue")),
         "coder plan": (helper_answer(("[VAF_CODING_AGENT_STATUS: PARTIAL]\n\n", ""), "Built.",
                                      _plan_status(plan, call)),
                        True, ("Built.", "1/2 tasks completed"), ("STATUS:", "coding_agent(")),
@@ -207,12 +212,12 @@ def _answers():
 @pytest.mark.parametrize("name", [
     "research", "document", "document failed", "librarian", "librarian offline",
     "librarian refuses", "learning broke off", "librarian report", "coder unfinished",
-    "coder plan", "a page with the model's marks", "unknown"])
+    "coder unfinished, no plan yet", "coder plan", "a page with the model's marks", "unknown"])
 def test_the_person_reads_what_was_done_and_nothing_written_for_the_model(
         world, monkeypatch, name):  # noqa: F811
     """A helper that gives up completes its task with the reason as its answer. MUTATIONS:
     report every completed task as a success; send the raw answer; write one of the notes
-    for both readers."""
+    for both readers; let an empty part for a person fall back to the model's text."""
     answer, done, stays, goes = _answers()[name]
     if name not in ("unknown", "document", "document failed", "librarian report",
                     "a page with the model's marks"):

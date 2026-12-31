@@ -3632,8 +3632,8 @@ Four limits worth knowing before you rely on it:
   the workflow lane runs with the confirmation gate off, so an `ask()` degrades to
   no opinion there and only `deny()` binds; spawn-mode sub-agent steps (the heavy
   steps of a temporary workflow run as child processes, which is a spawn plus an
-  IPC wait, not a tool run - the sub-agent's inner tools remain constrained by
-  `VAF_ALLOWED_TOOLS`); and the workflow CLI subprocess, which no callable can
+  IPC wait, not a tool run - the account allowlist is asked before the child starts,
+  the hard policy blocks are not); and the workflow CLI subprocess, which no callable can
   reach across a process boundary (the account allowlist still holds there, because
   its answer comes from the resolver that process registers itself). That is why a
   workflow your agent starts while it HAS an authorizer never moves into such a
@@ -4105,7 +4105,8 @@ The contract, each choice against its failure mode:
 - **Any other answer is normalized to a frozenset of tool names; an EMPTY
   answer allows nothing.** If your storage treats an empty list as "no
   restriction", map it to `None` yourself - that is a statement about your data
-  model, not about the primitive.
+  model, not about the primitive. VAF's own user store does that, and stores
+  "nothing" as the reserved entry `"!none"` (what `/api/users` takes and returns).
 - **Callers with no scope and admin identities are exempt** and never reach the
   resolver: it answers "which list for this scope", never "who is exempt". A
   resolver that crashed on the admin's own scope cannot lock the admin out.

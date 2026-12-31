@@ -101,13 +101,20 @@ UNKNOWN_CALLER = ("VAF cannot tell whose chat this workflow belongs to, so it di
                   "Start it again from the chat.")
 
 
+class UnknownCaller(PermissionError):
+    """A child that has a chat and cannot tell whose it is. Its text is for the person."""
+
+    def __init__(self) -> None:
+        super().__init__(UNKNOWN_CALLER)
+
+
 def _caller_env(user_scope_id: Optional[str], user_role: Optional[str]) -> Dict[str, str]:
-    """Who started the run, for `identity_for_child` in the child."""
+    """Who started the run, for `identity_for_child` in the child. All three also when empty,
+    over a value this process inherited: another account's, or a role that is not this one's."""
     scope = str(user_scope_id or "").strip()
-    if not scope:
-        return {_UNSCOPED: "1"}
-    role = str(user_role or "").strip()
-    return {"VAF_USER_SCOPE_ID": scope, **({"VAF_USER_ROLE": role} if role else {})}
+    return {"VAF_USER_SCOPE_ID": scope,
+            "VAF_USER_ROLE": str(user_role or "").strip() if scope else "",
+            _UNSCOPED: "" if scope else "1"}
 
 
 def identity_for_child(session_id: Optional[str]) -> Dict[str, Any]:
@@ -118,7 +125,7 @@ def identity_for_child(session_id: Optional[str]) -> Dict[str, Any]:
     - nobody handed anything over and there is no chat (typed into a terminal): the machine
       owner;
     - nobody handed anything over but there is a chat: the chat's owner. A chat that is
-      missing, unreadable or has no owner raises `PermissionError`, because the engine reads
+      missing, unreadable or has no owner raises `UnknownCaller`, because the engine reads
       "no identity" as the machine owner.
     """
     from vaf.workflows.engine import identity_for_engine
@@ -131,13 +138,14 @@ def identity_for_child(session_id: Optional[str]) -> Dict[str, Any]:
         except Exception:
             meta = {}
     owner = str(meta.get("user_scope_id") or "").strip()
+    unscoped = os.environ.get(_UNSCOPED, "").strip()
     scope = str(os.environ.get("VAF_USER_SCOPE_ID") or "").strip()
-    if scope:
+    if scope and not unscoped:
         # The name is not handed over; the chat knows it when it is this account's.
         return identity_for_engine(scope, meta.get("username") if owner == scope else None,
                                    user_role=os.environ.get("VAF_USER_ROLE") or None)
-    if session_id and not owner and not os.environ.get(_UNSCOPED, "").strip():
-        raise PermissionError(UNKNOWN_CALLER)
+    if session_id and not owner and not unscoped:
+        raise UnknownCaller()
     return identity_for_engine(owner or None, meta.get("username"), user_role=meta.get("user_role"))
 
 

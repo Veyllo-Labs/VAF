@@ -492,8 +492,7 @@ def test_a_failed_helper_fails_its_step(in_automation):
 
 
 def test_a_step_the_account_may_not_use_stays_refused(in_automation, monkeypatch):
-    """The wait comes after the funnel. MUTATION: run the automation's engine with
-    `wait_for_subagents=True`, whose lane calls the tool past the account's allowlist."""
+    """The wait comes after the funnel. MUTATION: answer "" in `account_refusal` - red."""
     from vaf.core import tool_dispatch
     monkeypatch.setattr(tool_dispatch, "_account_allowlist_resolver", lambda scope: {"send_note"})
     ran, seen = [], []

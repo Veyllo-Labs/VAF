@@ -9539,7 +9539,12 @@ class Agent:
                             coding_tool = all_tools.get("coding_agent")
                             # Not once the turn is to end: the engine asks for a stop before
                             # each step, and nothing asks after the last one.
-                            if coding_tool and not self._stop_due():
+                            # And only for an account that may use the coding agent: the text
+                            # above can come from any step, and this call is beside the funnel.
+                            from vaf.core.tool_dispatch import account_refusal
+                            if coding_tool and not self._stop_due() and not account_refusal(
+                                    "coding_agent", getattr(self, "_current_user_scope_id", None),
+                                    getattr(self, "_current_user_role", None), tool=coding_tool):
                                 UI.event("Workflow", "↻ Continuing work on remaining tasks...", style="info")
                                 # The caller's identity, by the same assignment every dispatch
                                 # uses: a bare run() here gave the coder no scope, and with no

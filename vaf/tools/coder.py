@@ -4156,6 +4156,12 @@ Thumbs.db
             )
             _hr_kind, _hr_commit = _detect_history_rollback_intent(task)
             if _hr_kind:
+                # The loop asks this before every inner tool; this path answers without it.
+                _hr_name = ("project_history" if _hr_kind == "history" or not _hr_commit
+                            else "project_rollback")
+                if not _account_lets(_hr_name, None, caller_allowed, caller_scope, caller_role):
+                    return (f"Security Error: The tool '{_hr_name}' is not enabled for your "
+                            "account.")
                 _hr_path = kwargs.get('project_path', '')
                 # The caller's identity, so the chat's stored folder (no project_path) is
                 # judged for this account as well.

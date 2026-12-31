@@ -381,9 +381,11 @@ otherwise it says host_bash is not available (`_preflight_steps` in
 degrades to no opinion here, only `deny()` binds), `tool_start`/`tool_end` events (the lane reports
 through its own step callback protocol), and result truncation (`None`). What stays off
 by BRANCH: spawn-mode sub-agent steps (`wait_for_subagents=True`, e.g. every heavy step
-in a run_temp workflow) still call `tool.run()` directly - spawn plus IPC wait is not a
-tool run; the sub-agent's INNER tools remain constrained by `VAF_ALLOWED_TOOLS` in the
-child. And the rollback modes (`workflow_identity_injection` = `legacy`/`off`) restore
+in a run_temp workflow) call `tool.run()` directly - spawn plus IPC wait is not a tool
+run. The account allowlist is asked there too, before the child process starts, with the
+funnel's own question (`account_refusal`); the declarative policy and the embedder's
+authorizer are not. `VAF_ALLOWED_TOOLS` constrains the inner tools of the coder's child
+only. And the rollback modes (`workflow_identity_injection` = `legacy`/`off`) restore
 the ENTIRE pre-funnel lane for the runs of the machine owner and of administrators:
 name-list identity and absence of per-step policy alike - for them the funnel is not even
 constructed. Any other account's steps go through it in every mode

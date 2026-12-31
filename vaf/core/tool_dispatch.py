@@ -1460,8 +1460,8 @@ def account_allows_tool(tool_name: str, user_scope_id: str | None,
     of it. A caller with no scope is the machine owner or an in-process lane, and
     an admin is never restricted; a lister that reproduced the resolver but forgot
     those two would quietly strip an admin's tools. That is a security decision, so
-    it gets one home rather than a copy per surface - ``_account_allowlist_blocks``
-    below is now a caller of this, not a second implementation.
+    it gets one home rather than a copy per surface - ``account_refusal`` below, the
+    funnel's question, is a caller of this, not a second implementation.
 
     Raises whatever the registered resolver raises: a guard that crashed must not
     silently become no guard, and each caller decides what its own fail-closed
@@ -1477,6 +1477,32 @@ def account_allows_tool(tool_name: str, user_scope_id: str | None,
     if policy_admin_flag(user_role, user_scope_id):
         return True
     return allowlist_permits(tool_name, resolve_account_allowlist(user_scope_id), tool=tool)
+
+
+def account_refusal(tool_name: str, user_scope_id: str | None,
+                    user_role: str | None = None, *, tool=None) -> str:
+    """The account-level tool allowlist, as a refusal reason or "".
+
+    The funnel asks it before every call. A lane that starts a tool beside the funnel (a
+    workflow step whose sub-agent runs in a process of its own, a draft a person sends) asks
+    it here, with the same answer in the same words.
+
+    Admins are exempt by the same rule as every other gate; a caller with no scope is
+    the machine owner or a direct in-process lane, and both are unrestricted - the list
+    exists to constrain AUTHENTICATED tenants, and only they carry a scope. The list
+    itself comes from the registered resolver (set_account_allowlist_resolver above);
+    a RAISING resolver refuses, because a registered guard that crashed must not
+    quietly become no guard. VAF's own resolver raises when its backend cannot be asked;
+    the owner and the admins are exempt before it, so an outage never stops them.
+    """
+    try:
+        if account_allows_tool(tool_name, user_scope_id, user_role, tool=tool):
+            return ""
+    except Exception:
+        return (f"The account allowlist resolver failed, so '{tool_name}' is refused. "
+                f"{PERMISSIONS_UNREADABLE_HINT}")
+    return (f"The tool '{tool_name}' is not enabled for your account. "
+            f"An administrator can enable it in user management.")
 
 
 def allowlist_permits(tool_name: str, allowed, *, tool=None) -> bool:
@@ -2126,24 +2152,8 @@ class ToolCaller:
             return False
 
     def _account_allowlist_blocks(self, name: str, tool=None) -> str:
-        """The account-level tool allowlist, as a refusal reason or "".
-
-        Admins are exempt by the same rule as every other gate; a caller with no scope is
-        the machine owner or a direct in-process lane, and both are unrestricted - the list
-        exists to constrain AUTHENTICATED tenants, and only they carry a scope. The list
-        itself comes from the registered resolver (set_account_allowlist_resolver above);
-        a RAISING resolver refuses, because a registered guard that crashed must not
-        quietly become no guard. VAF's own resolver raises when its backend cannot be asked;
-        the owner and the admins are exempt before it, so an outage never stops them.
-        """
-        try:
-            if account_allows_tool(name, self.user_scope_id, self.user_role, tool=tool):
-                return ""
-        except Exception:
-            return (f"The account allowlist resolver failed, so '{name}' is refused. "
-                    f"{PERMISSIONS_UNREADABLE_HINT}")
-        return (f"The tool '{name}' is not enabled for your account. "
-                f"An administrator can enable it in user management.")
+        """`account_refusal` for this caller."""
+        return account_refusal(name, self.user_scope_id, self.user_role, tool=tool)
 
     def _audit_log(self, name, args) -> None:
         """One line into ``tool_use_<date>.log``: which tool, which session, which scope.

@@ -855,6 +855,12 @@ def approve_call(entry_id: int, *, username: str, user_scope_id: Optional[str],
     tool = (tools or {}).get(tool_name) or resolve_tool(tool_name)
     if tool is None:
         return {"ok": False, "result": f"Tool '{tool_name}' is not available."}
+    # Asked now, not when the draft was written: the send runs the tool beside the funnel, and
+    # an administrator may have taken it away since. The draft waits as it did.
+    from vaf.core.tool_dispatch import account_refusal
+    refused = account_refusal(tool_name, user_scope_id, user_role, tool=tool)
+    if refused:
+        return {"ok": False, "state": was, "result": f"Nothing was sent. {refused}"}
     if not store.settle_held_send(entry_id, username, "sending", user_scope_id, expect=was):
         return {"ok": False, "result": "This draft is not waiting any more."}
     waiting = row

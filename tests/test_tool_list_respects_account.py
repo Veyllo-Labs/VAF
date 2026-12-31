@@ -76,10 +76,13 @@ def test_a_raising_resolver_raises_through(resolver_slot):
 
 
 def test_the_dispatcher_still_refuses_through_the_same_primitive(resolver_slot):
-    """The enforcement is a CALLER of the primitive now, not a second copy."""
+    """The enforcement is a CALLER of the primitive now, not a second copy: the funnel asks
+    `account_refusal`, and that asks `account_allows_tool`."""
     src = (_REPO / "vaf" / "core" / "tool_dispatch.py").read_bytes().decode("utf-8")
     body = src.split("def _account_allowlist_blocks", 1)[1].split("\n    def ", 1)[0]
-    assert "account_allows_tool(" in body, "the funnel stopped using the shared answer"
+    assert "return account_refusal(" in body, "the funnel stopped using the shared answer"
+    body += src.split("\ndef account_refusal", 1)[1].split("\ndef ", 1)[0]
+    assert "account_allows_tool(" in body, "the refusal stopped using the shared answer"
     assert "resolve_account_allowlist(" not in body, \
         "the funnel grew its own copy of the lookup again"
     assert "policy_admin_flag(" not in body, \
@@ -509,6 +512,29 @@ def test_the_list_follows_when_the_store_answers(listing):
     assert frames["alice"][-1] == {"read_file"}
     assert frames["bob"][-1] == {"write_file", "coding_agent"}
     assert set(listing.waited) == {permissions._STORE_DOWN_S + 1.0}
+
+
+def test_the_loop_goes_on_while_a_slow_store_answers(listing):
+    """One account's list waits for the store; every other connection is served meanwhile.
+    MUTATION: build the list on the loop (`_tools_list_for` without `to_thread`) - red."""
+    from vaf.harness import web_server
+    listing.permissions[_ALICE] = {"tools": ["read_file"]}
+    listing.delay = 0.5
+
+    async def go():
+        sockets = _Sockets(_agent(), alice=(_ALICE, "user"))
+        [ws] = sockets.active_connections
+        sending = asyncio.create_task(web_server._send_tools_list(sockets, ws))
+        served = 0
+        while not sending.done():
+            await asyncio.sleep(0.01)
+            served += 1
+        await sending
+        return served, sockets.frames["alice"]
+
+    served, frames = asyncio.run(go())
+    assert served > 10, "the loop stood still while the store was asked"
+    assert frames == [{"read_file"}]
 
 
 def test_one_place_sends_a_filled_tools_list():

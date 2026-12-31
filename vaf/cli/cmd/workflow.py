@@ -20,6 +20,7 @@ from typing import Annotated, Optional
 # used to own the only hardened copy; three other lanes had unfiltered ones.
 from vaf.core.web_ticker import MirroredStdout
 from vaf.core.helper_answer import HelperAnswer, helper_answer, person_text
+from vaf.workflows.background import UnknownCaller
 
 # Fix Windows encoding issues - must be done BEFORE any output
 if sys.platform == "win32":
@@ -448,6 +449,13 @@ def run_workflow(
 
             if ipc and task_id:
                 ipc.fail_task(task_id, error_msg)
+
+    except UnknownCaller as e:
+        # A refusal with its reason, not a crash: the sentence alone, here and in the panel.
+        final_summary = str(e)
+        UI.error(final_summary)
+        if ipc and task_id:
+            ipc.fail_task(task_id, final_summary)
 
     except Exception as e:
         error_msg = str(e)

@@ -201,7 +201,9 @@ ten minutes leaves it waiting in the web UI; one decision wins on both surfaces,
 [VEYLLO_APP.md](VEYLLO_APP.md#the-apps-agent-can-ask-your-agent)). The park
 stores the CALL, never an outbound message row, because a message row is a message that left, for a message
 nobody has agreed to send, and the approval runs the tool again with the approving person's
-identity so the recipient check and the bridge path stay the tool's own. A document waits with its
+identity so the recipient check and the bridge path stay the tool's own. Before it, the account
+is asked for the tool as it is before every call (`account_refusal`): when an administrator has
+taken it away, or the permission cannot be read, nothing is sent and the draft waits. A document waits with its
 call: it is judged and opened under the rules for the tool's `file_path` when the draft is written,
 and an encrypted copy is kept beside the account's message store (`held_files/`), so what leaves is
 the file as it was then, whatever became of the original. Editing changes the words, never the

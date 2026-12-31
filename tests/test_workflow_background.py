@@ -223,20 +223,22 @@ def _router_lane(agent, monkeypatch):
 
 
 @pytest.mark.parametrize("scope, role, handed", [
-    (ALICE, "user", {"VAF_USER_SCOPE_ID": ALICE, "VAF_USER_ROLE": "user"}),
-    (ALICE, "admin", {"VAF_USER_SCOPE_ID": ALICE, "VAF_USER_ROLE": "admin"}),
-    (ALICE, None, {"VAF_USER_SCOPE_ID": ALICE}),
-    (None, None, {"VAF_WORKFLOW_UNSCOPED": "1"}),
+    (ALICE, "user", (ALICE, "user", "")),
+    (ALICE, "admin", (ALICE, "admin", "")),
+    (ALICE, None, (ALICE, "", "")),
+    (None, None, ("", "", "1")),
 ])
 def test_every_start_hands_over_who_started_it(rig, monkeypatch, scope, role, handed):
-    """MUTATION: drop `_caller_env` from a start, or the role from a caller - red."""
+    """All three values each time, so the child sees none this process inherited.
+    MUTATIONS: drop `_caller_env` from a start, or the role from a caller; leave an empty
+    value out - red."""
     _, opened = rig
     names = ("VAF_USER_SCOPE_ID", "VAF_USER_ROLE", "VAF_WORKFLOW_UNSCOPED")
     for start in _starts(scope, role, monkeypatch):
         opened["calls"].clear()
         assert start() is not None
         [call] = opened["calls"]
-        assert {k: v for k, v in call["env"].items() if k in names} == handed
+        assert tuple(call["env"].get(name) for name in names) == handed
 
 
 @pytest.fixture
@@ -278,15 +280,38 @@ def test_the_owners_own_lanes_keep_running_as_the_owner(chats, monkeypatch):
     """A starter without an account: the chat's owner, else the machine owner."""
     assert bg.identity_for_child(None) == bg.identity_for_child("") == {}      # a terminal
     monkeypatch.setenv("VAF_WORKFLOW_UNSCOPED", "1")
+    for inherited in (None, ALICE):
+        # Said to have no account, it takes none from an environment it inherited.
+        # MUTATION: read the scope without the marker - red.
+        if inherited:
+            monkeypatch.setenv("VAF_USER_SCOPE_ID", inherited)
+        assert bg.identity_for_child("alices")["user_scope_id"] == ALICE
+        for chat in ("not-saved-yet", "nobodys", "broken", None):
+            assert bg.identity_for_child(chat) == {}, chat
+
+
+@pytest.mark.parametrize("mode", ["legacy", "off"])
+def test_a_rollback_mode_does_not_stop_a_known_caller(chats, monkeypatch, mode):
+    """In a rollback mode the owner's and the administrators' runs get no identity. That is
+    not the same as nobody known. MUTATION: refuse in `identity_for_child` when
+    `identity_for_engine` answers {} - red."""
+    monkeypatch.setattr("vaf.core.config.Config.get", classmethod(
+        lambda cls, key, default=None: mode if key == "workflow_identity_injection" else default))
+    chats["owners"] = {"user_scope_id": OWNER, "username": "owner"}
+    chats["seconds"] = {"user_scope_id": ALICE, "username": "second", "user_role": "admin"}
+    assert bg.identity_for_child("owners") == bg.identity_for_child("seconds") == {}
     assert bg.identity_for_child("alices")["user_scope_id"] == ALICE
-    for chat in ("not-saved-yet", "nobodys", "broken", None):
-        assert bg.identity_for_child(chat) == {}, chat
+    with pytest.raises(bg.UnknownCaller):
+        bg.identity_for_child("nobodys")
+    monkeypatch.setenv("VAF_USER_SCOPE_ID", ALICE)
+    monkeypatch.setenv("VAF_USER_ROLE", "admin")
+    assert bg.identity_for_child("nobodys") == {}
 
 
 def test_a_child_that_cannot_tell_for_whom_does_not_run(chats, rig, monkeypatch):
     """A chat and nobody who handed over an account: the chat's owner, or nothing runs, and
-    the chat hears why. MUTATION: return {} instead of raising - the run goes on as the
-    machine owner, red."""
+    the chat hears why, in one sentence and without a traceback. MUTATIONS: return {} instead
+    of raising - the run goes on as the machine owner; drop the `except UnknownCaller` - red."""
     from typer.testing import CliRunner
 
     import vaf.cli.cmd.workflow as wf_cmd
@@ -313,9 +338,15 @@ def test_a_child_that_cannot_tell_for_whom_does_not_run(chats, rig, monkeypatch)
     monkeypatch.setenv("VAF_SESSION_ID", "nobodys")
     ipc.payloads["tidX"] = json.dumps({"name": "Suche", "steps": [
         {"input": "x", "tool": "web_search", "output": "a"}]})
-    CliRunner().invoke(wf_cmd.app, ["run", "temp", "--plan-from-task", "--task-id", "tidX"])
+    said, panel = [], []
+    monkeypatch.setattr("vaf.cli.ui.UI.error", said.append)
+    monkeypatch.setattr("vaf.core.agent_events.publish",
+                        lambda agent, kind, data, **kw: panel.append((kind, data)))
+    out = CliRunner().invoke(wf_cmd.app, ["run", "temp", "--plan-from-task", "--task-id", "tidX"])
     assert ran == [] and ipc.completed == []
     assert ipc.failed == [("tidX", bg.UNKNOWN_CALLER)]
+    assert said == [bg.UNKNOWN_CALLER] and "Traceback" not in out.output
+    assert [d["error"] for k, d in panel if k == "workflow_done"] == [bg.UNKNOWN_CALLER]
 
 
 def test_a_process_that_cannot_start_falls_back_inline(rig):

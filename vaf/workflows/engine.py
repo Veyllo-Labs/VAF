@@ -628,7 +628,8 @@ def identity_for_engine(user_scope_id: Optional[str] = None, username: Optional[
         return {}
     if not _identity_is_declared():
         from vaf.core.tool_dispatch import policy_admin_flag
-        if policy_admin_flag(user_role, user_scope_id):
+        # A name without an account is nobody known: the machine owner's own lane.
+        if not user_scope_id or policy_admin_flag(user_role, user_scope_id):
             return {}
     out: Dict[str, Any] = {}
     if user_scope_id:
@@ -1671,13 +1672,23 @@ class WorkflowEngine:
                             # + stop-aware. Isolated → no in-process hang, and no abandoned
                             # thread can hold the main agent's LLM lock.
                             # Stays OFF the funnel (spawn + IPC wait, not a tool run), so it
-                            # needs the identity injection in BOTH modes.
-                            _drop_step_identity(step.tool, args)
-                            _inject_user_scope(step.tool, args)
-                            _spawn_out = tool.run(**args)
-                            result = self._await_subagent(
-                                _spawn_out, step.tool, check_stop, _step_timeout, _stop_poll,
-                            )
+                            # needs the identity injection in BOTH modes, and it asks whether
+                            # the account may use the tool itself, with the funnel's own
+                            # question. NAMED BOUNDARY: the declarative policy and an
+                            # embedder's authorizer are not asked here.
+                            from vaf.core.tool_dispatch import account_refusal
+                            _refused = account_refusal(
+                                step.tool, self.user_scope_id,
+                                getattr(self, "user_role", None), tool=tool)
+                            if _refused:
+                                result = f"Security Error: {_refused}"
+                            else:
+                                _drop_step_identity(step.tool, args)
+                                _inject_user_scope(step.tool, args)
+                                _spawn_out = tool.run(**args)
+                                result = self._await_subagent(
+                                    _spawn_out, step.tool, check_stop, _step_timeout, _stop_poll,
+                                )
                         elif _use_funnel:
                             # THE FUNNEL: policy, account allowlist, authorizer; declared
                             # identity is assigned inside the pipeline; args are copied

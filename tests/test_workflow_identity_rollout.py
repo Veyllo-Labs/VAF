@@ -58,6 +58,8 @@ def test_only_an_explicit_rollback_keeps_the_old_behaviour(mode, monkeypatch):
         assert identity_for_engine(OWNER, "owner") == {}
         assert identity_for_engine(SCOPE, "second", user_role="admin") == {}
         assert identity_for_engine(None, None) == {}
+        # A name without an account is nobody known either. MUTATION: ask the role alone - red.
+        assert identity_for_engine(None, "admin") == {}
         assert identity_for_engine(SCOPE, "tenant", user_role="user") == {
             "user_scope_id": SCOPE, "username": "tenant", "user_role": "user"}
 

@@ -17,6 +17,7 @@ import uuid
 import pytest
 
 from account_store import install
+from timing import wait_until
 from vaf.auth import permissions
 from vaf.core.tool_dispatch import ToolCaller
 
@@ -31,7 +32,10 @@ def store(monkeypatch):
     import vaf.core.config as config
     monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: OWNER)
     monkeypatch.delenv("VAF_ALLOWED_TOOLS", raising=False)
-    return install(monkeypatch)
+    yield install(monkeypatch)
+    # A lookup nobody waits for any more ends before the fake store is gone; after that it
+    # would go on over the real one.
+    assert wait_until(lambda: not [t for t in threading.enumerate() if t.name == "AuthStoreLookup"])
 
 
 class _Probe:

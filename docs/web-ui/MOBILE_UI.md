@@ -65,6 +65,7 @@ up the same element is `display: contents`, so the desktop toolbar is laid out a
 Two things stay smaller. The buttons a workspace tile shows on hover are invisible until then, and
 a larger invisible Delete beside a file name would be pressed by mistake; the long-press menu holds
 what a folder's do. The parts of the folder path share one line and shrink with it; Back does the same step.
+Below `md` the item count beside the path is hidden, so the path has its room.
 
 ## The document viewer's preview place
 

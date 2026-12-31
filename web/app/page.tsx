@@ -13191,7 +13191,7 @@ function VAFDashboardContent() {
                         {/* Header */}
                         <div className="shrink-0 px-8 py-5 border-b border-gray-100 bg-gray-50/80 max-md:px-4">
                             <div className="flex items-center max-md:flex-wrap">
-                                <h3 className="text-2xl font-bold text-gray-900 flex items-center gap-3 min-w-0 max-md:text-lg">
+                                <h3 className="text-2xl font-bold text-gray-900 flex items-center gap-3 min-w-0 max-md:flex-1 max-md:text-lg">
                                     <Folder className="text-gray-800 shrink-0" size={22} />
                                     {workspaceView === 'index' ? (
                                         <span className="truncate">{tWorkspace('title')}</span>
@@ -13291,7 +13291,7 @@ function VAFDashboardContent() {
                                     </Fragment>
                                 ))}
                             </div>
-                            <span className="shrink-0 text-[11px] text-gray-300">
+                            <span className="shrink-0 text-[11px] text-gray-300 max-md:hidden">
                                 {tWorkspace('items', { count: workspaceInfo.dirs.length + workspaceInfo.files.length })}
                             </span>
                             <button
@@ -13387,12 +13387,12 @@ function VAFDashboardContent() {
                                         </div>
                                     ))}
                                     {allWorkspaces.length > 0 && visibleWorkspaces.length === 0 && (
-                                        <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">
+                                        <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-400 dark:text-gray-300">
                                             {workspaceSearching ? tWorkspace('searching') : tWorkspace('noMatches', { query: workspaceSearch.trim() })}
                                         </div>
                                     )}
                                     {allWorkspaces.length === 0 && (
-                                        <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">{tWorkspace('noWorkspaces')}</div>
+                                        <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-400 dark:text-gray-300">{tWorkspace('noWorkspaces')}</div>
                                     )}
                                 </div>
                             </div>
@@ -13522,7 +13522,7 @@ function VAFDashboardContent() {
                                     );
                                 })}
                                 {workspaceInfo.dirs.length === 0 && workspaceInfo.files.length === 0 && !workspaceNewFolder && (
-                                    <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">
+                                    <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-400 dark:text-gray-300">
                                         {tWorkspace('emptyFolder')}
                                     </div>
                                 )}

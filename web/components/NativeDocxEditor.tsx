@@ -1333,7 +1333,7 @@ export default function NativeDocxEditor({
 
       {/* Toolbar — global formatting (applies to the selected paragraph) + actions, all at
           the top like Word / the A4 editor. Click a paragraph to select it, then format here. */}
-      <div className="flex flex-wrap items-center gap-0.5 border-b border-gray-200 bg-gray-50 px-2 py-1 shrink-0">
+      <div className="flex flex-wrap items-center gap-0.5 border-b border-gray-200 bg-gray-50 px-2 py-1 shrink-0 max-md:px-1">
         <div className={TOOLBAR_TOOLS}>
         <button type="button" onClick={() => stepHistory('undo')} disabled={!canUndo(editState.history)} className="touch-target [&>svg]:mx-auto rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('undoWithShortcut', { shortcut: shortcuts.undo })} aria-label={tc('undo')}><Undo2 size={16} /></button>
         <button type="button" onClick={() => stepHistory('redo')} disabled={!canRedo(editState.history)} className="touch-target [&>svg]:mx-auto rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('redoWithShortcut', { shortcut: shortcuts.redo })} aria-label={tc('redo')}><Redo2 size={16} /></button>

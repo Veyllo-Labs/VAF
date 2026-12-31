@@ -88,6 +88,26 @@ def test_the_close_question_follows_the_language():
     assert "t" in re.split(r"\W+", re.search(r"\}, \[([^\]]*)\]\);", close).group(1))
 
 
+def test_the_folder_view_keeps_its_rows_on_a_phone():
+    """The path has room, and Close stays beside a long name. MUTATIONS: show the item count on a
+    phone; take `max-md:flex-1` off the heading; put `px-2` alone on the Word editor's tools."""
+    window = _window()
+    count = window[:window.index("{tWorkspace('items', { count: workspaceInfo.dirs.length")]
+    assert "max-md:hidden" in count[count.rindex("<span"):]
+    heading = window[window.index("<h3"):]
+    assert "max-md:flex-1" in heading[:heading.index(">")]
+    assert "px-2 py-1 shrink-0 max-md:px-1" in _src("components/NativeDocxEditor.tsx")
+
+
+def test_the_empty_messages_are_readable_in_both_themes():
+    """`text-gray-400` folds to a darker gray in dark than `text-gray-300`, which does not fold.
+    MUTATION: `text-gray-300` alone, or no `dark:` class."""
+    window = _window()
+    for key in ("noWorkspaces", "noMatches", "emptyFolder"):
+        before = window[:window.index(f"tWorkspace('{key}'")]
+        assert "text-gray-400 dark:text-gray-300" in before[before.rindex("<div"):], key
+
+
 def test_the_workspace_window_carries_no_long_dash():
     shown = strip_js_comments(_window())
     assert "\u2014" not in shown and "\u2013" not in shown

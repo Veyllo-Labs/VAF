@@ -99,6 +99,36 @@ def test_users_to_run_are_the_linked_enabled_accounts_not_the_whitelist(isolated
     # linked but switched off.
 
 
+def test_a_reply_without_a_live_process_is_refused_not_queued(isolated, monkeypatch):
+    """MUTATION: remove the process check -> it is queued for a process that is not there."""
+    import queue
+    from types import SimpleNamespace
+    monkeypatch.setattr(wa, "_is_reply_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
+    exited = SimpleNamespace(poll=lambda: 1)
+    for processes in ({}, {"alice": exited}):
+        monkeypatch.setattr(wa, "_processes", processes)
+        monkeypatch.setattr(wa, "_scope_by_user", dict.fromkeys(processes, SCOPE))
+        assert wa._enqueue_reply("alice", "491700000009@s.whatsapp.net", "hi", user_scope_id=SCOPE) is False
+        assert wa._outgoing_queue.empty()
+    monkeypatch.setattr(wa, "_processes", {"alice": SimpleNamespace(poll=lambda: None)})
+    assert wa._enqueue_reply("alice", "491700000009@s.whatsapp.net", "hi", user_scope_id=SCOPE) is True
+    assert wa._outgoing_queue.get_nowait()[2] == "hi"
+
+
+def test_the_owners_first_message_from_a_lid_is_where_they_are_reached(isolated, monkeypatch):
+    """The bridge learns the LID's number before it stores the chat, so the reader knows the chat
+    as the owner's. MUTATION: store the chat before the LID is learned -> at that moment the LID
+    has no number -> red."""
+    from vaf.core.contacts_store import whatsapp_lid_map
+    monkeypatch.setattr(wa, "_get_allowed_phones_for_user", lambda u, s: (["+491700000009"], ["+491700000009"]))
+    known = []
+    monkeypatch.setattr(wa, "save_whatsapp_chat_jid",
+                        lambda scope, name, jid: known.append((jid, whatsapp_lid_map(scope).get(jid))))
+    _dispatch("alice", "100000000000042@lid", fromE164="+491700000009")
+    assert known == [("100000000000042@lid", "+491700000009")]
+
+
 def test_self_chat_is_dropped_before_store_and_queue(isolated, monkeypatch):
     monkeypatch.setattr(wa, "_get_allowed_phones_for_user", lambda u, s: (["+491700000009"], ["+491700000009"]))
     voice = Platform.data_dir() / "v.ogg"

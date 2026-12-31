@@ -677,3 +677,23 @@ def test_remove_login_itself_refuses_a_path_shaped_name(world, protected, name):
     from vaf.core.whatsapp_auth import remove_login
     assert remove_login(name, avatars=True) is False
     assert all((v / "creds.json").is_file() for v in protected.values())
+
+
+def test_a_new_account_of_the_same_name_has_no_owner_number(world, monkeypatch):
+    """The number a deleted account registered stays in the configuration under that account's
+    scope. A new account of the same name is somebody else: it owns no number in any reader, its
+    notes go nowhere on WhatsApp, and a message from that number is no owner's. MUTATION: let
+    `entry_belongs_to` match a scoped entry by its name too -> every line goes red."""
+    from vaf.core import messaging_connections as mc
+    from vaf.core.contacts_store import whatsapp_store_key
+    old, new, phone = ALICE_SCOPE, "ab12cd34-0000-4000-8000-000000000009", "+4917000000011"
+    monkeypatch.setattr(mc, "_ENDPOINTS_FILE", world.tmp / "endpoints.json")
+    world.state["whatsapp_config"] = {"enabled": True, "whitelist": [
+        {"phone_number": phone, "user_scope_id": old, "vaf_username": "alice"}]}
+    entries = mc.whatsapp_owner_entries()
+    assert mc.owner_endpoints("whatsapp", "alice", old) == {whatsapp_store_key(phone)}
+    assert wa._get_allowed_phones_for_user("alice", old)[0] == [phone]
+    assert mc.owner_endpoints("whatsapp", "alice", new) == set()
+    assert wa._get_allowed_phones_for_user("alice", new)[0] == []
+    assert routes._owner_number_for(entries, "alice", new) is None
+    assert mc.get_whatsapp_chat_jid(new, "alice") is None

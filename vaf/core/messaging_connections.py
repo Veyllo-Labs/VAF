@@ -15,8 +15,8 @@ writer refuses anything else and the reader drops anything else it finds. The br
 the chat of every sender it admits, and three of the four kinds it admits are not the owner
 (an allowed contact, a relay contact, a stranger the open Front Office answers) while their
 entries carry the owner's scope and name; the store is where that is decided, so no bridge
-call site has to remember it. The stored WhatsApp chat of an account is never another
-account's registered number: its reader drops one it finds (`get_whatsapp_chat_jid`).
+call site has to remember it. The stored WhatsApp chat of an account is only ever one of that
+account's own registered numbers: its reader drops anything else (`get_whatsapp_chat_jid`).
 """
 import json
 import os
@@ -157,17 +157,56 @@ def front_office_doors(raw_policy: Any = None) -> Dict[str, bool]:
     return {ch: front_office_open(ch, raw_policy) for ch in FRONT_OFFICE_CHANNELS}
 
 
+def _channel_entries(channel: str, *keys: str) -> List[Dict[str, Any]]:
+    """The object entries of these lists of a channel's config block, in order. A block or a
+    list of another shape (a config edited by hand) counts as empty: one such value used to
+    raise in every reader, so no message was answered and no settings page opened."""
+    block = Config.get(f"{channel}_config") or {}
+    out: List[Dict[str, Any]] = []
+    if isinstance(block, dict):
+        for key in keys:
+            entries = block.get(key)
+            if isinstance(entries, list):
+                out.extend(e for e in entries if isinstance(e, dict))
+    return out
+
+
+def whatsapp_owner_entries() -> List[Dict[str, Any]]:
+    """The registered main-user numbers (`whatsapp_config.whitelist`) that carry a number, in
+    order, with number and name as text. The one reader of that list for everybody who only
+    reads it: the bridge, the routes, the security page, the thinking lane and this module.
+    The writers keep the list as it is (`channel_pairing._whatsapp_whitelist`), and
+    `config.config_for_user` has a safe read of its own, because config.py cannot import this
+    module. tests/test_whatsapp_owner_entries.py refuses another reader."""
+    out: List[Dict[str, Any]] = []
+    for entry in _channel_entries("whatsapp", "whitelist"):
+        phone, name = entry.get("phone_number"), entry.get("vaf_username")
+        if isinstance(phone, bool) or not isinstance(phone, (str, int)) or not str(phone).strip():
+            continue
+        entry = {**entry, "phone_number": str(phone).strip()}
+        if name is not None:
+            entry["vaf_username"] = str(name)
+        out.append(entry)
+    return out
+
+
+def entry_belongs_to(entry: Dict[str, Any], username: Optional[str], user_scope_id: Optional[Any]) -> bool:
+    """Whether a whitelist entry is this account's. An entry with a scope is that scope's and
+    nobody else's; the name decides only for an entry without one. A name is given again after
+    its account was deleted, and an entry matched by its name made the number of the deleted
+    account the owner of the new one."""
+    scope = str(entry.get("user_scope_id") or "").strip()
+    if scope:
+        return scope == str(user_scope_id or "").strip()
+    name = str(username or "").strip()
+    return bool(name) and str(entry.get("vaf_username") or "").strip() == name
+
+
 def _entry_is_mine(entry: Dict[str, Any], username: Optional[str], user_scope_id: Optional[str]) -> bool:
-    """Whether a whitelist entry belongs to this identity: by scope when both carry one, by
-    VAF username otherwise; the local admin sees every entry."""
+    """Whether a whitelist entry counts as this identity's in the inbox: the local admin sees
+    every entry, everybody else their own (`entry_belongs_to`)."""
     from vaf.core.contacts_store import is_local_admin_caller
-    if is_local_admin_caller(username, user_scope_id):
-        return True
-    scope = str(user_scope_id or "").strip()
-    if scope and str(entry.get("user_scope_id") or "").strip() == scope:
-        return True
-    uname = (username or "").strip()
-    return bool(uname) and (entry.get("vaf_username") or "").strip() == uname
+    return is_local_admin_caller(username, user_scope_id) or entry_belongs_to(entry, username, user_scope_id)
 
 
 def owner_endpoints(channel: str, username: Optional[str], user_scope_id: Optional[str], *,
@@ -179,22 +218,18 @@ def owner_endpoints(channel: str, username: Optional[str], user_scope_id: Option
     out: set = set()
     channel = (channel or "").strip().lower()
     if channel == "whatsapp":
-        wc = Config.get("whatsapp_config") or {}
-        for e in (wc.get("whitelist") or []) if isinstance(wc, dict) else []:
-            if not isinstance(e, dict) or not _entry_is_mine(e, username, user_scope_id):
+        for e in whatsapp_owner_entries():
+            if not _entry_is_mine(e, username, user_scope_id):
                 continue
-            phone = str(e.get("phone_number") or "").strip()
-            if phone:
-                # The key the store files the chat under (canonical digits behind one plus),
-                # so a formatted, 00-prefixed or trunk-zero whitelist number still matches.
-                from vaf.core.contacts_store import whatsapp_store_key
-                key = whatsapp_store_key(phone)
-                out.add(key or (phone if phone.startswith("+") else f"+{phone}"))
+            phone = e["phone_number"]
+            # The key the store files the chat under (canonical digits behind one plus),
+            # so a formatted, 00-prefixed or trunk-zero whitelist number still matches.
+            from vaf.core.contacts_store import whatsapp_store_key
+            key = whatsapp_store_key(phone)
+            out.add(key or (phone if phone.startswith("+") else f"+{phone}"))
     elif channel == "telegram":
-        tc = Config.get("telegram_config") or {}
-        key = "relay_whitelist" if relay else "whitelist"
-        for e in (tc.get(key) or []) if isinstance(tc, dict) else []:
-            if not isinstance(e, dict) or not _entry_is_mine(e, username, user_scope_id):
+        for e in _channel_entries("telegram", "relay_whitelist" if relay else "whitelist"):
+            if not _entry_is_mine(e, username, user_scope_id):
                 continue
             tid = str(e.get("telegram_user_id") or "").strip()
             if tid:
@@ -331,18 +366,6 @@ def _lane_owner_scope(value: Any, admin_scope: str) -> str:
     return scope or admin_scope
 
 
-def _telegram_entries(*keys: str) -> List[Dict[str, Any]]:
-    """The dict entries of these `telegram_config` lists, in order."""
-    telegram_config = Config.get("telegram_config") or {}
-    out: List[Dict[str, Any]] = []
-    if isinstance(telegram_config, dict):
-        for key in keys:
-            block = telegram_config.get(key)
-            if isinstance(block, list):
-                out.extend(e for e in block if isinstance(e, dict))
-    return out
-
-
 def _telegram_paired_entries(
     user_scope_id: Optional[Any],
     username: Optional[str],
@@ -353,7 +376,7 @@ def _telegram_paired_entries(
     admin_scope = _local_admin_scope()
     scope = _lane_owner_scope(user_scope_id, admin_scope)
     out: List[Tuple[str, str]] = []
-    for entry in _telegram_entries("whitelist"):
+    for entry in _channel_entries("telegram", "whitelist"):
         if _lane_owner_scope(entry.get("user_scope_id"), admin_scope) != scope:
             continue
         tid = str(entry.get("telegram_user_id") or "").strip()
@@ -406,7 +429,7 @@ def _telegram_account_names(
     uname = (username or "").strip() or "admin"
     admin_scope = _local_admin_scope()
     scope = _lane_owner_scope(user_scope_id, admin_scope)
-    entries = _telegram_entries("whitelist", "relay_whitelist")
+    entries = _channel_entries("telegram", "whitelist", "relay_whitelist")
     own = [_telegram_entry_name(e) for e in entries
            if _lane_owner_scope(e.get("user_scope_id"), admin_scope) == scope]
     taken = {_telegram_entry_name(e).lower() for e in entries
@@ -432,20 +455,24 @@ def _report_owner_endpoint_reset(channel: str, account: str, discarded: str, det
         pass
 
 
-def _telegram_reset_detail(user_scope_id: Optional[Any], account: str, discarded: str,
-                           has_paired: bool) -> str:
-    """The `detail` of a Telegram reset: the contact's name when the discarded chat is one of
-    the account's contacts, and whether the account still has a paired chat. Never raises."""
-    what = "not a paired Telegram of this account"
+def _contact_named(channel: str, endpoint: str, account: str, user_scope_id: Optional[Any]) -> str:
+    """"contact <name>" when a discarded chat is one of the account's contacts, else "": what a
+    reset's `detail` calls it. Never raises."""
     try:
         from vaf.core.contacts_store import find_contact_by_channel
-        rec = find_contact_by_channel("telegram", discarded, account,
+        rec = find_contact_by_channel(channel, endpoint, account,
                                       str(user_scope_id) if user_scope_id is not None else None)
         name = str((rec or {}).get("name") or "").strip()
-        if name:
-            what = f"contact {name}"
+        return f"contact {name}" if name else ""
     except Exception:
-        pass
+        return ""
+
+
+def _telegram_reset_detail(user_scope_id: Optional[Any], account: str, discarded: str,
+                           has_paired: bool) -> str:
+    """The `detail` of a Telegram reset: whose the discarded chat is, and whether the account
+    still has a paired chat. Never raises."""
+    what = _contact_named("telegram", discarded, account, user_scope_id) or "not a paired Telegram of this account"
     outcome = "reset to the paired chat" if has_paired else "no paired chat"
     return f"{what}; {outcome}"
 
@@ -525,12 +552,11 @@ def save_whatsapp_chat_jid(
     """Persist WhatsApp chat JID for this user. Called from WhatsApp bridge when a message is received.
 
     Named boundary: unlike `save_telegram_chat_id`, this writer does not check the JID
-    against the account's registered numbers. Its one caller saves only for `explicit_allow`,
-    the owner's registered number (whatsapp_bridge.py, guarded by
-    tests/test_whatsapp_outbound_model.py), and it decides that from the Node-resolved
-    `fromE164`, which never reaches the store: an owner writing from an @lid JID is
-    recognised there, while the LID-to-number map is written only after this save. A check
-    here would refuse the owner's first @lid message. Re-measure if a second writer appears.
+    against the account's registered numbers; the reader does (`get_whatsapp_chat_jid`). Its
+    one caller saves only for `explicit_allow`, the owner's registered number
+    (whatsapp_bridge.py, guarded by tests/test_whatsapp_outbound_model.py), and stores the
+    LID-to-number pair before it calls here, so the reader recognises an owner who writes from
+    an @lid JID from the first message on. Re-measure if a second writer appears.
     """
     if not chat_jid:
         return
@@ -573,29 +599,21 @@ def get_whatsapp_chat_jid_from_whitelist(
     lookups before this one did not find that copy either. Matched as the admin's, first in
     whitelist order, it took the place of the admin's own scoped entry, whatever number it
     held. The repair depends on the number: if it is the admin's own, edit the entry so it
-    carries the admin's scope AND the admin's own username (with the scope alone, the name
-    "admin" still matches an ordinary account named "admin" in the bridge,
-    `_get_allowed_phones_for_user`); otherwise remove it, since under the admin's scope the
+    carries the admin's scope; otherwise remove it, since under the admin's scope the
     fallback by scope would pick it, first in whitelist order, and send the admin's notes to
     that number. Registering the number again on the Connections page is not enough: it
     writes or updates only the registering account's own entry by scope and leaves the old
     one in place.
     """
-    whatsapp_config = Config.get("whatsapp_config") or {}
-    if not isinstance(whatsapp_config, dict) or not whatsapp_config.get("whitelist"):
-        return None
-    whitelist = whatsapp_config.get("whitelist") or []
     scope_str = str(user_scope_id).strip() if user_scope_id is not None else ""
     vaf_username = (username or "").strip() or "admin"
-    for entry in whitelist:
-        if not isinstance(entry, dict) or not entry.get("phone_number"):
-            continue
+    for entry in whatsapp_owner_entries():
         if scope_str:
             matches = str(entry.get("user_scope_id") or "").strip() == scope_str
         else:
             matches = entry.get("vaf_username") == vaf_username
         if matches:
-            return whatsapp_send_jid(str(entry["phone_number"]), scope_str or None) or None
+            return whatsapp_send_jid(entry["phone_number"], scope_str or None) or None
     return None
 
 
@@ -606,26 +624,20 @@ def _whatsapp_registered_entries() -> List[Tuple[str, Optional[str], str]]:
     The owning scope is the entry's scope. An entry without one is the local admin's when its
     name is one `is_local_admin_name` holds (empty, "admin" or the local admin's name; the
     reading `is_local_admin_lane` gives a missing scope), and nobody's otherwise
-    ("unattributed", None). Named boundary: the bridge counts a scopeless entry filed under
-    "alice" as Alice's by name (`whatsapp_bridge._get_allowed_phones_for_user` matches by name
-    OR scope), so reading it as the admin's would drop Alice's own endpoint on every message
-    she sends; an unattributed number is never another account's to the repair below. The
-    admin's name is read once per call: the predicate per entry would load the config file
-    once per entry.
+    ("unattributed", None): it belongs to its name (`entry_belongs_to`), which the reader below
+    compares with the lane's name. The admin's name is read once per call: the predicate per
+    entry would load the config file once per entry.
 
     Deliberately not `owner_endpoints`: that one gives the local admin every entry (the
     inbox's owner lane), so another account's number would never be foreign to the admin."""
-    wc = Config.get("whatsapp_config") or {}
-    entries = wc.get("whitelist") if isinstance(wc, dict) else None
-    if not isinstance(entries, list):
+    entries = _channel_entries("whatsapp", "whitelist")
+    if not entries:
         return []
     admin_scope = _local_admin_scope()
     from vaf.core.config import get_local_admin_username  # per call, as `_local_admin_scope`
     admin_name = get_local_admin_username()
     out: List[Tuple[str, Optional[str], str]] = []
     for entry in entries:
-        if not isinstance(entry, dict):
-            continue
         name = str(entry.get("vaf_username") or "").strip()
         scope = str(entry.get("user_scope_id") or "").strip()
         if not scope and is_local_admin_name(name, admin_name):
@@ -655,11 +667,9 @@ def _whatsapp_name_is_lanes(name: str, lane: str, entries: List[Tuple[str, Optio
     account literally named "admin" (possible only while the local admin has another name), or
     two entries of different scopes given the same name by an admin's hand. That account's
     lane reads its own name key, as Telegram's `_telegram_account_names` does, and older
-    versions also wrote the local admin's scopeless chats under "admin": a value there that is
-    the admin's registered number is dropped as foreign, while one that is no registered number
-    (the admin's old self-chat, an unmapped LID) is returned to that account until its own
-    first message overwrites the key. The store cannot tell two accounts under one name apart,
-    so the fix belongs with the name rules of the whitelist, not with this reader."""
+    versions also wrote the local admin's scopeless chats under "admin": that lane drops such a
+    value, since it is no number of its own. The store cannot tell two accounts under one name
+    apart, so the fix belongs with the name rules of the whitelist, not with this reader."""
     low = name.strip().lower()
     filed = [(scope, (n or "admin").lower()) for _, scope, n in entries]
     if any(scope == lane and n == low for scope, n in filed):
@@ -691,32 +701,25 @@ def get_whatsapp_chat_jid(
     user_scope_id: Optional[Any],
     username: Optional[str],
 ) -> Optional[str]:
-    """
-    Return WhatsApp chat JID for this user. Used by send_whatsapp tool.
-    Lookup order: 1) persisted endpoints (the scope key, then the name key), 2) whitelist
-    (phone_number -> JID).
+    """The WhatsApp chat this account is reached on: the stored chat (the one it last wrote
+    from) while that is one of its own registered numbers, else its registered number, else
+    None.
 
-    A stored JID whose number is ANOTHER account's registered number is never returned. Two
-    kinds were stored from the time a scoped caller without a name was read as "admin": (a)
-    `whatsapp_by_scope[<a non-admin's scope>]` holding the admin's registered number, and (b)
-    `whatsapp_by_username["admin"]` holding a non-admin's number, which the scoped admin read
-    found only while the admin had no scope key, and the lane without a scope (old reminders,
-    `send_to_main_messenger(None, ...)`) found always while it read the literal "admin". With
-    Inbound open, a later process of the right account would have sent a private note there.
-    Both keys this lookup consults are checked on every read; such a key is removed before
-    anything is sent and recorded once as the security event `owner_endpoint_reset`, the same
-    repair `telegram_chat_id_of` makes, so every delivery lane is covered with no migration
-    step to forget. The lookup then falls back to the account's own registered number, if any.
+    A stored chat that is anything else is never returned: another account's number, a contact,
+    a number nobody registered, a group, or a LID the lane's map does not bind to one of its
+    numbers. It is removed from the keys this lookup reads (the scope key and the lane's own
+    name key, both on every read) before anything is sent, and recorded once as the security
+    event `owner_endpoint_reset`: the same rule and the same repair as `telegram_chat_id_of`,
+    with no migration step to forget, because every delivery lane asks here first. Until
+    v0.1.0a28 the bridge stored every accepted sender here, so an install that ran it can hold
+    a contact's chat.
 
-    Whose a number is: `_whatsapp_registered_entries` (by scope; an entry without one is the
-    local admin's only under the admin's name, otherwise nobody's), and a LID's number comes
-    from the lane's own map (`contacts_store.whatsapp_lid_map`). A number registered by the
-    lane itself is never foreign, even when another account registered it too. A name key that
-    another account holds (`_whatsapp_name_is_lanes`) is not this lane's: it is not read at
-    all (an unregistered self-chat there is that account's, not this lane's), never deleted,
-    and the fallback is saved under the scope only. The fallback is found by scope only: the
-    number of an entry filed under the lane's own scope, which the attribution above never
-    counts as foreign to the lane (see the boundary below on whose number that is).
+    The lane's own numbers are the entries filed under its scope (`_whatsapp_registered_entries`;
+    one without a scope is the local admin's under the admin's name) and the entries without a
+    scope filed under its name (`entry_belongs_to`), the ones the bridge answers as the owner.
+    A LID's number comes from the lane's own map (`contacts_store.whatsapp_lid_map`). A name key
+    another account holds (`_whatsapp_name_is_lanes`) is not read, never deleted, and the
+    fallback is then saved under the scope only. The fallback is found by scope only.
 
     Whose lane the lookup is comes first (`config.messenger_lane_identity`): a caller without a
     scope under an admin name is the local admin's lane under the admin's own scope and name, so
@@ -726,32 +729,28 @@ def get_whatsapp_chat_jid(
     tests/test_whatsapp_owner_endpoint_repair.py and tests/test_whatsapp_scopeless_lane.py.
 
     Named boundaries:
-    - A JID that is no registered number is returned as stored. Until v0.1.0a28 the bridge
-      stored every accepted sender here, so an older install can still hold a contact's JID;
-      it can also hold the self-chat of the agent's own linked number, which the earlier model
-      used as the owner's chat. Dropping every JID that is not a registered number would
-      remove both, and with no number registered proactive WhatsApp messages would then go to
-      the web UI only. That trade is not made here; the reply check refuses a send to such a
-      JID unless that number may be answered.
-    - Two accounts filed under one name (`_whatsapp_name_is_lanes`): an ordinary account named
-      "admin" reads its own name key, which older versions also wrote the local admin's chats
-      under; a value there that is no registered number is returned to that account.
+    - An account without a registered number has no endpoint here, so its notes go to the web
+      UI. That includes the self-chat of the linked phone, which an earlier model used as the
+      owner's chat: the linked number is the agent's and cannot be registered, so whoever read
+      notes there registers the number they chat from once.
     - An entry filed under a lane's scope is that lane's number. A number an admin registers
       for another account is filed under that account's scope (the route resolves the name,
       `channel_pairing.pair_whatsapp_number` changes only that scope's entry). Older versions
       filed it under the admin's own scope, where every lane of the local admin delivered to
       it; those entries are moved to the account they were registered for each time the
       bridge starts (`channel_pairing.refile_whatsapp_owner_numbers`), after which the
-      admin's saved chat holding that number is reset here once as foreign. Not moved, and
+      admin's saved chat holding that number is reset here once. Not moved, and
       still read by scope: an entry under a non-admin's scope with another account's name,
       one under the scope of an account that is no longer an admin, and one under the
       ambiguous name "admin" (see the refile's boundaries).
     - The registered-number helpers stay private: this is the one reader of "whose number is
       this"; a second reader is the measurement that would earn a public primitive.
-    - Cost: one canonicalisation per whitelist entry, plus one LID-map copy when another
-      account registered a number. Linear: measured about 1.8 ms per read at 1,000 entries and
+    - Cost: one canonicalisation per whitelist entry, plus one LID-map copy when any number is
+      registered. Linear: measured about 1.8 ms per read at 1,000 entries and
       LIDs, 19 ms at 10,000 and 200 ms at 100,000. Only an admin adds whitelist entries beyond
-      an account's own one, so no account can grow it for another.
+      an account's own one, so no account can grow it for another. One read of the account
+      directory more only where an entry without a scope exists and the caller gave no name of
+      its own.
     """
     # Whose lane this is, decided once (`messenger_lane_identity`): a lane without a scope is
     # the local admin's under the admin's own scope and name, and one naming anybody else is
@@ -760,19 +759,26 @@ def get_whatsapp_chat_jid(
     if ident is None:
         return None
     user_scope_id, username = ident
+    from vaf.core.config import resolve_caller_username
     scope_key = str(user_scope_id)
     uname = (username or "").strip()
     # Config is read before the store lock is taken, never under it.
     admin_scope = _local_admin_scope()
     lane = _lane_owner_scope(user_scope_id, admin_scope)
     entries = _whatsapp_registered_entries()
-    own = {num for num, scope, _ in entries if num and scope == lane}
+    name_is_lanes = bool(uname) and _whatsapp_name_is_lanes(uname, lane, entries, admin_scope)
+    lane_name = uname if name_is_lanes else ""
+    if not lane_name and any(scope is None for _, scope, _ in entries):
+        # A background lane without a name of its own must still know the numbers filed under
+        # its account's name, or its read would drop the chat the bridge just stored.
+        lane_name = resolve_caller_username(None, scope_key, allow_lookup=True)
+    own = {num for num, scope, name in entries
+           if num and (scope == lane or (scope is None and name == lane_name))}
     foreign: Dict[str, str] = {}
     for num, scope, name in entries:
-        if num and scope is not None and scope != lane and num not in own:
+        if num and scope is not None and scope != lane:
             foreign.setdefault(num, name)
-    lid_map = whatsapp_lid_map(lane) if foreign else None
-    name_is_lanes = bool(uname) and _whatsapp_name_is_lanes(uname, lane, entries, admin_scope)
+    lid_map = whatsapp_lid_map(lane) if entries else None
     found: Optional[str] = None
     dropped: List[Tuple[str, str]] = []
     with _ENDPOINTS_LOCK:
@@ -784,31 +790,31 @@ def get_whatsapp_chat_jid(
             jid = data[block].get(key)
             if not jid:
                 continue
-            number = _whatsapp_jid_number(jid, lid_map) if foreign else ""
-            if number in foreign:
-                del data[block][key]
-                changed = True
-                if all(jid != seen for seen, _ in dropped):
-                    dropped.append((jid, number))
-            elif found is None:
-                found = jid
+            number = _whatsapp_jid_number(jid, lid_map)
+            if number in own:
+                found = found or jid
+                continue
+            del data[block][key]
+            changed = True
+            if all(jid != seen for seen, _ in dropped):
+                dropped.append((jid, number))
         if changed:
             _save_endpoints(data)
-    own_jid: Optional[str] = None
-    if dropped or not found:
-        # By scope only: an entry of the lane's own scope, whose number is in `own` and never
-        # in `foreign`.
-        own_jid = get_whatsapp_chat_jid_from_whitelist(user_scope_id, username)
+    # By scope only: an entry of the lane's own scope, whose number is in `own`.
+    own_jid = None if found else get_whatsapp_chat_jid_from_whitelist(user_scope_id, username)
     if dropped:
-        from vaf.core.config import resolve_caller_username
         account = resolve_caller_username(username, scope_key)
         # What the account is reached on now: the other stored chat this read kept, else the
         # registered number it falls back to.
         outcome = ("kept its other saved chat" if found
                    else "reset to the registered number" if own_jid else "no registered number")
         for jid, number in dropped:
-            whose = foreign.get(number) or ""
-            what = f"registered number of account {whose}" if whose else "registered number of another account"
+            if number in foreign:
+                whose = foreign[number]
+                what = f"registered number of account {whose}" if whose else "registered number of another account"
+            else:
+                what = (_contact_named("whatsapp", f"+{number}", account, scope_key) if number else "") \
+                    or "not a registered number of this account"
             _report_owner_endpoint_reset("whatsapp", account, str(jid), f"{what}; {outcome}")
     if found:
         return found
@@ -911,12 +917,9 @@ def get_messaging_connections(
     if isinstance(telegram_config, dict):
         if (telegram_config.get("verified") and has_channel_secret("telegram")
                 and channel_enabled_for_scope("telegram", user_scope_id)):
-            whitelist = telegram_config.get("whitelist") or []
             scope_str = str(user_scope_id) if user_scope_id is not None else None
             vaf_username = (username or "").strip() or "admin"
-            for entry in whitelist:
-                if not isinstance(entry, dict):
-                    continue
+            for entry in _channel_entries("telegram", "whitelist"):
                 if scope_str and str(entry.get("user_scope_id")) == scope_str:
                     available.append("telegram")
                     break
@@ -937,17 +940,12 @@ def get_messaging_connections(
             vaf_username = (username or "").strip() or "admin"
             if whatsapp_auth_exists(vaf_username):
                 outbound.append("whatsapp")
-                whitelist = whatsapp_config.get("whitelist") or []
-                scope_str = str(user_scope_id) if user_scope_id is not None else None
-                for entry in whitelist:
-                    if not isinstance(entry, dict):
-                        continue
-                    if scope_str and str(entry.get("user_scope_id")) == scope_str:
-                        available.append("whatsapp")
-                        break
-                    if entry.get("vaf_username") == vaf_username:
-                        available.append("whatsapp")
-                        break
+                # A caller without a scope is the local admin under the admin's own scope, as
+                # for the delivery itself (`messenger_lane_identity`).
+                ident = messenger_lane_identity(user_scope_id, username)
+                if ident and any(entry_belongs_to(e, ident[1] or vaf_username, ident[0])
+                                 for e in whatsapp_owner_entries()):
+                    available.append("whatsapp")
         except Exception:
             pass
 

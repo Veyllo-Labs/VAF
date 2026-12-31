@@ -942,8 +942,8 @@ def get_idle_user_scope_ids(idle_minutes: float) -> List[Optional[str]]:
                     alias_map[sid] = None if (sid == "default" or sid == local_admin_scope) else sid
             
             # WhatsApp
-            wa_cfg = Config.get("whatsapp_config") or {}
-            for entry in (wa_cfg.get("whitelist") or []):
+            from vaf.core.messaging_connections import whatsapp_owner_entries
+            for entry in whatsapp_owner_entries():
                 sid = str(entry.get("user_scope_id") or "").strip()
                 if sid:
                     alias_map[sid] = None if (sid == "default" or sid == local_admin_scope) else sid

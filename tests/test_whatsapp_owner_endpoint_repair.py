@@ -1,29 +1,28 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""A stored WhatsApp chat of an account is never another account's registered number.
+"""A stored WhatsApp chat of an account is one of that account's own registered numbers.
 
-THE DEFECT, measured with synthetic scopes and numbers on the code before this change: while a
-scoped caller without a name was read as "admin", the endpoint store took two kinds of wrong
-value, and `get_whatsapp_chat_jid` returned both as stored:
+THE DEFECT, measured with synthetic scopes and numbers: the endpoint store took wrong values,
+and `get_whatsapp_chat_jid` returned them as stored:
 (a) `whatsapp_by_scope[<a non-admin's scope>]` holding the admin's registered number (also as
     a LID the shared map binds to it), returned for that account;
 (b) `whatsapp_by_username["admin"]` holding a non-admin's number, returned to the scoped admin
     read while the admin had no scope key, and to the lane without a scope ALWAYS, scope key
-    or not.
-With Inbound open, a later process of the right account sends a private note there.
+    or not;
+(c) any key holding a contact's chat, which the bridge of older versions stored for every
+    sender it accepted. It was preferred over the account's own registered number: with
+    Inbound open a note was queued to the contact, with Inbound closed the reply rule refused
+    it and the own number was never tried.
 
-THE RULE: the reader drops a stored JID whose number is another account's registered number
-from the keys it consults (both, on every read), records it once as `owner_endpoint_reset`,
-and falls back to the account's own registered number. The account's own numbers, numbers
-nobody registered and entries nobody can be attributed (a scopeless entry filed under a
-non-admin's name) are kept. A name key another account holds is never cleared or written.
+THE RULE: the reader returns a stored JID only while its number is one the account itself
+registered. It drops every other value from the keys it consults (both, on every read),
+records it once as `owner_endpoint_reset`, and falls back to the account's own registered
+number. A name key another account holds is never read, cleared or written.
 """
 import json
 import os
 import random
-import queue
-import io
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +30,8 @@ import pytest
 from vaf.core import messaging_connections as mc
 from vaf.core.config import Config
 from vaf.core.platform import Platform
+
+from whatsapp_node_double import AnsweringNode, SendingQueue
 
 ADM = "ab12cd34-0000-4000-8000-0000000000aa"      # the local admin, named "admin"
 ALI = "ab12cd34-0000-4000-8000-000000000001"      # Alice, an ordinary account
@@ -42,8 +43,24 @@ CAROL_PHONE = "+4917000000013"                    # filed under "alice" without 
 CAROL_JID = CAROL_PHONE[1:] + "@s.whatsapp.net"
 STRANGER_JID = "4917000000099@s.whatsapp.net"    # registered by nobody
 ADMIN_LID = "100000000000010@lid"
+ADMIN_SELF_CHAT = "4917000000555@s.whatsapp.net"   # registered by nobody
 UNMAPPED_LID = "100000000000077@lid"
 GROUP_JID = "120363000000000001@g.us"
+
+
+def _deliveries(monkeypatch, wa, accounts):
+    """One answering Node per account of {name: scope}, the sender loop run on every put, and
+    WhatsApp as everybody's main messenger. Returns ({name: node}, queue)."""
+    nodes, sending = {name: AnsweringNode() for name in accounts}, SendingQueue()
+    monkeypatch.setattr(wa, "_processes", {name: SimpleNamespace(stdin=node, poll=lambda: None)
+                                           for name, node in nodes.items()})
+    monkeypatch.setattr(wa, "_scope_by_user", dict(accounts))
+    monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
+    monkeypatch.setattr(wa, "_outgoing_queue", sending)
+    monkeypatch.setattr(mc, "get_messaging_connections",
+                        lambda username=None, user_scope_id=None: {"main_messenger": "whatsapp"})
+    return nodes, sending
 
 
 def _entry(phone, scope, name):
@@ -70,6 +87,9 @@ def world(monkeypatch, tmp_path):
     events = []
     import vaf.core.security_events as sec
     monkeypatch.setattr(sec, "log_security_event", lambda kind, **f: events.append((kind, f)))
+    monkeypatch.setattr("vaf.core.tool_dispatch._account_directory_resolver", lambda: [
+        {"username": name, "user_scope_id": scope, "active": True}
+        for name, scope in (("alice", ALI), ("bob", BOB))])
 
     def whitelist(*entries):
         state["whatsapp_config"]["whitelist"] = [dict(e) for e in entries]
@@ -87,7 +107,7 @@ def world(monkeypatch, tmp_path):
         return [f for kind, f in events if kind == "owner_endpoint_reset"]
 
     return SimpleNamespace(state=state, whitelist=whitelist, stored=stored, on_disk=on_disk,
-                           store=store, resets=resets)
+                           store=store, resets=resets, events=events)
 
 
 # -- AC1 kind (a) ---------------------------------------------------------------------------
@@ -227,21 +247,74 @@ def test_the_admins_own_endpoint_is_never_dropped(world, shape):
         assert world.store.read_bytes() == before and world.resets() == []
 
 
-# -- AC5 what nobody registered, and entries nobody can be attributed -----------------------
+# -- AC5 what the account did not register ---------------------------------------------------
 
-@pytest.mark.parametrize("value", [STRANGER_JID, UNMAPPED_LID, GROUP_JID, CAROL_JID],
-                         ids=["unregistered", "unmapped-lid", "group", "unattributed"])
-def test_unregistered_and_unattributed_values_are_kept(world, value):
-    """MUTATION: read a scopeless entry with a non-admin name as the local admin's -> Carol's
-    number becomes the admin's, foreign to Alice -> red. MUTATION: drop every JID that is not
-    the lane's own -> every row goes red."""
-    world.whitelist(ADMIN_ENTRY, ALICE_ENTRY, _entry(CAROL_PHONE, None, "alice"))
+@pytest.mark.parametrize("value, what", [
+    (STRANGER_JID, "not a registered number of this account"),
+    (UNMAPPED_LID, "not a registered number of this account"),
+    (GROUP_JID, "not a registered number of this account"),
+    (ADMIN_SELF_CHAT, "contact Casey"),
+], ids=["unregistered", "unmapped-lid", "group", "contact"])
+def test_unregistered_and_unattributed_values_are_dropped(world, monkeypatch, value, what):
+    """MUTATION: return any stored number that is not foreign -> every row goes red."""
+    monkeypatch.setattr("vaf.core.contacts_store.find_contact_by_channel",
+                        lambda channel, endpoint, *a: {"name": "Casey"}
+                        if endpoint == "+" + ADMIN_SELF_CHAT.split("@")[0] else None)
     world.stored(by_scope={ALI: value, ADM: value})
-    before = world.store.read_bytes()
-    assert mc.get_whatsapp_chat_jid(ALI, "alice") == value
-    assert mc.get_whatsapp_chat_jid(ADM, "admin") == value
-    assert world.store.read_bytes() == before
+    for lane, own in (((ALI, "alice"), ALICE_JID), ((ADM, "admin"), ADMIN_JID)):
+        assert mc.get_whatsapp_chat_jid(*lane) == own
+        assert mc.get_whatsapp_chat_jid(*lane) == own
+        assert world.on_disk()["whatsapp_by_scope"][lane[0]] == own
+    assert world.resets() == [
+        {"channel": "whatsapp", "username": name, "path": value,
+         "detail": f"{what}; reset to the registered number"} for name in ("alice", "admin")]
+
+
+@pytest.mark.parametrize("name", ["alice", None, "admin"], ids=["named", "nameless", "admins-name"])
+def test_a_number_filed_under_the_name_only_is_that_accounts(world, name):
+    """An entry without a scope belongs to its name (`entry_belongs_to`), the reading the
+    bridge answers it by: Alice's lane keeps that chat whatever name the caller passed, or each
+    message of hers would be reset by the next read; to the admin it is not an own number.
+    MUTATION: count only the entries of the lane's scope -> every row goes red. MUTATION: no
+    lookup of the lane's name -> the nameless and the admin's-name rows go red."""
+    world.whitelist(ADMIN_ENTRY, ALICE_ENTRY, _entry(CAROL_PHONE, None, "alice"))
+    world.stored(by_scope={ALI: CAROL_JID, ADM: CAROL_JID})
+    assert mc.get_whatsapp_chat_jid(ALI, name) == CAROL_JID
     assert world.resets() == []
+    assert mc.get_whatsapp_chat_jid(ADM, "admin") == ADMIN_JID
+    assert [r["path"] for r in world.resets()] == [CAROL_JID]
+
+
+def test_an_own_mapped_lid_is_kept(world):
+    """The chat of an owner who writes from an @lid address, bound in the lane's own map.
+    MUTATION: drop every stored `@lid` -> red."""
+    world.state["whatsapp_config"]["lid_to_e164_by_scope"] = {ALI: {ADMIN_LID: ALICE_PHONE}}
+    world.stored(by_scope={ALI: ADMIN_LID})
+    before = world.store.read_bytes()
+    assert mc.get_whatsapp_chat_jid(ALI, "alice") == ADMIN_LID
+    assert world.store.read_bytes() == before and world.resets() == []
+
+
+@pytest.mark.parametrize("registered", [True, False], ids=["registered", "unregistered"])
+@pytest.mark.parametrize("inbound_open", [True, False], ids=["inbound-open", "inbound-closed"])
+def test_a_note_never_goes_to_a_stored_contact(world, monkeypatch, inbound_open, registered):
+    """The four states of a store that holds a contact's chat, through the delivery and the real
+    sender loop. MUTATION: return any stored number that is not foreign -> with Inbound open the
+    note is queued to the contact, with Inbound closed it reaches nobody -> all rows red."""
+    from vaf.api import whatsapp_bridge as wa
+    from vaf.core.channel_ingress_policy import set_front_office
+    world.state["channel_ingress_policy"] = set_front_office(None, inbound_open, "whatsapp")
+    world.whitelist(ADMIN_ENTRY, *([ALICE_ENTRY] if registered else []))
+    world.stored(by_scope={ALI: STRANGER_JID}, by_name={"alice": STRANGER_JID})
+    hers, sending = _deliveries(monkeypatch, wa, {"alice": ALI})
+    result = mc.send_to_main_messenger(ALI, "alice", "alice's private note")
+    assert result == ((True, "whatsapp") if registered else (False, None))
+    assert [(c["to"], c["text"]) for c in hers["alice"].asked()] \
+        == ([(ALICE_JID, "alice's private note")] if registered else [])
+    assert [q[1] for q in sending.taken] == ([ALICE_JID] if registered else [])
+    assert len(world.resets()) == 1
+    mc.send_to_main_messenger(ALI, "alice", "again")
+    assert len(world.resets()) == 1, "reported again"
 
 
 # -- AC6 only the consulted keys ------------------------------------------------------------
@@ -256,9 +329,6 @@ def test_other_accounts_keys_are_untouched(world):
     assert disk["whatsapp_by_scope"] == {ALI: ALICE_JID, BOB: ADMIN_JID}
     assert disk["whatsapp_by_username"] == {"alice": ALICE_JID, "bob": ADMIN_JID, "admin": ALICE_JID}
     assert [r["path"] for r in world.resets()] == [ADMIN_JID]
-
-
-ADMIN_SELF_CHAT = "4917000000555@s.whatsapp.net"   # the admin's old self-chat, registered by nobody
 
 
 @pytest.mark.parametrize("admin_value", [ADMIN_JID, ADMIN_SELF_CHAT], ids=["admin-number", "self-chat"])
@@ -280,7 +350,9 @@ def test_another_accounts_name_key_is_not_read(world, admin_value, alice_registe
     assert disk["whatsapp_by_username"] == {"admin": admin_value}
     assert disk["whatsapp_by_scope"] == ({ALI: ALICE_JID} if alice_registered else {})
     assert world.resets() == []
-    assert mc.get_whatsapp_chat_jid(None, None) == admin_value
+    # The admin's own read of that key: her number stays, a chat nobody registered is dropped.
+    assert mc.get_whatsapp_chat_jid(None, None) == ADMIN_JID
+    assert [r["path"] for r in world.resets()] == ([] if admin_value == ADMIN_JID else [admin_value])
 
 
 def test_an_ordinary_account_named_admin(world):
@@ -364,29 +436,19 @@ def test_second_read_is_silent(world):
 # -- AC9 the delivery -----------------------------------------------------------------------
 
 def test_nameless_delivery_after_repair_reaches_her_own_number(world, monkeypatch):
-    """The fake-process pattern of tests/test_whatsapp_nameless_delivery.py: only the admin's
-    Node process runs. MUTATION: return the stored scope value unchecked, or drop it without
-    saving -> her notification is queued to the admin's number -> red."""
+    """MUTATION: return the stored scope value unchecked, or drop it without saving -> her
+    notification is queued to the admin's number -> red."""
     from vaf.api import whatsapp_bridge as wa
-    from vaf.core import whatsapp_reply
     world.whitelist(ADMIN_ENTRY)
     world.stored(by_scope={ALI: ADMIN_JID})
-    written = io.StringIO()
-    monkeypatch.setattr(wa, "_processes", {"admin": SimpleNamespace(stdin=written, poll=lambda: None)})
-    monkeypatch.setattr(wa, "_scope_by_user", {"admin": ADM})
-    monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
-    monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
-    monkeypatch.setattr(whatsapp_reply, "_send_callback", wa._enqueue_reply)
-    monkeypatch.setattr("vaf.core.thinking_mode._resolve_username_for_scope",
-                        lambda scope: {ALI: "alice"}.get(scope))
-    monkeypatch.setattr(mc, "get_messaging_connections",
-                        lambda username=None, user_scope_id=None: {"main_messenger": "whatsapp"})
+    nodes, sending = _deliveries(monkeypatch, wa, {"admin": ADM, "alice": ALI})
 
     assert mc.send_to_main_messenger(ALI, None, "alice's private reminder") == (False, None)
-    assert list(wa._outgoing_queue.queue) == []
+    assert sending.taken == []
     world.whitelist(ADMIN_ENTRY, ALICE_ENTRY)
     assert mc.send_to_main_messenger(ALI, None, "alice's private reminder") == (True, "whatsapp")
-    assert [(q[0], q[1], q[8]) for q in wa._outgoing_queue.queue] == [("alice", ALICE_JID, ALI)]
+    assert [(q[0], q[1], q[8]) for q in sending.taken] == [("alice", ALICE_JID, ALI)]
+    assert [c["to"] for c in nodes["alice"].asked()] == [ALICE_JID] and nodes["admin"].asked() == []
     assert [r["path"] for r in world.resets()] == [ADMIN_JID]
 
 
@@ -395,7 +457,7 @@ def test_nameless_delivery_after_repair_reaches_her_own_number(world, monkeypatc
 PEOPLE = {"admin": (ADM, "4917000000101"), "alice": (ALI, "4917000000102"), "bob": (BOB, "4917000000103"),
           "b": (B_ADMIN, "4917000000105")}
 UNREG_DIGITS = "4917000000199"
-CAROL_DIGITS = "4917000000104"   # filed under "alice" without a scope: nobody's
+CAROL_DIGITS = "4917000000104"   # filed under "alice" without a scope: Alice's second number
 LIDS = ["200000000000001@lid", "200000000000002@lid"]
 # Every caller shape; one naming B only where B exists. The admin's own name ("dana" in half
 # the draws) is reached through `(None, None)`, `(None, "admin")` and `(ADM, "admin")`.
@@ -423,27 +485,6 @@ def _person_of_scope(scope):
 def _name_key(person, admin_name):
     """The `whatsapp_by_username` key a person's chat is stored under."""
     return {"admin": admin_name, "b": "admin"}.get(person, person)
-
-
-def _main_reader(lane):
-    """The reader as it was before the repair, on the lane's converted identity: the frozen
-    differential reference."""
-    if lane is None:
-        return None
-    user_scope_id, username = lane
-    with mc._ENDPOINTS_LOCK:
-        data = mc._load_endpoints()
-        jid = data["whatsapp_by_scope"].get(str(user_scope_id))
-        if jid:
-            return jid
-        uname = (username or "").strip()
-        jid = data["whatsapp_by_username"].get(uname) if uname else None
-        if jid:
-            return jid
-    jid = mc.get_whatsapp_chat_jid_from_whitelist(user_scope_id, username)
-    if jid:
-        mc.save_whatsapp_chat_jid(user_scope_id, username, jid)
-    return jid
 
 
 def _render_phone(rng, digits):
@@ -538,29 +579,19 @@ def _run_fuzz(world, seed, draws):
         own_name = _name_key(lane_person, admin_name) if lane_person else None
         if lane_person == "b" and "b" not in registered:
             own_name = None
-
-        def foreign(label):
-            return lane_person is not None and label in registered and label != lane_person
-
-        def label_of(jid):
-            """A stored value's label, else the label of a JID the whitelist fallback built."""
-            for (block, key), label in labels.items():
-                if (by_scope if block == "whatsapp_by_scope" else by_name).get(key) == jid:
-                    return label
-            if jid in lid_label:
-                return lid_label[jid]
-            return next((person for person, (_, digits) in PEOPLE.items()
-                         if jid.split("@")[0].split(":")[0].lstrip("+") == digits), "stranger")
-
-        world.stored(by_scope, by_name)
-        reference = _main_reader(lane)
+        # Whose numbers the lane registered: its person's, and for Alice the one filed under
+        # her name without a scope.
+        own_labels = {lane_person} & registered
+        if lane_person == "alice" and any(e["vaf_username"] == "alice" and "user_scope_id" not in e
+                                          for e in whitelist):
+            own_labels.add("carol")
         world.stored(by_scope, by_name)
         before = world.on_disk()
         raw_before = world.store.read_bytes()
-        del_events = len(world.resets())
+        world.events.clear()   # a long run would otherwise count them all again on every read
         got = mc.get_whatsapp_chat_jid(*caller)
         after = world.on_disk()
-        events = world.resets()[del_events:]
+        events = world.resets()
         problems = []
         if lane is None:
             # A refused caller reads nothing and touches nothing.
@@ -568,43 +599,37 @@ def _run_fuzz(world, seed, draws):
                 problems.append(f"refused caller got {got!r}, {len(events)} events, store changed")
             violations.extend([(i, caller, problems)] if problems else [])
             continue
-        # 1. Never another registered person's number.
-        got_label = label_of(got) if got else None
-        if got and foreign(got_label):
-            problems.append(f"returned {got_label}'s {got}")
         consulted = _consulted(lane)
-
-        def owns(block, key):
-            return block == "whatsapp_by_scope" or key == own_name
-
-        # 5. A name key the lane does not own is not read: its value never comes back unless
-        #    it is the lane's own person's anyway, or a key the lane owns holds it too.
-        unowned = [(b, k) for b, k in consulted if not owns(b, k) and before[b].get(k)]
-        owned_values = {before[b].get(k) for b, k in consulted if owns(b, k)}
-        for b, k in unowned:
-            if got == before[b][k] and labels.get((b, k)) != lane_person and got not in owned_values:
-                problems.append(f"returned {b}[{k}] ({labels.get((b, k))}), a key the lane does not own")
+        owned = [(b, k) for b, k in consulted if b == "whatsapp_by_scope" or k == own_name]
+        held = [(b, k) for b, k in owned if (b, k) in labels]
+        kept = [before[b][k] for b, k in held if labels[(b, k)] in own_labels]
+        # 1. The whole answer: the first stored chat that is a registered number of the lane,
+        #    else the number of its own scoped entry (or a LID bound to it), else nothing.
+        scoped = any(e.get("user_scope_id") == lane[0] for e in whitelist)
+        expected = kept[:1] or ([lid for lid, person in lid_label.items() if person == lane_person]
+                                or [f"{PEOPLE[lane_person][1]}@s.whatsapp.net"] if scoped else [None])
+        if got not in expected:
+            problems.append(f"returned {got!r}, not {expected!r}")
+        # 2. A key the lane does not own is never changed; in one it owns, its own number is
+        #    never dropped and everything else always is.
         for block, key in consulted:
-            label = labels.get((block, key))
-            own_key = owns(block, key)
             changed = after[block].get(key) != before[block].get(key)
-            # 2. A name key the lane does not own is never changed; a value of the lane's own
-            #    person, or of nobody registered, is never dropped; a foreign one in a key the
-            #    lane owns always is.
-            if changed and (not own_key or (label is not None and not foreign(label))):
-                problems.append(f"changed {block}[{key}] holding {label}")
-            if label is not None and foreign(label) and own_key and not changed:
-                problems.append(f"kept foreign {block}[{key}] ({label})")
-        for event in events:
-            if not any(event["path"] == before[b].get(k) and foreign(labels.get((b, k)))
-                       for b, k in consulted if owns(b, k)):
-                problems.append(f"reported {event['path']}")
+            label = labels.get((block, key))
+            if (block, key) not in owned or label in own_labels:
+                if changed:
+                    problems.append(f"changed {block}[{key}] holding {label}")
+            elif label is not None and not changed:
+                problems.append(f"kept {block}[{key}] ({label})")
+        # 3. One event for each value dropped, and none for anything else.
+        gone = {before[b][k] for b, k in held if labels[(b, k)] not in own_labels}
+        if sorted(e["path"] for e in events) != sorted(gone):
+            problems.append(f"reported {[e['path'] for e in events]}, dropped {gone}")
         # 4. Keys the read does not consult are byte-identical.
         for block in ("whatsapp_by_scope", "whatsapp_by_username"):
             for key in set(before[block]) | set(after[block]):
                 if (block, key) not in consulted and before[block].get(key) != after[block].get(key):
                     problems.append(f"touched {block}[{key}]")
-        # 3. A second read is silent.
+        # 5. A second read is silent.
         settled = world.store.read_bytes()
         n = len(world.resets())
         mc.get_whatsapp_chat_jid(*caller)
@@ -620,22 +645,18 @@ def _run_fuzz(world, seed, draws):
             mc.get_whatsapp_chat_jid(*c)
         if len(world.resets()) != n or world.store.read_bytes() != settled:
             problems.append(f"second pass over all callers: {len(world.resets()) - n} events")
-        # Differential: with no foreign value consulted and no key the lane does not own read
-        # before, exactly what the reader returned before.
-        if not unowned and not any(foreign(labels.get(ck)) for ck in consulted) and got != reference:
-            problems.append(f"differs from before: {got!r} != {reference!r}")
         if problems:
             violations.append((i, caller, problems))
     return violations
 
 
-def test_fuzz_the_reader_never_returns_another_accounts_number(world):
+def test_fuzz_a_returned_chat_is_a_registered_number_of_the_lane(world):
     """Seeded fuzz with an oracle from the generator's labels, not from the canonicaliser.
     The world varies the admin's name ("admin" or "dana"), an ordinary account B named
     "admin" with or without a whitelist entry, and how the admin's own entry is filed.
-    MUTATION: read the scopeless lane by its literal name again -> the stability pass
-    and the differential go red. MUTATION: drop the D4 attribution in the whitelist
-    fallback -> the differential goes red. `VAF_FUZZ_DRAWS` raises the draw count outside
+    MUTATION: read the scopeless lane by its literal name again -> the answer and the
+    stability pass go red. MUTATION: return any stored number that is not foreign -> red.
+    MUTATION: let the fallback take an entry by its name -> red. `VAF_FUZZ_DRAWS` raises the draw count outside
     the suite."""
     draws = int(os.environ.get("VAF_FUZZ_DRAWS") or 2000)
     violations = _run_fuzz(world, 4311, draws)
@@ -653,27 +674,12 @@ def test_the_local_admins_note_leaves_through_her_own_process(world, monkeypatch
     here; tests/test_whatsapp_scopeless_lane.py pins each layer. MUTATION: drop every
     conversion -> the note goes through the other account's process -> red."""
     from vaf.api import whatsapp_bridge as wa
-    from vaf.core import whatsapp_reply
     from vaf.core.channel_ingress_policy import set_front_office
     world.state["local_admin_username"] = "dana"
     world.state["channel_ingress_policy"] = set_front_office(None, inbound_open, "whatsapp")
     world.whitelist(_entry(ADMIN_PHONE, ADM, "dana"), _entry(BOB_PHONE, B_ADMIN, "admin"))
-    by_b, by_dana = io.StringIO(), io.StringIO()
-    monkeypatch.setattr(wa, "_processes", {"admin": SimpleNamespace(stdin=by_b, poll=lambda: None),
-                                           "dana": SimpleNamespace(stdin=by_dana, poll=lambda: None)})
-    monkeypatch.setattr(wa, "_scope_by_user", {"admin": B_ADMIN, "dana": ADM})
-    monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
-    monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
-    monkeypatch.setattr(whatsapp_reply, "_send_callback", wa._enqueue_reply)
-    monkeypatch.setattr("vaf.core.config.scope_id_for_username",
-                        lambda name: {"dana": ADM, "admin": B_ADMIN}.get(str(name or "")))
-    monkeypatch.setattr(mc, "get_messaging_connections",
-                        lambda username=None, user_scope_id=None: {"main_messenger": "whatsapp"})
-
+    nodes, _ = _deliveries(monkeypatch, wa, {"admin": B_ADMIN, "dana": ADM})
     result = mc.send_to_main_messenger(None, "admin", "dana's private note")
-    wa._outgoing_queue.put(None)
-    wa._sender_loop()
-    assert by_b.getvalue() == "", "sent through the ordinary admin account's process"
-    assert [(json.loads(line)["to"], json.loads(line)["text"]) for line in by_dana.getvalue().splitlines()] \
-        == [(ADMIN_JID, "dana's private note")]
+    assert nodes["admin"].asked() == [], "sent through the ordinary admin account's process"
+    assert [(c["to"], c["text"]) for c in nodes["dana"].asked()] == [(ADMIN_JID, "dana's private note")]
     assert result == (True, "whatsapp")

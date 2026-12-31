@@ -79,7 +79,8 @@ from vaf.core.contacts_store import whatsapp_send_jid, learn_whatsapp_lid, whats
 from vaf.core.channel_ingress_policy import evaluate_ingress, should_log_unauthorized
 from vaf.core.messaging_connections import front_office_open
 from vaf.core.messaging_connections import (
-    channel_enabled_for_scope, save_whatsapp_chat_jid, whatsapp_session_id,
+    channel_enabled_for_scope, entry_belongs_to, save_whatsapp_chat_jid, whatsapp_owner_entries,
+    whatsapp_session_id,
 )
 from vaf import describe_error
 from vaf.core.task_queue import TaskQueue
@@ -1055,36 +1056,21 @@ def _get_allowed_phones_for_user(username: str, user_scope_id: str) -> Tuple[Lis
     seen. What is left of it is one debug line for a user whose book and whitelist are both
     empty. A caller that wants the answer, not the list, asks `evaluate_ingress`.
 
-    Named boundaries:
-    - An entry without a scope filed under "admin" or no name is not the local admin's
-      registered number here on an install whose admin has another name (it matches neither
-      the admin's name nor scope); where an ordinary account is named "admin", the name match
-      makes it that account's. Such an entry is written by hand, or by a settings save of a
-      version that stored the Connections page's copy of a number it had just added. The
-      repair is the admin's scope AND the admin's own username on the entry: with the scope
-      alone, the name "admin" still matches that ordinary account.
-    - A scoped entry still matches by name too, not by its scope alone, for an entry whose
-      scope and name disagree (written by hand). The route files a number an admin registers
-      for another account under that account's scope, and entries older versions filed under
-      the admin's scope are moved at the bridge start
-      (`channel_pairing.refile_whatsapp_owner_numbers`), so a route-written entry no longer
-      needs the name to reach its account."""
+    Whose an entry is: `messaging_connections.entry_belongs_to`, by scope, and by name only for
+    an entry without one.
+
+    Named boundary: an entry without a scope filed under "admin" or no name is not the local
+    admin's registered number here on an install whose admin has another name; where an
+    ordinary account is named "admin", the name makes it that account's. Such an entry is
+    written by hand, or by a settings save of a version that stored the Connections page's copy
+    of a number it had just added. The repair is the admin's scope on the entry."""
     config_phones: List[str] = []
     allowed_phones: List[str] = []
-    whatsapp_config = Config.get("whatsapp_config") or {}
-    if not isinstance(whatsapp_config, dict):
-        return config_phones, allowed_phones
-    for entry in (whatsapp_config.get("whitelist") or []):
-        if not isinstance(entry, dict) or not entry.get("phone_number"):
-            continue
-        p = str(entry.get("phone_number", "")).strip()
-        if not p:
-            continue
-        if entry.get("vaf_username") == username or str(entry.get("user_scope_id")) == user_scope_id:
-            if p not in config_phones:
-                config_phones.append(p)
-            if p not in allowed_phones:
-                allowed_phones.append(p)
+    for entry in whatsapp_owner_entries():
+        p = entry["phone_number"]
+        if entry_belongs_to(entry, username, user_scope_id) and p not in config_phones:
+            config_phones.append(p)
+            allowed_phones.append(p)
     try:
         from vaf.core.contacts_store import front_office_endpoints
         seen_phones: set = set()
@@ -2377,10 +2363,6 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
                 log_whatsapp_qr(f"[inbound] ACCEPT unresolved @lid (LID→E.164 not available); reply will go to this chat")
         except Exception:
             pass
-        if explicit_allow:
-            # The owner's endpoint for proactive sends is the registered main-user number
-            # only; a contact's message must never become "where the owner is".
-            save_whatsapp_chat_jid(user_scope_id, username, from_jid)
         if (policy_reason == "front_office_open" and raw and chat_id.startswith("+")
                 and front_office_open("whatsapp", ingress_policy)):
             # A sender the open Front Office let in becomes a contact with NO decision on the
@@ -2420,6 +2402,11 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
                 learn_whatsapp_lid(from_jid, from_e164, user_scope_id)
             except Exception:
                 logger.warning("WhatsApp: the number of a LID could not be stored", exc_info=True)
+        if explicit_allow:
+            # The owner's endpoint for proactive sends is the registered main-user number
+            # only; a contact's message must never become "where the owner is". After the LID
+            # was learned: the reader drops a LID it cannot read as the owner's number.
+            save_whatsapp_chat_jid(user_scope_id, username, from_jid)
         _append_chat_activity(chat_id, user_scope_id, "in")
         try:
             from vaf.core.channel_message_store import append_message

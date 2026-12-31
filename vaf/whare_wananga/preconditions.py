@@ -48,7 +48,8 @@ def _discord_configured() -> bool:
 def _whatsapp_configured() -> bool:
     c = _cfg("whatsapp_config")
     # whatsapp_config is None until set up; a present dict means it was configured.
-    return bool(isinstance(c, dict) and (c.get("enabled") or c.get("whitelist")))
+    from vaf.core.messaging_connections import whatsapp_owner_entries
+    return bool(isinstance(c, dict) and (c.get("enabled") or whatsapp_owner_entries()))
 
 
 def _email_configured() -> bool:

@@ -443,6 +443,7 @@ def collect_channels_status() -> Dict[str, Any]:
     try:
         from vaf.core.config import Config
         from vaf.core.channel_ingress_policy import resolve_channel_policy
+        from vaf.core.messaging_connections import whatsapp_owner_entries
         raw_policy = Config.get("channel_ingress_policy")
 
         def last_ts(cfg: Dict[str, Any]) -> Optional[float]:
@@ -461,7 +462,7 @@ def collect_channels_status() -> Dict[str, Any]:
 
         for name, cfg, paired in (
             ("telegram", tc, len(tc.get("whitelist") or []) + len(tc.get("relay_whitelist") or [])),
-            ("whatsapp", wc, sum(1 for e in (wc.get("whitelist") or []) if isinstance(e, dict) and str(e.get("phone_number") or "").strip())),
+            ("whatsapp", wc, len(whatsapp_owner_entries())),
             ("discord", dc, 1 if (dc.get("verified") and str(dc.get("admin_user_id") or "").strip()) else 0),
         ):
             pol = resolve_channel_policy(name, raw_policy)

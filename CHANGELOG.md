@@ -139,6 +139,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- WhatsApp: notes, reminders and results for you go only to the number you registered as yours.
+  Without a registered number they appear in the web UI. If you read them in the linked phone's own
+  chat, register the number you chat from once, under Settings, Connections, WhatsApp.
+- When WhatsApp is stopped, not connected or does not confirm a message, a reminder or result for you
+  appears in the web UI instead of being lost. If WhatsApp delivers it late, you see it twice.
+- A WhatsApp number registered for an account counts for that account alone. If the agent no longer
+  knows your number, register it again under Settings, Connections, WhatsApp.
+- The WhatsApp settings open, and WhatsApp keeps working, when the list of registered numbers in the
+  configuration is damaged. Register your number again then.
+- On Linux, WhatsApp no longer runs twice for one account when a second login folder has the
+  account's name in other letter case.
 - When a long Telegram message with a file breaks off, VAF tells you up to where it arrived, and the
   chat history holds only what arrived. A large file after a long text no longer runs into the time
   limit of 120 seconds.

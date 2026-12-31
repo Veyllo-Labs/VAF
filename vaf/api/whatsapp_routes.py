@@ -23,7 +23,9 @@ from pydantic import BaseModel, StrictBool
 from vaf.core.config import Config
 from vaf.core.security_events import log_security_event
 from vaf.api.user_routes import caller_is_admin, request_account
-from vaf.core.messaging_connections import channel_enabled_for_scope, whatsapp_inbound_to_agent, whatsapp_session_id
+from vaf.core.messaging_connections import (
+    channel_enabled_for_scope, entry_belongs_to, whatsapp_inbound_to_agent, whatsapp_owner_entries, whatsapp_session_id,
+)
 from vaf import describe_error
 from vaf.api.whatsapp_bridge import _scope_key
 
@@ -159,13 +161,13 @@ def _composer_enabled() -> bool:
     return bool(composer_lane.settings()["enabled"])
 
 
-def _visible_whitelist(request: Request, whatsapp_config: dict, user_scope_id) -> list:
+def _visible_whitelist(request: Request, user_scope_id) -> list:
     """The registered main-user numbers this caller may see: every entry for the admin,
     the caller's own scope for everyone else. Entries without a number are dropped."""
-    raw = [e for e in (whatsapp_config.get("whitelist") or []) if isinstance(e, dict) and e.get("phone_number")]
+    entries = whatsapp_owner_entries()
     if caller_is_admin(request):
-        return raw
-    return [e for e in raw if str(e.get("user_scope_id")) == str(user_scope_id)]
+        return entries
+    return [e for e in entries if str(e.get("user_scope_id")) == str(user_scope_id)]
 
 
 def _learns_from_chat(request: Request, chat_id: str) -> bool:
@@ -176,12 +178,11 @@ def _learns_from_chat(request: Request, chat_id: str) -> bool:
     that session, and deciding "the agent answers here" for a contact needs the bridge's
     ingress evaluation). A read-only or manually written chat never advances any counter,
     so showing one there would promise learning that cannot happen."""
-    whatsapp_config = Config.get("whatsapp_config") or {}
-    if not isinstance(whatsapp_config, dict) or not whatsapp_inbound_to_agent():
+    if not whatsapp_inbound_to_agent():
         return False
     user_info = get_current_vaf_user(request)
     cid_norm = _normalize_chat_id(chat_id) or chat_id
-    for e in _visible_whitelist(request, whatsapp_config, user_info.get("user_scope_id")):
+    for e in _visible_whitelist(request, user_info.get("user_scope_id")):
         phone = (e.get("phone_number") or "").strip()
         wl_id = phone if phone.startswith("+") else f"+{phone}"
         if chat_id == wl_id or cid_norm == wl_id or cid_norm == (_normalize_chat_id(wl_id) or wl_id):
@@ -215,14 +216,9 @@ def _merge_chat_state(into: Dict[str, Any], other: Dict[str, Any]) -> None:
 
 def _owner_number_for(whitelist: list, username: str, user_scope_id: Optional[str]) -> Optional[str]:
     """The registered main-user number of this account (E.164) from the whitelist, or None."""
-    scope_str = str(user_scope_id or "").strip()
     for e in whitelist:
-        if not isinstance(e, dict) or not str(e.get("phone_number") or "").strip():
-            continue
-        if (scope_str and str(e.get("user_scope_id") or "").strip() == scope_str) or (
-            (e.get("vaf_username") or "").strip().lower() == (username or "").strip().lower()
-        ):
-            phone = str(e.get("phone_number")).strip()
+        if entry_belongs_to(e, username, user_scope_id):
+            phone = e["phone_number"]
             return phone if phone.startswith("+") else "+" + phone
     return None
 
@@ -243,7 +239,7 @@ async def get_whatsapp_dashboard(request: Request):
     if not isinstance(whatsapp_config, dict):
         whatsapp_config = {}
 
-    whitelist = _visible_whitelist(request, whatsapp_config, user_scope_id)
+    whitelist = _visible_whitelist(request, user_scope_id)
 
     # The caller's own login: another account named in a visible whitelist entry being linked
     # is not this account's WhatsApp (it used to make `linked` true here).
@@ -754,12 +750,8 @@ async def get_whatsapp_status(request: Request):
 
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
-    whatsapp_config = Config.get("whatsapp_config") or {}
-    if not isinstance(whatsapp_config, dict):
-        whatsapp_config = {}
-
     user_scope_id = user_info.get("user_scope_id")
-    whitelist = _visible_whitelist(request, whatsapp_config, user_scope_id)
+    whitelist = _visible_whitelist(request, user_scope_id)
 
     enabled_effective = channel_enabled_for_scope("whatsapp", user_scope_id)
     linked = whatsapp_auth_exists(username)
@@ -1701,18 +1693,10 @@ async def sync_whatsapp_chats_route(request: Request):
 async def get_whatsapp_config(request: Request):
     """Get WhatsApp config (for UI)."""
     user_info = get_current_vaf_user(request)
-    whatsapp_config = Config.get("whatsapp_config") or {}
-    if not isinstance(whatsapp_config, dict):
-        whatsapp_config = {}
     user_scope_id = user_info.get("user_scope_id")
-    whitelist = list(whatsapp_config.get("whitelist") or [])
-    if caller_is_admin(request):
-        visible_whitelist = whitelist
-    else:
-        visible_whitelist = [e for e in whitelist if isinstance(e, dict) and str(e.get("user_scope_id")) == str(user_scope_id)]
     return {
         "enabled": channel_enabled_for_scope("whatsapp", user_scope_id),
-        "whitelist": visible_whitelist,
+        "whitelist": _visible_whitelist(request, user_scope_id),
     }
 
 

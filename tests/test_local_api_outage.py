@@ -16,6 +16,7 @@ import pytest
 import requests
 
 from vaf.harness import web_interface
+from vaf.core.connection_failure import never_connected
 from vaf.core.outage import OutageMemory
 
 
@@ -231,10 +232,10 @@ def test_only_a_failed_connect_counts_as_down():
         reset = exc
     server.close()
 
-    assert web_interface._is_connect_failure(refused)
+    assert never_connected(refused)
     assert isinstance(reset, requests.exceptions.ConnectionError)
-    assert not web_interface._is_connect_failure(reset)
-    assert web_interface._is_connect_failure(requests.exceptions.ConnectTimeout("connect timed out"))
+    assert not never_connected(reset)
+    assert never_connected(requests.exceptions.ConnectTimeout("connect timed out"))
 
 
 def _tls_failure():
@@ -253,11 +254,11 @@ def test_a_reason_that_is_a_text_ends_nothing(api, monkeypatch):
     from urllib3.exceptions import NewConnectionError
     failure = _tls_failure()
     assert isinstance(failure, requests.exceptions.ConnectionError)
-    assert not web_interface._is_connect_failure(failure)
-    assert not web_interface._is_connect_failure(
+    assert not never_connected(failure)
+    assert not never_connected(
         UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"))
     failure.__cause__ = NewConnectionError(None, "refused")
-    assert web_interface._is_connect_failure(failure)
+    assert never_connected(failure)
 
     api.transport.mode = "tls"
     _heartbeats(api, monkeypatch, 3)
@@ -274,7 +275,7 @@ def test_a_body_that_stalls_is_not_an_outage():
 
     stalled = requests.exceptions.ConnectionError(
         ReadTimeoutError(None, "/api/subagent/stream", "Read timed out."))
-    assert not web_interface._is_connect_failure(stalled)
+    assert not never_connected(stalled)
 
 
 _SLIM_CHILD = r'''

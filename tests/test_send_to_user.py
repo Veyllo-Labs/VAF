@@ -815,11 +815,16 @@ def test_a_part_that_was_sent_and_not_answered_is_unclear(monkeypatch, ends, unc
 
 
 def test_a_part_that_found_no_connection_did_not_arrive():
-    """MUTATION: leave either out of `_may_have_arrived` - red."""
+    """Nor one whose certificate was refused; a TLS connection that was cut off may have. MUTATION:
+    ask `_may_have_arrived` for no `never_connected`, or for every kind - red."""
+    import ssl
+
     from vaf.core import telegram_send
     errors = telegram_send.requests.exceptions
     assert not telegram_send._may_have_arrived(errors.ConnectTimeout("no route"))
     assert not telegram_send._may_have_arrived(errors.ProxyError("no proxy"))
+    assert not telegram_send._may_have_arrived(errors.SSLError(ssl.SSLCertVerificationError(1, "expired")))
+    assert telegram_send._may_have_arrived(errors.SSLError(ssl.SSLEOFError(8, "EOF occurred")))
     assert not telegram_send._may_have_arrived(ValueError("no JSON"))
 
 

@@ -29,8 +29,8 @@ from contextlib import nullcontext
 from typing import Any, Dict, Optional, Tuple
 
 import requests
-from urllib3.exceptions import NewConnectionError
 
+from vaf.core.connection_failure import LOST, SILENT, connection_failure, never_connected
 from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile, PartlySent
 from vaf.core.whatsapp_send import chunk_whatsapp_text
 
@@ -161,14 +161,9 @@ def _post_part(url: str, chat_id: str, part: str):
 
 def _may_have_arrived(error: Exception) -> bool:
     """Whether a request that raised ``error`` may have reached Telegram: it was sent, and the
-    answer did not come or broke off. False when no connection was made."""
-    if isinstance(error, requests.exceptions.ChunkedEncodingError):
-        return True
-    if isinstance(error, (requests.ConnectTimeout, requests.exceptions.ProxyError)):
-        return False
-    reason = getattr(error.args[0] if error.args else None, "reason", None)
-    return (isinstance(error, (requests.ConnectionError, requests.ReadTimeout))
-            and not isinstance(reason, NewConnectionError))
+    answer did not come or broke off. False when no connection was made, and when the
+    certificate or a proxy ended it before the request."""
+    return connection_failure(error) in (LOST, SILENT) and not never_connected(error)
 
 
 def post_text(bot_token: str, chat_id: str, text: str, *,

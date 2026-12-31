@@ -158,7 +158,8 @@ def _heartbeat_loop(interval=5, stop=None):
     import uuid
     try:
         from vaf.core.parent_relay import internal_api_base
-        from vaf.harness.web_interface import LOCAL_API_DOWN, _is_connect_failure
+        from vaf.core.connection_failure import never_connected
+        from vaf.harness.web_interface import LOCAL_API_DOWN
     except ImportError:
         # A slim install without the [server] extra (no fastapi) runs no local API to
         # signal; the heartbeat has nothing to do there and ends instead of dying.
@@ -178,7 +179,7 @@ def _heartbeat_loop(interval=5, stop=None):
             LOCAL_API_DOWN.reached(base)
         except Exception as exc:
             # Silence if the server is not running or unreachable.
-            if _is_connect_failure(exc):
+            if never_connected(exc):
                 LOCAL_API_DOWN.failed(base)
         stop.wait(interval)
 

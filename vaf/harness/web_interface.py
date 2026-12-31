@@ -39,6 +39,7 @@ from vaf.core.outage import OutageMemory
 from vaf import add_event_listener, own_links_as_labels, UI_EVENT_TYPES
 from vaf.core.agent_events import set_chat_in_view_resolver
 from vaf.core.composer_lane import set_local_model_loader
+from vaf.core.connection_failure import never_connected
 from vaf.core.parent_relay import address, internal_api_base, post, relay, send
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
@@ -1104,7 +1105,7 @@ class WebInterfaceManager:
             LOCAL_API_DOWN.reached(base)
             _diag_log(f"[PUSH_HTTP_OK] type={msg_type} session={data.get('sessionId')} base={base}")
         except Exception as exc:
-            if _is_connect_failure(exc):
+            if never_connected(exc):
                 LOCAL_API_DOWN.failed(base)
             _diag_log(f"[PUSH_DROP] No _server_loop + HTTP fallback failed! type={msg_type} "
                       f"session={data.get('sessionId')} err={exc}")
@@ -1216,23 +1217,6 @@ def maintenance_snapshot_frame() -> dict:
 # connect per event (about 0.5 to 2 s each on Windows).
 _LOCAL_API_PAUSE_S = 10.0
 LOCAL_API_DOWN = OutageMemory(_LOCAL_API_PAUSE_S)
-
-
-def _is_connect_failure(exc: BaseException) -> bool:
-    """The connect itself failed (refused, unreachable, connect timeout), not the request
-    after it. A server that accepted and then reset or closed is listening: requests raises
-    the same ConnectionError for it, but with a ProtocolError inside instead of urllib3's
-    NewConnectionError (measured), and one such reset must not pause the live view."""
-    from vaf.core.connection_failure import error_chain
-    try:
-        from requests.exceptions import ConnectTimeout
-        from urllib3.exceptions import NewConnectionError
-    except ImportError:              # pragma: no cover - requests is a hard dependency
-        return isinstance(exc, ConnectionRefusedError)
-    if isinstance(exc, ConnectTimeout):
-        return True
-    return any(isinstance(cause, (ConnectionRefusedError, NewConnectionError))
-               for cause in error_chain(exc))
 
 
 # What the browser shows of an agent's work arrives as the agent's events, not as calls from

@@ -9,8 +9,9 @@ that stayed silent for its whole timeout. A caller that retries on the class alo
 a certificate to get better, and one that reports on it alone calls every one of them
 "offline". ``connection_failure`` tells them apart by the exception's causes.
 
-Users: the coder's model requests (vaf/tools/coder.py); ``error_chain`` also answers
-``vaf users`` and the web interface's push, which ask only for a refused connect.
+Users: the coder's model requests (vaf/tools/coder.py) and the parts of a long Telegram text
+(vaf/core/telegram_send.py). ``never_connected`` also answers the web interface's push and the
+terminal's heartbeat, ``error_chain`` ``vaf users``, which asks only for a refused connect.
 
 Named boundary: not on the public facade. The SDK lanes retry through
 ``BaseAIProvider._with_retry`` (vaf/core/api_backend.py), whose errors are the SDKs' own
@@ -44,6 +45,17 @@ def error_chain(error: object) -> List[BaseException]:
         found.append(e)
         stack += [e.__cause__, e.__context__, getattr(e, "reason", None), *e.args]
     return found
+
+
+def never_connected(error: BaseException) -> bool:
+    """The connect itself failed (refused, unreachable, no such name, connect timeout), not the
+    request after it. A server that accepted and then reset or closed is listening: requests
+    raises the same ConnectionError for it, but with a ProtocolError inside instead of urllib3's
+    NewConnectionError. So is one whose TLS handshake failed (`TLS`)."""
+    from requests.exceptions import ConnectTimeout
+    from urllib3.exceptions import NewConnectionError
+    return isinstance(error, ConnectTimeout) or any(
+        isinstance(e, (ConnectionRefusedError, NewConnectionError)) for e in error_chain(error))
 
 
 def connection_failure(error: BaseException) -> str:

@@ -121,7 +121,6 @@ _WEB_CALLS = {
     "vaf/api/auth_routes.py": 2,
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
-    "vaf/cli/cmd/run.py": 1,        # the heartbeat's `_is_connect_failure`
     # A host of the web server like the tray, in the product's own package: the test server for
     # interface builders builds its instance (`create_app()`) and asks for the open sockets.
     "vaf/harness/ui_try.py": 2,

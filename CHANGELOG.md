@@ -124,6 +124,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   chat already has is kept without sending `data` again. The answers name each document's `id`, and
   `learn_document_start` takes one. `learn_started` and `learn_denied` name it too, and `learn_state` has
   it as `docId` (wire contract `3a608231fa24`). Existing interfaces keep working.
+- A file the agent shows from a connected cloud is saved in the chat's attachments folder instead of
+  inside the chat's own file, and is checked against the list of known dangerous files first.
+- For interfaces built on VAF: `GET /api/file/as-pdf` answers an Office file as PDF
+  (wire contract `a1ed5f914590`). When the agent opens a document, `sidebar_documents_set` carries
+  `data` for that document only; load the others from their `path`.
 
 ### Fixed
 

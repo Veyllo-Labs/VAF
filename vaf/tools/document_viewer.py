@@ -134,7 +134,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
 
         try:
             from vaf.core.agent_events import publish
-            from vaf.core.attachment_list import document_id, with_ids
+            from vaf.core.attachment_list import as_stored, document_id, with_ids
             from vaf.core.subagent_ipc import get_current_session_id
             from vaf.core.path_jail import PathEscape, describe_error
             from vaf.core.session import SessionManager
@@ -180,8 +180,10 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
             sidebar = with_ids(session.runtime_state.get("sidebar_documents"))
             if any(d["id"] == new_doc["id"] or d.get("path") == new_doc["path"] for d in sidebar):
                 return f'Document "{name}" is already open in the Document Viewer (Anhänge).'
-            sidebar.append(new_doc)
-            session.runtime_state["sidebar_documents"] = sidebar
+            # The bytes go to the chat's viewers once. The chat keeps the path, from which an
+            # interface that opens it later loads the file (`GET /api/file`, `/as-pdf`).
+            others = [as_stored(d) for d in sidebar]
+            session.runtime_state["sidebar_documents"] = [*others, as_stored(new_doc)]
             session_mgr.save(session, sync_state=False)
         except Exception as e:
             return f"Error: Could not save to session: {e}"
@@ -192,13 +194,15 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
                 index_session_attachments_sync(
                     session_id=session_id,
                     user_scope_id=user_scope_id,
-                    documents=sidebar,
+                    documents=[*others, new_doc],
                 )
             except Exception:
                 pass
 
-        # The chat's attachment list as stored; the event's copy is masked, the stored one not.
-        publish(None, "sidebar_documents_set", {"contents": sidebar}, session_id=session_id)
+        # The chat's attachment list as stored, the new document with its bytes; the event's
+        # copy is masked, the stored one not.
+        publish(None, "sidebar_documents_set", {"contents": [*others, new_doc]},
+                session_id=session_id)
 
         return f"Document \"{name}\" has been opened in the Document Viewer (Anhänge). The user can see it in the right panel."
 

@@ -49,16 +49,20 @@ def session():
 
 
 def _open(path, session, **kwargs):
-    """Drive the tool the way the chat lane does, and report what reached the session."""
+    """Drive the tool the way the chat lane does, and report what reached the session and what
+    reached its viewers: the bytes go to them, and the session keeps none."""
+    sent = []
     with patch("vaf.core.subagent_ipc.get_current_session_id", return_value="probe-session"), \
          patch("vaf.core.session.SessionManager") as mgr, \
+         patch("vaf.core.agent_events.publish",
+               lambda _sink, _kind, payload, **_k: sent.extend(payload["contents"])), \
          patch("vaf.harness.web_interface.get_web_interface"):
         mgr.return_value.load_or_new.return_value = session
         result = DocumentViewerTool().run(path=str(path), **kwargs)
 
     docs = [d for d in (session.runtime_state.get("sidebar_documents") or [])
             if isinstance(d, dict)]
-    blob = "".join(str(d.get("data", "")) for d in docs)
+    blob = "".join(str(d.get("data", "")) for d in [*docs, *sent])
     try:
         raw = base64.b64decode(blob).decode(errors="ignore") if blob else ""
     except Exception:
@@ -281,9 +285,9 @@ def test_a_second_file_of_the_same_name_opens_too(tmp_path, monkeypatch, session
     monkeypatch.setattr(pathlib.Path, "home", staticmethod(lambda: home))
 
     assert "has been opened" in _open(one, session)[0]
-    result, docs, _ = _open(two, session)
-    assert "has been opened" in result
-    assert [base64.b64decode(d["data"]) for d in docs] == [b"in a", b"in b"]
+    result, docs, raw = _open(two, session)
+    assert "has been opened" in result and raw == "in b"
+    assert [pathlib.Path(d["path"]).read_text() for d in docs] == ["in a", "in b"]
     assert docs[0]["id"] != docs[1]["id"] and docs[0]["name"] == docs[1]["name"]
 
     assert "already open" in _open(two.parent / "." / "report.txt", session)[0]

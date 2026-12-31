@@ -78,13 +78,14 @@ def _route_body(src: str, route: str) -> str:
 
 
 def test_every_read_route_asks_the_one_decision():
-    """/api/file, /api/file/as-html, /api/file/docx-model and /api/file/xlsx-model: the
+    """/api/file, /api/file/as-pdf, /api/file/as-html, /api/file/docx-model and /api/file/xlsx-model: the
     converters used to check the roots only, so any account read another's project files
     through them."""
     import vaf.harness.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
-    for route in ('@router.get("/api/file")', '@router.get("/api/file/as-html")',
+    for route in ('@router.get("/api/file")', '@router.get("/api/file/as-pdf")',
+                  '@router.get("/api/file/as-html")',
                   '@router.get("/api/file/docx-model")', '@router.get("/api/file/xlsx-model")',
                   '@router.post("/api/image/describe")'):
         assert "_allowed_file_path(path, request)" in _route_body(src, route), route

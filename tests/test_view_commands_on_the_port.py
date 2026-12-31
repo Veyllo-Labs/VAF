@@ -130,12 +130,17 @@ def _cloud(monkeypatch, tmp_path):
     monkeypatch.setattr(cloud, "create_cloud_provider", lambda *a, **k: _Provider())
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
                         lambda self, path, **k: "Plan als Text")
-    entry = {"id": document_id("cloud:nextcloud:acc-1:f-1"),
-             "name": "plan.pdf", "content": "Plan als Text",
-             "data": base64.b64encode(b"%PDF-1.4").decode("ascii"),
-             "mimeType": "application/pdf", "path": "Cloud (nextcloud): plan.pdf"}
-    return (lambda: cloud._action_show_in_viewer("alice", "acc-1", "nextcloud", "f-1"),
-            lambda _: [_frame("sidebar_documents_set", contents=[entry], sessionId=CHAT_A)])
+
+    def frames(_result):
+        # The file is saved with the chat, under a name that is new every time.
+        [saved] = tmp_path.rglob("*_plan.pdf")
+        entry = {"id": document_id("cloud:nextcloud:acc-1:f-1"),
+                 "name": "plan.pdf", "content": "Plan als Text",
+                 "data": base64.b64encode(b"%PDF-1.4").decode("ascii"),
+                 "mimeType": "application/pdf", "path": str(saved)}
+        return [_frame("sidebar_documents_set", contents=[entry], sessionId=CHAT_A)]
+
+    return lambda: cloud._action_show_in_viewer("alice", "acc-1", "nextcloud", "f-1"), frames
 
 
 def _cursor(monkeypatch, tmp_path):

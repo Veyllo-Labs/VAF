@@ -3004,6 +3004,35 @@ def get_session_attachments_dir(
     return target
 
 
+def save_chat_attachment(data: bytes, name: str, suffix: str, session_id: Optional[str],
+                         user_scope_id: Optional[str]) -> Optional[str]:
+    """Saves a file attached to a chat in its attachments folder and returns the path, or None
+    when the chat has no usable folder (`get_session_attachments_dir`). ``name`` is without the
+    ``suffix``; only plain characters of both reach the disk, and a time stamp with a random
+    part makes the file a new one every time. A write that fails is raised and leaves no file.
+
+    The one writer of these files: chat pictures, attached documents, and a cloud file shown
+    in the document viewer.
+
+    NAMED BOUNDARY: not on the facade, like `chat_folder_for_write`: the folder layout is VAF's
+    own. An application keeps its own folders and writes with ``vaf.open_for_write``."""
+    from vaf.core.path_jail import discard_written, open_for_write
+    folder = get_session_attachments_dir(session_id, user_scope_id, create=True)
+    if folder is None:
+        return None
+    stem = re.sub(r'[^A-Za-z0-9._-]', '_', name)[:60] or "document"
+    ending = re.sub(r'[^A-Za-z0-9._-]', '_', suffix)
+    path = folder / f"{int(time.time())}_{uuid.uuid4().hex[:8]}_{stem}{ending}"
+    with open_for_write(path, "wb", exclusive=True,
+                        expect_folder=chat_folder_for_write(folder)) as file:
+        try:
+            file.write(data)
+            file.flush()
+        except OSError:
+            discard_written(path, file)
+            raise
+    return str(path)
+
 
 def path_in_folder(path, folder) -> bool:
     """Whether ``path`` lies in ``folder``, decided by the folders themselves: on a

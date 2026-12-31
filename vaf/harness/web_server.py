@@ -39,7 +39,7 @@ from vaf.cli import history as _terminal_history  # noqa: F401
 import json
 from vaf.core.config import Config, is_admin_identity
 from vaf.core import inference_profile as _inference_profile
-from vaf.core.attachment_list import document_id, match, with_ids
+from vaf.core.attachment_list import as_stored, document_id, match, with_ids
 from vaf.core.channels import CHAT_SESSION_PREFIXES
 from vaf.core.channel_secrets import has_channel_secret
 from vaf import __version__
@@ -2047,7 +2047,7 @@ def _sidebar_restored(loaded, sid: str) -> Optional[dict]:
         return None
     return {
         "type": "sidebar_documents_restored",
-        "contents": [{k: v for k, v in d.items() if k != "data"} for d in saved],
+        "contents": [as_stored(d) for d in saved],
         "sessionId": sid,
     }
 
@@ -3336,7 +3336,12 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
         # Persist a SLIM copy (drop the big base64 'data') to keep the session JSON small, but BROADCAST the
         # full contents WITH 'data' (the Gotenberg-rendered PDF). Without 'data' the viewer falls back to the
         # raw extracted text; with it, the docx renders natively as A4 pages -- exactly like a manual attach.
-        existing[at:at + 1] = [_slim_sidebar_document(new)]
+        # The chat keeps the report's own path, from which the page is loaded when the chat is
+        # opened again; the upload lane saved no copy, so it knows none. A blocked file stays
+        # without one.
+        if new.get("path") == _NO_LOCAL_PATH:
+            new["path"] = os.path.realpath(p)
+        existing[at:at + 1] = [as_stored(new)]
         loaded.runtime_state["sidebar_documents"] = existing
         session_mgr.save(loaded, sync_state=False)
         if bool(Config.get("attachment_rag_enabled", False)):
@@ -4989,8 +4994,8 @@ def _open_allowed_file(target: Path, request: Request, *, mode: str = "read"):
 
 def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
                        must_exist: bool = True):
-    """The one decision for a local file a route reads or writes for the caller: the four read
-    routes (``/api/file``, ``/as-html``, ``/docx-model``, ``/xlsx-model``), the image description
+    """The one decision for a local file a route reads or writes for the caller: the five
+    read routes (``/api/file``, ``/as-pdf``, ``/as-html``, ``/docx-model``, ``/xlsx-model``), the image description
     and the four save routes. Returns the resolved Path or raises HTTPException. A route opens
     the file with `_open_allowed_file`, never by this path.
 
@@ -5179,6 +5184,17 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
     return pdf or None
 
 
+def _office_pdf(path: str, filename: str, suffix: str, *, user_key, on_wait=None) -> bytes | None:
+    """The PDF made of an Office file that passed `_preview_refusal`, or None: the document
+    service, and for a .docx a LibreOffice on this computer when the service gave none. A busy
+    queue is raised (QueueBusy) and starts no second converter: avoiding one on the same
+    processor is what the queue is for. Blocking."""
+    pdf = _office_to_pdf_via_gotenberg(path, filename, user_key=user_key, on_wait=on_wait)
+    if not pdf and suffix == ".docx":
+        pdf = _docx_to_pdf_via_libreoffice(path)
+    return pdf or None
+
+
 # What an Office file is read as by the conversions, by suffix.
 _DOCUMENT_KINDS = {".docx": "word", ".pptx": "powerpoint"}
 
@@ -5358,6 +5374,65 @@ def _load_document(target, request: Request, want: str) -> tuple:
         if copy.exists():
             headers[EDIT_COPY_HEADER] = quote(str(copy))
     return headers, document.data
+
+
+@router.get("/api/file/as-pdf")
+async def get_file_as_pdf(request: Request, path: str = Query(..., description="Path to a .docx, .pptx, .xlsx, .odt, .ods or .odp to convert to PDF")):
+    """The pages of an Office file as PDF, for an interface that shows an attachment of a chat
+    opened again: the PDF made for the first view is not kept, and is made again here. Nothing
+    is stored. The conversion waits its turn like an upload's, under the caller's scope.
+
+    503 with a ``code`` when that says nothing about the file: ``preview_busy`` (try again) or
+    ``preview_unavailable`` (no converter gave a PDF)."""
+    target = _allowed_file_path(path, request)
+    suffix = target.suffix.lower()
+    if suffix not in _PREVIEW_KINDS:
+        raise HTTPException(status_code=400, detail="Only Office files can be converted to PDF here")
+    from vaf import QueueBusy
+    try:
+        pdf = await asyncio.to_thread(_pdf_of_file, target, suffix, request)
+    except QueueBusy:
+        raise HTTPException(status_code=503, detail={
+            "code": "preview_busy",
+            "message": "The document converter is busy right now; try again in a moment."})
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to convert to PDF: {describe_error(e)}")
+    if pdf is None:
+        raise HTTPException(status_code=503, detail={
+            "code": "preview_unavailable",
+            "message": "The document converter gave no result; open Update and Repair, or run "
+                       "vaf repair."})
+    from fastapi.responses import Response
+    from urllib.parse import quote
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename*=utf-8''{quote(target.stem + '.pdf')}",
+        "Cache-Control": "no-store"})
+
+
+def _pdf_of_file(target: Path, suffix: str, request: Request) -> bytes | None:
+    """The PDF of the Office file at ``target``, made from the file that was judged: the
+    converters open what they are given by name, so they get a private copy. Blocking."""
+    import tempfile
+
+    from vaf.core.office_package import read_at_most
+    with _open_allowed_file(target, request) as fh:
+        data = read_at_most(fh, _MAX_ATTACH_BYTES)
+    if len(data) > _MAX_ATTACH_BYTES:
+        raise HTTPException(status_code=413, detail=(
+            f"Too large to show here (over {_MAX_ATTACH_BYTES // (1024 * 1024)} MB)"))
+    copy = tempfile.NamedTemporaryFile(prefix="vaf_", suffix=suffix, delete=False)
+    try:
+        with copy:
+            copy.write(data)
+        refusal = _preview_refusal(copy.name, suffix)
+        if refusal:
+            raise HTTPException(status_code=422, detail=refusal)
+        return _office_pdf(copy.name, target.name, suffix, user_key=_request_scope(request))
+    finally:
+        try:
+            os.unlink(copy.name)
+        except OSError:
+            pass
 
 
 @router.get("/api/file/as-html")
@@ -8519,7 +8594,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                         stored=_stored_sidebar_documents(_chat))
                                     manager.record_live(session_id, {"type": "sidebar_documents_set"})
                                     if contents:
-                                        _slim = [_slim_sidebar_document(doc) for doc in contents]
+                                        _slim = [as_stored(doc) for doc in contents]
                                         loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
                                                                          name=f"Session {session_id}")
                                         if not getattr(loaded, "runtime_state", None):
@@ -8913,7 +8988,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 continue
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}
-                            # Stored without the base64 data (see _slim_sidebar_document).
+                            # Stored without the base64 data (see as_stored).
                             # The frontend already received 'data' in the WS response below;
                             # the headless_runner only needs 'content' (extracted text).
                             def _sanitize_str(s):
@@ -8924,7 +8999,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 return s.encode("utf-8", errors="replace").decode("utf-8")
                             _slim = [
                                 {k: (_sanitize_str(v) if k == "content" else v)
-                                 for k, v in _slim_sidebar_document(doc).items()}
+                                 for k, v in as_stored(doc).items()}
                                 for doc in contents
                             ]
                             loaded.runtime_state["sidebar_documents"] = _slim
@@ -12289,17 +12364,7 @@ def _persist_attached_images_to_files(attached_images: list, session_id, user_sc
     skipped (kept inline)."""
     import base64 as _b64
     import mimetypes as _mt
-    import os as _os
-    import re as _re
-    import time as _time
-    import uuid as _uuid
-    from vaf.core.session import chat_folder_for_write, get_session_attachments_dir
-    try:
-        attach_dir = get_session_attachments_dir(session_id, user_scope_id, create=True)
-    except Exception:
-        attach_dir = None
-    if not attach_dir:
-        return attached_images
+    from vaf.core.session import save_chat_attachment
     from vaf.core.vision_infer import IMAGE_FILE_MAX_BYTES as _MAX_BYTES
     out = []
     for idx, img in enumerate(attached_images):
@@ -12320,17 +12385,13 @@ def _persist_attached_images_to_files(attached_images: list, session_id, user_sc
             # hand the exact bytes to the vision model that were just refused.
             if _inspect_attachment(raw_bytes, name, "web_chat_image").blocked:
                 continue
-            # On-disk basename: derive the extension from the VALIDATED image mime (never trust
-            # the uploaded name's extension), so /api/file always serves an image Content-Type.
-            # The display name keeps the original. A uuid token guarantees uniqueness (no overwrite
-            # when two same-named images arrive in the same second).
-            stem = _re.sub(r'[^A-Za-z0-9._-]', '_', _os.path.splitext(name)[0])[:60] or "image"
+            # On-disk extension: from the VALIDATED image mime (never trust the uploaded name's
+            # extension), so /api/file always serves an image Content-Type. The display name
+            # keeps the original.
             ext = _mt.guess_extension(str(mime).split(";")[0].strip()) or ".img"
-            fpath = attach_dir / f"{int(_time.time())}_{_uuid.uuid4().hex[:8]}_{stem}{ext}"
-            with open_for_write(fpath, "wb", exclusive=True,
-                                expect_folder=chat_folder_for_write(attach_dir)) as f:
-                f.write(raw_bytes)
-            out.append({"name": name, "mime_type": mime, "path": str(fpath)})
+            saved = save_chat_attachment(raw_bytes, os.path.splitext(name)[0], ext, session_id,
+                                         user_scope_id)
+            out.append({"name": name, "mime_type": mime, "path": saved} if saved else img)
         except Exception as e:
             log("WebServer", f"attach image to file failed ({name}): {e}")
             out.append(img)  # fall back to inline base64
@@ -12431,15 +12492,13 @@ def _discard_sidebar_uploads(contents, session_id, user_scope_id) -> int:
     return removed
 
 
+# The `path` of an attachment the server saved no file for: a sentence, never a fake path.
+_NO_LOCAL_PATH = "Hochgeladen über Web-UI (kein lokaler Pfad)"
+
+
 def _stored_sidebar_documents(chat) -> list:
     """The attachments a chat has saved, each with its `id`, or none."""
     return with_ids((getattr(chat, "runtime_state", None) or {}).get("sidebar_documents"))
-
-
-def _slim_sidebar_document(entry: dict) -> dict:
-    """An answered attachment as the chat stores it: without the bytes, which can be 10-25 MB
-    in the chat's file, and without `kept`, which says something about one answer only."""
-    return {k: v for k, v in entry.items() if k not in ("data", "kept")}
 
 
 def _is_pdf_named_office(data: bytes, suffix: str) -> bool:
@@ -12501,14 +12560,6 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
 
     from vaf.core.log_helper import log_attachment
 
-    attach_dir = None
-    if session_id:
-        try:
-            from vaf.core.session import get_session_attachments_dir
-            attach_dir = get_session_attachments_dir(session_id, user_scope_id, create=True)
-        except Exception:
-            attach_dir = None
-
     async def _text_of(path: str) -> str:
         """The file's text for the agent."""
         from vaf.tools.librarian import LibrarianTool
@@ -12531,7 +12582,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                   if doc.get("previewSha256") and doc["id"] not in kept_ids]
     for file_obj, meant in zip(files, matches):
         if meant.kept is not None:
-            results.append({**_slim_sidebar_document(meant.kept), "kept": True})
+            results.append({**as_stored(meant.kept), "kept": True})
             continue
         if not meant.new_id:
             log("WebServer", "sidebar_documents: left out an entry the chat no longer has")
@@ -12568,7 +12619,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                                 f"{_MAX_ATTACH_BYTES // (1024 * 1024)} MB upload limit "
                                 f"({len(decoded_data) // (1024 * 1024)} MB). Save it to "
                                 f"disk and learn or read it by path instead."),
-                    "path": "Hochgeladen über Web-UI (kein lokaler Pfad)",
+                    "path": _NO_LOCAL_PATH,
                 })
                 continue
 
@@ -12631,19 +12682,11 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                 # Persist to the session's attachments dir so the entry carries
                 # a REAL path (image pattern). Failure keeps the honest literal.
                 persisted_path = None
-                if attach_dir is not None:
+                if session_id:
                     try:
-                        import re as _re
-                        import time as _time
-                        import uuid as _uuid
-                        _stem = _re.sub(r'[^A-Za-z0-9._-]', '_',
-                                        Path(filename).stem)[:60] or "document"
-                        fpath = attach_dir / f"{int(_time.time())}_{_uuid.uuid4().hex[:8]}_{_stem}{file_ext}"
-                        from vaf.core.session import chat_folder_for_write
-                        with open_for_write(fpath, "wb", exclusive=True,
-                                            expect_folder=chat_folder_for_write(attach_dir)) as f:
-                            f.write(decoded_data)
-                        persisted_path = str(fpath)
+                        from vaf.core.session import save_chat_attachment
+                        persisted_path = save_chat_attachment(
+                            decoded_data, Path(filename).stem, file_ext, session_id, user_scope_id)
                     except Exception as _pe:
                         log("WebServer", f"attach document to file failed ({filename}): {_pe}")
 
@@ -12651,7 +12694,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     "id": new_id,
                     "name": filename,
                     "content": (content or "") + _advisory_note(_verdict),
-                    "path": persisted_path or "Hochgeladen über Web-UI (kein lokaler Pfad)",
+                    "path": persisted_path or _NO_LOCAL_PATH,
                 }
                 if base64_part:
                     entry["data"] = base64_part
@@ -12697,11 +12740,10 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     preview_busy = False
                     try:
                         pdf_bytes = await asyncio.to_thread(
-                            functools.partial(_office_to_pdf_via_gotenberg, temp_path, filename,
+                            functools.partial(_office_pdf, temp_path, filename, suf,
                                               user_key=user_scope_id, on_wait=on_wait))
                     except QueueBusy as busy:
-                        # No host LibreOffice on busy: a second converter on the same CPU is
-                        # what the queue exists to avoid. The simpler layout below is instant.
+                        # The simpler layout below is instant.
                         # A place still held back in its grace is never shown after this.
                         _preview["busy"] = True
                         pdf_bytes, preview_busy = None, True
@@ -12712,8 +12754,6 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                                               "reason": busy.reason})
                             except Exception:
                                 pass
-                    if not pdf_bytes and suf == ".docx" and not preview_busy:
-                        pdf_bytes = await asyncio.to_thread(_docx_to_pdf_via_libreoffice, temp_path)
                     if pdf_bytes:
                         entry["data"] = base64.b64encode(pdf_bytes).decode("ascii")
                         entry["mimeType"] = "application/pdf"
@@ -12773,7 +12813,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                 "id": new_id,
                 "name": err_name,
                 "content": f"[ERROR] Failed to process file: {describe_error(e)}",
-                "path": "Hochgeladen über Web-UI (kein lokaler Pfad)",
+                "path": _NO_LOCAL_PATH,
             })
     return results
 

@@ -304,8 +304,8 @@ def test_a_report_leaves_an_attachment_of_its_name_alone(monkeypatch, tmp_path):
 
 def test_a_second_cloud_file_of_the_same_name_opens_too(monkeypatch):
     """"Already open" is said of the file in the cloud. An entry stored before documents had ids
-    is known by its `path`, as far as that goes. MUTATIONS: decide by name - red; no look at an
-    old entry - red; by `path` for every entry - red."""
+    is known by its label, as far as that goes. MUTATIONS: decide by name - red; no look at an
+    old entry - red; by the label for every entry - red."""
     from types import SimpleNamespace
 
     import vaf.tools.cloud_storage as cloud
@@ -339,8 +339,9 @@ def test_a_second_cloud_file_of_the_same_name_opens_too(monkeypatch):
     assert [d["content"] for d in docs] == ["text of f-1", "text of f-2", "text of f-1"]
     assert len({d["id"] for d in docs}) == 3
     del docs[0]["id"]
+    docs[0]["path"] = "Cloud (nextcloud): plan.pdf"
     assert "already open" in _show("f-9") and len(chat.runtime_state["sidebar_documents"]) == 3
-    # Another file's opening stores the id the old entry got: it is still known by its path.
+    # Another file's opening stores the id the old entry got: it is still known by its label.
     names["f-10"] = "last.pdf"
     assert "has been opened" in _show("f-10")
     assert "already open" in _show("f-9") and len(chat.runtime_state["sidebar_documents"]) == 4

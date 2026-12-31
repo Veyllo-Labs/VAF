@@ -27,7 +27,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Optional
 
-__all__ = ["Match", "document_id", "match", "with_ids"]
+__all__ = ["Match", "as_stored", "document_id", "match", "with_ids"]
 
 # What an id a client proposes may look like. Anything else counts as none.
 _ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
@@ -69,6 +69,12 @@ def with_ids(documents: Any) -> list:
             twins[what] += 1
         taken.add(entry["id"])
     return entries
+
+
+def as_stored(entry: dict) -> dict:
+    """An entry as a chat stores it: without the file's bytes, which can be 10-25 MB in the
+    chat's file, and without ``kept``, which says something about one answer only."""
+    return {key: value for key, value in entry.items() if key not in ("data", "kept")}
 
 
 @dataclass(frozen=True)

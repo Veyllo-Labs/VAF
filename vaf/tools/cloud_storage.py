@@ -686,6 +686,11 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
         try:
             prov.download_file(file_id, tmp_path)
             raw = tmp_path.read_bytes()
+            # As for an upload: before a reader opens it and before it is saved.
+            from vaf.core.threat_db import refuse_known_bad
+            if refuse_known_bad(raw, filename=meta.name, origin="cloud", username=username):
+                return (f"'{meta.name}' was not opened: it is on the list of files known to be "
+                        "dangerous. Nothing was saved.")
             content = ""
             try:
                 from vaf.tools.librarian import LibrarianTool
@@ -706,20 +711,22 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
         import base64
         import mimetypes
         mime_type = meta.mime_type or mimetypes.guess_type(meta.name)[0] or "application/octet-stream"
-        from vaf.core.attachment_list import document_id, with_ids
+        from vaf.core.attachment_list import as_stored, document_id, with_ids
         new_doc = {
             "id": document_id(f"cloud:{provider}:{account_id}:{file_id}"),
             "name": meta.name,
             "content": content,
             "data": base64.b64encode(raw).decode("ascii"),
             "mimeType": mime_type,
-            "path": f"Cloud ({provider}): {meta.name}",
         }
+        # The `path` of an entry stored before this file was saved with the chat, and of one
+        # that could not be saved: not a path, and an interface shows the text then.
+        label = f"Cloud ({provider}): {meta.name}"
 
         try:
             from vaf.core.agent_events import publish
             from vaf.core.subagent_ipc import get_current_session_id
-            from vaf.core.session import SessionManager
+            from vaf.core.session import SessionManager, save_chat_attachment
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
 
@@ -727,6 +734,7 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
         if not session_id:
             return "Error: Document Viewer is only available in the Web UI with an active chat session."
 
+        saved = None
         try:
             session_mgr = SessionManager()
             # A chat with no file yet is created owned by the tool's account (see
@@ -736,20 +744,34 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
             if not getattr(session, "runtime_state", None):
                 session.runtime_state = {}
             sidebar = with_ids(session.runtime_state.get("sidebar_documents"))
-            # `path` names only the provider and the file's name here, so it decides only for
-            # an entry stored before documents had ids (`with_ids` gave it an `old-` one).
+            # The label names only the provider and the file's name, so it decides only for an
+            # entry stored before documents had ids (`with_ids` gave it an `old-` one).
             if any(d["id"] == new_doc["id"] or (d["id"].startswith("old-")
-                                                and d.get("path") == new_doc["path"])
+                                                and d.get("path") == label)
                    for d in sidebar):
                 return f'Document "{meta.name}" is already open in the Document Viewer (Anhänge).'
-            sidebar.append(new_doc)
-            session.runtime_state["sidebar_documents"] = sidebar
+            try:
+                saved = save_chat_attachment(raw, Path(meta.name).stem, suffix, session_id,
+                                             user_scope_id)
+            except (PathEscape, OSError) as e:
+                logger.warning("[CloudStorage] the shown file was not saved: %s", e)
+            new_doc["path"] = saved or label
+            others = [as_stored(d) for d in sidebar]
+            session.runtime_state["sidebar_documents"] = [*others, as_stored(new_doc)]
             session_mgr.save(session, sync_state=False)
         except Exception as e:
+            if saved:
+                # A file no chat names would never be found again.
+                try:
+                    os.unlink(saved)
+                except OSError:
+                    pass
             return f"Error: Could not save to session: {e}"
 
-        # The chat's attachment list as stored; the event's copy is masked, the stored one not.
-        publish(None, "sidebar_documents_set", {"contents": sidebar}, session_id=session_id)
+        # The chat's attachment list as stored, the new document with its bytes; the event's
+        # copy is masked, the stored one not.
+        publish(None, "sidebar_documents_set", {"contents": [*others, new_doc]},
+                session_id=session_id)
 
         return f"Document '{meta.name}' has been opened in the Document Viewer (Anhänge). The user can see it in the right panel."
     except NotImplementedError:

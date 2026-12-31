@@ -235,12 +235,17 @@ def _viewed(monkeypatch, path):
         load_or_new=lambda *_a, **_k: session))
     monkeypatch.setattr("vaf.memory.attachment_rag.index_session_attachments_sync",
                         lambda **_k: None)
+    sent = []
+    monkeypatch.setattr("vaf.core.agent_events.publish",
+                        lambda _sink, _kind, payload, **_k: sent.extend(payload["contents"]))
     answer = DocumentViewerTool().run(path=str(path), user_scope_id=ALICE)
-    return answer, session.runtime_state.get("sidebar_documents") or []
+    stored = session.runtime_state.get("sidebar_documents") or []
+    assert [d["id"] for d in stored] == [d["id"] for d in sent]
+    return answer, sent
 
 
-def test_the_viewer_stores_the_checked_file(accounts, handles, monkeypatch):
-    """MUTATION: `open(path, "rb")` for the raw bytes - red; store the document without its bytes
+def test_the_viewer_shows_the_checked_file(accounts, handles, monkeypatch):
+    """MUTATION: `open(path, "rb")` for the raw bytes - red; open the document without its bytes
     when they are refused - red."""
     path = _pair(accounts, "f.txt")
     _answer, (shown,) = _viewed(monkeypatch, path)

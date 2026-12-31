@@ -7005,6 +7005,41 @@
     "summary": "Get File As Html"
    }
   },
+  "/api/file/as-pdf": {
+   "get": {
+    "operationId": "get_file_as_pdf_api_file_as_pdf_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "path",
+      "required": true,
+      "schema": {
+       "title": "Path",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Get File As Pdf"
+   }
+  },
   "/api/file/docx-model": {
    "get": {
     "operationId": "get_file_as_docx_model_api_file_docx_model_get",

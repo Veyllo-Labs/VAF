@@ -317,6 +317,32 @@ def test_a_restore_out_of_the_root_trash_holds_both_stores(store, monkeypatch):
     assert answers[0] == "got in" and answers[-1] == "waits", answers
 
 
+@pytest.mark.parametrize("by", ["the account", "the terminal"])
+@pytest.mark.parametrize("now_names", [None, TENANT_B])
+def test_a_task_that_took_the_place_in_the_trash_is_not_restored(store, monkeypatch, by, now_names):
+    """The account's task lies in the root trash. Between the listing and the locks the machine
+    owner deletes a task of the same id, or another account's lands there. The account's manager
+    files every task under its own, so both locks alone moved it there (274 of 400 runs of a
+    race, 0 with this). MUTATION: compare only the folders."""
+    file = _path(store, A_ID)
+    mine = json.loads(file.read_text(encoding="utf-8"))
+    (store / "trash").mkdir(exist_ok=True)
+    trashed = store / "trash" / file.name
+    file.replace(trashed)
+    manager = AutomationManager(user_scope_id=TENANT_A if by == "the account" else None)
+    real = AutomationManager._trashed
+
+    def listed_then_replaced(self):
+        found = real(self)
+        trashed.write_text(json.dumps(dict(mine, user_scope_id=now_names, prompt="OTHERS7Q")),
+                           encoding="utf-8")
+        return found
+    monkeypatch.setattr(AutomationManager, "_trashed", listed_then_replaced)
+    assert manager.restore_from_trash(A_ID) is False
+    assert "OTHERS7Q" in trashed.read_text(encoding="utf-8"), "the other one's file moved"
+    assert not file.exists() and not _path(store, A_ID).exists()
+
+
 def test_the_terminal_lists_and_restores_the_trash(store, monkeypatch):
     """MUTATIONS: print the same sentence whether it is on or off; drop either command; say
     "Deleted" whatever `delete` answered."""

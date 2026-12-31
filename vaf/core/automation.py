@@ -2684,7 +2684,8 @@ vaf automation restore <id>  # Bring back from the trash
                                  if path.stem == task_id), (None, None))
         if trash_path is None:
             return False
-        
+        listed_for = task.user_scope_id
+
         try:
             if _once_already_ran(task):
                 # A one-time task that fired (moved to the trash while its run went, so the
@@ -2704,7 +2705,10 @@ vaf automation restore <id>  # Bring back from the trash
                 # The trash copy as it is NOW: while this restore waited for the lock, another
                 # lane may have restored it, run it and moved it back with its mark.
                 task = self._trash_task(trash_path)
-                if task is None or self._path_for_task(task).parent != filepath.parent:
+                # And still of the account it was listed for: the lock is no lock against a
+                # task of the same id that somebody else trashed in between, and an account's
+                # manager would file any task under its own.
+                if task is None or task.user_scope_id != listed_for:
                     return False
                 if _once_already_ran(task):
                     append_domain_log("backend", f"[AUTOMATION] {task_id} not restored: a one-time "

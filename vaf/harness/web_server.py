@@ -6822,18 +6822,29 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         await websocket.close(code=4003, reason="Authentication error")
         return
 
-    # Desktop fallback: a LOCALHOST connection that ended up without a usable user context
-    # (e.g. the token was not passed on the WS handshake, or an auth-module hiccup) IS the local
-    # admin - the same policy the HTTP routes use (get_current_user_or_local_admin). Without this
-    # the desktop gets locked out of its OWN admin-owned sessions ("chat ... not owned by None").
-    if is_localhost_client and not (user_context and (user_context.get("user_scope_id") or user_context.get("user_id"))):
+    # A token that was accepted and names no account is nobody: without this, one from this
+    # machine would become the local admin below, whatever role it was signed with.
+    if user_context is not None and not (user_context.get("user_scope_id") or user_context.get("user_id")):
+        log("API", f"WebSocket rejected: the token names no account ({client_ip})")
+        _emit_sec_ws("token without an account", ip=client_ip)
+        try:
+            get_tracker().unregister_connection(connection_id)
+        except Exception:
+            pass
+        await websocket.close(code=4001, reason="Invalid token")
+        return
+
+    # Desktop fallback: a LOCALHOST connection without a user context (an expired token of this
+    # machine's own window, or an auth-module hiccup) IS the local admin - the same policy the
+    # HTTP routes use (get_current_user_or_local_admin). Without this the desktop gets locked out of its OWN admin-owned sessions ("chat ... not owned by None").
+    if is_localhost_client and user_context is None:
         try:
             from vaf.core.config import get_local_admin_scope_id
             _admin = str(get_local_admin_scope_id())
             user_context = {
                 "user_id": _admin,
                 "user_scope_id": _admin,
-                "username": (user_context or {}).get("username") or "admin",
+                "username": "admin",
                 "role": "admin",
             }
             log("API", "WebSocket localhost without user context -> defaulting to local admin (desktop)")

@@ -191,3 +191,51 @@ def test_a_session_of_this_machine_opens_no_socket_elsewhere(monkeypatch):
         with c.websocket_connect("/ws"):
             pass
     assert ei.value.code == 4001 and calls == []
+
+
+@pytest.mark.parametrize("network", [False, True], ids=["this-machine-only", "network"])
+@pytest.mark.parametrize("claims, opened_as", [
+    ({"role": "user", "username": "x"}, None),
+    ({"role": "admin", "username": "admin", "user_scope_id": "", "sub": ""}, None),
+    ({"role": "user", "username": "x", "sub": "7"}, ("7", "user")),
+    ({"role": "user", "username": "x", "sub": "7", "user_scope_id": "s"}, ("s", "user")),
+], ids=["no-account", "empty-account", "only-an-id", "with-a-scope"])
+def test_a_token_that_names_no_account_is_not_this_machines_owner(monkeypatch, network, claims, opened_as):
+    """From this machine, with a token this server signed. MUTATION: let the desktop fallback take a
+    connection whose token named nobody - the first two rows are red."""
+    import jwt
+
+    import vaf.auth.crypto as crypto
+    import vaf.harness.web_server as ws
+    if network:
+        _enable_network(monkeypatch)
+
+    async def stands(*_a, **_k):
+        return True
+    monkeypatch.setattr(ws, "token_account_stands", stands)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    token = jwt.encode({"type": "access", "is_2fa_verified": True, **claims}, "s" * 32, algorithm="HS256")
+    connect = TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}")
+    if opened_as is None:
+        with pytest.raises(WebSocketDisconnect) as ei:
+            with connect:
+                pass
+        assert ei.value.code == 4001
+        return
+    with connect as sock:
+        hello = sock.receive_json()
+    assert (hello["accountId"], hello["role"]) == opened_as
+
+
+def test_the_window_of_this_machine_stays_its_owner_after_its_token_ran_out(monkeypatch):
+    """MUTATION: refuse every localhost connection without a user context - red."""
+    import jwt
+
+    import vaf.auth.crypto as crypto
+    from vaf.core.config import get_local_admin_scope_id
+    _enable_network(monkeypatch)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    token = jwt.encode({"type": "access", "sub": "7", "role": "user", "exp": 1}, "s" * 32, algorithm="HS256")
+    with TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}") as sock:
+        hello = sock.receive_json()
+    assert (hello["accountId"], hello["role"]) == (str(get_local_admin_scope_id()), "admin")

@@ -261,6 +261,56 @@ def _ids(paths):
     return json.loads(res.stdout)
 
 
+def _shown_after(reason, chat, lang):
+    """What the page shows after this refusal while no turn runs: its own branch for the frame, then
+    its own toast, rendered to HTML by React's server renderer."""
+    words = json.loads((ROOT / "web" / "messages" / f"{lang}.json").read_text(encoding="utf-8"))["main"]
+    out = _run_branches(
+        PAGE, "else if (data.type === 'learn_denied') {", "else if (data.type === 'browser_state') {",
+        [{"type": "learn_denied", "sessionId": chat, "id": "d", "name": "e.pdf", "reason": reason,
+          "message": "In English"}],
+        "(() => { const state = { toast: { show: false, message: '', success: false } };"
+        " const words = " + json.dumps(words) + ";"
+        " return { state, activeSessionId: 'green123456', setTimeout: () => {}, tMain: k => words[k],"
+        " setDownloadToast: t => { state.toast = t; } }; })()")
+    page = PAGE.read_text(encoding="utf-8")
+    start = page.index('<div role="status" aria-live="polite" className="sr-only" data-toast-announcer>')
+    toast = page[start:page.index("{/* ── Sub-agent palette", start)]
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const need = require('module').createRequire(process.argv[1] + '/package.json');"
+        "const js = ts.transpileModule('exports.view = (React: any, cn: any, downloadToast: any) => <>'"
+        " + process.argv[2] + '</>;', {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+        " target: ts.ScriptTarget.ES2019, jsx: ts.JsxEmit.React}, fileName: 'a.tsx'}).outputText;"
+        "const mod = {exports: {}}; new Function('exports', js)(mod.exports);"
+        "process.stdout.write(need('react-dom/server').renderToStaticMarkup(mod.exports.view("
+        "need('react'), (...c) => c.join(' '), JSON.parse(process.argv[3]))));")
+    done = subprocess.run(["node", "-e", script, str(_TS), toast, json.dumps(out["state"]["toast"])],
+                          capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    return done.stdout, words
+
+
+@pytest.mark.parametrize("lang", ["en", "de"])
+@pytest.mark.parametrize("reason, key, tone", [
+    ("already_learned", "learnAlreadyLearned", "bg-green-50"),
+    ("already_learning", "learnAlreadyRunning", "bg-white"),
+    ("tool_not_allowed", "learnNotAllowed", "bg-white"),
+    ("permission_unreadable", "learnPermissionUnreadable", "bg-white"),
+    ("no_persisted_file", "learnDenied", "bg-red-50"),
+    ("spawn_failed", "learnDenied", "bg-red-50"),
+    ("a reason of a later version", "learnDenied", "bg-red-50")])
+def test_a_refused_learn_click_is_seen(reason, key, tone, lang):
+    """In an idle chat too, in the person's language, as a notice and for a screen reader; not in
+    another chat. MUTATIONS: write the refusal as a system message - red; drop a reason's case -
+    red; drop the chat from the condition - red."""
+    html, words = _shown_after(reason, "green123456", lang)
+    assert html.count(words[key]) == 2 and tone in html
+    assert "In English" not in html and reason not in html
+    other, _ = _shown_after(reason, "red654321", lang)
+    assert words[key] not in other and "<div class=\"fixed" not in other
+
+
 def test_the_learn_button_belongs_to_its_document():
     """Two of one name: the state is the document's own, by the `id` in every learn frame, and
     `docName` is a title that no file name equals. MEASURED BEFORE: `done` came for "report",
@@ -273,22 +323,14 @@ def test_the_learn_button_belongs_to_its_document():
         {"type": "learn_state", "docId": "", "docName": "report", "batch": 1, "batchesTotal": 1,
          "phase": "done"},
         {"type": "learn_denied", "id": "c", "name": "report.docx", "reason": "already_learned"},
-        {"type": "learn_denied", "id": "d", "name": "e.pdf", "reason": "tool_not_allowed",
-         "message": "The tool"},
-        {"type": "learn_denied", "id": "e", "name": "f.pdf", "reason": "permission_unreadable"},
     ]
     out = _run_branches(
         PAGE, "else if (data.type === 'learn_state') {", "else if (data.type === 'browser_state') {",
         frames,
-        "(() => { const state = { learn: {}, lines: [] }; return { state, eventBelongsHere: () => true,"
+        "(() => { const state = { learn: {} }; return { state, eventBelongsHere: () => true,"
         " learnCursorActiveRef: { current: false }, learnTaskIdRef: { current: null },"
-        " tMain: k => k, setLearnDocStates: f => { state.learn = f(state.learn); },"
-        " setMessages: f => { state.lines.push(f([])[0].content); } }; })()")
+        " tMain: k => k, setLearnDocStates: f => { state.learn = f(state.learn); } }; })()")
     assert out["state"]["learn"] == {"a": "learning", "b": "learned", "c": "learned"}
-    # A refusal by the account's list is said in the person's language, not as a bare reason.
-    # MUTATION: drop one of the two cases from the page - red.
-    assert [line.split(" ", 1)[1] for line in out["state"]["lines"]] == [
-        "learnAlreadyLearned", "learnNotAllowed", "learnPermissionUnreadable"]
     assert "learnStates?.[doc.name]" not in VIEWER.read_text(encoding="utf-8")
     page = PAGE.read_text(encoding="utf-8")
     assert "setLearnDocStates(prev => ({ ...prev, [id]: 'learning' }));" in page

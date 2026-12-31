@@ -1736,9 +1736,10 @@ name the snapshot's digest.
   names no cause, for `access_denied` and any other reason.
 - `learn_started` (`{ sessionId, id, name, taskId }`) and `learn_denied` (`{ sessionId, id, name,
   reason, message? }`) answer `learn_document_start` on the asking socket; see that command
-  above for the reasons. The page sets the document's learn button state and adds a system
-  line (a success line for `already_learned`; `tool_not_allowed` and `permission_unreadable` in
-  the person's language).
+  above for the reasons. The page sets the document's learn button state and says a refusal in
+  the shared passing toast, in the person's language and only while that chat is on screen: a
+  sentence of its own for `already_learned`, `already_learning`, `tool_not_allowed` and
+  `permission_unreadable`, otherwise `main.learnDenied`, which names no cause.
 - `rag_results` (`{ sources }`, each `{ text, full_text, score, metadata }`, `text` cut at
   200 characters): the memory search's hits (`vaf/memory/rag.py`), without the query. An
   account frame (`announce_to_account`): to that account's connections only, nothing

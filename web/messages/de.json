@@ -242,6 +242,7 @@
     "learnDenied": "Lernen dieses Dokuments konnte nicht gestartet werden",
     "learnNotAllowed": "Dein Konto darf keine Dokumente lernen lassen. Ein Administrator kann das in der Benutzerverwaltung freigeben.",
     "learnPermissionUnreadable": "VAF konnte gerade nicht prüfen, ob dein Konto Dokumente lernen lassen darf. Versuche es gleich noch einmal.",
+    "learnAlreadyRunning": "In diesem Chat wird gerade schon ein Dokument gelernt. Warte, bis es fertig ist.",
     "learnAlreadyLearned": "Bereits gelernt - dieses Dokument ist im Langzeitgedächtnis.",
     "cancel": "Abbrechen",
     "roomCloseTitle": "Diesen Raum löschen?",

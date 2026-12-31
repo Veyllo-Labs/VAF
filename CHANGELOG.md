@@ -388,6 +388,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   remove the cloud file from the list first.
 - A workspace file that changed on disk is shown with its new content when you open it again. The browser
   could show it as it was before, and the agent then got the old content too.
+- When a document cannot be learned, or is learned already, a short notice says so after the click
+  on its learn button.
 - The learn button of a document shows when the learning is finished. Before, it kept turning until the
   page was reloaded.
 - A save that is answered after another file was opened no longer shows its message there and no longer

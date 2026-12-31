@@ -7484,16 +7484,18 @@ function VAFDashboardContent() {
                     const already = reason === 'already_learned';
                     // Already learned is a SUCCESS state for the button, not an error.
                     if (_id) setLearnDocStates(prev => ({ ...prev, [_id]: already ? 'learned' : undefined }));
-                    const detail = String(data.message ?? '');
-                    setMessages(prev => [...prev, {
-                        role: 'system',
-                        content: already
-                            ? `✓ ${detail || tMain('learnAlreadyLearned')}`
-                            : reason === 'tool_not_allowed' ? `⚠️ ${tMain('learnNotAllowed')}`
-                            : reason === 'permission_unreadable' ? `⚠️ ${tMain('learnPermissionUnreadable')}`
-                            : `⚠️ ${tMain('learnDenied')}${reason ? ` (${reason})` : ''}`,
-                        timestamp: Date.now(),
-                    }]);
+                    // The answer to a click, so it is said in the passing toast: the transcript
+                    // renders no system row. Only in the chat the click belongs to.
+                    const deniedSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
+                    if (!deniedSessionId || deniedSessionId === activeSessionId) {
+                        const told = already ? tMain('learnAlreadyLearned')
+                            : reason === 'tool_not_allowed' ? tMain('learnNotAllowed')
+                            : reason === 'permission_unreadable' ? tMain('learnPermissionUnreadable')
+                            : reason === 'already_learning' ? tMain('learnAlreadyRunning')
+                            : '';
+                        setDownloadToast({ show: true, message: told || tMain('learnDenied'), success: already, notice: !!told && !already });
+                        setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 8000);
+                    }
                 }
                 else if (data.type === 'browser_state') {
                     // Live structured state from the browser agent: task, step, action plan,

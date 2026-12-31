@@ -9599,9 +9599,17 @@ class Agent:
                             # And only for an account that may use the coding agent: the text
                             # above can come from any step, and this call is beside the funnel.
                             from vaf.core.tool_dispatch import account_refusal
-                            if coding_tool and not self._stop_due() and not account_refusal(
-                                    "coding_agent", getattr(self, "_current_user_scope_id", None),
-                                    getattr(self, "_current_user_role", None), tool=coding_tool):
+                            _refused = account_refusal(
+                                "coding_agent", getattr(self, "_current_user_scope_id", None),
+                                getattr(self, "_current_user_role", None), tool=coding_tool)
+                            if _refused:
+                                # The reason, not the call: it would be refused as well.
+                                incomplete_tasks_hint = (
+                                    f"\n\n[!] **Note**: The coding agent has incomplete tasks "
+                                    f"and cannot go on. {_refused}\n"
+                                    f"The project is at: `{project_path_hint}`"
+                                )
+                            elif coding_tool and not self._stop_due():
                                 UI.event("Workflow", "↻ Continuing work on remaining tasks...", style="info")
                                 # The caller's identity, by the same assignment every dispatch
                                 # uses: a bare run() here gave the coder no scope, and with no

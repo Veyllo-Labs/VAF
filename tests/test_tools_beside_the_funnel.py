@@ -17,6 +17,7 @@ import pytest
 
 from account_store import install
 from vaf.auth import permissions
+from vaf.workflows.engine import SPAWNABLE_STEP_TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
 MEMBER = "ab12cd34-0000-4000-8000-000000000001"
@@ -87,6 +88,31 @@ def test_a_spawned_step_is_refused_while_the_permission_cannot_be_read(store, mo
     assert UNREADABLE in out
 
 
+@pytest.mark.parametrize("down", [True, False])
+@pytest.mark.parametrize("name", SPAWNABLE_STEP_TOOLS)
+def test_a_refused_spawned_step_is_a_failed_step(store, name, down):
+    """Each tool a step can spawn, with the declarations of the real one: it does not start, the
+    step has failed, and the refusal is no output for the next step. MUTATION: open the refusal
+    with a word no failure rule knows - red."""
+    from vaf.workflows.engine import StepStatus, WorkflowEngine, WorkflowStep
+    from vaf.tools.browser_agent import BrowserAgentTool
+    from vaf.workflows.tool_overlay import workflow_primitives
+    store.permissions[MEMBER] = {"tools": ["my_custom"]}
+    store.down = down
+    real = {"browser_agent": BrowserAgentTool(), **workflow_primitives()}[name]
+    started = []
+    tool = type("Real", (type(real),), {"run": lambda self, **k: started.append(k)})()
+    after = _Step("my_custom")
+    steps = [WorkflowStep(tool=name, input_template="x", output_name="a"),
+             WorkflowStep(tool="my_custom", input_template="{a}", output_name="b")]
+    result = WorkflowEngine({name: tool, "my_custom": after}, user_scope_id=MEMBER, username="alice",
+                            user_role="user").execute(steps, variables={}, wait_for_subagents=True)
+    assert started == [] and after.ran == 0
+    assert steps[0].status == StepStatus.FAILED and not result.success
+    assert (UNREADABLE if down else NOT_ENABLED) in str(result.error)
+    assert not result.outputs.get("a")
+
+
 @pytest.mark.parametrize("scope", [MEMBER, OWNER, None])
 def test_a_spawned_step_runs_for_who_may_use_it(store, monkeypatch, scope):
     """A list that names it, and the owner while the store is down. MUTATION: refuse every
@@ -113,27 +139,28 @@ def test_an_inline_plan_runs_for_a_second_administrator(store, monkeypatch, down
 # ── the coder's continuation after a workflow ────────────────────────────────
 
 def _continue(agent, coder):
-    """The block of `Agent._try_workflow` that calls the coder again, run with this agent."""
+    """The question and the block of `Agent._try_workflow` that calls the coder again, run with
+    this agent."""
     tree = ast.parse((ROOT / "vaf" / "core" / "agent.py").read_bytes())
-    [block] = [n for n in ast.walk(tree) if isinstance(n, ast.If)
-               and any(isinstance(c, ast.Call) and ast.unparse(c.func) == "coding_tool.run"
-                       for s in n.body for c in ast.walk(s))
-               and "coding_tool" in ast.unparse(n.test)]
+    [block] = [n.body[i:i + 2] for n in ast.walk(tree) if isinstance(n, ast.If)
+               for i, s in enumerate(n.body)
+               if isinstance(s, ast.Assign) and "account_refusal" in ast.unparse(s)
+               and "coding_tool.run(" in ast.unparse(ast.Module(n.body[i + 1:i + 2], []))]
     from vaf.core.tool_dispatch import account_refusal, assign_declared_identity
     values = {"self": agent, "coding_tool": coder, "project_path_hint": "/p", "final_output": "x",
               "account_refusal": account_refusal,
               "_assign_declared_identity": assign_declared_identity,
               "_continuation_call": lambda path: f"coding_agent({path})",
               "UI": SimpleNamespace(event=lambda *a, **k: None)}
-    exec(compile(ast.Module([block], []), "agent.py", "exec"), values)
+    exec(compile(ast.Module(block, []), "agent.py", "exec"), values)
     return values
 
 
 @pytest.mark.parametrize("allowed, down, ran", [
     (["coding_agent"], False, 1), (["read_file"], False, 0), (["coding_agent"], True, 0)])
 def test_the_coders_continuation_needs_the_permission(store, allowed, down, ran):
-    """Without it the person reads how to go on, as after a stop. MUTATION: drop the question
-    from the condition - red."""
+    """Without it the person reads the account's refusal. MUTATIONS: drop the question - red; give
+    the advice of a stopped turn instead - red."""
     store.permissions[MEMBER] = {"tools": allowed}
     store.down = down
     coder = _Step("coding_agent")
@@ -141,7 +168,18 @@ def test_the_coders_continuation_needs_the_permission(store, allowed, down, ran)
                             _current_username="alice", _current_user_role="user")
     values = _continue(agent, coder)
     assert coder.ran == ran
-    assert ran or "coding_agent(/p)" in values["incomplete_tasks_hint"]
+    if not ran:
+        hint = values["incomplete_tasks_hint"]
+        assert (UNREADABLE if down else NOT_ENABLED) in hint and "`/p`" in hint
+        assert "coding_agent(/p)" not in hint, "advice to make the call that is refused"
+
+
+def test_a_stopped_turn_still_says_how_to_go_on(store):
+    """MUTATION: drop the stop from the condition - red."""
+    coder = _Step("coding_agent")
+    agent = SimpleNamespace(_stop_due=lambda: True, _current_user_scope_id=None,
+                            _current_username="alice", _current_user_role=None)
+    assert "coding_agent(/p)" in _continue(agent, coder)["incomplete_tasks_hint"] and not coder.ran
 
 
 # ── the coder's direct answer about a project's history ──────────────────────

@@ -196,9 +196,8 @@ def open_token(token: str) -> dict[str, Any]:
 
     Raises `jwt.ExpiredSignatureError` for one that is over and `jwt.InvalidTokenError` for
     everything else that is wrong with it. The decoder raises other errors too, and a token can
-    provoke them (a header of thousands of nested brackets ends in a RecursionError): they say
-    the same about the token, so they carry the same name here. An unreadable signing secret
-    raises its own error, before the token is looked at."""
+    provoke them: they say the same about the token, so they carry the same name here. An
+    unreadable signing secret raises its own error, before the token is looked at."""
     secret = get_jwt_secret()
     try:
         return jwt.decode(token, secret, algorithms=["HS256"])

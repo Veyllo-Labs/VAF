@@ -89,7 +89,7 @@ async def _usernames_for_sessions(session_ids: List[str]) -> Dict[str, str]:
             try:
                 loaded = mgr.load(sid)
                 scope = (getattr(loaded, "metadata", None) or {}).get("user_scope_id")
-                out[sid] = names.get(str(scope), "") if scope else str(get_local_admin_username() or "admin")
+                out[sid] = names.get(str(scope), "") if scope else get_local_admin_username()
             except Exception:
                 continue
     except Exception:

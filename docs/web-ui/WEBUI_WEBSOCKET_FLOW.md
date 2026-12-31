@@ -168,7 +168,7 @@ token too, without that exception. Every token names its account by `user_scope_
 | Account deactivated, deleted or demoted, or the token's session ended (logout, password change, admin reset, deactivation; `vaf/auth/sessions.py`) | reject - close `4001` |
 | Token accepted, but it names no account (`user_scope_id` or `username` missing), from any origin | reject - close `4001` |
 | Auth-phase error (secret/import/other) for a **non-localhost** client | reject - close `4003` (fail-closed) |
-| Network enabled, and whether the account still stands cannot be asked, from any origin | reject - close `4003` (fail-closed) |
+| Network enabled, and the check whether the account still stands fails itself, from any origin | reject - close `4003` (fail-closed). A database that is down is no such failure: the sign-in stands until it can be asked again |
 | Auth success | `manager.connect` + `set_connection_user(user_scope_id, username, role)` |
 
 Every rejected NETWORK handshake (`_emit_sec_ws` in `vaf/harness/web_server.py`) also emits a

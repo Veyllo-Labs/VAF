@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from vaf.core.config import Config
+from vaf.core.config import Config, get_local_admin_username
 from vaf.network.binding import frontend_port
 from vaf.network.oauth_redirect import own_redirect_base
 from vaf.auth.caller import request_account
@@ -66,7 +66,7 @@ class PermissionUpdateBody(BaseModel):
 
 def _get_github_config(username: Optional[str] = None) -> Dict[str, Any]:
     """Return GitHub config for the given user."""
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     if not username or username.strip().lower() == local_admin:
         raw = Config.get("github_config")
         if isinstance(raw, dict):
@@ -80,7 +80,7 @@ def _get_github_config(username: Optional[str] = None) -> Dict[str, Any]:
 def _save_github_config(gc: Dict[str, Any], username: Optional[str] = None) -> None:
     """Save GitHub config for the given user."""
     config = Config.load()
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     if not username or username.strip().lower() == local_admin:
         config["github_config"] = gc
     else:
@@ -183,7 +183,7 @@ async def poll_device(
     """Poll GitHub for access token using device_code."""
     username = _user["username"]
     user_scope_id = _user["user_scope_id"]
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     cred_username = username if username.strip().lower() != local_admin else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
 
@@ -239,7 +239,7 @@ async def oauth_callback(
         user = request_account(request)
         username = state_username or user["username"]
         user_scope_id = state_scope or user["user_scope_id"]
-        local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+        local_admin = get_local_admin_username().lower()
         cred_username = username if username and username.strip().lower() != local_admin else None
         cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
 
@@ -346,7 +346,7 @@ async def connect_with_token(
 
     username = _user["username"]
     user_scope_id = _user["user_scope_id"]
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     cred_username = username if username.strip().lower() != local_admin else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
 
@@ -398,7 +398,7 @@ async def disconnect_account(
     if len(remaining) == len(accounts):
         raise HTTPException(status_code=404, detail="Account not found")
 
-    cred_username = username if username.strip().lower() != (Config.get("local_admin_username") or "admin").strip().lower() else None
+    cred_username = username if username.strip().lower() != get_local_admin_username().lower() else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
     try:
         delete_github_credentials(account_id, username=cred_username, user_scope_id=cred_scope)
@@ -457,7 +457,7 @@ async def get_repos(
     """Return repositories for a connected GitHub account. account_id must belong to the current user."""
     username = _user["username"]
     user_scope_id = _user["user_scope_id"]
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     cred_username = username if (username or "").strip().lower() != local_admin else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
 

@@ -2457,7 +2457,7 @@ class Config:
 
 def get_local_admin_scope_id() -> str:
     """Return the local admin user_scope_id (UUID). Use this instead of Config.get('local_admin_scope_id', ...)."""
-    return str(Config.get("local_admin_scope_id", LEGACY_LOCAL_ADMIN_SCOPE_ID) or LEGACY_LOCAL_ADMIN_SCOPE_ID).strip()
+    return str(Config.get("local_admin_scope_id") or "").strip() or LEGACY_LOCAL_ADMIN_SCOPE_ID
 
 
 def local_admin_former(config: dict) -> Dict[str, Any]:

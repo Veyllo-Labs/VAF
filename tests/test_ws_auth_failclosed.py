@@ -319,6 +319,29 @@ def test_a_token_the_decoder_chokes_on_is_an_invalid_token(monkeypatch, client):
         assert answer.status_code == 401
 
 
+def test_a_sign_in_stands_while_the_database_is_down(monkeypatch):
+    """The real standing check over a store that refuses to connect: every device would be signed
+    out at each restart of the database otherwise. MUTATION: read an unreachable store as a
+    refusal in `token_still_stands` - red."""
+    import jwt
+
+    import vaf.auth.crypto as crypto
+    import vaf.auth.database as database
+    from vaf.auth import permissions, sessions
+    _enable_network(monkeypatch)
+
+    def down(*_a, **_k):
+        raise ConnectionRefusedError("store down")
+    monkeypatch.setattr(database, "get_auth_db", down)
+    permissions.invalidate_permissions_cache()
+    sessions.forget_cached_sessions()
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    token = jwt.encode({"type": "access", "is_2fa_verified": True, "sub": "7", "role": "user",
+                        "username": "x", "user_scope_id": "s"}, "s" * 32, algorithm="HS256")
+    with TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}") as sock:
+        assert sock.receive_json()["accountId"] == "s"
+
+
 def test_an_account_that_cannot_be_asked_does_not_make_the_owner(monkeypatch):
     """The owner's fallback of this machine is for a sign-in module that cannot be loaded. A good
     token whose account check fails is closed. MUTATION: ask the standing inside the try of

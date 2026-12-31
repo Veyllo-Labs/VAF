@@ -75,7 +75,7 @@ async def thinking_status(_: Dict[str, Any] = Depends(require_admin)) -> Dict[st
     except Exception:
         names = {}
     try:
-        admin_name = str(get_local_admin_username() or "admin")
+        admin_name = get_local_admin_username()
     except Exception:
         admin_name = "admin"
 

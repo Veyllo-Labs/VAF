@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from vaf.auth.caller import request_account
-from vaf.core.config import Config
+from vaf.core.config import Config, get_local_admin_username
 from vaf.core.platform import Platform
 from vaf.network.binding import frontend_port
 from vaf.network.oauth_redirect import own_redirect_base
@@ -72,7 +72,7 @@ from vaf.cloud.base import create_cloud_provider
 
 def _get_cloud_config(username: Optional[str] = None) -> Dict[str, Any]:
     """Return cloud config for the given user."""
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     if not username or username.strip().lower() == local_admin:
         raw = Config.get("cloud_config")
         if isinstance(raw, dict):
@@ -86,7 +86,7 @@ def _get_cloud_config(username: Optional[str] = None) -> Dict[str, Any]:
 def _save_cloud_config(cc: Dict[str, Any], username: Optional[str] = None) -> None:
     """Save cloud config for the given user."""
     config = Config.load()
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     if not username or username.strip().lower() == local_admin:
         config["cloud_config"] = cc
     else:
@@ -108,7 +108,7 @@ def _find_account(cc: Dict[str, Any], account_id: str) -> Optional[Dict[str, Any
 
 def _get_cred_username(username: str) -> Optional[str]:
     """Return credential-store username: None for local admin, else the username."""
-    local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
+    local_admin = get_local_admin_username().lower()
     if username.strip().lower() == local_admin:
         return None
     return username

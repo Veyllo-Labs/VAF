@@ -1015,13 +1015,13 @@ async def logout(request: Request, response: Response):
 async def _caller_account(db, request: Request):
     """The account an own-account route acts on: the authenticated caller's, and for the
     tokenless desktop the machine owner's account (by its configured name). None when there
-    is no such active account. One resolution for the password change, the session list and
+    is no such active account, and for a sign-in that carries no usable id. One resolution for the password change, the session list and
     tokens for programs."""
-    caller = signed_in_identity(request) or {}
-    if caller.get("user_id"):
+    caller = signed_in_identity(request)
+    if caller is not None:
         try:
-            wanted = uuid_module.UUID(str(caller["user_id"]))
-        except (ValueError, TypeError):
+            wanted = uuid_module.UUID(str(caller.get("user_id")))
+        except ValueError:
             return None
         return (await db.execute(select(LocalUser).where(
             LocalUser.id == wanted, LocalUser.is_active == True))).scalar_one_or_none()  # noqa: E712

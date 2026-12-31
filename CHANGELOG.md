@@ -418,6 +418,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- With Local Network off, `/ws` refuses a sign-in whose second factor is not finished.
 - **An account's limits hold while the database cannot be asked.** When VAF cannot read what an
   account may use, for example while its database is starting, that account's tools and workflows do
   not run until it can. The owner of the machine and administrators are not affected.

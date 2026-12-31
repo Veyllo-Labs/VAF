@@ -249,26 +249,81 @@ def test_a_background_run_keeps_the_name_it_was_bound_to(machine, monkeypatch, t
     assert "alice" in profiles and not {"dana", "admin"} & set(profiles)
 
 
-def test_a_workflow_of_a_nameless_agent_is_named_from_its_scope(monkeypatch):
-    """MUTATION: `or "admin"` behind the agent's name in the workflow builder - red."""
-    import vaf.workflows.engine as engine
+def test_a_workflow_of_a_nameless_agent_is_named_from_its_scope(machine):
+    """Through the real engine, down to what a step's tool is handed: an account whose name is not
+    known gets its own `scope_...` name, the owner's scope the owner's. MUTATION: `or "admin"`
+    behind the agent's name in the workflow builder, or drop `resolve_caller_username` from
+    `WorkflowEngine` - red."""
     from vaf.tools.agent_workflow_builder import AgentWorkflowBuilderTool
-    got = {}
+    from vaf.tools.base import BaseTool
+    got = []
 
-    class Engine:
-        def __init__(self, tools=None, callback=None, **kw):
-            got.update(kw)
+    class Probe(BaseTool):
+        name = "zz_probe"
+        description = "says who it runs for"
+        identity_kwargs = ("user_scope_id", "username")
+        parameters = {"type": "object", "properties": {"q": {"type": "string"}}}
 
-        def execute(self, steps, **_k):
-            return SimpleNamespace(success=True, final_output="ok", error=None, paused=False, outputs={})
-    monkeypatch.setattr(engine, "WorkflowEngine", Engine)
-    said = AgentWorkflowBuilderTool().run(
-        action="run_temp", name="demo", steps=[{"input": "x", "tool": "web_search", "output": "w"},
-                                               {"input": "{w}", "tool": "web_search", "output": "v"}],
-        skip_validation=True, _agent=SimpleNamespace(tools={"web_search": object()}, current_session_id=None,
-                                                     _current_user_scope_id=ALICE))
-    assert got, said
-    assert got["user_scope_id"] == ALICE and got["username"] is None
+        def run(self, **kwargs):
+            got.append((kwargs.get("username"), kwargs.get("user_scope_id")))
+            return "ok"
+
+    for scope, name in ((ALICE, f"scope_{ALICE[:8]}"), (OWNER_SCOPE, "dana")):
+        got.clear()
+        said = AgentWorkflowBuilderTool().run(
+            action="run_temp", name="demo", skip_validation=True,
+            steps=[{"input": '{"q": "x"}', "tool": "zz_probe", "output": "w"},
+                   {"input": '{"q": "y"}', "tool": "zz_probe", "output": "v"}],
+            _agent=SimpleNamespace(tools={"zz_probe": Probe()}, current_session_id=None,
+                                   _current_user_scope_id=scope))
+        assert got == [(name, scope)] * 2, said
+
+
+def test_an_owner_without_a_usable_scope_setting_still_has_a_scope(machine):
+    """A blank setting counts as none. The mail store refuses to open without a scope.
+    MUTATION: strip after the fallback in `get_local_admin_scope_id` - red."""
+    from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID
+    for blank in (None, "", "  "):
+        machine.settings["local_admin_scope_id"] = blank
+        assert caller.request_account(_request())["user_scope_id"] == LEGACY_LOCAL_ADMIN_SCOPE_ID
+        answer = TestClient(shared_app(), client=HERE, raise_server_exceptions=False).get("/api/mail/ops")
+        assert answer.status_code == 200
+
+
+@pytest.mark.parametrize("identity, asked_for", [
+    ("none", "dana"),
+    ({"user_id": "0a0b0c00-0000-4000-8000-000000000001"}, "0a0b0c00000040008000000000000001"),
+    ({"user_id": None}, None), ({"user_id": ""}, None), ({"user_id": "7"}, None), ({}, None),
+], ids=["no-sign-in", "an-id", "null-id", "empty-id", "no-uuid", "no-id"])
+def test_an_own_account_route_never_takes_a_sign_in_for_the_owner(machine, identity, asked_for):
+    """MUTATION: ask for the owner whenever there is no `user_id` - red."""
+    from vaf.api.auth_routes import _caller_account
+    asked = []
+
+    class Db:
+        async def execute(self, query):
+            asked.append(str(query.compile(compile_kwargs={"literal_binds": True})))
+            return SimpleNamespace(scalar_one_or_none=lambda: "row")
+    if identity != "none":
+        identity = {"user_scope_id": ALICE, "username": "alice", "role": "user", **identity}
+    row = asyncio.run(_caller_account(Db(), _request(identity)))
+    if asked_for is None:
+        assert row is None and asked == []
+    else:
+        assert row == "row" and len(asked) == 1 and asked_for in asked[0].replace("-", "")
+
+
+def test_the_room_door_refuses_when_the_secret_cannot_be_read(machine, monkeypatch):
+    """MUTATION: let a verifier's error through in `wire.resolve_account` - red."""
+    import vaf.auth.crypto as crypto
+    import vaf.main  # noqa: F401  registers VAF's verifier
+    from vaf.core.a2a import wire
+
+    def gone():
+        raise RuntimeError("the keyring is locked")
+    monkeypatch.setattr(crypto, "_get_jwt_secret", gone)
+    with pytest.raises(wire.HandshakeRefused, match="could not be checked"):
+        wire.resolve_account("a.b.c", client_ip="127.0.0.1")
 
 
 # -- fuzz --------------------------------------------------------------------------------------
@@ -340,7 +395,7 @@ def test_an_unreadable_secret_is_not_the_tokens_fault(machine, monkeypatch):
 # -- the guard ---------------------------------------------------------------------------------
 
 SINGLE = {"user", "user_id", "username", "role", "user_scope_id"}
-READS_THE_CALLER = ("vaf/auth/caller.py",)
+READS_THE_CALLER = "vaf/auth/caller.py"
 ROUTES_AND_SOCKETS = ("vaf/memory/routes.py", "vaf/harness/web_server.py")
 BACKGROUND = ("vaf/core/thinking_mode.py", "vaf/tools/agent_workflow_builder.py")
 
@@ -354,6 +409,16 @@ REVIEWED = {
         "the same, for the list of a provider's models",
     ("vaf/core/mcp_secrets.py", "header", "text.lower().startswith('bearer ')"):
         "the header the owner typed for a remote MCP server, on its way into the keyring",
+    ("vaf/core/mcp_secrets.py", "header", "str(k).lower() == 'authorization'"): "the same header",
+    ("vaf/core/mcp_secrets.py", "header", "str(k).lower() != 'authorization'"): "the same header",
+    ("vaf/core/mcp_registry.py", "header", "str(k).lower() != 'authorization'"):
+        "the headers VAF sends to a remote MCP server",
+    ("vaf/api/supervisor_routes.py", "fallback",
+     "names.get(str(scope), '') if scope else get_local_admin_username()"):
+        "whose a stored chat is: one without a scope is the owner's",
+    ("vaf/api/whatsapp_routes.py", "fallback", "wl_entry.get('vaf_username') or 'admin'"):
+        "a stored number without a name is one the owner entered; not the caller",
+    ("vaf/api/whatsapp_routes.py", "fallback", "e.get('vaf_username') or 'admin'"): "the same list",
     ("vaf/harness/web_server.py", "fallback", "payload.get('username') or 'admin'"):
         "a stored messenger reply; no code stores one (test_writing_routes_ask_whose.py)",
 }
@@ -362,82 +427,117 @@ DECODES = {("vaf/auth/crypto.py", "decode_token"), ("vaf/auth/sessions.py", None
            ("vaf/api/auth_routes.py", "_second_factor_step_token")}
 
 
-def _text(node):
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+def _text(node) -> str:
+    value = getattr(node, "value", None) if isinstance(node, ast.Constant) else None
+    return value.decode("latin-1") if isinstance(value, bytes) else value if isinstance(value, str) else ""
 
 
-def _named(node) -> str:
-    return getattr(node, "attr", None) or getattr(node, "id", None) or ""
+def _key(node):
+    """(what is read, by which text) for `x["text"]` and `x.get("text")`, else (None, "")."""
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        return node.value, _text(node.slice)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args \
+            and node.func.attr in ("get", "pop", "getlist"):
+        return node.func.value, _text(node.args[0])
+    return None, ""
 
 
-def _is_state(node) -> bool:
-    return _named(node) == "state" and isinstance(node, ast.Attribute) or (
-        isinstance(node, ast.Call) and _named(node.func) == "getattr" and len(node.args) > 1
-        and _text(node.args[1]) == "state")
+class _File:
+    """One module, with what its names stand for: `import ... as` names by the real name, and
+    inside a function the names it gave to a request's state."""
 
+    def __init__(self, source: str):
+        self.tree = ast.parse(source)
+        self.docs = {id(n.body[0].value) for n in ast.walk(self.tree)
+                     if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                     and n.body and isinstance(n.body[0], ast.Expr)}
+        self.real = {a.asname: a.name for n in ast.walk(self.tree)
+                     if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names if a.asname}
+        self.inside, self.states = {}, {}
+        for fn in ast.walk(self.tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n in ast.walk(fn):
+                    self.inside.setdefault(id(n), []).append(fn.name)
+        for n in ast.walk(self.tree):
+            pairs = [(t, n.value) for t in n.targets] if isinstance(n, ast.Assign) else (
+                [(n.target, n.value)] if isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value else [])
+            for target, value in pairs:
+                if isinstance(target, ast.Name) and self.is_state(value):
+                    self.states.setdefault(self.function(n), set()).add(target.id)
 
-def _owner_default(node) -> bool:
-    return _text(node) == "admin" or (isinstance(node, ast.Call) and _named(node.func) in (
-        "get_local_admin_username", "get_local_admin_scope_id"))
+    def function(self, node):
+        """The innermost function `node` stands in, None at the top of the module."""
+        return (self.inside.get(id(node)) or [None])[-1]
 
+    def named(self, node) -> str:
+        name = getattr(node, "attr", None) or getattr(node, "id", None) or ""
+        return self.real.get(name, name) if isinstance(node, ast.Name) else name
 
-def _about_the_caller(node) -> bool:
-    """The left side of an `or`: a name or a scope of the caller, however it is fetched."""
-    words = {"username", "user_scope_id", "_current_username", "get_connection_username",
-             "get_connection_user", "uname", "scope"}
-    return any(_text(n) in words or _named(n) in words for n in ast.walk(node))
+    def is_state(self, node) -> bool:
+        """`<x>.state`, `getattr(<x>, "state")`, `<x>.scope["state"]`, or a name given to one."""
+        if isinstance(node, ast.Attribute):
+            return node.attr == "state"
+        if isinstance(node, ast.Name):
+            return any(node.id in self.states.get(fn, ()) for fn in [None, *self.inside.get(id(node), [])])
+        if isinstance(node, ast.Call) and self.named(node.func) == "getattr" and len(node.args) > 1:
+            return _text(node.args[1]) == "state"
+        of, key = _key(node)
+        return key == "state" and self.named(of) == "scope"
+
+    def is_the_owner(self, node) -> bool:
+        return _text(node) == "admin" or (isinstance(node, ast.Call) and self.named(node.func) in (
+            "get_local_admin_username", "get_local_admin_scope_id"))
 
 
 def findings(source: str, rel: str) -> list:
     """(rule, text) for everything the four rules object to in one file, reviewed or not."""
-    tree = ast.parse(source)
-    docs = {id(n.body[0].value) for n in ast.walk(tree)
-            if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.body and isinstance(n.body[0], ast.Expr)}
-    inside = {}
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for n in ast.walk(fn):
-                inside[id(n)] = fn.name
+    f = _File(source)
     routes = (rel.startswith("vaf/api/") and rel.endswith("_routes.py")) or rel in ROUTES_AND_SOCKETS
+    token_reader = rel == "vaf/auth/access_token.py"
     out = []
-    for n in ast.walk(tree):
+    for n in ast.walk(f.tree):
+        call = f.named(n.func) if isinstance(n, ast.Call) else ""
+        args = [_text(a) for a in n.args] if call else []
+        of, key = _key(n)
+        where = (rel, f.function(n))
         found = None
-        if isinstance(n, ast.Attribute) and n.attr in SINGLE and _is_state(n.value):
-            writes = isinstance(n.ctx, ast.Store)
-            allowed = ("vaf/auth/middleware.py",) if writes and n.attr == "user" else (
-                () if writes else READS_THE_CALLER)
-            found = None if rel in allowed else "identity"
-        elif isinstance(n, ast.Call) and _named(n.func) in ("getattr", "setattr") and len(n.args) > 1 \
-                and _text(n.args[1]) in SINGLE and _is_state(n.args[0]):
-            found = None if rel in READS_THE_CALLER else "identity"
-        elif (_text(n) and "vaf_token" in n.value and id(n) not in docs) or (
+        if isinstance(n, ast.Attribute) and n.attr in SINGLE and f.is_state(n.value):
+            may = "vaf/auth/middleware.py" if isinstance(n.ctx, ast.Store) and n.attr == "user" else (
+                None if isinstance(n.ctx, ast.Store) else READS_THE_CALLER)
+            found = None if rel == may else "identity"
+        elif (call in ("getattr", "setattr") and len(args) > 1 and args[1] in SINGLE and f.is_state(n.args[0])) or (
+                key in SINGLE and f.is_state(of)):
+            found = None if rel == READS_THE_CALLER else "identity"
+        elif ("vaf_token" in _text(n) and id(n) not in f.docs) or (
                 isinstance(n, ast.Attribute) and n.attr == "cookies" and isinstance(n.ctx, ast.Load)) or (
-                isinstance(n, ast.Call) and _named(n.func) == "getattr" and len(n.args) > 1
-                and _text(n.args[1]) == "cookies"):
-            found = None if rel == "vaf/auth/access_token.py" else "cookie"
-        elif (isinstance(n, ast.Call) and _named(n.func) in (
-                "startswith", "replace", "removeprefix", "split", "partition")
-                and any((_text(a) or "").strip().lower() == "bearer" for a in n.args)) or (
-                isinstance(n, ast.Compare)
-                and any((_text(a) or "").strip().lower() == "bearer" for a in [n.left, *n.comparators])):
-            found = None if rel == "vaf/auth/access_token.py" else "header"
+                call == "getattr" and args[1:2] == ["cookies"]):
+            found = None if token_reader else "cookie"
+        elif key.lower() == "authorization" or (
+                isinstance(n, ast.arg) and n.arg.lower() == "authorization") or (
+                isinstance(n, ast.Compare) and any(_text(a).strip().lower() in ("bearer", "authorization")
+                                                   for a in [n.left, *n.comparators])) or (
+                call in ("startswith", "replace", "removeprefix", "split", "partition")
+                and any(a.strip().lower() == "bearer" for a in args)):
+            found = None if token_reader else "header"
+        elif isinstance(n, ast.ImportFrom) and n.module == "jwt" and any(a.name == "decode" for a in n.names):
+            found = "decode"
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "decode" \
-                and _named(n.func.value) in ("jwt", "_jwt"):
-            found = None if (rel, inside.get(id(n))) == ("vaf/auth/crypto.py", "open_token") else "decode"
-        elif isinstance(n, ast.Call) and _named(n.func) in ("second_factor_done", "open_token"):
-            allowed = {"vaf/auth/access_token.py"} | ({"vaf/auth/crypto.py"} if _named(n.func) == "open_token" else set())
-            found = None if rel in allowed else "decode"
-        elif isinstance(n, ast.Call) and _named(n.func) == "decode_token":
-            found = None if {(rel, inside.get(id(n))), (rel, None)} & DECODES else "decode"
-        elif routes and isinstance(n, ast.Call) and _named(n.func) == "get" and len(n.args) == 2 \
-                and _text(n.args[0]) == "username" and _text(n.args[1]):
+                and f.named(n.func.value) == "jwt":
+            found = None if where == ("vaf/auth/crypto.py", "open_token") else "decode"
+        elif call in ("second_factor_done", "open_token"):
+            found = None if token_reader or where == ("vaf/auth/crypto.py", "decode_token") else "decode"
+        elif call == "decode_token":
+            found = None if {where, (rel, None)} & DECODES else "decode"
+        elif routes and call == "get" and len(args) == 2 and args[0] == "username" and args[1]:
             found = "fallback"
-        elif isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or):
-            for left, right in zip(n.values, n.values[1:]):
-                if _owner_default(right) and ((routes and _about_the_caller(left)) or (
-                        rel in BACKGROUND and "_current_username" in ast.unparse(left))):
-                    found = "fallback"
+        elif isinstance(n, (ast.BoolOp, ast.IfExp)):
+            # `"admin" if x else "user"` is a role, not somebody's name.
+            pairs = [(n.body, n.orelse), (n.orelse, n.body)] if isinstance(n, ast.IfExp) and not (
+                _text(n.body) and _text(n.orelse)) else (
+                list(zip(n.values, n.values[1:])) if isinstance(getattr(n, "op", None), ast.Or) else [])
+            if any(f.is_the_owner(right) and (routes or (
+                    rel in BACKGROUND and "_current_username" in ast.unparse(left))) for left, right in pairs):
+                found = "fallback"
         if found:
             out.append((found, ast.unparse(n)))
     return out
@@ -474,6 +574,24 @@ def test_nothing_else_reads_who_is_asking():
     ("decode", "vaf/auth/crypto.py", "def other(t):\n    return jwt.decode(t, s)"),
     ("decode", "vaf/api/x_routes.py", "ok = second_factor_done(claims)"),
     ("decode", "vaf/api/auth_routes.py", "def me(t):\n    return decode_token(t)"),
+    ("identity", "vaf/api/x_routes.py",
+     "def f(request):\n    state = request.state\n    return getattr(state, 'user', None)"),
+    ("identity", "vaf/api/x_routes.py", "def f(request):\n    s = request.state\n    return s.user"),
+    ("identity", "vaf/api/x_routes.py", 'who = request.scope["state"]["user"]'),
+    ("identity", "vaf/api/x_routes.py", 'who = request.scope.get("state").get("user")'),
+    ("header", "vaf/api/x_routes.py", 'token = str(request.headers.get("Authorization") or "")[7:]'),
+    ("header", "vaf/api/x_routes.py", 'token = request.headers["authorization"].split()[-1]'),
+    ("header", "vaf/harness/x.py", 'ok = name == b"authorization"'),
+    ("header", "vaf/api/x_routes.py", "def f(authorization=None):\n    pass"),
+    ("decode", "vaf/harness/x.py", "from jwt import decode"),
+    ("decode", "vaf/harness/x.py", "from jwt import decode as look"),
+    ("decode", "vaf/harness/x.py", "import jwt as j\nclaims = j.decode(token, secret)"),
+    ("decode", "vaf/harness/x.py", "from vaf.auth.crypto import decode_token as d\nclaims = d(token)"),
+    ("fallback", "vaf/harness/web_server.py",
+     "from vaf.core.config import get_local_admin_scope_id as _glas\n"
+     "s = str(manager.get_connection_user(websocket) or _glas())"),
+    ("fallback", "vaf/api/x_routes.py", 'name = user.get("name") or "admin"'),
+    ("fallback", "vaf/api/x_routes.py", 'name = who if who else "admin"'),
     ("fallback", "vaf/api/x_routes.py", 'name = user.get("username", "admin")'),
     ("fallback", "vaf/api/x_routes.py", 'name = user.get("username", "user")'),
     ("fallback", "vaf/api/x_routes.py", 'name = user.get("username") or "admin"'),

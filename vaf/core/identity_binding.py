@@ -76,7 +76,7 @@ never resolve to the literal "admin", because the username keys ``~/.vaf/users/<
 and hands over a stranger's profile, mail and messenger - is right in the thinking lane
 and right in both automation lanes and right in the facade. It was missing entirely in the
 thinking lane's re-assert after a session load, where a session whose metadata carries no
-username still falls through to ``or "admin"`` three times. A rule stated five times and
+username fell through to ``or "admin"`` three times. A rule stated five times and
 enforced in four of them is not a convention; it is a coin flip with good documentation.
 
 NAMED BOUNDARY: deliberately NOT on the public facade. Identity is asserted by the

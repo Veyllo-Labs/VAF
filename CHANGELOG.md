@@ -97,8 +97,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   attachment that was already waiting when you installed this version has to be asked for again: it
   says so when you press Send, and nothing is sent.
 - VAF says before sending when a file is too large: 50 MB for Telegram, 20 MiB for Discord, 50 MiB of
-  attachments for one mail, and for the cloud folder the limit set for the sync.
-- Deleting a chat discards its messages that still wait for your decision. Archiving it keeps them.
+  attachments for one mail, and for the cloud folder the limit set for the sync. Documents that wait
+  for a confirmation from WhatsApp may take 500 MiB together.
+- Deleting a chat discards its messages that still wait for your decision. Archiving it keeps them,
+  and the automatic cleanup leaves such a chat alone.
 
 ### Fixed
 
@@ -150,10 +152,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   system.
 - On Windows with Python 3.10 and 3.11, `vaf server ui try` starts no other program while it serves.
 - When a file could not be sent to your messenger, VAF tells you there, and the agent no longer
-  reports it as sent. This also holds for automations.
+  reports it as sent. This also holds for automations. A file that may have arrived is not sent a
+  second time.
+- A long answer or automation result arrives whole on Telegram, in several parts if need be.
 - A message to the Veyllo App arrives even when its file is too large.
 - What the agent learns from a chat's attachments at the request of the Veyllo App's agent is marked
-  as such, as with other documents.
+  as such.
 - When learning a document breaks off, the message names the right batch and what is already learned.
 
 ### Security

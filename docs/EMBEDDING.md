@@ -4287,7 +4287,10 @@ judged there, or the file a judged entry opened:
 returns. A file may have up to 50 MB over Telegram, 20 MiB over Discord and 100 MiB over WhatsApp
 (`vaf.core.channels.CHANNEL_FILE_LIMITS`); a larger one is not sent. `send_telegram_message` and
 `send_with_confirmation` return the reason, `send_discord_dm` returns only `False`, so ask
-`OutgoingFile.refusal_for("discord")` first when you want to say why.
+`OutgoingFile.refusal_for("discord")` first when you want to say why. When Telegram or Discord got
+the whole file and did not answer, their senders raise `vaf.core.outgoing_file.ArrivalUnknown`, and
+`send_with_confirmation` returns `SEND_UNCONFIRMED`: the file may have arrived, so do not send it
+again unasked.
 `vaf.core.whatsapp_send.send_with_confirmation` is different: a WhatsApp message leaves
 through the Node process of the account, which only VAF's WhatsApp bridge runs, and that
 bridge is hosted by VAF's server. With the bridge running, the call works from the server's

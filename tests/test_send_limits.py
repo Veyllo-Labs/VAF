@@ -40,7 +40,7 @@ def test_the_refusal_names_the_channels_own_limit(monkeypatch, channel, shown):
     monkeypatch.setattr(OutgoingFile, "size", limit + 1)
     assert file.refusal_for(channel) == (
         f"The document is larger than {shown}, the most VAF sends over "
-        f"{channels.channel_label(channel)}. Send a smaller file or a link to it.")
+        f"{'the ' if channel == 'veyllo_app' else ''}{channels.channel_label(channel)}. Send a smaller file or a link to it.")
 
 
 def test_a_channel_without_files_refuses_every_file(monkeypatch):
@@ -176,7 +176,8 @@ def test_a_file_the_sync_would_skip_is_not_saved(accounts, world, monkeypatch): 
 
     def save():
         return cloud_storage.CloudStorageTool().run(action="save", file_path=str(path), **CALLER)
-    assert save() == ("Nothing was saved: f.bin is larger than 1 MB, the most the cloud sync uploads.")
+    assert save() == ("Nothing was saved: f.bin is larger than 1 MB, the most the cloud sync uploads. "
+                      "Send a link instead, or an admin can raise cloud_sync_max_file_size_mb.")
     assert not (world.sync_dir / "f.bin").exists()
     path.write_bytes(b"x" * 1024 * 1024)
     assert save().startswith("File saved to cloud sync folder: f.bin.")
@@ -190,13 +191,14 @@ def test_the_private_copies_have_a_limit_together(accounts, world, monkeypatch):
     monkeypatch.setattr(whatsapp_send, "COPIES_LIMIT", 10)
     monkeypatch.setattr(whatsapp_send, "_in_process_sender",
                         lambda *_a, **_k: world.sent.append(1) or whatsapp_send.SEND_UNCONFIRMED)
-    assert _whatsapp(world, _file(accounts, 6, "first.bin")) == whatsapp_send.SEND_UNCONFIRMED
+    unconfirmed = whatsapp_send.SEND_UNCONFIRMED
+    assert _whatsapp(world, _file(accounts, 6, "first.bin")).startswith(unconfirmed)
     second = _file(accounts, 5, "second.bin")
-    assert _whatsapp(world, second) == ("WhatsApp could not deliver the message: too many documents "
+    assert _whatsapp(world, second) == ("WhatsApp could not deliver the message: Too many documents "
                                         "are still waiting for a confirmation. Try again in an hour.")
     assert _copies() == ["first.bin"] and len(world.sent) == 1
-    assert _whatsapp(world, _file(accounts, 4, "third.bin")) == whatsapp_send.SEND_UNCONFIRMED
+    assert _whatsapp(world, _file(accounts, 4, "third.bin")).startswith(unconfirmed)
     for copy in whatsapp_send.ipc_files_dir().iterdir():
         os.utime(copy, (time.time() - 3700,) * 2)
-    assert _whatsapp(world, second) == whatsapp_send.SEND_UNCONFIRMED
+    assert _whatsapp(world, second).startswith(unconfirmed)
     assert _copies() == ["second.bin"]

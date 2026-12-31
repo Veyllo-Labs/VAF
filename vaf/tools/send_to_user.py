@@ -24,6 +24,7 @@ from contextlib import nullcontext
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
 from vaf.core.channels import channel_label
+from vaf.core.outgoing_file import SENDER_STEP, UNCONFIRMED_STEP
 from vaf.tools.filesystem import outgoing_allowed
 
 
@@ -92,7 +93,6 @@ class SendToUserTool(BaseTool):
 
         try:
             from vaf.core.messaging_connections import deliver_to_main_messenger
-            from vaf.core.whatsapp_send import SEND_UNCONFIRMED
         except ImportError as e:
             return f"Messenger delivery unavailable: {e}"
 
@@ -113,9 +113,13 @@ class SendToUserTool(BaseTool):
         channel = done.channel
         if done.sent and channel:
             label = channel_label(channel)
+            if attach and done.file_unconfirmed:
+                # The words an automation reads as "do not attach it again", in front of the name:
+                # the turn's summary keeps only the first 200 characters.
+                return (f"Message sent to the user via {label}, but its document may not have "
+                        f"arrived: {attach.name}. {UNCONFIRMED_STEP}")
             if attach and done.file_error:
-                what = "may not have arrived" if done.file_error == SEND_UNCONFIRMED else "was not sent"
-                attach_warning = f" WARNING: {attach.name} {what}. {done.file_error}"
+                attach_warning = f" WARNING: {attach.name} was not sent. {done.file_error} {SENDER_STEP}"
                 attach = None
             # The Veyllo App keeps a message no device took at once: say so, with whether a
             # push notice goes out, so the model does not send it again.

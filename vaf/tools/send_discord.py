@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
 from vaf.core.channel_secrets import channel_secret
+from vaf.core.outgoing_file import UNCONFIRMED_STEP, ArrivalUnknown
 from vaf.tools.filesystem import outgoing_allowed
 
 
@@ -95,10 +96,13 @@ class SendDiscordTool(BaseTool):
         if not out:
             return "Message was blocked (contained internal system content). Send a clean user-facing message without any internal context markers."
 
+        unconfirmed = False
         try:
             ok = send_discord_dm(bot_token, user_id, out, chunk=True, file_path=file)
             if not ok:
                 return "Failed to send Discord message. Check bot token and user permissions."
+        except ArrivalUnknown:
+            unconfirmed = True
         except Exception as e:
             return f"Failed to send Discord message: {e}"
 
@@ -127,6 +131,10 @@ class SendDiscordTool(BaseTool):
             )
         except Exception:
             pass
+
+        if unconfirmed:
+            return (f"Message and document sent to the user via Discord, but they may not have "
+                    f"arrived: {file.name}. {UNCONFIRMED_STEP}")
 
         try:
             from vaf.core.user_notifications import append_notification

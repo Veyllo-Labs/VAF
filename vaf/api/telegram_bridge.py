@@ -544,8 +544,8 @@ def _sender_loop(bot_token: str):
     Telegram through the engine's sender (`vaf.core.telegram_send`). A voice reply that fails
     is sent as text instead: the person gets the answer either way. Documents do not come this
     way (`telegram_send.send_telegram_message`).
-    NAMED BOUNDARY: the queue has no upper bound. An entry is one short text (Telegram takes
-    4,096 characters of it) and holds no open file."""
+    NAMED BOUNDARY: the queue has no upper bound. An entry is one text, posted in
+    parts Telegram takes, and holds no open file."""
     global _outgoing_queue
     while True:
         try:

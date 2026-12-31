@@ -467,6 +467,15 @@ def _wait_for_abandoned_run(chat_done: dict, grace_seconds: float = _TIMEOUT_GRA
 # so the end-of-turn squash's snippet truncation cannot hide it; a text-only
 # success reads "Message sent to the user via ..." and never matches.
 _DOCUMENT_SUCCESS_PREFIX = "message and document"
+# "Message sent to the user via <channel>, but its document may not have arrived: <name>.": it may
+# be there already, so the run's own push does not attach it a second time.
+_DOCUMENT_UNCONFIRMED = "but its document may not have arrived"
+
+
+def _carried_the_document(result: str) -> bool:
+    """Whether a send's success text says its document went out, confirmed or not."""
+    said = result.lower()
+    return _DOCUMENT_SUCCESS_PREFIX in said or _DOCUMENT_UNCONFIRMED in said
 
 
 def _iter_agent_history_send_successes(history):
@@ -518,9 +527,7 @@ def _delivered_via_agent_history(history) -> bool:
 
 def _file_delivered_via_agent_history(history) -> bool:
     """True if an in-run send during a prompt run already carried a document attachment."""
-    return any(
-        _DOCUMENT_SUCCESS_PREFIX in s.lower() for s in _iter_agent_history_send_successes(history)
-    )
+    return any(map(_carried_the_document, _iter_agent_history_send_successes(history)))
 
 
 def _iter_send_step_successes(step_results):
@@ -547,9 +554,7 @@ def _delivered_via_send_step(step_results) -> bool:
 
 def _file_delivered_via_send_step(step_results) -> bool:
     """True if a send step already delivered a document attachment in-run."""
-    return any(
-        _DOCUMENT_SUCCESS_PREFIX in s.lower() for s in _iter_send_step_successes(step_results)
-    )
+    return any(map(_carried_the_document, _iter_send_step_successes(step_results)))
 
 
 # ── where a report goes, and which file may be sent ──────────────────────────
@@ -843,7 +848,7 @@ def _push_result_to_web_ui(
     # the file would reach nobody on the messenger, since only THIS push can attach it.
     if deliver_messenger or attachment:
         try:
-            from vaf.core.messaging_connections import deliver_to_main_messenger
+            from vaf.core.messaging_connections import NOT_OPENED, deliver_to_main_messenger
             username = _resolve_username(task.user_scope_id)
             with attachment or nullcontext():
                 done = deliver_to_main_messenger(
@@ -854,12 +859,13 @@ def _push_result_to_web_ui(
             if attachment and done.file_error:
                 file_note = _file_note(attachment.name, done.file_error)
             elif wants_file and not attachment and done.sent:
-                file_note = _file_note(os.path.basename(output_file), "it could not be opened")
+                file_note = _file_note(os.path.basename(output_file), NOT_OPENED)
         except Exception as _e:
             append_domain_log("backend", f"[AUTOMATION] Messenger delivery failed: {_e}")
     elif wants_file:
         # The text already went out in the run, so there is a messenger the file did not reach.
-        file_note = _file_note(os.path.basename(output_file), "it could not be opened")
+        from vaf.core.messaging_connections import NOT_OPENED
+        file_note = _file_note(os.path.basename(output_file), NOT_OPENED)
 
     # 3. Notification store — surface the result in the WebUI NotificationsModal (kind 'automation',
     # already understood by the frontend) so it appears alongside other proactive results.
@@ -881,10 +887,10 @@ def _push_result_to_web_ui(
 
 def _file_note(name: str, reason: str) -> str:
     """The notification's sentence about a result file the messenger did not get."""
-    from vaf.core.whatsapp_send import SEND_UNCONFIRMED
-    what = ("may not have arrived on your messenger" if reason == SEND_UNCONFIRMED
-            else "was not sent to your messenger")
-    return f"{name} {what}: {reason}"
+    from vaf.core.messaging_connections import UNCONFIRMED, person_step
+    if reason == UNCONFIRMED:
+        return f"{name} may not have arrived on your messenger. Ask me for a link if it is missing."
+    return f"{name} was not sent to your messenger: {reason} {person_step(reason)}"
 
 
 def _minutes_since_midnight(time_str: str) -> int:

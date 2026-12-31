@@ -89,6 +89,7 @@ from vaf.core.whatsapp_auth import (
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
 from vaf.core import whatsapp_send
 from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
+from vaf.core.path_jail import describe_error
 from vaf.core.whatsapp_send import WHATSAPP_CAPTION_LIMIT, chunk_whatsapp_text
 
 logger = logging.getLogger("vaf.api.whatsapp_bridge")
@@ -1664,12 +1665,12 @@ def _send_in_process(
     except Exception as e:
         with _pending_sends_lock:
             _pending_sends.pop(req_id, None)
-        return f"Failed to enqueue message: {e}"
+        return whatsapp_send.failure_text(f"Failed to enqueue the message: {describe_error(e)}")
     try:
         success, error = result_queue.get(timeout=timeout)
         if success:
             return whatsapp_send.sent_text(voice_path, document_path)
-        return f"WhatsApp could not deliver the message: {error}"
+        return whatsapp_send.failure_text(error)
     except queue.Empty:
         with _pending_sends_lock:
             _pending_sends.pop(req_id, None)
@@ -2027,7 +2028,9 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         # per-request queue hands the answer to the waiting caller.
         req_id = obj.get("req_id")
         if req_id:
-            _complete_send_request(str(req_id), bool(obj.get("success")), obj.get("error", ""))
+            # `unconfirmed`: the Node gave up waiting for WhatsApp, and the document may still land.
+            error = whatsapp_send.SEND_UNCONFIRMED if obj.get("unconfirmed") else obj.get("error", "")
+            _complete_send_request(str(req_id), bool(obj.get("success")), error)
     elif typ == "qr":
         # A stored login that cannot sign in without a new scan. It stops this account's own
         # process and nobody else's, and changes no switch, the local admin's included: the

@@ -195,6 +195,22 @@ def test_post_document_retries_refused_markup_as_plain_caption(monkeypatch, tmp_
 _TOKEN = "123456789:AAH-synthetic_bot_token_value_0123456789"
 
 
+@pytest.mark.parametrize("mib,seconds", [(0, 30), (20, 50), (50, 75)])
+def test_a_large_document_gets_more_time_to_upload(monkeypatch, tmp_path, mib, seconds):
+    """`requests` uploads a body under the connect timeout. MUTATION: a fixed 30 s in
+    `post_document` - red; drop the cap - red."""
+    given = []
+    monkeypatch.setattr(telegram_send.requests, "post",
+                        lambda url, timeout=None, **k: given.append(timeout) or SimpleNamespace(
+                            ok=True, status_code=200, text=""))
+    path = tmp_path / "f.bin"
+    with open(path, "wb") as f:
+        f.truncate(mib * 1024 * 1024)
+    monkeypatch.setattr("vaf.core.outgoing_file.OutgoingFile.refusal_for", lambda self, channel: "")
+    assert telegram_send.post_document("token", "77", "", str(path)) == (True, "")
+    assert given == [(seconds, 30)]
+
+
 @pytest.fixture
 def failing_network(monkeypatch):
     """Every Bot API post fails the way requests fails offline: the exception quotes the URL,
@@ -498,6 +514,39 @@ def test_file_request_reply_gate(admin_node, value):
     whatsapp_send.write_json_atomic(whatsapp_send.ipc_results_dir() / "again.json", result)
     assert whatsapp_send.wait_for_external_send_result(
         whatsapp_send.ipc_results_dir() / "again.json", timeout=1.0) == whatsapp_send.REPLY_NOT_ALLOWED
+
+
+@pytest.mark.parametrize("answer,told", [
+    ({"unconfirmed": True, "error": "Document send timeout after 30s"}, whatsapp_send.SEND_UNCONFIRMED),
+    ({"unconfirmed": False, "error": "stream closed"},
+     "WhatsApp could not deliver the message: stream closed")])
+@pytest.mark.parametrize("lane", ["in process", "request file"])
+def test_the_nodes_own_timeout_is_no_failure(admin_node, monkeypatch, lane, answer, told):
+    """The Node's answer through the real dispatcher, on both lanes. MUTATION: leave `unconfirmed`
+    out in `_dispatch_bridge_event` - red; put the prefix before `SEND_UNCONFIRMED` in
+    `failure_text` - red."""
+    if lane == "request file":
+        monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    out = []
+    caller = threading.Thread(target=lambda: out.append(whatsapp_send.send_with_confirmation(
+        "admin", JID, "hi", timeout=5.0, user_scope_id=ADMIN_SCOPE)), daemon=True)
+    caller.start()
+    item, deadline = None, time.time() + 5
+    while item is None and time.time() < deadline:
+        if lane == "request file":
+            item = wa._dequeue_external_send_request()
+        else:
+            item = None if wa._outgoing_queue.empty() else wa._outgoing_queue.get_nowait()
+        time.sleep(0.01)
+    q = queue.Queue()
+    q.put(item)
+    q.put(None)
+    wa._sender_loop(q, threading.Event())
+    [command] = _sent_to_node(admin_node)
+    wa._dispatch_bridge_event("admin", ADMIN_SCOPE, "send_result",
+                              {"req_id": command["req_id"], "success": False, **answer})
+    caller.join(5)
+    assert out == [told]
 
 
 def test_an_allowed_file_request_is_checked_and_sent(admin_node):

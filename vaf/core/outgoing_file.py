@@ -40,6 +40,20 @@ from vaf.core.path_jail import JudgedEntry, JudgedWalk
 _BLOCK = 1024 * 1024
 
 
+#: What whoever sends a file is told to do when it cannot go out.
+SENDER_STEP = "Send a smaller file or a link to it."
+#: What the agent is told about a document whose arrival nobody confirmed.
+UNCONFIRMED_STEP = "Nobody confirmed it. Send it again only if the user says it did not arrive."
+
+
+class ArrivalUnknown(Exception):
+    """A document was uploaded and no answer came: it may have arrived. Not a failure, a second
+    send could deliver it twice."""
+
+    def __init__(self):
+        super().__init__(UNCONFIRMED_STEP)
+
+
 class OutgoingFile:
     """An open binary file (it must be seekable) and ``name``, what the receiver sees."""
 
@@ -74,16 +88,25 @@ class OutgoingFile:
 
     def refusal_for(self, channel: str) -> str:
         """Why this file cannot go out over ``channel`` (a name of `vaf.core.channels`) and what
-        to do, "" when it can. The one place that judges a file's size for a messenger."""
+        to do, "" when it can. The one place that judges a file's size for a messenger. It judges
+        the size now: a file that grows until it is read goes out larger."""
+        reason = self.limit_reason(channel)
+        if not reason:
+            return ""
+        return f"{reason} {SENDER_STEP if channels.CHANNEL_FILE_LIMITS.get(channel) else 'Send a link to it.'}"
+
+    def limit_reason(self, channel: str) -> str:
+        """`refusal_for` without the sender's next step, for a reader who is not the sender."""
         limit, label = channels.CHANNEL_FILE_LIMITS.get(channel, 0), channels.channel_label(channel)
+        if channel == "veyllo_app":
+            label = f"the {label}"
         if not limit:
-            return f"VAF sends no files over {label}. Send a link to it."
+            return f"VAF sends no files over {label}."
         if self.size <= limit:
             return ""
         mib = 1024 * 1024
         shown = f"{limit // 1000 // 1000} MB" if limit % mib else f"{limit // mib} MiB"
-        return (f"The document is larger than {shown}, the most VAF sends over {label}. "
-                "Send a smaller file or a link to it.")
+        return f"The document is larger than {shown}, the most VAF sends over {label}."
 
     def from_start(self) -> BinaryIO:
         """The open file at its first byte, for whoever reads it next."""

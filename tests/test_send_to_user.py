@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from test_checked_file_is_opened import ALICE, _pair, accounts  # noqa: F401
-from test_sent_file_is_the_checked_file import CALLER, _main, world  # noqa: F401
+from test_sent_file_is_the_checked_file import CALLER, LANES, _main, world  # noqa: F401
 
 import vaf.core.agent as agent_mod
 import vaf.workflows.engine as engine_mod
@@ -367,6 +367,7 @@ def test_file_dedup_survives_squash_and_ignores_warning_paths():
 
 # ── a file that did not arrive is said, to the agent and to the person ───────
 
+APP = "the Veyllo App"
 LABELS = {"telegram": "Telegram", "discord": "Discord", "whatsapp": "WhatsApp",
           "veyllo_app": "Veyllo App"}
 
@@ -421,7 +422,8 @@ def test_a_failed_file_is_reported_and_the_person_told(accounts, said, channel):
     assert answer.startswith(f"Message sent to the user via {LABELS[channel]}. WARNING: f.txt was not sent. ")
     assert "Message and document" not in answer
     text, note = said.read
-    assert text == CALLER["message"] and note.startswith("f.txt could not be sent: ") and len(note) > 30
+    assert text == CALLER["message"]
+    assert note.startswith("f.txt could not be sent: ") and note.endswith(". Ask me for a link to it.")
     assert [kept for _sid, kept in said.kept] == [text, note]
     assert len({sid for sid, _kept in said.kept}) == 1
     said.read.clear(), said.kept.clear()
@@ -433,18 +435,21 @@ def test_a_failed_file_is_reported_and_the_person_told(accounts, said, channel):
 
 @pytest.mark.parametrize("channel", LABELS)
 def test_a_file_over_the_channels_limit_goes_the_same_way(accounts, said, monkeypatch, channel):  # noqa: F811
-    """The text arrives, on the Veyllo App too. MUTATION: leave out `refusal_for` in the router -
-    red (nothing goes to the app but the text, and no reason names the limit)."""
+    """The text arrives, on the Veyllo App too, and the person is told their own next step, not the
+    sender's. MUTATION: leave out `limit_reason` in the router - red (nothing goes to the app but
+    the text, and no reason names the limit); ask `refusal_for` there instead - red."""
     from vaf.core import channels
     monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, channel, 1024 * 1024)
     path = _pair(accounts, "big.bin")
     path.write_bytes(b"x" * (1024 * 1024 + 1))
     done = said.push(channel, "here it is", path)
-    why = (f"The document is larger than 1 MiB, the most VAF sends over {LABELS[channel]}. "
-           "Send a smaller file or a link to it.")
+    why = ("The document is larger than 1 MiB, the most VAF sends over "
+           f"{APP if channel == 'veyllo_app' else LABELS[channel]}.")
     assert (done.sent, done.channel, done.file_error) == (True, channel, why)
-    assert said.read == ["here it is", f"big.bin could not be sent: {why}"]
+    assert said.read == ["here it is", f"big.bin could not be sent: {why} Ask me for a link to it."]
     assert said.world.sent == []
+    assert _main(channel)(said.world, path).endswith(
+        f" WARNING: big.bin was not sent. {why} Send a smaller file or a link to it.")
 
 
 @pytest.mark.parametrize("channel", LABELS)
@@ -463,16 +468,152 @@ def test_a_file_that_was_the_whole_message_fails_with_it(accounts, said, channel
     assert len(said.read) == 1
 
 
-def test_a_document_that_may_have_arrived_is_told_to_the_caller_alone(accounts, said, monkeypatch):  # noqa: F811
-    """MUTATION: treat an unconfirmed send as a failed one in `_tell_file_error`, or in the
-    tool's answer - red."""
-    from vaf.core import whatsapp_send
+def _no_answer(monkeypatch):
+    """Every channel takes the whole document and none of them answers."""
+    from vaf.core import telegram_send, whatsapp_send
+    post = telegram_send.requests.post
+
+    def silent(url, files=None, **kw):
+        if files:
+            raise telegram_send.requests.ReadTimeout("HTTPSConnectionPool(host='x'): Read timed out.")
+        return post(url, **kw)
+    monkeypatch.setattr(telegram_send.requests, "post", silent)
     monkeypatch.setattr(whatsapp_send, "_in_process_sender",
                         lambda *_a, **_k: whatsapp_send.SEND_UNCONFIRMED)
-    answer = _main("whatsapp")(said.world, _pair(accounts, "f.txt"))
-    assert answer == ("Message sent to the user via WhatsApp. WARNING: f.txt may not have arrived. "
-                      f"{whatsapp_send.SEND_UNCONFIRMED}")
+
+
+@pytest.mark.parametrize("channel", ["telegram", "discord", "whatsapp"])
+def test_a_document_that_may_have_arrived_is_told_to_the_caller_alone(accounts, said, monkeypatch, channel):  # noqa: F811
+    """No note says "could not be sent", and the agent is told not to send it again unasked.
+    MUTATION: answer a read timeout like any other error in `post_document`, or in
+    `send_discord_message` - red; treat `SEND_UNCONFIRMED` as a failure in `_via_whatsapp` - red;
+    write the note for it too in `_tell_file_error` - red."""
+    _no_answer(monkeypatch)
+    path = _pair(accounts, "f.txt")
+    assert _main(channel)(said.world, path) == (
+        f"Message sent to the user via {LABELS[channel]}, but its document may not have arrived: f.txt. "
+        "Nobody confirmed it. Send it again only if the user says it did not arrive.")
     assert said.read == [CALLER["message"]]
+    done = said.push(channel, "here it is", path)
+    assert done.sent and done.file_unconfirmed
+
+
+@pytest.mark.parametrize("tool", ["send_telegram", "send_discord", "send_whatsapp"])
+def test_the_channels_own_tool_says_so_as_well(accounts, said, monkeypatch, tool):  # noqa: F811
+    """MUTATION: let `ArrivalUnknown` through, or answer it as a failure, in `SendTelegramTool` or
+    `SendDiscordTool` - red; leave the last sentence out in `SendWhatsAppTool` - red."""
+    from vaf.core import whatsapp_send
+    _no_answer(monkeypatch)
+    answer = LANES[tool](said.world, _pair(accounts, "f.txt"))
+    if tool == "send_whatsapp":
+        assert answer == f"{whatsapp_send.SEND_UNCONFIRMED} Send it again only if it did not arrive."
+    else:
+        assert answer.startswith(f"Message and document sent to the user via {LABELS[tool[5:]]}, but "
+                                 "they may not have arrived: f.txt. ")
+        assert answer.endswith("Send it again only if the user says it did not arrive.")
+
+
+RAW = ("HTTPSConnectionPool", "sendDocument", "error_code", "Errno", "whatsapp_bridge_ipc", "{", "\\")
+
+
+@pytest.mark.parametrize("channel,failure", [
+    ("telegram", "refused"), ("telegram", "cut off"), ("discord", "refused"), ("discord", "cut off"),
+    ("whatsapp", "refused"), ("whatsapp", "disk full"), ("veyllo_app", "cut off")])
+def test_the_person_reads_a_plain_sentence_and_the_log_the_reason(accounts, said, monkeypatch,  # noqa: F811
+                                                                  channel, failure):
+    """The answer the agent gets is as plain. MUTATION: return the sender's own error from
+    `_via_telegram`, `_via_whatsapp` or the router's last ``except`` - red; leave out `_log_file`
+    beside it - red (Telegram, WhatsApp and the app)."""
+    from vaf.core import log_helper, telegram_send, whatsapp_send
+    from vaf.core.app_link import bridge
+    post, logged = telegram_send.requests.post, []
+    cut = telegram_send.requests.ConnectionError(
+        "HTTPSConnectionPool(host='x'): /sendDocument (write operation timed out)")
+    folder = str(whatsapp_send.ipc_requests_dir())
+
+    def refusing(url, files=None, **kw):
+        if not files:
+            return post(url, **kw)
+        if failure == "cut off":
+            raise cut
+        return SimpleNamespace(ok=False, status_code=400, text='{"ok":false,"error_code":400}')
+
+    def full(path, _data):
+        raise OSError(28, "No space left on device", str(path))
+    monkeypatch.setattr(telegram_send.requests, "post", refusing)
+    monkeypatch.setattr(log_helper, "append_domain_log", lambda _domain, line: logged.append(line))
+    if channel == "veyllo_app":
+        def deliver(_scope, _name, text, file_path=None):
+            if file_path is not None:
+                raise RuntimeError("HTTPSConnectionPool: timed out")
+            return said.read.append(text) or True
+        monkeypatch.setattr(bridge, "deliver", deliver)
+    elif failure == "disk full":
+        monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+        monkeypatch.setattr(whatsapp_send, "read_bridge_state",
+                            lambda: {"running": True, "usernames": [], "reply_rule": True})
+        monkeypatch.setattr(whatsapp_send, "write_json_atomic", full)
+    else:
+        monkeypatch.setattr(whatsapp_send, "_in_process_sender", lambda *_a, **_k: whatsapp_send.failure_text(
+            f"{{Errno}} {folder}"))
+    path = _pair(accounts, "f.txt")
+    done = said.push(channel, "here it is", path)
+    assert done.sent and done.file_error == f"{LABELS[channel]} did not accept it."
+    assert said.read[1:] == [f"f.txt could not be sent: {done.file_error} Ask me for a link to it."]
+    for raw in (*RAW, folder):
+        assert raw not in done.file_error + said.read[1]
+    if channel != "discord":                         # its sender logs its own refusals
+        assert any(raw in line for line in logged for raw in ("400", "timed out", "Errno", "enqueue"))
+
+
+def test_the_bridge_answers_without_a_folder(accounts, said, monkeypatch):  # noqa: F811
+    """What the agent reads from `send_whatsapp` when a request cannot be written. MUTATION: put
+    ``e`` itself into `_send_on_a_lane`'s answer - red."""
+    from vaf.core import whatsapp_send
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    monkeypatch.setattr(whatsapp_send, "read_bridge_state",
+                        lambda: {"running": True, "usernames": [], "reply_rule": True})
+
+    def full(path, _data):
+        raise OSError(28, "No space left on device", str(path))
+    monkeypatch.setattr(whatsapp_send, "write_json_atomic", full)
+    answer = LANES["send_whatsapp"](said.world, _pair(accounts, "f.txt"))
+    assert answer == ("WhatsApp could not deliver the message: Failed to enqueue the message: "
+                      f"{os.strerror(28)}")
+
+
+@pytest.mark.parametrize("text", ["here it is", ""])
+def test_a_path_without_a_file_is_reported(accounts, said, text):  # noqa: F811
+    """MUTATION: drop `NO_FILE` in `deliver_to_main_messenger` - red."""
+    path = _pair(accounts, "f.txt").with_name("gone.txt")
+    done = said.push("discord", text, path)
+    assert (done.sent, done.file_error) == (bool(text), "There is no such file.")
+    assert said.read == ([text, "gone.txt could not be sent: There is no such file. "
+                          "Ask me what became of it."] if text else [])
+
+
+@pytest.mark.parametrize("outcome,kept", [("ok", "document"), ("fail", "text")])
+def test_the_history_names_a_document_only_when_one_went_out(accounts, said, monkeypatch, outcome, kept):  # noqa: F811
+    """MUTATION: hand ``attach`` to `_record_outbound` whatever became of it - red."""
+    rows = []
+    monkeypatch.setattr("vaf.core.channel_message_store.append_message", lambda **row: rows.append(row))
+    said.world.outcome = outcome
+    said.push("telegram", "here it is", _pair(accounts, "f.txt"))
+    assert (rows[0]["body"], rows[0]["content_type"]) == ("here it is", kept)
+
+
+@pytest.mark.parametrize("with_file", [True, False], ids=["with a file", "as the bridge's loop posts it"])
+def test_a_long_text_arrives_whole_over_telegram(accounts, said, with_file):  # noqa: F811
+    """In parts Telegram takes, in order. MUTATION: post only the first part in `post_text` - red."""
+    from vaf.core import telegram_send
+    text = "\n".join(f"line {n} " + "x" * 60 for n in range(150))
+    if with_file:
+        said.push("telegram", text, _pair(accounts, "f.txt"))
+        assert said.world.sent
+    else:
+        assert telegram_send.post_text("token", "77", text) == (True, "")
+    assert len(said.read) == 3 and all(len(part) <= 4096 for part in said.read)
+    assert "\n".join(said.read) == text
 
 
 @pytest.mark.parametrize("text", ["here it is", ""])
@@ -488,8 +629,9 @@ def test_a_file_that_cannot_be_opened_is_named_without_its_path(accounts, said, 
         raise PermissionError(13, "Permission denied", str(path))
     monkeypatch.setattr(OutgoingFile, "of", broken)
     done = said.push("discord", text, path)
-    assert (done.sent, done.file_error) == (bool(text), os.strerror(13))
-    assert said.read == ([text] if text else []) + [f"f.txt could not be sent: {os.strerror(13)}"]
+    assert (done.sent, done.file_error) == (bool(text), "It could not be opened.")
+    assert said.read == ([text] if text else []) + [
+        "f.txt could not be sent: It could not be opened. Ask me what became of it."]
 
 
 def test_the_old_entry_still_answers_a_pair(accounts, said, monkeypatch):  # noqa: F811

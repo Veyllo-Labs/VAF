@@ -11,6 +11,7 @@ import re
 from contextlib import nullcontext
 
 from vaf.core.completion import strip_think_blocks
+from vaf.core.outgoing_file import UNCONFIRMED_STEP, ArrivalUnknown
 from vaf.tools.base import BaseTool
 from vaf.tools.filesystem import outgoing_allowed
 
@@ -101,13 +102,17 @@ class SendTelegramTool(BaseTool):
         voice_lang = (kwargs.get("voice_lang") or "").strip()
         # A document goes out directly in every process: the result names what became of it, and
         # no open file waits in the bridge's queue.
+        unconfirmed = False
         if file or not has_telegram_reply_callback():
-            ok, error = send_telegram_message(
-                chat_id,
-                out[:4096],
-                voice_lang=voice_lang[:2].lower() if voice_lang else None,
-                file_path=file,
-            )
+            try:
+                ok, error = send_telegram_message(
+                    chat_id,
+                    out[:4096],
+                    voice_lang=voice_lang[:2].lower() if voice_lang else None,
+                    file_path=file,
+                )
+            except ArrivalUnknown:
+                ok, unconfirmed = True, True
             if not ok:
                 return f"Failed to send Telegram message: {error}"
             text_to_send = out[:4096]
@@ -148,11 +153,15 @@ class SendTelegramTool(BaseTool):
             append_message(
                 username=str(username or "admin"), chat_id=str(chat_id), body=text_to_send,
                 direction="out",
-                content_type=("voice" if voice_lang else ("document" if file else "text")),
+                content_type=("document" if file else ("voice" if voice_lang else "text")),
                 channel="telegram", user_scope_id=user_scope_id,
             )
         except Exception:
             pass
+
+        if unconfirmed:
+            return (f"Message and document sent to the user via Telegram, but they may not have "
+                    f"arrived: {file.name}. {UNCONFIRMED_STEP}")
 
         try:
             from vaf.core.user_notifications import append_notification
@@ -168,8 +177,9 @@ class SendTelegramTool(BaseTool):
         except Exception:
             pass
 
-        if voice_lang:
-            return "Voice message sent to the user via Telegram."
+        # A document goes out as a document, also when a voice was asked for.
         if file:
             return f"Message and document {file.name} sent to the user via Telegram."
+        if voice_lang:
+            return "Voice message sent to the user via Telegram."
         return "Message sent to the user via Telegram."

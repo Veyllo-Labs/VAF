@@ -12,6 +12,8 @@
 // not one. With "socket" (the same path again) the socket is the real one too, connected to a server on
 // this machine that answers its first frame with an empty handshake.
 //
+// With "silent" no send is ever answered, and the bridge's wait of 30 seconds for one ends at once.
+//
 // It delivers no field the real 7.3.1 does not: FIELDS holds what its code puts into each event
 // (lib/Utils/event-buffer.js, history.js, sync-action-utils.js, lib/Socket/chats.js), and a step
 // with another field ends the run.
@@ -28,6 +30,11 @@ const buffer = scenario.buffer ? await import(pathToFileURL(scenario.buffer)) : 
 const socket = scenario.socket ? await import(pathToFileURL(scenario.socket)) : null;
 const built = scenario.built ? await import(pathToFileURL(scenario.built)) : null;
 const report = (what) => fs.writeSync(1, JSON.stringify({ type: "fake", ...what }) + "\n");
+
+if (scenario.silent) {
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = (call, ms, ...rest) => timer(call, ms === 30000 ? 1 : ms, ...rest);
+}
 
 // One JSON file per key, as the real one names them.
 async function plainKeyFiles(folder) {
@@ -196,6 +203,7 @@ export function makeWASocket(config) {
     // The message is what the content alone makes, as in lib/Socket/messages-send.js: a send option
     // the library does not read changes nothing here either.
     sendMessage: async (jid, content) => {
+      if (scenario.silent) return new Promise(() => {});
       if (!built) report({ sent: jid, text: content.text });
       else {
         const upload = async () => ({ mediaUrl: "https://example.com/file", directPath: "/file" });

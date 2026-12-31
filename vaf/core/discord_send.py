@@ -12,7 +12,7 @@ from typing import List, Optional
 
 import requests
 
-from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile
 from vaf.core.path_jail import PathEscape
 
 logger = logging.getLogger("vaf.core.discord_send")
@@ -111,7 +111,8 @@ def send_discord_message(
     as an attachment via a single multipart request (content truncated to the 2000-char limit),
     used to deliver an automation's output document to the user's main channel. A path without a
     file sends the text alone; one that cannot be read or is over Discord's limit sends nothing
-    and returns False (the caller asks `OutgoingFile.refusal_for` for the reason).
+    and returns False (the caller asks `OutgoingFile.refusal_for` for the reason). One that was
+    uploaded without an answer raises `ArrivalUnknown`: it may have arrived.
     Returns True on success.
     """
     if not bot_token or not channel_id:
@@ -144,6 +145,9 @@ def send_discord_message(
                 logger.warning("Discord file send failed: %s %s", resp.status_code, resp.text[:200])
                 return False
             return True
+        except requests.ReadTimeout:
+            logger.warning("Discord file send unconfirmed: no answer after the upload")
+            raise ArrivalUnknown() from None
         except Exception as e:
             logger.warning("Discord file send error: %s", e)
             return False
@@ -190,7 +194,8 @@ def send_discord_dm(
 ) -> bool:
     """
     Send a DM to a Discord user. Resolves DM channel from user_id, then sends.
-    ``file_path`` (optional, a path or an `OutgoingFile`) uploads a document attachment to the DM.
+    ``file_path`` (optional, a path or an `OutgoingFile`) uploads a document attachment to the DM
+    and raises `ArrivalUnknown` as `send_discord_message` does.
     Returns True on success.
     """
     try:

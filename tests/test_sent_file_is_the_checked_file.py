@@ -527,7 +527,8 @@ def test_the_copy_of_an_unconfirmed_send_stays_an_hour(accounts, world, monkeypa
     monkeypatch.setattr(whatsapp_send, "_in_process_sender",
                         lambda *_a, **_k: whatsapp_send.SEND_UNCONFIRMED)
     first, second = _pair(accounts, "first.txt"), _pair(accounts, "second.txt")
-    assert SendWhatsAppTool().run(file_path=str(first), **CALLER) == whatsapp_send.SEND_UNCONFIRMED
+    assert SendWhatsAppTool().run(file_path=str(first), **CALLER).startswith(
+        whatsapp_send.SEND_UNCONFIRMED)
     assert _copies() == ["first.txt"]
     SendWhatsAppTool().run(file_path=str(second), **CALLER)
     assert _copies() == ["first.txt", "second.txt"]
@@ -569,12 +570,12 @@ def test_a_document_over_the_limit_is_not_reported_as_sent(accounts, world, monk
     monkeypatch.setattr("vaf.core.log_helper.append_domain_log", lambda _d, line: world.log.append(line))
     path = _pair(accounts, "big.bin")
     path.write_bytes(b"x" * (1024 * 1024 + 1))
-    why = ("The document is larger than 1 MiB, the most VAF sends over WhatsApp. Send a smaller "
-           "file or a link to it.")
+    why = "The document is larger than 1 MiB, the most VAF sends over WhatsApp."
     assert LANES["main whatsapp"](world, path) == (
-        f"Message sent to the user via WhatsApp. WARNING: big.bin was not sent. {why}")
+        f"Message sent to the user via WhatsApp. WARNING: big.bin was not sent. {why} "
+        "Send a smaller file or a link to it.")
     assert world.texts == ["whatsapp"] * 2 and world.sent == []     # the text, and what is missing
-    assert world.log == [f"[MESSENGER] 'big.bin' does not go out over WhatsApp: {why}"]
+    assert world.log == [f"[MESSENGER] 'big.bin' did not go out over WhatsApp: {why}"]
     # an automation whose text went out in the run hands over the file alone
     world.log.clear()
     task = SimpleNamespace(name="Report", user_scope_id=ALICE)

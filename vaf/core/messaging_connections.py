@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, is_admin_account, is_local_admin_lane  # noqa: F401 (is_local_admin_lane re-exported)
 from vaf.core.config import is_local_admin_name, messenger_lane_identity
-from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.platform import Platform
 from vaf.core.channel_secrets import channel_secret, has_channel_secret
@@ -1053,9 +1053,35 @@ class Delivery:
     channel: Optional[str]
     """Where it went; None when it was not sent."""
     file_error: str = ""
-    """Why the file did not go out although a send was tried; "" when there was no file, when it
-    arrived, and when the text itself did not go out. `whatsapp_send.SEND_UNCONFIRMED` means it
-    may have arrived."""
+    """Why the file did not go out although a send was tried, in one plain sentence; "" when there
+    was no file, when it arrived, and when the text itself did not go out."""
+
+    @property
+    def file_unconfirmed(self) -> bool:
+        """The file was uploaded and nobody confirmed it. It may have arrived, so do not send it
+        again unasked."""
+        return self.file_error == UNCONFIRMED
+
+
+#: `Delivery.file_error` of a file that may have arrived, of a path without a file, and of a file
+#: that could not be opened.
+UNCONFIRMED = "Nobody confirmed that it arrived."
+NO_FILE = "There is no such file."
+NOT_OPENED = "It could not be opened."
+
+
+def person_step(reason: str) -> str:
+    """What the person can do about a file that did not reach them for this ``file_error``."""
+    if reason in (NO_FILE, NOT_OPENED):
+        return "Ask me what became of it."
+    return "Ask me for a link to it."
+
+
+def _log_file(name: str, channel: str, reason: str) -> None:
+    """The technical reason, which neither the person nor the caller is told."""
+    from vaf.core.log_helper import append_domain_log
+    append_domain_log("backend", f"[MESSENGER] {name!r} did not go out over "
+                                 f"{channel or 'the main messenger'}: {reason}")
 
 
 def send_to_main_messenger(
@@ -1097,9 +1123,10 @@ def deliver_to_main_messenger(
     (Telegram 1024 chars) so the full text AND the file always arrive. The attachment is
     best-effort: overall success is decided by the text send, so a too-large/failed attachment
     never reports the whole delivery as failed. `Delivery.file_error` says why the file did not
-    go out, and the person reads it on the same channel ("report.pdf could not be sent: ..."),
-    which is recorded like the message. Only a WhatsApp document whose arrival is unknown is
-    reported to the caller alone.
+    go out in one plain sentence, the technical reason goes to the log, and the person reads it
+    on the same channel ("report.pdf could not be sent: ..."), which is recorded like the
+    message. Only a document that may have arrived (`Delivery.file_unconfirmed`: uploaded, and no
+    answer came) is reported to the caller alone.
 
     ``text`` may be EMPTY when ``file_path`` names an existing file: the delivery is then
     attachment-only - the document goes out as the only message (filename caption) and its
@@ -1127,9 +1154,10 @@ def deliver_to_main_messenger(
     try:
         file = OutgoingFile.of(file_path)
     except (PathEscape, OSError) as e:
-        file, lost = None, describe_error(e)
+        file, lost = None, NOT_OPENED
+        _log_file(os.path.basename(str(file_path)), "", describe_error(e))
     if file_path and not file and not lost:
-        lost = "there is no such file"
+        lost = NO_FILE
         if not text:
             return Delivery(False, None, lost)
     name = file.name if file else os.path.basename(str(file_path or ""))
@@ -1151,9 +1179,12 @@ def _via_telegram(chat_id: str, with_file: bool) -> "tuple[Callable, Callable]":
 
     def send_file(caption: str, file: OutgoingFile) -> str:
         if not has_telegram_reply_callback():
-            return "the Telegram connection is not running"
+            return "The Telegram connection is not running."
         ok, error = send_telegram_message(chat_id, caption, file_path=file)
-        return "" if ok else error or "Telegram did not accept it"
+        if ok:
+            return ""
+        _log_file(file.name, "Telegram", error)
+        return "Telegram did not accept it."
 
     return send_text, send_file
 
@@ -1172,7 +1203,12 @@ def _via_whatsapp(uname: str, jid: str, user_scope_id: Any) -> "tuple[Callable, 
         # The outcome is a sentence; only the three "... sent via WhatsApp." ones are success.
         result = str(whatsapp_send.send_with_confirmation(
             uname, jid, caption, document_path=file, user_scope_id=user_scope_id) or "")
-        return "" if result in whatsapp_send.SENT_TEXTS else result or "WhatsApp did not accept it"
+        if result in whatsapp_send.SENT_TEXTS:
+            return ""
+        if result == whatsapp_send.SEND_UNCONFIRMED:
+            raise ArrivalUnknown()
+        _log_file(file.name, "WhatsApp", result)
+        return whatsapp_send.plain_reason(result)
 
     return send_text, send_file
 
@@ -1185,7 +1221,7 @@ def _via_discord(bot_token: str, user_id: str) -> "tuple[Callable, Callable]":
 
     def send_file(caption: str, file: OutgoingFile) -> str:
         return "" if send_discord_dm(bot_token, user_id, caption, file_path=file) else \
-            "Discord did not accept it"
+            "Discord did not accept it."
 
     return send_text, send_file
 
@@ -1241,17 +1277,20 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
             endpoint = app_devices.chat_key(user_scope_id)
             lane = (lambda words: app_bridge.deliver(user_scope_id, username, words),
                     lambda _caption, file: "" if app_bridge.deliver(
-                        user_scope_id, username, text, file) else "the Veyllo App did not take it")
+                        user_scope_id, username, text, file) else "The Veyllo App did not take it.")
         if not lane:
             return Delivery(False, None)
         send_text, send_file = lane
-        error = lost or (attach.refusal_for(main) if attach else "")
+        error = lost or (attach.limit_reason(main) if attach else "")
 
         def try_file() -> str:
             try:
                 return send_file(caption, attach)
+            except ArrivalUnknown:
+                return UNCONFIRMED
             except Exception as e:
-                return describe_error(e)
+                _log_file(name, channel_label(main), describe_error(e))
+                return f"{channel_label(main)} did not accept it."
 
         # The Veyllo App takes text and file as one message; the text goes out alone when the
         # file cannot travel with it.
@@ -1278,13 +1317,10 @@ def _tell_file_error(channel: str, endpoint: str, name: str, error: str, send_te
                      uname: str, user_scope_id: Any, record: bool) -> None:
     """The person reads on the same channel that a file did not come, and why. Best effort. Not
     for a document that may have arrived: only the caller is told."""
-    from vaf.core.log_helper import append_domain_log
-    from vaf.core.whatsapp_send import SEND_UNCONFIRMED
-    if error == SEND_UNCONFIRMED:
+    _log_file(name, channel_label(channel), error)
+    if error == UNCONFIRMED:
         return
-    append_domain_log("backend", f"[MESSENGER] {name!r} does not go out over "
-                                 f"{channel_label(channel)}: {error}")
-    note = f"{name} could not be sent: {error}"
+    note = f"{name} could not be sent: {error} {person_step(error)}"
     try:
         if send_text(note) and record:
             _record_outbound(channel, endpoint, note, uname, user_scope_id)

@@ -85,13 +85,21 @@ SERVER_WITHOUT_REPLY_RULE = (
 )
 _DELIVERY_FAILED = "WhatsApp could not deliver the message: "
 
+
+def plain_reason(result: str) -> str:
+    """A failed send's answer in one sentence for the person: VAF's own sentences as they are,
+    without the prefix, and none of the bridge's or the Node's technical reasons."""
+    reason = result.removeprefix(_DELIVERY_FAILED)
+    return reason if reason and (reason == result or reason == COPIES_FULL) else "WhatsApp did not accept it."
+
+
 # The largest document that is sent (the channel's row). The Node holds the whole file in
 # memory and gives one upload 30 seconds.
 DOCUMENT_LIMIT = CHANNEL_FILE_LIMITS["whatsapp"]
 DOCUMENT_COPY_SECONDS = 3600
 # The most the private copies take together, those of unconfirmed sends included.
 COPIES_LIMIT = 500 * 1024 * 1024
-COPIES_FULL = ("too many documents are still waiting for a confirmation. "
+COPIES_FULL = ("Too many documents are still waiting for a confirmation. "
                "Try again in an hour.")
 
 # The key in `bridge_state.json` by which a bridge says its sender loop asks the reply rule for
@@ -207,6 +215,12 @@ def sent_text(voice_path: Optional[str], document_path: Optional[str]) -> str:
     return SENT_TEXTS[0]
 
 
+def failure_text(error: Any) -> str:
+    """The answer for a send the bridge reports as not done, on both lanes. Two of its answers
+    are whole sentences of their own; the rest is the Node's reason, which names no folder."""
+    return error if error in (REPLY_NOT_ALLOWED, SEND_UNCONFIRMED) else f"{_DELIVERY_FAILED}{error}"
+
+
 def wait_for_external_send_result(
     response_path: Path,
     *,
@@ -225,17 +239,14 @@ def wait_for_external_send_result(
                     response_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-                return f"{_DELIVERY_FAILED}Invalid IPC result: {e}"
+                return failure_text(f"Invalid IPC result: {describe_error(e)}")
             try:
                 response_path.unlink(missing_ok=True)
             except Exception:
                 pass
             if bool(data.get("success")):
                 return sent_text(voice_path, document_path)
-            error = data.get("error", "")
-            if error == REPLY_NOT_ALLOWED:
-                return REPLY_NOT_ALLOWED
-            return f"{_DELIVERY_FAILED}{error}"
+            return failure_text(data.get("error", ""))
         time.sleep(0.1)
     return SEND_UNCONFIRMED
 
@@ -362,7 +373,7 @@ def _send_on_a_lane(username: str, chat_jid: str, text: str, *, voice_path: Opti
             },
         )
     except Exception as e:
-        return f"Failed to enqueue WhatsApp message for bridge delivery: {e}"
+        return failure_text(f"Failed to enqueue the message: {describe_error(e)}")
     return wait_for_external_send_result(
         response_path,
         timeout=timeout,

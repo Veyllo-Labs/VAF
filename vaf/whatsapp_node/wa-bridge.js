@@ -966,7 +966,7 @@ async function main() {
           if (reqId) emit({ type: "send_result", req_id: reqId, success: false, error: msg });
           else emit({ type: "error", message: msg });
         } else if (!fs.existsSync(obj.path)) {
-          const msg = `Voice file not found: ${obj.path}`;
+          const msg = "Voice file not found";
           if (reqId) emit({ type: "send_result", req_id: reqId, success: false, error: msg });
           else emit({ type: "error", message: msg });
         } else {
@@ -996,16 +996,20 @@ async function main() {
         try {
           fs.writeSync(2, `${LOG_PREFIX} send_document to=${obj.to} path=${obj.path}\n`);
         } catch (_) {}
-        if (connectionState !== "open") {
-          const msg = "WhatsApp not connected";
-          if (reqId) emit({ type: "send_result", req_id: reqId, success: false, error: msg });
-          else emit({ type: "error", message: msg });
-        } else if (!fs.existsSync(obj.path)) {
-          const msg = `Document not found: ${obj.path}`;
+        // The answer names no folder: the agent reads it and may repeat it to the person.
+        let buf = null;
+        let msg = "WhatsApp not connected";
+        if (connectionState === "open") {
+          try {
+            buf = fs.readFileSync(obj.path);
+          } catch (err) {
+            msg = `The document could not be read (${err?.code || "unknown error"})`;
+          }
+        }
+        if (!buf) {
           if (reqId) emit({ type: "send_result", req_id: reqId, success: false, error: msg });
           else emit({ type: "error", message: msg });
         } else {
-          const buf = fs.readFileSync(obj.path);
           const base = path.basename(obj.path);
           const ext = path.extname(obj.path).toLowerCase();
           const mimeMap = { ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".txt": "text/plain", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png" };
@@ -1017,14 +1021,18 @@ async function main() {
           // The id is remembered whenever the send lands, even after the caller's timeout gave up on it.
           sendPromise.then((res) => rememberSentId(res?.key?.id)).catch(() => {});
           const timeoutMs = 30000;
+          let unconfirmed = false;
           const timeoutPromise = new Promise((_, reject) => {
-            setTimeout(() => reject(new Error(`Document send timeout after ${timeoutMs / 1000}s`)), timeoutMs);
+            setTimeout(() => {
+              unconfirmed = true;  // the send may still land: not a failure
+              reject(new Error(`Document send timeout after ${timeoutMs / 1000}s`));
+            }, timeoutMs);
           });
           Promise.race([sendPromise, timeoutPromise]).then((res) => {
             if (reqId) emit({ type: "send_result", req_id: reqId, success: true, message_id: res?.key?.id || "" });
           }).catch((err) => {
             const msg = `Document send failed: ${err?.message ?? err}`;
-            if (reqId) emit({ type: "send_result", req_id: reqId, success: false, error: msg });
+            if (reqId) emit({ type: "send_result", req_id: reqId, success: false, error: msg, unconfirmed });
             else emit({ type: "error", message: msg });
           });
         }

@@ -29,7 +29,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import requests
 
-from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile
+from vaf.core.whatsapp_send import chunk_whatsapp_text
 
 logger = logging.getLogger("vaf.core.telegram_send")
 
@@ -128,27 +129,37 @@ def without_token(text: Any, bot_token: str) -> str:
 
 def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
     """sendMessage, formatted when the text carries markup, and once more as plain text when
-    Telegram cannot parse the markup. ``(True, "")`` on success, else ``(False, reason)``:
+    Telegram cannot parse the markup. A text over TEXT_LIMIT goes out in parts, in order; the
+    first part that fails ends it. ``(True, "")`` on success, else ``(False, reason)``:
     ``"<status> <body>"`` (the body cut at 200 characters) or the exception's text, with
     the bot token taken out of it."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendMessage"
     try:
-        resp = requests.post(url, json=text_payload(chat_id, text), timeout=10)
-        if _markup_refused(resp):
-            resp = requests.post(url, json={"chat_id": chat_id, "text": str(text or "")[:TEXT_LIMIT]},
-                                 timeout=10)
-        if resp.ok:
-            return True, ""
-        return False, _failure(resp)
+        for part in chunk_whatsapp_text(str(text or ""), TEXT_LIMIT) or [""]:
+            resp = requests.post(url, json=text_payload(chat_id, part), timeout=10)
+            if _markup_refused(resp):
+                resp = requests.post(url, json={"chat_id": chat_id, "text": part}, timeout=10)
+            if not resp.ok:
+                return False, _failure(resp)
+        return True, ""
     except Exception as e:
         return False, without_token(e, bot_token)
+
+
+def _upload_timeout(size: int) -> Tuple[float, float]:
+    """The seconds for a document of ``size`` bytes: to connect and upload it, and then for the
+    answer (urllib3 uploads under the connect timeout). 30 s and one more per MiB, at most 75, so
+    that the upload, the answer and a text before it stay inside the 120 s a tool call has. At
+    the 50 MB limit that asks for about 5.5 Mbit/s of upload."""
+    return min(75.0, 30.0 + size / (1024 * 1024)), 30.0
 
 
 def post_document(bot_token: str, chat_id: str, caption: str, file_path) -> Tuple[bool, str]:
     """sendDocument with ``caption``, with the same plain retry as ``post_text``. ``file_path``
     is a path or an `OutgoingFile`; each attempt reads the one open file from its start. Same
     result shape as ``post_text``. A file over Telegram's limit is refused before any request:
-    building the upload takes twice the file's size in memory."""
+    building the upload takes twice the file's size in memory. Raises `ArrivalUnknown` when the
+    file was uploaded and no answer came; a connection or an upload that fails is a failure."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendDocument"
     try:
         with OutgoingFile.of(file_path) or nullcontext() as file:
@@ -157,15 +168,18 @@ def post_document(bot_token: str, chat_id: str, caption: str, file_path) -> Tupl
             refusal = file.refusal_for("telegram")
             if refusal:
                 return False, refusal
+            timeout = _upload_timeout(file.size)
             resp = requests.post(url, data=caption_data(chat_id, caption),
-                                 files={"document": (file.name, file.from_start())}, timeout=30)
+                                 files={"document": (file.name, file.from_start())}, timeout=timeout)
             if _markup_refused(resp):
                 resp = requests.post(
                     url, data={"chat_id": chat_id, "caption": str(caption or "")[:CAPTION_LIMIT]},
-                    files={"document": (file.name, file.from_start())}, timeout=30)
+                    files={"document": (file.name, file.from_start())}, timeout=timeout)
         if resp.ok:
             return True, ""
         return False, _failure(resp)
+    except requests.ReadTimeout:
+        raise ArrivalUnknown() from None
     except Exception as e:
         return False, without_token(e, bot_token)
 
@@ -291,7 +305,8 @@ def send_telegram_message(
     the main process callback registry.
 
     A document or a voice reply that fails is returned as the failure, never replaced by a
-    text (see the module docstring). ``file_path`` is a path or an `OutgoingFile`.
+    text (see the module docstring). ``file_path`` is a path or an `OutgoingFile`. A document
+    that was uploaded without an answer raises `ArrivalUnknown`: it may have arrived.
     """
     from vaf.core.channel_secrets import channel_secret
     from vaf.core.config import Config
@@ -332,6 +347,9 @@ def send_telegram_message(
             return True, ""
         _log(f"DIRECT failed chat_id={chat_id} {error}")
         return False, f"Telegram sendMessage failed: {error}"
+    except ArrivalUnknown:
+        _log(f"DIRECT document unconfirmed chat_id={chat_id}: no answer after the upload")
+        raise
     except Exception as e:
         error = without_token(e, bot_token)
         _log(f"DIRECT error {type(e).__name__}: {error}")

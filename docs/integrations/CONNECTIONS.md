@@ -662,9 +662,13 @@ delivery RULE is channel-agnostic and exists exactly once:
   WhatsApp, 50 MB for Telegram, 20 MiB for Discord, 25 MiB for the Veyllo App. Every sender
   asks it before it reads the file (`OutgoingFile.refusal_for`). The answer is a `Delivery`
   (`sent`, `channel`, `file_error`): a file that did not go out leaves its reason in
-  `file_error`, and the person reads "<name> could not be sent: <reason>" on the same channel,
-  recorded like the message. `send_to_user` and an automation's notification pass the reason
-  on; a WhatsApp document whose arrival is unknown is reported to the caller alone.
+  `file_error`, one plain sentence, and the person reads "<name> could not be sent: <reason> Ask
+  me for a link to it." on the same channel, recorded like the message. `send_to_user` and an
+  automation's notification pass the reason on; the technical one (a status, an exception) goes
+  to the backend log only. A document that was uploaded and that nobody confirmed (Telegram and
+  Discord: `ArrivalUnknown` after a read timeout; WhatsApp: `SEND_UNCONFIRMED`) may have
+  arrived: `Delivery.file_unconfirmed` is true, only the caller is told, and nothing sends it a
+  second time by itself.
   `send_to_main_messenger` is the same call for a caller that needs only `(sent, channel)`.
   An EMPTY text with an existing file delivers attachment-only - the document goes
   out as the only message (filename caption) and its send decides success; the
@@ -776,7 +780,8 @@ What a new channel still needs, because it differs per channel:
    lane that works outside the bridge's process (a Bot API call, the WhatsApp file lane),
    which is what makes sends from a workflow, an automation and the terminal app work.
    Its `file_limit` in the row is the platform's own, and the sender asks
-   `OutgoingFile.refusal_for` before it reads a file; without one every file is refused.
+   `OutgoingFile.refusal_for` before it reads a file; without one every file is refused. A
+   sender that uploaded a file and got no answer raises `outgoing_file.ArrivalUnknown`.
 3. Its tools (`send_<platform>` is named in the row; read/find/inbox as the channel
    supports them) and their rows in [TOOLS_CATALOG.md](../agents/TOOLS_CATALOG.md).
 4. Its ingress: the bridge hands `evaluate_ingress` the two things only it knows,

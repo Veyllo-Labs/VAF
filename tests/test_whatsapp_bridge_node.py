@@ -169,6 +169,28 @@ def test_it_connects_and_sends(node, tmp_path):
     assert _of(lines, "send_result") == [{"type": "send_result", "req_id": "r1", "success": True, "message_id": "3EB0FAKE"}]
 
 
+@pytest.mark.parametrize("command", ["send_document", "send_voice"])
+def test_a_file_that_is_gone_is_named_without_its_folder(node, tmp_path, command):
+    """The agent reads this answer. MUTATION: put `obj.path` into either answer - red; read the
+    document outside the ``try`` again - red (no answer at all)."""
+    lines = _run(node, tmp_path, [{"emit": "connection.update", "data": {"connection": "open"}}],
+                 ask=[({"cmd": command, "to": NUMBER_JID, "path": str(tmp_path / "gone.pdf"), "req_id": "r1"},
+                       "send_result")])
+    [result] = _of(lines, "send_result")
+    assert result["success"] is False and result["error"]
+    assert "gone.pdf" not in result["error"] and tmp_path.name not in result["error"]
+
+
+def test_a_document_whatsapp_never_answered_for_is_unconfirmed(node, tmp_path):
+    """MUTATION: leave `unconfirmed` out of the answer, or never set it - red."""
+    path = tmp_path / "offer.pdf"
+    path.write_bytes(b"%PDF")
+    lines = _run(node, tmp_path, [{"emit": "connection.update", "data": {"connection": "open"}}], silent=True,
+                 ask=[({"cmd": "send_document", "to": NUMBER_JID, "path": str(path), "req_id": "r1"}, "send_result")])
+    [result] = _of(lines, "send_result")
+    assert (result["success"], result["unconfirmed"]) == (False, True)
+
+
 # -- the library's version ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("version", ["6.7.24", "8.0.0", ""])

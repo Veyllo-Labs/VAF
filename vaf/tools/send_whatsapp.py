@@ -93,7 +93,7 @@ class SendWhatsAppTool(BaseTool):
 
         try:
             from vaf.core.messaging_connections import get_whatsapp_chat_jid
-            from vaf.core.whatsapp_send import send_with_confirmation
+            from vaf.core.whatsapp_send import SEND_UNCONFIRMED, send_with_confirmation
             from vaf.core.contacts_store import phone_digits_canonical
             from vaf.core.contacts_store import whatsapp_send_jid
         except ImportError as e:
@@ -230,6 +230,8 @@ class SendWhatsAppTool(BaseTool):
         except Exception:
             pass
 
+        if document and result == SEND_UNCONFIRMED:
+            return f"{result} Send it again only if it did not arrive."
         return result
 
     def _synthesize_voice(self, text: str, lang: str, user_key=None):

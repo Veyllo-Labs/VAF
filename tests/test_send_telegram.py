@@ -76,6 +76,24 @@ def test_send_telegram_uses_direct_fallback_without_bridge_callback(monkeypatch)
                          {"create": True, "name": "Telegram 12345", "user_scope_id": "scope-1"})]
 
 
+def test_a_document_with_a_voice_asked_for_is_a_document(monkeypatch, tmp_path):
+    """The file goes out and no voice does, and the history and the answer say so. MUTATION: ask
+    for the voice first in either place of `SendTelegramTool.run` - red."""
+    from vaf.core.outgoing_file import OutgoingFile
+    rows, path = [], tmp_path / "f.txt"
+    path.write_text("x", encoding="utf-8")
+    monkeypatch.setattr("vaf.core.messaging_connections.get_telegram_chat_id", lambda *a: "77")
+    monkeypatch.setattr("vaf.tools.send_telegram.outgoing_allowed", lambda p: (OutgoingFile.of(p), p, ""))
+    monkeypatch.setattr(telegram_send, "send_telegram_message", lambda *a, **k: (True, ""))
+    monkeypatch.setattr("vaf.core.channel_message_store.append_message", lambda **row: rows.append(row))
+    monkeypatch.setattr("vaf.core.session.SessionManager.append_background_message", lambda *a, **k: None)
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: None)
+    answer = SendTelegramTool().run(message="hi", file_path=str(path), voice_lang="de", username="admin",
+                                    user_scope_id="scope-1")
+    assert answer == "Message and document f.txt sent to the user via Telegram."
+    assert [row["content_type"] for row in rows] == ["document"]
+
+
 def test_send_telegram_message_posts_to_bot_api(monkeypatch):
     monkeypatch.setattr(
         Config,

@@ -4017,6 +4017,12 @@
     "removeAppTitle": "移除此 Veyllo App？",
     "removeAppConfirm": "移除 {model} 上的 Veyllo App？它会立即失去访问权限，需要重新配对。"
   },
+  "documentViewer": {
+    "pageLoading": "正在加载页面…",
+    "pageLater": "页面视图暂时不可用。下方是文档的文本。",
+    "pageGone": "该文件已无法显示。下方是已保存的文本。",
+    "retry": "重试"
+  },
   "spreadsheet": {
     "download": "下载",
     "downloadTitle": "下载 {name}",

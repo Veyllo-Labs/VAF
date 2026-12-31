@@ -4017,6 +4017,12 @@
     "removeAppTitle": "Diese Veyllo App entfernen?",
     "removeAppConfirm": "Die Veyllo App auf {model} entfernen? Sie verliert sofort den Zugang und muss neu koppeln."
   },
+  "documentViewer": {
+    "pageLoading": "Seite wird geladen…",
+    "pageLater": "Die Seitenansicht ist gerade nicht verfügbar. Unten steht der Text des Dokuments.",
+    "pageGone": "Die Datei lässt sich nicht mehr anzeigen. Unten steht der gespeicherte Text.",
+    "retry": "Erneut versuchen"
+  },
   "spreadsheet": {
     "download": "Herunterladen",
     "downloadTitle": "{name} herunterladen",

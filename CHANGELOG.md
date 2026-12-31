@@ -221,6 +221,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   earlier ones, and removing one no longer removes the others. Two files of the same name are no longer
   mixed up, also when one of them is opened from the workspace, and learning one no longer marks both.
   A document removed while the connection is down stays removed.
+- A PDF, Word, PowerPoint or OpenDocument attachment shows its pages again after the page is reloaded
+  or the chat is opened on another device. Before, only its text was shown.
 - A workspace file that changed on disk is shown with its new content when you open it again. The browser
   could show it as it was before, and the agent then got the old content too.
 - The learn button of a document shows when the learning is finished. Before, it kept turning until the

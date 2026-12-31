@@ -4017,6 +4017,12 @@
     "removeAppTitle": "ลบ Veyllo App นี้ไหม",
     "removeAppConfirm": "ลบ Veyllo App บน {model} ไหม แอปจะเข้าถึงไม่ได้ทันทีและต้องจับคู่ใหม่"
   },
+  "documentViewer": {
+    "pageLoading": "กำลังโหลดหน้าเอกสาร…",
+    "pageLater": "ขณะนี้ไม่สามารถแสดงหน้าเอกสารได้ ด้านล่างคือข้อความของเอกสาร",
+    "pageGone": "ไม่สามารถแสดงไฟล์นี้ได้อีกแล้ว ด้านล่างคือข้อความที่บันทึกไว้",
+    "retry": "ลองอีกครั้ง"
+  },
   "spreadsheet": {
     "download": "ดาวน์โหลด",
     "downloadTitle": "ดาวน์โหลด {name}",

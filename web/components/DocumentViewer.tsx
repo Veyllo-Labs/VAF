@@ -11,6 +11,7 @@ import { X, FileText, Plus, Trash2, ChevronRight, ChevronLeft, List, Loader2, Gr
 import { cn } from '@/lib/utils';
 import { markdownFramePolicy, markdownSheetLink, renderMarkdownDocument } from '@/lib/markdownImages';
 import { isSpreadsheetFile, sheetCardHeightPx, spreadsheetPath } from '@/lib/workbookGrid';
+import { loadPage, nextPage, pageFailure, pageSource, type PageFailure, type PageFailures } from '@/lib/attachmentPage';
 import SpreadsheetViewer from '@/components/SpreadsheetViewer';
 
 const PdfWithHighlights = dynamic(() => import('@/components/PdfWithHighlights'), { ssr: false });
@@ -35,7 +36,7 @@ export const WORKBOOK_PENDING_MS = 15000;
 /** An attached workbook between the upload and the server's answer that carries its saved
  *  path: the grid follows, so the card says so instead of flashing the extracted text. An
  *  answer that does not come in `WORKBOOK_PENDING_MS` ends the wait: the text is shown. */
-function WorkbookPending({ fallback }: { fallback: React.ReactNode }) {
+function WorkbookPending({ fallback, label }: { fallback: React.ReactNode; label?: string }) {
     const t = useTranslations('spreadsheet');
     const [expired, setExpired] = useState(false);
     useEffect(() => {
@@ -47,8 +48,36 @@ function WorkbookPending({ fallback }: { fallback: React.ReactNode }) {
     return (
         <div className="flex flex-1 min-h-[200px] items-center justify-center gap-2 text-gray-500">
             <Loader2 size={18} className="animate-spin" />
-            <span className="text-sm">{t('loading')}</span>
+            <span className="text-sm">{label ?? t('loading')}</span>
         </div>
+    );
+}
+
+/** The text of a document, given as `children`, around the page it has none of yet. While the
+ *  page loads, the wait of a workbook (the text after `WORKBOOK_PENDING_MS`, and the page when it
+ *  arrives); when it could not be loaded, one line above the text that says so. */
+function PageOrText({ state, onRetry, children }: {
+    state: 'loading' | PageFailure | null; onRetry: () => void; children: React.ReactNode;
+}) {
+    const t = useTranslations('documentViewer');
+    if (state === null) return <>{children}</>;
+    if (state === 'loading') return <WorkbookPending fallback={children} label={t('pageLoading')} />;
+    return (
+        <>
+            <div role="status" className="mb-4 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700 select-none">
+                <span className="min-w-0 flex-1 basis-40">{t(state === 'later' ? 'pageLater' : 'pageGone')}</span>
+                {state === 'later' && (
+                    <button
+                        type="button"
+                        onClick={onRetry}
+                        className="shrink-0 rounded-md border border-gray-300 bg-white px-3 py-1 text-[13px] font-medium text-gray-700 hover:bg-gray-100 transition"
+                    >
+                        {t('retry')}
+                    </button>
+                )}
+            </div>
+            {children}
+        </>
     );
 }
 
@@ -67,7 +96,8 @@ export type DocumentViewerDocument = {
     /** Pre-rendered HTML for Office docs (docx/xlsx/pptx) from backend. */
     htmlContent?: string;
     /** The file the server persisted for this attachment; a workbook with one is drawn by
-     *  the spreadsheet viewer from it. Without a saved file it holds the server's "no local
+     *  the spreadsheet viewer from it, and a PDF or an Office file without `data` is loaded
+     *  from it. Without a saved file it holds the server's "no local
      *  path" sentence, which is not a path. */
     path?: string;
     /** The chat has it: a list sent to the server names it without its bytes. */
@@ -123,6 +153,10 @@ export type DocumentViewerProps = {
     /** Opens an attached workbook in the grid editor (its Edit button). Its first save makes
      *  the chat's copy; the attachment stays as it was. */
     onEditSpreadsheet?: (path: string, name: string) => void;
+    /** The page of a document without `data` was loaded from its `path`: `data` is the PDF as a
+     *  data URL. A request belongs to the function it was started with, so the page passes
+     *  another one per chat: with a new one the request is given up and made again. */
+    onPageLoaded?: (id: string, path: string, data: string) => void;
 };
 
 const FILE_ACCEPT = '.pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.json,.csv,.html,.htm';
@@ -194,6 +228,16 @@ function markdownFrameSheet(): string {
 function isMarkdownDocument(doc: DocumentViewerDocument): boolean {
     const name = (doc.name || '').toLowerCase();
     return name.endsWith('.md') || name.endsWith('.markdown');
+}
+
+/** A file as a data URL, or null when the browser cannot read it. */
+function dataUrl(file: Blob): Promise<string | null> {
+    return new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+    });
 }
 
 /** Build data URL for PDF from base64 or existing data URL. */
@@ -580,6 +624,7 @@ export default function DocumentViewer({
     previewNotice,
     onDownload,
     onEditSpreadsheet,
+    onPageLoaded,
 }: DocumentViewerProps) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     // Workbooks the spreadsheet viewer may not read (a file the document_viewer tool pushed
@@ -600,6 +645,45 @@ export default function DocumentViewer({
     // The content area's height as measured: a workbook card is one panel high (its tabs at
     // the bottom, no outer scroll) and follows a resize, instead of the window's 100vh.
     const [contentHeight, setContentHeight] = useState(0);
+    // The pages loaded from the server: the cards within one panel height of what is on screen,
+    // the one that is loading, and those that could not be loaded.
+    const [nearIds, setNearIds] = useState<ReadonlySet<string>>(() => new Set());
+    const [loadingPage, setLoadingPage] = useState<string | null>(null);
+    const [pageFailures, setPageFailures] = useState<PageFailures>(() => new Map());
+    const cardsWithoutPage = documents.filter(doc => pageSource(doc)).map(doc => doc.id).join(' ');
+    useEffect(() => {
+        const area = contentAreaRef.current;
+        if (!isOpen || !area || !cardsWithoutPage) return;
+        const observer = new IntersectionObserver(entries => setNearIds(prev => {
+            const next = new Set(prev);
+            for (const entry of entries) {
+                const id = (entry.target as HTMLElement).dataset.card ?? '';
+                if (entry.isIntersecting) next.add(id); else next.delete(id);
+            }
+            return next;
+        }), { root: area, rootMargin: '100% 0px' });
+        area.querySelectorAll('[data-card]').forEach(card => observer.observe(card));
+        return () => observer.disconnect();
+    }, [isOpen, cardsWithoutPage]);
+    const wanted = isOpen && onPageLoaded ? nextPage(documents, nearIds, pageFailures, loadingPage) : null;
+    const wantedId = wanted?.id ?? null, wantedPath = wanted?.path, wantedUrl = wanted?.url;
+    useEffect(() => {
+        setLoadingPage(wantedId);
+        if (!wantedId || !wantedPath || !wantedUrl || !onPageLoaded) return;
+        const request = new AbortController();
+        void loadPage(wantedUrl, request.signal).then(async page => {
+            const data = typeof page === 'string' ? null : await dataUrl(page);
+            if (request.signal.aborted) return;
+            if (data) onPageLoaded(wantedId, wantedPath, data);
+            else setPageFailures(prev => new Map(prev).set(wantedId, { path: wantedPath, why: typeof page === 'string' ? page : 'later' }));
+        });
+        return () => request.abort();
+    }, [wantedId, wantedPath, wantedUrl, onPageLoaded]);
+    const retryPage = (id: string) => setPageFailures(prev => {
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+    });
 
     const handleContentMouseUp = () => {
         if (!onInsertSelection) return;
@@ -653,7 +737,7 @@ export default function DocumentViewer({
     const hasSheetCard = documents.some(doc => sheetPathOf(doc) !== null);
     // A page can be scrolled clear of the open list; one line that says why there is no page
     // would run under it.
-    const hasReasonOnly = documents.some(doc => !!doc.htmlContent && !doc.data);
+    const hasReasonOnly = documents.some(doc => (!!doc.htmlContent && !doc.data) || pageFailure(doc, pageFailures) !== null);
     useEffect(() => {
         const el = contentAreaRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
@@ -817,8 +901,10 @@ export default function DocumentViewer({
                             ) : (
                                 <div className="min-h-full flex flex-col items-center py-4 px-2 gap-6">
                                     {documents.map((doc, index) => {
+                                        // A page that is still to come wins over what its text looks like.
+                                        const pageState = pageSource(doc) ? pageFailure(doc, pageFailures) ?? 'loading' : null;
                                         const isImg = doc.mimeType?.startsWith('image/') && doc.content?.startsWith('data:');
-                                        const htmlContent = isHtmlDocument(doc) ? extractHtmlContent(doc.content ?? '') : null;
+                                        const htmlContent = !pageState && isHtmlDocument(doc) ? extractHtmlContent(doc.content ?? '') : null;
                                         const officeHtml = isOfficeWithHtml(doc) ? doc.htmlContent! : null;
                                         const mdHtml = isMarkdownDocument(doc) && doc.content
                                             ? `<div class="markdown-body">${renderMarkdownDocument(doc.content)}</div>`
@@ -843,11 +929,12 @@ export default function DocumentViewer({
                                                     sheetPath ? 'w-full' : showAsDocument ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
                                                 )}
                                                 data-document-id={doc.id}
+                                                data-card={doc.id}
                                             >
                                                 <div
                                                     className={cn(
                                                         'box-border rounded-sm flex flex-col',
-                                                        sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm',
+                                                        sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] max-md:p-4 bg-white shadow-sm',
                                                     )}
                                                     style={showAsDocument ? undefined : {
                                                         backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 297mm, rgba(0,0,0,0.06) 297mm, rgba(0,0,0,0.06) 298mm)',
@@ -904,7 +991,7 @@ export default function DocumentViewer({
                                                             insertedSelectionsCount={insertedSelectionsCount}
                                                         />
                                                     ) : (
-                                                        textView(doc)
+                                                        <PageOrText state={pageState} onRetry={() => retryPage(doc.id)}>{textView(doc)}</PageOrText>
                                                     )}
                                                 </div>
                                             </div>

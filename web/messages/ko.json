@@ -4017,6 +4017,12 @@
     "removeAppTitle": "이 Veyllo App을 제거할까요?",
     "removeAppConfirm": "{model}의 Veyllo App을 제거할까요? 바로 접근할 수 없게 되고 다시 페어링해야 해요."
   },
+  "documentViewer": {
+    "pageLoading": "페이지를 불러오는 중…",
+    "pageLater": "지금은 페이지를 표시할 수 없습니다. 아래에 문서의 텍스트가 있습니다.",
+    "pageGone": "이 파일은 더 이상 표시할 수 없습니다. 아래에 저장된 텍스트가 있습니다.",
+    "retry": "다시 시도"
+  },
   "spreadsheet": {
     "download": "다운로드",
     "downloadTitle": "{name} 다운로드",

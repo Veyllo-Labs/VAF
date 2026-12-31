@@ -146,6 +146,7 @@ jobs:
           tests/test_own_web_ui.py
           tests/test_ui_try.py
           tests/test_http_routes_promised.py
+          tests/test_attachment_page_web.py
           tests/test_dialog_focus_web.py
           tests/test_live_view_web.py
           tests/test_playwright_browsers_pass_through.py

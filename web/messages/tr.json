@@ -4017,6 +4017,12 @@
     "removeAppTitle": "Bu Veyllo App kaldırılsın mı?",
     "removeAppConfirm": "{model} üzerindeki Veyllo App kaldırılsın mı? Erişimini hemen kaybeder ve yeniden eşleşmesi gerekir."
   },
+  "documentViewer": {
+    "pageLoading": "Sayfa yükleniyor…",
+    "pageLater": "Sayfa görünümü şu anda kullanılamıyor. Belgenin metni aşağıda.",
+    "pageGone": "Dosya artık gösterilemiyor. Kaydedilmiş metni aşağıda.",
+    "retry": "Tekrar dene"
+  },
   "spreadsheet": {
     "download": "İndir",
     "downloadTitle": "{name} dosyasını indir",

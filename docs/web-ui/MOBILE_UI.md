@@ -61,6 +61,10 @@ separator, the "Attachments" chip and the file name are `max-md:hidden`, which l
 and the notice. Without a notice the row keeps its old classes, so the desktop is unchanged;
 the same wrap still clips the title of the plain "Ready" row at 390 px, as it did before.
 
+A document shown as text (no page, or the page could not be loaded) lies on a sheet with 25 mm of
+margin; below `md` it is `max-md:p-4`, because the desktop margin left 100 px for the text at
+390 px and the button of the notice above it stood out of its box.
+
 The page's passing toast (`downloadToast` in `page.tsx`: model download, speech busy, the
 preview busy notice) is `fixed left-1/2 -translate-x-1/2` with no width, so a fixed box at
 `left: 50%` only had the right half of a phone as room: the 70-character preview notice

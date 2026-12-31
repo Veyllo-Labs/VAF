@@ -33,7 +33,7 @@ import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineR
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
 import { refusalText as apiRefusalText } from '@/lib/apiRefusal';
 import {
-    answeredPanel, changedPanel, documentsToSend, mustSend, openedFileId, restoredPanel, withOpenedFile,
+    answeredPanel, changedPanel, documentsToSend, mustSend, openedFileId, restoredPanel, withOpenedFile, withPage,
     type AnsweredDocument, type DocumentPanel,
 } from '@/lib/sidebarDocuments';
 import { refusalText } from '@/lib/wsRefusal';
@@ -4529,6 +4529,13 @@ function VAFDashboardContent() {
             return { ...prev, [sessionId]: next };
         });
     }, [defaultViewerState]);
+
+    /** The page loaded for a document of this chat. It is another function for every chat, so an
+     *  answer is put into the chat it was asked for (`onPageLoaded` in DocumentViewer). */
+    const handleDocumentPageLoaded = useCallback((id: string, path: string, data: string) => {
+        if (!currentSessionId) return;
+        setDocumentViewerStateForSession(currentSessionId, prev => ({ ...prev, documents: withPage(prev.documents, id, path, data) }));
+    }, [currentSessionId, setDocumentViewerStateForSession]);
 
     /** Tells the server the documents of this chat. False when nothing could be sent. */
     const sendSidebarDocuments = useCallback((documents: DocumentViewerDoc[]) => {
@@ -13030,6 +13037,7 @@ function VAFDashboardContent() {
                                     previewNotice={docPreviewNotice}
                                     onDownload={safeDownloadFile}
                                     onEditSpreadsheet={openSpreadsheetEditor}
+                                    onPageLoaded={handleDocumentPageLoaded}
                                     canClose={!isIndexing}
                                     onLearnDocument={(name, id) => {
                                         if (ws && currentSessionId) {

@@ -4017,6 +4017,12 @@
     "removeAppTitle": "Remove this Veyllo App?",
     "removeAppConfirm": "Remove the Veyllo App on {model}? It loses access at once and must pair again."
   },
+  "documentViewer": {
+    "pageLoading": "Loading the page…",
+    "pageLater": "The page view is not available right now. The text of the document is below.",
+    "pageGone": "The file can no longer be shown. Its saved text is below.",
+    "retry": "Try again"
+  },
   "spreadsheet": {
     "download": "Download",
     "downloadTitle": "Download {name}",

@@ -4017,6 +4017,12 @@
     "removeAppTitle": "このVeyllo Appを削除しますか？",
     "removeAppConfirm": "{model}のVeyllo Appを削除しますか？すぐにアクセスできなくなり、もう一度ペアリングが必要です。"
   },
+  "documentViewer": {
+    "pageLoading": "ページを読み込んでいます…",
+    "pageLater": "現在、ページを表示できません。下に文書のテキストを表示しています。",
+    "pageGone": "このファイルは表示できなくなりました。下に保存済みのテキストを表示しています。",
+    "retry": "再試行"
+  },
   "spreadsheet": {
     "download": "ダウンロード",
     "downloadTitle": "{name}をダウンロード",

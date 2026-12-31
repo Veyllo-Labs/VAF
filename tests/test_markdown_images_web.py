@@ -776,7 +776,7 @@ def test_a_markdown_file_holding_an_html_document_stays_markdown():
     assert (md_doc, markdown_doc, html_doc, txt_doc) == (False, False, True, True)
     # The viewer chooses the HTML frame through this one helper.
     viewer = _source(DOC_VIEWER)
-    assert viewer.count("const htmlContent = isHtmlDocument(doc) ? extractHtmlContent(doc.content ?? '') : null;") == 1
+    assert viewer.count("isHtmlDocument(doc) ? extractHtmlContent(doc.content ?? '') : null;") == 1
     assert viewer.count("extractHtmlContent(") == 3  # the definition, isHtmlDocument, the viewer
 
 

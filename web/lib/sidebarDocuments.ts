@@ -107,6 +107,16 @@ export function restoredPanel(prev: DocumentPanel, contents: AnsweredDocument[])
     return { isOpen: true, documents: contents.map(entry => ({ ...answered(entry), saved: true })) };
 }
 
+/** The documents with the PDF loaded for one of them (`attachmentPage.ts`). It belongs to the
+ *  document of that `id` and `path` that has no file yet: one removed meanwhile stays away, and
+ *  one that was attached or opened again keeps its own. */
+export function withPage(
+    documents: DocumentViewerDocument[], id: string, path: string, data: string,
+): DocumentViewerDocument[] {
+    return documents.map(doc => (doc.id === id && doc.path === path && doc.data == null
+        ? { ...doc, data, mimeType: 'application/pdf' } : doc));
+}
+
 /** Whether the server has to be told the list. `synced`: it was, since this chat was opened. */
 export function mustSend({ documents, unsent }: DocumentPanel, synced: boolean): boolean {
     return !!unsent || (!synced && !documents.every(doc => doc.saved));

@@ -1571,7 +1571,8 @@ def _transpiled(path: Path) -> str:
         pytest.skip("node or web/node_modules/typescript is not installed")
     script = ("const ts = require(process.argv[1]);"
               "const src = require('fs').readFileSync(process.argv[2], 'utf8');"
-              "process.stdout.write(ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+              "process.stdout.write(ts.transpileModule(src, {fileName: process.argv[2],"
+              " compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,"
               " target: ts.ScriptTarget.ES2019}}).outputText);")
     res = subprocess.run(["node", "-e", script, str(_TS), str(path)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr

@@ -79,6 +79,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   error answers of `/api/whatsapp/qr`, carry a `code` and its values next to the English text. A
   request the sign-in turns away before the routes (401, 403) has none. An admin's start or restart
   names the accounts it left out in `refused_accounts` (`docs/integrations/WHATSAPP_INTEGRATION.md`).
+- `vaf automation trash` and `vaf automation restore` bring back deleted automations. One deleted in
+  the terminal is now in its owner's trash.
 
 ### Changed
 
@@ -204,6 +206,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - On a phone or tablet the buttons of the workspace window and of the document editors are large
   enough for a finger. On a phone the format tools are one row you can scroll sideways, and Save,
   Print and PDF stay in view.
+- When an automation hands work to a coding, research, file or document agent, you now get the result
+  when it is ready.
+- Results of helpers that finished before a restart are delivered afterwards, for up to seven days.
+- A room message that arrives while the automation it starts is still running is handled right after
+  that run.
+- An unreadable room no longer keeps automations in other rooms from starting.
+- Long automation results arrive in full.
+- The agent sees when a daily automation failed today.
 - When a long Telegram message with a file breaks off, VAF tells you up to where it arrived, and the
   chat history holds only what arrived. A large file after a long text no longer runs into the time
   limit of 120 seconds.

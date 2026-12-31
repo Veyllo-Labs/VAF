@@ -1386,9 +1386,9 @@ names no session pending (logged once as `[DRAIN] no chat for this result`) and 
 state in no chat's window, because the only chat it could pick is the one the worker held last,
 any account's. No other lane takes it either: a turn that serves no chat (a scheduled automation
 of any account) takes only the results of tasks it started itself
-(`SubAgentIPC.get_pending_results_for`). The queue is cleared at the next start, which discards
-it. Delivering it into its room is not built yet. The room's working memory is kept while the
-room exists and is not closed; after that it ages out with `gc_max_age_hours`, like a chat's.
+(`SubAgentIPC.get_pending_results_for`). The next start discards it. Delivering
+it into its room is not built yet. The room's working memory is kept while the room exists and
+is not closed; after that it ages out with `gc_max_age_hours`, like a chat's.
 
 **Retrieval.** The turn is given what this account already knows, through
 `turn_memory_context` - the same primitive the chat queue, automations and thinking runs

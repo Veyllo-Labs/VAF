@@ -39,7 +39,8 @@ document is used in the first two (separate-process) modes:
 | **CLI** (terminal session) | a new **terminal window** running `vaf subagent run …` | No - result picked up via IPC on the next turn (poll; no backend to push to) |
 | **WebUI / desktop app** | a **piped child process** (no visible terminal); the parent drains its stdout (`stderr` is merged in) | No, but the result is **pushed back immediately** (see *Result push* below), so the main agent reacts as soon as the sub-agent finishes, not only on your next message |
 | **Inside a workflow, `run_temp`** (`create_agent_workflow`) | a **killable child process** per heavy step: `engine.execute(..., wait_for_subagents=True)` spawns the tools in `SPAWNABLE_STEP_TOOLS` (coding, research, document, librarian, browser) and waits for their IPC result, bounded and stop-aware. `browser_agent` spawns through `VAF_SPAWN_BROWSER_SUBAGENT`, which `BrowserAgentTool.run` reads | Yes - the step waits (so step N can feed step N+1) |
-| **Inside a workflow, every other lane** (automations, resumed runs, `vaf workflow`) | `wait_for_subagents` stays off. The three `SUBAGENT_STEP_TOOLS` (coding, librarian, research) run **in-process**: the engine sets `VAF_IN_SUBAGENT_TERMINAL=1` to avoid nested spawns. A tool that spawns on its own (`document_agent`) hands off asynchronously and the run pauses until the drain resumes it | In-process steps: yes. A hand-off: the run pauses, the turn does not wait |
+| **Inside a workflow, an automation's run** | the three `SUBAGENT_STEP_TOOLS` run in-process, as in the next row. A tool that spawns on its own (`document_agent`) spawns its child, and the engine waits for that child's result (`in_automation_run()` at the pause point, then `_await_subagent`, bounded and stop-aware): nobody could go on with a paused run of an automation, whose record names no chat | Yes - the step waits |
+| **Inside a workflow, every other lane** (resumed runs, `vaf workflow`) | `wait_for_subagents` stays off. The three `SUBAGENT_STEP_TOOLS` (coding, librarian, research) run **in-process**: the engine sets `VAF_IN_SUBAGENT_TERMINAL=1` to avoid nested spawns. A tool that spawns on its own (`document_agent`) hands off asynchronously and the run pauses until the drain resumes it | In-process steps: yes. A hand-off: the run pauses, the turn does not wait |
 
 The ASCII diagrams below depict the **CLI terminal** mode. In WebUI/desktop the "Separate
 Terminal" box is a piped child process without a window; an in-process workflow step has no
@@ -155,8 +156,18 @@ active **push**, modelled on the harness `<task-notification>`:
   the next push). Before, a pass took every chat's results and wrote all their texts into one
   summary on the last result's chat, bound as its owner, so one account could read another's
   results.
-- A result that names no session (started in an agent room's turn, which carries the room
-  instead, or by a scheduled automation) is delivered into no chat. The drain leaves it pending,
+- **A result an automation ordered goes to that automation's account.** A scheduled run serves no
+  chat, so its helpers' records name none. When the run's turn is over, `run_task` marks the
+  helpers it leaves behind (`SubAgentIPC.mark_automation`: the automation's id, name and
+  `user_scope_id`, in `SubAgentTask.automation`), and the drain hands a finished record that
+  carries the mark to `automation.deliver_helper_result`, the automation's own way to the
+  account's chat and messenger, without a model turn. Marked at the end of the turn and not at
+  the spawn: until then the turn may still take the result into its own answer. Taking the result
+  out of the queue (`consume_result`) is the claim, before anything is sent, so of two drains one
+  delivers; a stop between the two loses that one result, the other order would deliver it twice.
+  An account without access (`account_stands`) gets nothing, and the result is dropped.
+- A result that names neither a session nor an automation (started in an agent room's turn, which
+  carries the room instead) is delivered into no chat. The drain leaves it pending,
   logged once as `[DRAIN] no chat for this result`, and shows its running state in no chat's
   window; it used to go to the chat the worker had loaded last, any account's (measured: a room's
   coder result in another account's chat, and with a contact's turn last, the contact's). No
@@ -164,7 +175,7 @@ active **push**, modelled on the harness `<task-notification>`:
   terminal's own check) asks `SubAgentIPC.get_pending_results_for`, which hands a turn its own
   chat's results and, when it serves no chat, only the tasks it started itself. Before, a turn
   with no session (a scheduled automation, any account's) took every pending result, a room's
-  included, into its own prompt. The queue is cleared at the next start, which discards it.
+  included, into its own prompt. The next start discards it.
 - A chat that is gone (deleted while its sub-agent ran) or cannot be read gets no summary turn:
   bound as nobody, the turn would have run with the machine owner's freedoms. An account that
   no longer stands (`revocation.account_stands`) gets none either.
@@ -937,7 +948,17 @@ app attached to the service (`vaf run` while one runs) never runs it. It never r
 switch (the terminal app's `session <id>`, a web chat switch, `vaf.Agent.load_session_context`
 or `new_session`): the queue is shared under the VAF home, so on a switch in a process that
 shares it with VAF's server it would end other chats' and other accounts' running work.
-The web server and the queue runner never call it.
+The web server and the queue runner never call it. What the service still delivers at its next
+start (below) stays: a finished result that names a chat or an automation, an automation's own
+tasks, and a paused workflow that waits for a kept result.
+
+**What a start of the service keeps:** the runner's first worker clears what no process works on
+any more (`SubAgentIPC.clear_unfinished`): every pending and active task, and every result that
+names neither a chat nor an automation. A finished result (`completed` or `failed`) of a chat or
+an automation stays and the drain delivers it, with the paused workflow that waits for it, so
+what was finished before a restart or while VAF was off is not lost. Results older than seven days
+(`RESULT_KEEP_HOURS`) go first. A `timeout` record does not stay: a clean-up wrote it about work
+that never ended. One log line says what was kept and dropped.
 
 ---
 
@@ -977,7 +998,7 @@ output. A paused run is **not** a failed run: the engine returns
 | Execution mode | What happens when the awaited sub-agent reports back |
 |---|---|
 | Interactive CLI (`vaf run`) | The TUI drain claims the record and runs the remaining steps in the foreground. |
-| Web UI / headless (tray, messengers, automations) | The result drain closes the run when the awaited step was the **last** one. That is pure bookkeeping, so it is safe to do inline. |
+| Web UI / headless (tray, messengers) | The result drain closes the run when the awaited step was the **last** one. That is pure bookkeeping, so it is safe to do inline. |
 
 A run in the Web UI that still has steps **ahead** of the awaited one is deliberately not
 continued from the drain, and its record is left intact. Running those steps there was

@@ -51,6 +51,7 @@ class FakeDocker:
         self.shares_kernel = True
         self.fail_stop = False     # `stop` and `kill` leave the container running
         self.fail_rm = False       # `rm -f` leaves the container listed
+        self.fail_volume_rm = False  # docker keeps the volume
         self.silent = False        # `inspect` for the state and process gets no answer
         self.identity_calls = []
 
@@ -134,7 +135,13 @@ class FakeDocker:
                 self.volumes[args[-1]] = self._labels(args)
                 return _done(0)
             if sub == "rm":
-                return _done(0) if self.volumes.pop(args[-1], None) is not None else _done(1, "", "no such volume")
+                if self.fail_volume_rm:
+                    return _done(1, "", "remove volume: volume is in use")
+                # `--force` answers 0 for a volume that is not there.
+                there = self.volumes.pop(args[-1], None) is not None
+                return _done(0) if there or "-f" in args else _done(1, "", "no such volume")
+            if sub == "inspect":
+                return _done(0, "[]") if args[2] in self.volumes else _done(1, "", "no such volume")
             if sub == "ls":
                 rows = [f"{n}\t{l.get(LABEL + '.id', '')}" for n, l in self.volumes.items()
                         if self._match(l, self._filters(args))]

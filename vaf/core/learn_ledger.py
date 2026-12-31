@@ -36,7 +36,7 @@ import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
 
 LEDGER_VERSION = 1
 LEDGER_RETENTION_DAYS = 30
@@ -182,6 +182,35 @@ class LearnLedger:
         self.batches.sort(key=lambda b: b.index)
         self.section_count = max(self.section_count, batch.section_start + batch.sections)
         self.save()
+
+
+def forget_account(is_theirs: Callable[[Any], bool], user_scope_id: str) -> None:
+    """Remove the ledgers of an account that is deleted for good. ``is_theirs`` answers for the
+    scope a ledger names; the eight digits in a file's name can be another account's. One that
+    has those digits and cannot be read raises, after the others are gone."""
+    from vaf.core.platform import Platform
+    from vaf.core.secure_store import read_past_a_writer
+    folder = Path(Platform.vaf_dir()) / "subagent_queue" / "learn_ledgers"
+    digits = LearnLedger._key("", user_scope_id)
+    unreadable = 0
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return
+    for name in names:
+        if not name.endswith((".json", ".json.tmp")):
+            continue
+        try:
+            scope = json.loads(read_past_a_writer(folder / name)).get("user_scope_id")
+        except FileNotFoundError:
+            continue
+        except Exception:                                                 # noqa: BLE001
+            unreadable += name.removesuffix(".tmp").endswith(digits)
+            continue
+        if is_theirs(scope):
+            (folder / name).unlink(missing_ok=True)
+    if unreadable:
+        raise ValueError(f"{unreadable} of them cannot be read, so it is not known whose they are")
 
 
 def sweep_stale_ledgers(max_age_days: int = LEDGER_RETENTION_DAYS) -> int:

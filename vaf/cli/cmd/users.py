@@ -30,7 +30,7 @@ token is the security event `program_token_created`, which names the proof.
 
 `delete NAME` deletes an account and asks what becomes of its data: kept (the default), or deleted
 for good (`--delete-data`), which has the name typed again. `kept` lists the deleted accounts whose
-data is still there and `delete-kept NUMBER` deletes that of one of them. A person at the terminal
+data is still there and `delete-kept CODE` deletes that of one of them. A person at the terminal
 and the admin password, as above. A running VAF does the work through its own route, because only
 it can stop the account's turns and sockets; without one this command calls the same function
 itself (vaf/auth/user_admin.py). Any other failure changes nothing, except that an answer that
@@ -561,16 +561,24 @@ def _ask_service(method: str, path: str, **params) -> Optional[dict]:
         if isinstance(e, requests.ConnectTimeout):
             raise _Refused("VAF is running but does not answer. Nothing was changed; restart VAF "
                            "and run the command again.") from e
-        raise _Refused(f"VAF gave no answer ({type(e).__name__}), so it is not known whether "
-                       "something was deleted. `vaf users list` and `vaf users kept` show it.") from e
+        raise _unknown(f"VAF gave no answer ({type(e).__name__})") from e
     try:
         body = r.json()
     except ValueError:
-        body = {}
-    if r.status_code == 200 and isinstance(body, dict):
+        body = None
+    body = body if isinstance(body, dict) else {}
+    if r.status_code == 200 and body.get("data") in ("kept", "deleted", "partly_deleted") \
+            and isinstance(body.get("left"), list):
         return body
-    detail = body.get("detail") if isinstance(body, dict) else ""
-    raise _Refused(str(detail or f"VAF answered {r.status_code}. Nothing was changed."))
+    if r.status_code != 200 and isinstance(body.get("detail"), str) and body["detail"]:
+        raise _Refused(body["detail"])
+    raise _unknown(f"VAF's answer says nothing (status {r.status_code})")
+
+
+def _unknown(why: str) -> _Refused:
+    """No answer, or one that is not VAF's (a proxy's page): the deletion may still be going on."""
+    return _Refused(f"{why}, so it is not known whether something was deleted. `vaf users list` "
+                    "and `vaf users kept` show it.")
 
 
 def _typed_the_name(name: str) -> bool:
@@ -585,8 +593,11 @@ def _typed_the_name(name: str) -> bool:
 
 
 _GOES_FOR_GOOD = ("Everything the account stored is deleted: chats, files with its project folder, "
-                  "mail, calendar, contacts and memories. What it wrote in rooms other people are "
-                  "in stays, and so do backups and log entries.")
+                  "mail, calendar, contacts and memories. A room somebody else is in stays with "
+                  "what it wrote there, also when that is only a guest from another computer. "
+                  "Backups and log entries stay as well.")
+_GOES_BY_NAME = ("This account was deleted by an earlier version of VAF. What is stored under its name "
+                 "is deleted; nothing else of it is known. Backups and log entries stay.")
 
 
 def _wants_the_data_gone() -> Optional[bool]:
@@ -618,6 +629,8 @@ def _say_what_happened(name: str, report: dict, later: bool = False) -> None:
         print(_ascii(f"  still there: {row.get('what')} ({row.get('why')})"))
     if data == "partly_deleted":
         print("VAF tries again when it starts, and `vaf users delete-kept` does too.")
+    elif any(not row.get("shared") for row in left):
+        print("VAF tries again when it starts.")
 
 
 @app.command("delete")
@@ -677,8 +690,8 @@ def delete_user(
                 delete_data=delete_data, by="a terminal on this machine")
 
     try:
-        report = _ask_service("DELETE", f"/api/users/{user_id}",
-                              data="delete" if delete_data else "keep")
+        report = _ask_service("DELETE", f"/api/users/{user_id}", **(
+            {"data": "delete", "name": name} if delete_data else {"data": "keep"}))
         if report is None:
             report = asyncio.run(_here())
     except (_Refused, user_admin.UserAdminError) as e:
@@ -692,6 +705,11 @@ def delete_user(
         _no_account(username, any_more=True)
         raise typer.Exit(1)
     _say_what_happened(name, report)
+
+
+# How much of an entry's id the list shows: a place in the list would be another entry's as soon
+# as one more account is deleted.
+_CODE = 8
 
 
 def _kept_entries() -> list:
@@ -714,18 +732,19 @@ def list_kept():
     if not rows:
         UI.info("No data of deleted accounts.")
         return
-    for number, row in enumerate(rows, 1):
+    for row in rows:
         state = {"kept": "data kept", "ending": "deletion of the account not finished",
                  "deleting": "deletion of the data not finished"}.get(row["state"], row["state"])
-        print(f"{number}  {_ascii(row['name']) or '-'}, deleted {_day(row['at'])}, {state}")
+        print(f"{row['id'][:_CODE]}  {_ascii(row['name']) or '-'}, deleted {_day(row['at'])}, {state}")
         for left in row["left"]:
-            print(_ascii(f"     still there: {left.get('what')} ({left.get('why')})"))
-    print("`vaf users delete-kept NUMBER` deletes the data of one of them for good.")
+            print(_ascii(f"          still there: {left.get('what')} ({left.get('why')})"))
+    print("`vaf users delete-kept CODE` deletes the data of one of them for good; the code is the "
+          "first word of its line.")
 
 
 @app.command("delete-kept")
 def delete_kept(
-    number: int = typer.Argument(..., help="The number `vaf users kept` shows"),
+    code: str = typer.Argument(..., help="The code `vaf users kept` shows, like 3f9a12c4"),
     recovery_key: bool = typer.Option(False, "--recovery-key",
                                       help="Prove it with the recovery key from VAF-BackThisUp.md "
                                            "instead of the admin password"),
@@ -734,19 +753,18 @@ def delete_kept(
     if not _proof(recovery_key, "deletion of kept data", "Nothing was deleted."):
         raise typer.Exit(1)
     rows = _kept_entries()
-    if not 1 <= number <= len(rows):
-        UI.error(f"There is no number {number}. `vaf users kept` shows the numbers.")
+    wanted = code.strip().lower()
+    found = [r for r in rows if len(wanted) >= _CODE and r["id"].startswith(wanted)]
+    if len(found) != 1:
+        UI.error(f"There is no entry {_ascii(code)}. `vaf users kept` shows the codes.")
         raise typer.Exit(1)
-    row = rows[number - 1]
+    row = found[0]
     if not row["can_be_deleted"]:
         from vaf.auth.user_admin import OWNERS_DATA
         UI.error(OWNERS_DATA)
         raise typer.Exit(1)
     print(f"The data of {_ascii(row['name'])}, deleted {_day(row['at'])}.")
-    print(_GOES_FOR_GOOD)
-    if row["name_only"]:
-        print("This account was deleted by an earlier version of VAF. Only what is stored under its "
-              "name is known and deleted.")
+    print(_GOES_BY_NAME if row["name_only"] else _GOES_FOR_GOOD)
     if not _typed_the_name(row["name"]):
         UI.info("Cancelled. Nothing was deleted.")
         raise typer.Exit(0)
@@ -754,10 +772,11 @@ def delete_kept(
 
     async def _here():
         import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
-        return await user_admin.delete_kept_data(row["id"], by="a terminal on this machine")
+        return await user_admin.delete_kept_data(row["id"], name=row["name"],
+                                                 by="a terminal on this machine")
 
     try:
-        report = _ask_service("DELETE", f"/api/users/ended/{row['id']}")
+        report = _ask_service("DELETE", f"/api/users/ended/{row['id']}", name=row["name"])
         if report is None:
             report = asyncio.run(_here())
     except (_Refused, user_admin.UserAdminError) as e:

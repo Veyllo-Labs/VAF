@@ -8,11 +8,29 @@ Used to inject "Last user interaction: X min ago via Telegram; currently in WebU
 """
 from pathlib import Path
 from typing import Any, Dict, Optional
+import functools
 import json
+import threading
 import time
 import re
 
 from vaf.core.platform import Platform
+
+# The files in the data folder that hold one entry per account (this one and the thinking_*.json of
+# vaf/core/thinking_mode.py) are read, changed and written back whole. Whoever does that holds this
+# lock from the read to the write, the deletion of an account included (vaf/core/account_data.py),
+# or one account's older copy is written over what another just stored. In this process only: the
+# server is the one that writes them, and a deletion in the terminal runs there when it is up.
+SCOPE_FILES = threading.RLock()
+
+
+def writes_scope_files(fn):
+    """The function holds `SCOPE_FILES` from its first line to its last."""
+    @functools.wraps(fn)
+    def held(*args, **kwargs):
+        with SCOPE_FILES:
+            return fn(*args, **kwargs)
+    return held
 
 
 PREVIEW_MAX_CHARS = 80
@@ -39,6 +57,7 @@ def _sanitize_preview(text: str, max_len: int = PREVIEW_MAX_CHARS) -> str:
     return (one_line[:max_len] + "…") if len(one_line) > max_len else one_line
 
 
+@writes_scope_files
 def update_last_interaction(
     user_scope_id: Optional[Any] = None,
     source: str = "web",

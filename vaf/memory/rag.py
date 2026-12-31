@@ -1635,11 +1635,20 @@ async def delete_account_memories(user_scope_id: Any) -> int:
 
 def forget_compaction_state(session_ids: List[str]) -> None:
     """These chats are gone from their place: a new chat that gets such an id counts its turns
-    from the start, and the old number would keep it from being summarized until it passed it."""
-    state = _load_compaction_state()
+    from the start, and the old number would keep it from being summarized until it passed it.
+    Raises when the file is there and cannot be read or written."""
+    import json
+    from vaf.core.secure_store import atomic_write_bytes, read_past_a_writer
+    path = Path(Config.APP_DIR) / "compaction_state.json"
+    try:
+        state = json.loads(read_past_a_writer(path))
+    except FileNotFoundError:
+        return
+    if not isinstance(state, dict):
+        raise ValueError(f"{path.name} does not hold the state of the chats")
     kept = {sid: turn for sid, turn in state.items() if sid not in set(session_ids)}
     if len(kept) != len(state):
-        _save_compaction_state(kept)
+        atomic_write_bytes(path, json.dumps(kept, indent=2).encode("utf-8"), keep_mode=True)
 
 
 def _compaction_log(message: str, session_id: str = "", **kwargs: Any) -> None:

@@ -21,6 +21,7 @@ from vaf.core.identity_binding import (
     bind_identity,
     resolve_scope_identity,
 )
+from vaf.core.last_interaction import SCOPE_FILES, writes_scope_files
 from vaf.core.platform import Platform
 from vaf.core.channels import ALL_SEND_TOOLS, CHAT_CHANNELS, channel_label
 from vaf.core.completion import HISTORY_PLACEHOLDERS
@@ -132,6 +133,7 @@ def _save_locks(data: Dict[str, dict]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+@writes_scope_files
 def acquire_lock(user_scope_id: Optional[str], max_duration_minutes: int = 30) -> Optional[str]:
     """
     Acquire lock for this user. Returns run_id if acquired, None if already locked.
@@ -158,6 +160,7 @@ def acquire_lock(user_scope_id: Optional[str], max_duration_minutes: int = 30) -
     return run_id
 
 
+@writes_scope_files
 def release_lock(user_scope_id: Optional[str]) -> None:
     """Release lock for this user."""
     key = _key(user_scope_id)
@@ -187,6 +190,7 @@ def _last_completed_path() -> Path:
     return Platform.data_dir() / LAST_COMPLETED_FILENAME
 
 
+@writes_scope_files
 def _set_last_run_completed(user_scope_id: Optional[str]) -> None:
     """Record that a thinking run just finished for this user."""
     path = _last_completed_path()
@@ -233,6 +237,7 @@ def _load_run_seq() -> Dict[str, int]:
         return {}
 
 
+@writes_scope_files
 def next_run_seq(user_scope_id: Optional[str]) -> int:
     """Increment and return this user's monotonic thinking-run sequence number (called at run start)."""
     key = _key(user_scope_id)
@@ -274,6 +279,7 @@ def _load_declined(user_scope_id: Optional[str]) -> List[Dict[str, str]]:
         return []
 
 
+@writes_scope_files
 def _save_declined_entry(user_scope_id: Optional[str], question: str, user_reply: str) -> None:
     """Add a declined question to the persistent log."""
     path = _declined_path()
@@ -361,6 +367,7 @@ def _is_presence_ack(text: str) -> bool:
     return t in acks
 
 
+@writes_scope_files
 def set_waiting_for_reply(
     user_scope_id: Optional[str],
     username: str,
@@ -421,6 +428,7 @@ def _save_last_reply(data: Dict[str, dict]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+@writes_scope_files
 def clear_waiting_for_reply(
     user_scope_id: Optional[str],
     user_reply_text: Optional[str] = None,
@@ -476,6 +484,7 @@ def _end_chase_for_fyi(user_scope_id: Optional[str]) -> None:
         logger.debug("Thinking: could not end the chase for an FYI: %s", e)
 
 
+@writes_scope_files
 def end_reply_chase(user_scope_id: Optional[str]) -> None:
     """Stop CHASING an unanswered question, but keep the record so a late reply is still understood.
 
@@ -509,6 +518,7 @@ def chase_is_active(entry: Optional[Dict[str, Any]]) -> bool:
     return bool(entry) and not entry.get("chase_ended_at_ts")
 
 
+@writes_scope_files
 def get_waiting_for_reply(user_scope_id: Optional[str]) -> Optional[Dict[str, Any]]:
     """Return waiting state for this user or None.
 
@@ -541,6 +551,7 @@ def get_waiting_for_reply(user_scope_id: Optional[str]) -> Optional[Dict[str, An
     return entry
 
 
+@writes_scope_files
 def get_and_clear_last_reply(user_scope_id: Optional[str]) -> Optional[str]:
     """
     Return the saved user reply preview for the next thinking run, then remove it (one-time use).
@@ -588,6 +599,7 @@ def _save_last_session_ids(data: Dict[str, str]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+@writes_scope_files
 def set_last_thinking_session_id(user_scope_id: Optional[str], session_id: str) -> None:
     """Record the thinking session id for this user so the next user reply can be attached to it in the UI."""
     key = _key(user_scope_id)
@@ -596,6 +608,7 @@ def set_last_thinking_session_id(user_scope_id: Optional[str], session_id: str) 
     _save_last_session_ids(data)
 
 
+@writes_scope_files
 def get_and_clear_last_thinking_session_id(user_scope_id: Optional[str]) -> Optional[str]:
     """Return the last thinking session id for this user and remove it (used when saving a reply to that session)."""
     key = _key(user_scope_id)
@@ -634,6 +647,7 @@ def get_user_reply_for_session(session_id: str) -> Optional[Dict[str, Any]]:
     return data.get(str(session_id))
 
 
+@writes_scope_files
 def pop_user_reply_for_session(session_id: str) -> Optional[Dict[str, Any]]:
     """Return and remove the stored user reply for this thinking session, if any."""
     if not session_id or not str(session_id).strip().startswith("thinking_"):
@@ -799,15 +813,16 @@ def _process_waiting_reply(user_scope_id: Optional[str]) -> str:
         if ch in CHAT_CHANNELS and not w.get("escalated_to_web"):
             esc_sid = _escalate_question_to_web(user_scope_id, w, ch)
             if esc_sid:
-                data = _load_waiting()
-                key = _key(user_scope_id)
-                if key in data:
-                    data[key]["channel"] = "web"
-                    data[key]["escalated_to_web"] = True
-                    data[key]["session_id"] = esc_sid
-                    data[key]["question_sent_at_ts"] = now  # fresh web window
-                    data[key]["nudge_sent_at_ts"] = None
-                    _save_waiting(data)
+                with SCOPE_FILES:
+                    data = _load_waiting()
+                    key = _key(user_scope_id)
+                    if key in data:
+                        data[key]["channel"] = "web"
+                        data[key]["escalated_to_web"] = True
+                        data[key]["session_id"] = esc_sid
+                        data[key]["question_sent_at_ts"] = now  # fresh web window
+                        data[key]["nudge_sent_at_ts"] = None
+                        _save_waiting(data)
                 logger.info("Thinking: %s question unanswered - escalated once to Web UI", ch)
                 return "skip"
             # No reachable web chat to escalate to - fall through and stop chasing.
@@ -827,11 +842,12 @@ def _process_waiting_reply(user_scope_id: Optional[str]) -> str:
             session_id=w.get("session_id"),
             channel=w.get("channel"),
         ):
-            data = _load_waiting()
-            key = _key(user_scope_id)
-            if key in data:
-                data[key]["nudge_sent_at_ts"] = now
-                _save_waiting(data)
+            with SCOPE_FILES:
+                data = _load_waiting()
+                key = _key(user_scope_id)
+                if key in data:
+                    data[key]["nudge_sent_at_ts"] = now
+                    _save_waiting(data)
         return "skip"
     return "skip"
 
@@ -2853,6 +2869,7 @@ def _turn_failed(agent: Any) -> bool:
         return True
 
 
+@writes_scope_files
 def mark_looked_at(user_scope_id: Optional[str], kind: str, tokens: List[str],
                    now: Optional[float] = None) -> None:
     """Keep `tokens` of one rung kind out of the next runs for that kind's TTL."""

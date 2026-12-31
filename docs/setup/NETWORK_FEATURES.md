@@ -374,7 +374,7 @@ Rejections from the layers above are recorded in an always-on security event log
 - **Deleting an account** is an administrator's, in the user table or in a terminal on the machine
   with `vaf users delete NAME`. It asks whether the data is kept (chosen beforehand) or deleted for
   good (`--delete-data`, and the name typed). `vaf users kept` lists what deleted accounts left,
-  `vaf users delete-kept NUMBER` deletes it. See "The end of an account" in
+  `vaf users delete-kept CODE` deletes it; the code is the first word of its line. See "The end of an account" in
   [USER_ISOLATION.md](../security/USER_ISOLATION.md#the-end-of-an-account).
 - **Tokens for programs**: the browser keeps no readable token, so a script or a program on
   another machine gets one of its own: in Settings, Account (`POST /api/auth/tokens` with a

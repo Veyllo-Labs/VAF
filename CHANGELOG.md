@@ -110,10 +110,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Deleting an account asks whether its data is kept or deleted for good. Kept data is listed below
   the user table, in Settings, Local Network, and can be deleted later; what could not be removed
   yet is named and can be tried again. Also in the terminal: `vaf users delete`, `kept` and
-  `delete-kept`. The data of the owner of the computer is never deleted with an account.
+  `delete-kept`. A room somebody else is in stays, a guest from another computer included. The data
+  of the owner of the computer is never deleted with an account.
 - For interfaces built on VAF: `DELETE /api/users/{id}` takes `data=keep` or `data=delete`. Without
-  it the data is kept, and the answer says so. `GET /api/users/ended` and the calls below it list
-  kept data, delete it and try again (wire contract `a0c04f4a6d88`). `docs/BUILD_YOUR_OWN_UI.md`
+  it the data is kept, and the answer says so. A deletion for good needs the account's name in the
+  request as well (`name`). `GET /api/users/ended` and the calls below it list
+  kept data, delete it and try again (wire contract `c6dfe0f68c89`). `docs/BUILD_YOUR_OWN_UI.md`
   says how to ask.
 - For applications built on VAF: `vaf.begin_account_end` takes `delete_data`, and
   `vaf.delete_kept_data` deletes kept data later (`docs/EMBEDDING.md`).

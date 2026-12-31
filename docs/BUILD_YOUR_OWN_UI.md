@@ -88,7 +88,9 @@ You get `{temp_token, user}`; go on with `setup-2fa`.
 Only if your interface manages accounts; an administrator's sign-in is needed.
 `DELETE /api/users/{id}?data=keep` or `?data=delete` deletes one. **Ask the person every time, with
 "keep" chosen beforehand,** and say before that a deletion for good takes chats, files, memories and
-the project folder and cannot be undone. Without `data` the data is kept.
+the project folder and cannot be undone. Without `data` the data is kept. With `data=delete` send the
+account's user name too, `&name=<username>`: without it, or with another one, nothing is deleted and
+the answer is 400 with the code `name_needed`. Take it from what the person confirmed.
 
 - `GET /api/users` has `data_can_be_deleted` in every row. Where it is false, offer only "keep": the
   data belongs to the owner of the computer.
@@ -96,11 +98,13 @@ the project folder and cannot be undone. Without `data` the data is kept.
   gone. Each row has `part`, for a text of your own (`sign_ins`, `connections`, `chats`, `rooms`,
   `browser`, `environments`, `memories`, `projects`, `files`, `other`), `what` and `why` in English,
   and `shared: true` when another account uses it too, so that it stays.
-- A refusal has a `code`: `own_account`, `last_admin`, `owners_data`, `end_not_recorded`,
-  `ended_accounts_unreadable`. No answer, 502 or 504 says nothing: the deletion goes on in VAF.
+- A refusal has a `code`: `own_account`, `last_admin`, `owners_data`, `name_needed`,
+  `end_not_recorded`, `ended_accounts_unreadable`, `not_finished` (something of it may be gone; read
+  the list again). No answer, 502 or 504 says nothing: the deletion goes on in VAF.
 - `GET /api/users/ended` lists the kept and the unfinished ones: `{accounts: [{id, name, at, state,
   left, can_be_deleted, name_only}]}`, `state` being `kept`, `ending` (access is left) or `deleting`
-  (data is left). `DELETE /api/users/ended/{id}` deletes one for good, or tries again;
+  (data is left). `DELETE /api/users/ended/{id}?name=<name of the entry>` deletes one for
+  good, or tries again, and needs the name in the same way;
   `POST /api/users/ended/retry` tries the unfinished ones again and deletes no kept data.
 - A new account can answer `code: "keyring_silent"` with `entries`, old connections whose passwords
   are in a keyring that does not answer. `POST /api/users/ended/forget-connection` with `{entry}`

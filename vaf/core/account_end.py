@@ -342,9 +342,16 @@ def _is_link(path: Path) -> bool:
 
 class _Folders:
     """Which entries of `users/` are nobody's any more. The keys of the standing accounts are
-    computed once, the file system is asked only about entries that could be the name's."""
+    computed once, the file system is asked only about entries that could be the name's. ``mine``
+    is the name that ended: a folder of exactly this name is not a folder of an account whose
+    name only looks alike ("Alice" and "alice", from before names were compared folded), unless
+    the file system says that both names open it. The machine owner's names are not judged so
+    finely, several lanes find them in any spelling."""
 
-    def __init__(self, standing: List[Standing]):
+    def __init__(self, standing: List[Standing], mine: str = ""):
+        self.mine = mine
+        self.exact = {s.name for s in standing[1:] if s.name and s.scope} - {
+            s.name for s in standing if s is standing[0] or not s.scope}
         self.forms = {s.name: _reduced(s.name) for s in standing if s.name}
         self.forms.setdefault(_OWNER_LEGACY_FOLDER, set())      # a folder, not an account
         self.names = list(self.forms)
@@ -364,20 +371,25 @@ class _Folders:
         their own link leads into it or through it, and so is a link. A link that only leads to
         somebody's folder is not that folder and may be renamed."""
         key = portable_name_key(path.name)
-        if key in self.owned:
-            return self.owned[key]
         link = _is_link(path)
+        alike = [name for name in self.names if portable_name_key(name) == key]
+        if alike and (path.name in alike or path.name != self.mine or link
+                      or not self.exact.issuperset(alike)):
+            return self.owned[key]
         for name in self.names:
             for spelling in {name} | self.forms[name]:
-                if portable_name_key(spelling) == key:
+                if spelling != name and portable_name_key(spelling) == key:
                     continue                    # one shared file, not the folder: `shares`
                 other = path.parent / spelling
                 try:
                     if (_leads_through(other, path) if _is_link(other)
                             else not link and os.path.samefile(other, path)):
                         return name
-                except (OSError, ValueError):
+                except (FileNotFoundError, NotADirectoryError, ValueError):
                     continue
+                except OSError:
+                    if name in alike:
+                        return name             # the file system does not say: it stays
         return None
 
     def shares(self, path: Path) -> Optional[str]:
@@ -425,10 +437,52 @@ def _leads_through(link: Path, entry: Path) -> bool:
     return False
 
 
+# An absolute path in a message, POSIX or Windows.
+_A_PLACE = re.compile(r"(?<![\w.])/[^/\s]+/|(?<!\w)[A-Za-z]:[\\/]|\\\\")
+
+
 def _why(e: BaseException) -> str:
     """The reason in words. An error without a text of its own (a store that does not decrypt
-    raises one) still says that something could not be read."""
-    return describe_error(e) or "it cannot be read"
+    raises one) still says that something could not be read. No folder of this machine: the
+    answer and the log of a deletion name none."""
+    text = describe_error(e, log=False) or "it cannot be read"
+    if _A_PLACE.search(text):
+        return f"it failed ({type(e).__name__})"
+    return text
+
+
+def is_there(path: Path) -> bool:
+    """Whether something is at `path`, a dangling link included. Only a missing entry is gone:
+    one that cannot be looked at raises, where `os.path.lexists` answers no."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def remove_whole(path: Path) -> None:
+    """Remove one entry of a store with everything in it, or raise what it was. A link that
+    leads to another place is left: removing it would hide what lies there, and that place is
+    not VAF's to empty. One to an entry beside it or to nothing is only a link."""
+    from vaf.core.verified_download import remove_tree_or_link
+    if not is_there(path):
+        return
+    if _is_link(path) and os.path.dirname(os.path.realpath(path)) != os.path.realpath(path.parent):
+        try:
+            os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        else:
+            raise AccountEndError("it is a link, and what lies at its other end was not removed")
+    try:
+        remove_tree_or_link(os.fspath(path))
+    except OSError as e:
+        if e.errno is not None:
+            raise
+        raise AccountEndError("something in it could not be removed") from None
+    if is_there(path):
+        raise AccountEndError("something in it could not be removed")
 
 
 def _left(what: str, why: str, file: str = "", entries: Iterable[str] = ()) -> Dict[str, Any]:
@@ -468,27 +522,111 @@ def _login_is_there(path: Path) -> bool:
     return not _is_link(path) and os.path.lexists(path / "whatsapp")
 
 
-def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str,
-                       login_may_run: bool) -> Tuple[List[Dict[str, str]], bool]:
+class _Claims:
+    """The other recorded ends a folder of `users/` belongs to as well.
+
+    A folder that had to stay because a standing account opens it is written into the entry
+    (``in_place``, "app/users/Alice", or with the file's name behind it when only that one file
+    was this account's as well). When that other account ends, the folder is set aside for both,
+    and `account_data._named_folders` removes it with the last of them. A folder of exactly the
+    name of a recorded end is that end's."""
+
+    def __init__(self, entry: Dict[str, Any], entries: Iterable[Dict[str, Any]]):
+        self.entry = entry
+        self.others = [e for e in entries if e["id"] != entry["id"]]
+
+    def named(self, name: str) -> Optional[Dict[str, Any]]:
+        """The latest other end of exactly this name; None for the name of the entry itself."""
+        if name == self.entry["name"]:
+            return None
+        return max((e for e in self.others if e["name"] == name),
+                   key=lambda e: e.get("at") or "", default=None)
+
+    def whole(self, label: str, path: Path) -> List[Dict[str, Any]]:
+        """Whose the folder itself is as well: written down, or reached by a link of theirs."""
+        found = []
+        for other in self.others:
+            for place in [*(other.get("in_place") or ()), *(other.get("folders") or ())]:
+                there, _, name = place.partition("/users/")
+                if there != label or not name or "/" in name:
+                    continue
+                mark = path.parent / name
+                try:
+                    theirs = mark == path or (_is_link(mark) and _leads_through(mark, path))
+                except (FileNotFoundError, NotADirectoryError):
+                    theirs = False
+                except OSError:
+                    theirs = True               # it cannot be told: it is theirs too
+                if theirs:
+                    found.append(other)
+                    break
+        return found
+
+    def of_file(self, place: str) -> List[Dict[str, Any]]:
+        return [o for o in self.others if place in (o.get("in_place") or ())]
+
+    def give(self, moved: str, name: str, others: Iterable[Dict[str, Any]], label: str) -> None:
+        """Write a folder that was set aside (`moved`) into the other ends it belongs to, and
+        take out what they said about it while it stood."""
+        for other in {o["id"]: o for o in others}.values():
+            other["folders"] = sorted({*(other.get("folders") or ()), moved})
+            stood = f"{label}/users/{name}"
+            other["in_place"] = [p for p in other.get("in_place") or ()
+                                 if p != stood and not p.startswith(f"{stood}/")]
+            for rows in ("left", "shared"):
+                if other.get(rows):
+                    other[rows] = [r for r in other[rows]
+                                   if not str(r.get("what") or "").endswith(f"users/{name}")]
+            _put(other)
+
+
+def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str, login_may_run: bool,
+                       claims: _Claims) -> Tuple[List[Dict[str, str]], bool]:
     """Set aside every folder that was this name's and is nobody's now. Returns what stays, and
     whether another try can change it."""
     left: List[Dict[str, str]] = []
     again = False
     key = portable_name_key(entry["name"])
     known = set(entry["folders"])
+    in_place: Set[str] = set()
     for index, (root, shared_file) in enumerate(_user_roots()):
         label = ("app", "data")[index]
-        for path in folders.candidates(root, entry["name"]):
-            what = f"the folder users/{path.name}"
-            own = portable_name_key(path.name) == key
+        found = folders.candidates(root, entry["name"])
+        # A folder beside it that the ended account's own folder is a link to: first, while the
+        # link still leads there.
+        behind = {root / name for name in {os.path.basename(os.path.realpath(path)) for path in found
+                  if portable_name_key(path.name) == key and _is_link(path)
+                  and os.path.dirname(os.path.realpath(path)) == os.path.realpath(root)}
+                  if is_there(root / name)} - set(found)
+        for path in [*sorted(behind), *found]:
+            what, place = f"the folder users/{path.name}", f"{label}/users/{path.name}"
+            own = path in behind or portable_name_key(path.name) == key
             sharer = folders.shares(path)
             if folders.owner_of(path) is not None or (sharer is not None and not own):
+                if own and path.name != entry["name"] and path.name in folders.forms \
+                        and not _opens(root / entry["name"], path):
+                    continue                    # another name's folder, never this one's
                 if own:
                     left.append(_left(what, "another account uses this folder"))
+                    in_place.add(place)
                 elif (path / shared_file).exists():
                     left.append(_left(f"{shared_file} in users/{path.name}",
                                       "another account uses this file"))
+                    in_place.add(f"{place}/{shared_file}")
                 continue
+            whole, named = claims.whole(label, path), claims.named(path.name)
+            if named is not None and named not in whole:
+                if named["state"] != KEPT and not named.get("name_freed"):
+                    # Its own end is not through and takes it.
+                    if _opens(root / entry["name"], path):
+                        left.append(_left(what, "another deleted account used this folder"))
+                        in_place.add(place)
+                    continue
+                whole.append(named)
+            # Whether the ended account opened a folder that carries somebody else's exact name.
+            mine = named is None or _opens(root / entry["name"], path) or (
+                not own and (path / shared_file).exists())
+            for_file = [o for o in claims.of_file(f"{place}/{shared_file}") if o not in whole]
             if label == "app" and _login_is_there(path):
                 if login_may_run:
                     left.append(_left(what, "its WhatsApp login could not be removed yet"))
@@ -497,39 +635,66 @@ def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str,
                 from vaf.core.whatsapp_auth import set_aside_login_in
                 set_aside_login_in(path)
             keep = shared_file if sharer is not None else None
+            # The one file another ended account used too goes into a folder of its own.
+            steps = [(shared_file, whole), (None, whole + for_file)] if for_file and not keep \
+                else [(keep, whole)]
             try:
-                moved = _move_folder(path, word, keep)
+                for stays, others in steps:
+                    moved = _move_folder(path, word, stays)
+                    if moved is None:
+                        continue
+                    claims.give(f"{label}/users/{moved.name}", path.name if stays is None else "",
+                                others, label)
+                    if mine:
+                        known.add(f"{label}/users/{moved.name}")
+                    logger.warning("The folder users/%s of a deleted account was set aside as "
+                                   "users/%s", path.name, moved.name)
             except FileNotFoundError:
                 continue
             except OSError as e:
                 left.append(_left(what, _why(e)))
                 again = True
                 continue
-            if moved is not None:
-                known.add(f"{label}/users/{moved.name}")
-                logger.warning("The folder users/%s of a deleted account was set aside as "
-                               "users/%s", path.name, moved.name)
             if keep is not None and (path / shared_file).exists():
                 left.append(_left(f"{shared_file} in users/{path.name}",
                                   "another account uses this file"))
-    entry["folders"] = sorted(known)
+                in_place.add(f"{place}/{shared_file}")
+    entry["folders"], entry["in_place"] = sorted(known), sorted(in_place)
     return left, again
+
+
+def _opens(spelled: Path, path: Path) -> bool:
+    """Whether a name leads to this folder; yes while the file system does not say."""
+    try:
+        return os.path.samefile(spelled, path)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError:
+        return True
 
 
 def _adopt_moved(entry: Dict[str, Any], entries: List[Dict[str, Any]], word: str) -> None:
     """The folders a run set aside before it could write them down: of this name, not older
-    than the entry, and in nobody's record."""
+    than the entry, and in nobody's record. One that stood under the exact name of another end,
+    or was written down as its as well, goes into that record."""
     recorded = {f for e in entries for f in e.get("folders") or []}
     keys = {portable_name_key(n) for n in {entry["name"]} | _reduced(entry["name"])}
-    for index, (root, _file) in enumerate(_user_roots()):
+    claims = _Claims(entry, entries)
+    for index, (root, shared_file) in enumerate(_user_roots()):
         for name in _entries(root):
             shape = _ASIDE.search(name)
-            label = f"{('app', 'data')[index]}/users/{name}"
+            where = ("app", "data")[index]
+            label = f"{where}/users/{name}"
             if shape is None or label in recorded or f".{word}-" not in shape.group(0) \
                     or portable_name_key(name[:shape.start()]) not in keys:
                 continue
             if shape.group(0).split("-", 1)[1][:16] >= entry["at"]:
-                entry["folders"] = sorted({*entry["folders"], label})
+                stood = name[:shape.start()]
+                place, named = f"{where}/users/{stood}", claims.named(stood)
+                others = claims.of_file(place) + claims.of_file(f"{place}/{shared_file}")
+                claims.give(label, stood, others + ([named] if named else []), where)
+                if named is None:
+                    entry["folders"] = sorted({*entry["folders"], label})
 
 
 # ── What lies under the name: chats whose id is built from it ─────────────────
@@ -552,16 +717,20 @@ def _name_prefixes(name: str) -> Tuple[str, ...]:
 _NOBODYS_ARCHIVE, _NO_OWNER = "ended", "no-owner"
 
 
-def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[str]],
-                     ended_scope: str, memories: Set[str]) -> List[Dict[str, str]]:
-    """Move the messenger and mail chats `whose_archive(id, metadata)` gives a scope for into
-    that scope's archive (`SessionManager.archive_dir`), and their working memory out of its
-    place; None leaves a chat alone. Such a chat's id is built from the account name or the
+def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[Tuple[str, str]]],
+                     found_memories: Callable[[Set[str]], None],
+                     may_be_mine: Callable[[str], bool]) -> List[Dict[str, str]]:
+    """Move the messenger and mail chats `whose_archive(id, metadata)` answers for into an
+    archive (`SessionManager.archive_dir`), and their working memory out of its place. The answer
+    is the owner the chat names ("" for none) and the scope of the end it belongs to; None leaves
+    a chat alone. Such a chat's id is built from the account name or the
     messenger's own id, so the next account of that name, or the next to pair that messenger,
     would continue it. The files are moved unchanged; an archived chat is read by the owner it
-    names alone, so one that is nobody's ("") is put with the chats of `ended_scope`, where
-    nobody reads it. The new names of the working memories are added to `memories`: a name says
-    whose chat it was only by the chat's id, which another account can have by now."""
+    names alone, so one that is nobody's ("") is put with the chats of that end, where
+    nobody reads it. The new names of the working memories go to `found_memories` before the chat
+    moves: a name says whose chat it was only by the chat's id, which another account can have by
+    now. One a stopped run had moved already is found while its chat is still in place
+    (`may_be_mine`: set aside since this end began, and in nobody's record)."""
     from vaf.core.main_persistence import SESSIONS_DIR, MainPersistenceManager, store_dir
     from vaf.core.session import (CHAT_REWRITE_LOCK, InvalidSessionId, SessionManager,
                                   default_sessions_dir, existing_session_files,
@@ -592,23 +761,28 @@ def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[str
             logger.warning("A chat could not be read and stays where it is: %s",
                            describe_error(e))
             return
-        owner = whose_archive(sid, meta) if isinstance(meta, dict) else None
-        if owner is None:
+        found = whose_archive(sid, meta) if isinstance(meta, dict) else None
+        if found is None:
             return
+        owner, ended_scope = found
         try:
             scope = owner or ended_scope or _NOBODYS_ARCHIVE
             if safe_entry_name(scope) != scope:
                 raise PathEscape("not one folder name")
             target = manager.archive_dir(scope)
             memory = store_dir() / SESSIONS_DIR / MainPersistenceManager._safe_session_dir(sid)
-            if os.path.lexists(memory):
-                memories.add(_aside(memory, "ended").name)
+            names = {n for n in _entries(memory.parent)
+                     if n.startswith(f"{memory.name}.ended-") and may_be_mine(n)}
+            if is_there(memory):
+                names.add(_aside(memory, "ended").name)
+            if names:
+                found_memories(names)
             os.rename(path, _free_chat_place(target, "" if owner else _NO_OWNER,
                                              path.name))
             note_transcript_changed(sid)
             moved.append(sid)
         except (OSError, PathEscape) as e:
-            left.append(_left("a messenger or mail chat", describe_error(e)))
+            left.append(_left("a messenger or mail chat", _why(e)))
 
     for sid, path in found:
         with CHAT_REWRITE_LOCK:                 # a rewrite at the start would put the file back
@@ -684,6 +858,12 @@ def _list_entries(scope: str, whose: _Whose) -> List[Tuple[str, str, Any]]:
     return [(key, who, value) for key, block in lists if isinstance(block, dict)
             for who, value in block.items()
             if (_same_scope(who, scope) if key.endswith("_by_scope") else whose.name(who))]
+
+
+def _config_block(key: str) -> Dict[str, Any]:
+    from vaf.core.config import Config
+    block = Config.get(key)
+    return block if isinstance(block, dict) else {}
 
 
 def _strip_config(config: Dict[str, Any], whose: _Whose, needed: Set[str]) -> bool:
@@ -788,15 +968,13 @@ def _forget_mcp_sign_ins(scope: str) -> None:
 
 def _end_access(scope: str, standing: List[Standing]) -> List[Dict[str, str]]:
     """What the scope alone addresses: grants, keys, browser logins, devices, shares."""
-    from vaf.core.verified_download import remove_tree_or_link
     left: List[Dict[str, str]] = []
 
     def attempt(what: str, fn: Callable[[], Any]) -> None:
         try:
             fn()
         except Exception as e:                                            # noqa: BLE001
-            logger.warning("%s of a deleted account could not be removed: %s", what,
-                           describe_error(e))
+            logger.warning("%s of a deleted account could not be removed: %s", what, _why(e))
             left.append(_left(what, _why(e)))
 
     def grants() -> None:
@@ -819,7 +997,7 @@ def _end_access(scope: str, standing: List[Standing]) -> List[Dict[str, str]]:
             continue
         if what == "the tool grants":
             attempt(what, grants)
-        attempt(what, lambda p=path: remove_tree_or_link(os.fspath(p)))
+        attempt(what, lambda p=path: remove_whole(p))
     attempt("the paired devices", devices)
     attempt("the sign-ins at tool servers", lambda: _forget_mcp_sign_ins(scope))
     attempt("the shared tools and skills", lambda: _forget_shares(scope))
@@ -851,8 +1029,7 @@ def _run_steps(scope: str, name: str, delete_data: bool) -> List[Dict[str, str]]
         try:
             rows = fn(scope, name, delete_data) or []
         except Exception as e:                                            # noqa: BLE001
-            logger.warning("The step %r at the end of an account failed: %s", what,
-                           describe_error(e))
+            logger.warning("The step %r at the end of an account failed: %s", what, _why(e))
             rows = [_left(what, _why(e))]
         for row in [rows] if isinstance(rows, (str, dict)) else rows:
             left.append(_left(_text(row.get("what")) or what, _text(row.get("why")))
@@ -862,19 +1039,26 @@ def _run_steps(scope: str, name: str, delete_data: bool) -> List[Dict[str, str]]
 
 # ── The end ───────────────────────────────────────────────────────────────────
 
-def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
-               login_may_run: bool) -> Tuple[List[Dict[str, str]], bool]:
+def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str, login_may_run: bool,
+               entries: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, str]], bool]:
     """Everything that is found by the name: credentials, config entries, endpoints, chats,
     folders. Returns what stays, and whether another try can change it. The credentials come
     first: the config names the accounts whose keyring entries are to be found. Which keys were
     in a file is written into the entry before the first goes, and stands there until the
-    connection lists are gone as well."""
+    connection lists are gone as well. ``entries`` are all recorded ends: what is another one's
+    goes to it (`_Claims`)."""
     from vaf.core.credential_store import CredentialsLeft, forget_identity
     from vaf.core.messaging_connections import forget_endpoints
     scope, name = entry["scope"], entry["name"]
     whose = _Whose(scope, name, standing)
+    claims = _Claims(entry, entries)
     left: List[Dict[str, str]] = []
     again = False
+    if not whose.by_name and whose.stands(name) and any(
+            who == name and not any(s.name == name for s in standing)
+            for key in CONFIG_BY_NAME for who in (_config_block(key))):
+        left.append(_left("the connections in the settings",
+                          "another account answers to the same name"))
 
     def failed(what: str, e: BaseException) -> None:
         nonlocal again
@@ -920,7 +1104,22 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
     prefixes = _name_prefixes(name) if whose.by_name else ()
     others = tuple(p for s in standing if s.name for p in _name_prefixes(s.name))
 
-    def whose_archive(sid: str, meta: Dict[str, Any]) -> Optional[str]:
+    unclear = 0
+
+    def whose_archive(sid: str, meta: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        nonlocal unclear
+        owner = its_owner(sid, meta)
+        said = _text(meta.get("username"))
+        if owner is None:
+            # Exactly this name, but an account whose name looks alike stands: it can be hers.
+            unclear += not (_text(meta.get("user_scope_id")) or whose.by_name) and said == name \
+                and not any(s.name == name for s in standing)
+            return None
+        # One without an owner that names another recorded end exactly is that end's.
+        theirs = None if owner or said == name else claims.named(said)
+        return owner, theirs["scope"] if theirs else scope
+
+    def its_owner(sid: str, meta: Dict[str, Any]) -> Optional[str]:
         """The scope whose chat this is when it is the ended account's, "" for one without an
         owner, None for everybody else's."""
         owner, key = _text(meta.get("user_scope_id")), portable_name_key(sid)
@@ -940,17 +1139,25 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
                 key.startswith(others) or whose.stands(meta.get("username")))):
             return owner
         return None
-    memories = set(entry.get("memories") or [])
+    noted = {m for e in [entry, *claims.others] for m in e.get("memories") or ()}
+
+    def found_memories(names: Set[str]) -> None:
+        entry["memories"] = sorted({*(entry.get("memories") or ()), *names})
+        _put(entry)
+
+    def may_be_mine(name: str) -> bool:
+        return name not in noted and name.split(".ended-", 1)[1][:16] >= entry["at"]
     try:
-        stuck = _set_chats_aside(whose_archive, scope, memories)
+        stuck = _set_chats_aside(whose_archive, found_memories, may_be_mine)
         left += stuck
         again = again or bool(stuck)
+        if unclear:
+            left.append(_left("messenger or mail chats", "another account answers to the same name"))
     except OSError as e:
         failed("the messenger and mail chats", e)
-    if memories:
-        entry["memories"] = sorted(memories)
     try:
-        stays, retry = _set_folders_aside(entry, _Folders(standing), word, login_may_run)
+        stays, retry = _set_folders_aside(entry, _Folders(standing, name), word, login_may_run,
+                                          claims)
         left += stays
         again = again or retry
     except OSError as e:
@@ -991,21 +1198,34 @@ def _finish(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[st
     elif not entry["name_freed"]:
         word = "ended" if scope else "previous"
         _adopt_moved(entry, entries, word)
-        stays, retry = _free_name(entry, standing, word, login_may_run="whatsapp" in _steps)
+        stays, retry = _free_name(entry, standing, word, "whatsapp" in _steps, entries)
         again = again or retry
         entry["name_freed"] = not retry
-        if deleting and not retry:
-            shared = stays
-        else:
+        if retry:
             left += stays
+        else:                                  # kept apart: a later try does not look again
+            shared = stays
+    elif entry.get("in_place"):
+        # Folders that stood because a standing account opened them; it can be gone by now.
+        try:
+            stays, retry = _set_folders_aside(
+                entry, _Folders(standing, name), "ended" if scope else "previous",
+                "whatsapp" in _steps, _Claims(entry, entries))
+        except OSError as e:
+            stays, retry = [_left("the account's folders", _why(e))], True
+        shared = [r for r in shared if "users/" not in str(r.get("what"))]
+        if retry:
+            left, again = left + stays, True
+        else:
+            shared += stays
     entry.pop("by", None)                      # the row is gone; whoever comes next goes on
     if deleting:
         # Without the list of accounts nothing is removed: it says what is somebody else's too.
         entry.update(state=DELETING, left=left, shared=shared, listed=standing is not None)
         _put(entry)
         return entry
-    entry.update(state=ENDING if again else KEPT, left=left)
-    if not scope and not again and not entry["folders"]:
+    entry.update(state=ENDING if again else KEPT, left=left, shared=shared)
+    if not scope and not again and not entry["folders"] and not entry.get("memories"):
         _save([e for e in _load() if e["id"] != entry["id"]])
     else:
         _put(entry)
@@ -1027,19 +1247,33 @@ def _delete_data(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Di
     with _removing:                            # one at a time in this process
         with names_held():
             entries = _load()
-            entry = next((e for e in entries if e["id"] == entry["id"]), entry)
-            standing = _standing(accounts, entry["scope"])
-        if standing is None:
-            return entry
-        rows = remove_account_data(entry, standing,
-                                   [e for e in entries if e["id"] != entry["id"]])
-        with names_held():
-            entry["left"] = access + rows
-            entries = _load()
-            if not entry["left"]:
-                _save([e for e in entries if e["id"] != entry["id"]])
-            elif any(e["id"] == entry["id"] for e in entries):
+            stored = next((e for e in entries if e["id"] == entry["id"]), None)
+            if stored is None:                 # another request removed the rest meanwhile
+                return {**entry, "left": []}
+            entry, standing = stored, _standing(accounts, entry["scope"])
+            if standing is None:
+                entry["left"] = access + [_left("the data of the account",
+                                                "the list of accounts could not be read")]
                 _put(entry)
+                return entry
+        rows = remove_account_data(entry, standing, [e for e in entries if e["id"] != entry["id"]],
+                                   accounts)
+        with names_held():
+            entries = _load()
+            stored = next((e for e in entries if e["id"] == entry["id"]), None)
+            if stored is None:
+                return {**entry, "left": []}
+            # A folder another account's end wrote into the entry meanwhile (`_Claims.give`).
+            came = set(stored["folders"]) - set(entry["folders"])
+            entry["folders"] = sorted({*entry["folders"], *came})
+            entry["left"] = access + [r for r in rows if not r.get("shared")] + [
+                _left(f"the folder {f.partition('/')[2]}", "it was found only now")
+                for f in sorted(came)]
+            entry["another_ends"] = [r for r in rows if r.get("shared")]     # of this run alone
+            if entry["left"]:
+                _put(entry)
+            else:
+                _save([e for e in entries if e["id"] != entry["id"]])
     return entry
 
 
@@ -1057,7 +1291,8 @@ def _left_rows(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     no other try changes that. In a finished end every row is one (`_free_name`)."""
     rows = [{**row, **({"shared": True} if entry["state"] == KEPT else {})}
             for row in entry.get("left") or []]
-    return rows + [{**row, "shared": True} for row in entry.get("shared") or []]
+    return rows + [{**row, "shared": True} for key in ("shared", "another_ends")
+                   for row in entry.get(key) or []]
 
 
 class AccountEnd:
@@ -1147,8 +1382,11 @@ def begin_account_end(user_scope_id: Any, username: str,
             raise OwnersData("this is the data of the machine owner")
         entry = next((e for e in _load() if e["state"] == ENDING
                       and _same_scope(e["scope"], scope) and e["name"] == name), None)
+        # Two at once, and one of them chose to keep the data: kept data can still be deleted.
+        keep = not delete_data or (entry is not None and entry["choice"] == "keep"
+                                   and _in_progress(entry))
         entry = {**(entry or _new_entry(scope, name)), "by": {"pid": pid, "started": started},
-                 "choice": "delete" if delete_data else "keep"}
+                 "choice": "keep" if keep else "delete"}
         _put(entry)
         _begun.add(entry["id"])
         return AccountEnd(entry)
@@ -1187,8 +1425,10 @@ def delete_kept_data(entry_id: str) -> Dict[str, Any]:
         if entry["scope"] and any(_same_scope(s.scope, entry["scope"]) for s in standing):
             raise AccountEndError("the account still exists")
         if entry["state"] == KEPT:
-            # What the end left over then is a standing account's as well (`_free_name`).
-            entry.update(state=DELETING, shared=entry["left"], left=[])
+            # What the end left over then is a standing account's as well (`_free_name`); whether
+            # it still is, `_finish` asks for the folders.
+            entry.update(state=DELETING, left=[],
+                         shared=[*entry["left"], *(entry.get("shared") or ())])
         entry["choice"] = "delete"
         _put(entry)
     if entry["scope"]:
@@ -1217,7 +1457,8 @@ def forget_connections(entry: str) -> None:
         if standing is None:
             raise AccountEndError("the list of accounts could not be read")
         whose = _Whose("", "", standing)
-        if whose.stands(who) or who.casefold() in whose.live:
+        if whose.stands(who) or who.casefold() in whose.live or _is_the_owners(who) \
+                or who.casefold() == "default":  # what the stores call the machine owner's scope
             raise AccountEndError("this connection belongs to an account that exists")
         with Config._locked():
             Config._read_config_file(last_good=False)
@@ -1302,10 +1543,10 @@ def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
                 continue
             word = "ended" if entry["scope"] else "previous"
             _adopt_moved(entry, entries, word)
-            stays, retry = _free_name(entry, standing, word, login_may_run=False)
+            stays, retry = _free_name(entry, standing, word, False, entries)
             entry["name_freed"] = not retry
-            entry["left"] = stays
-            if entry["scope"] or retry or entry["folders"]:
+            entry["left"], entry["shared"] = (stays, []) if retry else ([], stays)
+            if entry["scope"] or retry or entry["folders"] or entry.get("memories"):
                 if not entry["scope"] and not retry and entry["state"] == ENDING:
                     entry["state"] = KEPT               # its name was all there was to end
                 _put(entry)
@@ -1314,17 +1555,17 @@ def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
             problems += stays if retry else []
         _refuse_with(problems)
         old = _new_entry("", name)
-        folders = _Folders(standing)
+        folders = _Folders(standing, name)
         if any(folders.owner_of(path) is None
                for root, _file in _user_roots() for path in folders.candidates(root, name)):
             # Written before the first folder moves, so a crash leaves no folder unnamed.
             _put(old)
-        stays, retry = _free_name(old, standing, "previous", login_may_run=False)
+        stays, retry = _free_name(old, standing, "previous", False, _load())
         recorded = any(e["id"] == old["id"] for e in _load())
         if retry and recorded:
             old["left"] = stays                         # still ENDING, the name not freed
             _put(old)
-        elif old["folders"]:
+        elif old["folders"] or old.get("memories"):
             old.update(state=KEPT, name_freed=True, left=stays)
             _put(old)
         elif recorded:

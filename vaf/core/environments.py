@@ -416,7 +416,8 @@ class EnvironmentManager:
         """The ids of all records. `<id>.procs.json` is the process record of an environment, not
         an environment, and its stem never matches an id: taken for one, every live
         environment's process records were deleted on each pass."""
-        return sorted(f.stem for f in self._state_dir().glob("*.json") if _ID_RE.match(f.stem))
+        return sorted(n[:-5] for n in os.listdir(self._state_dir())
+                      if n.endswith(".json") and _ID_RE.match(n[:-5]))
 
     def _write_state(self, env: Environment) -> None:
         data = asdict(env)
@@ -1233,7 +1234,7 @@ class EnvironmentManager:
         env = self.get(owner_scope, env_id, admin=admin)
         if not self._remove(env):
             raise EnvironmentRefused(f"environment {env_id} could not be removed: docker still "
-                                     f"lists its container; try again")
+                                     f"has its container or its volume; try again")
         return env
 
     def delete_everything_of(self, owner_scope: Any) -> List[str]:
@@ -1245,15 +1246,17 @@ class EnvironmentManager:
         if not str(owner_scope or "").strip():
             raise EnvironmentRefused("no account to delete the environments of")
         owner = containers.scope_hash(str(owner_scope).strip())
-        recorded = {}
+        recorded, unreadable = {}, set()
         for env_id in self._recorded_ids():
             state = self._read_state(env_id)
-            if state and state.get("owner") == owner:
+            if not isinstance(state, dict):
+                unreadable.add(env_id)
+            elif state.get("owner") == owner:
                 recorded[env_id] = state
         try:
             rows = self._docker_rows(owner, strict=True)
         except FileNotFoundError as e:
-            if not recorded:
+            if not recorded and not unreadable:
                 return []
             raise EnvironmentsUnlisted("docker is not installed any more, and there are records "
                                        "of environments") from e
@@ -1269,13 +1272,36 @@ class EnvironmentManager:
                 containers.docker(["network", "rm", f"vaf-env-net-{env_id}"], timeout=30)
             with self._locked():
                 self._delete_state(env_id)
+        # A volume with neither a container nor a record still carries its owner's label.
+        r = containers.docker(["volume", "ls", "--filter", f"label={LABEL}.owner={owner}",
+                               "--format", "{{.Name}}"], timeout=30)
+        if r.returncode != 0:
+            raise EnvironmentsUnlisted("docker did not list the volumes of the environments")
+        for name in (line.partition("\t")[0] for line in (r.stdout or "").splitlines()):
+            env_id = name.removeprefix("vaf-env-vol-")
+            if not name.startswith("vaf-env-vol-") or env_id in failed:
+                continue
+            if not containers.volume_removed(name):
+                failed.append(env_id)
+            elif env_id in unreadable:          # the label says whose the torn record is
+                unreadable.discard(env_id)
+                with self._locked():
+                    self._delete_state(env_id)
+        # Of a torn record with neither a container nor a labelled volume nobody knows whose it is,
+        # until the reaper has cleared it (`_clear_orphans`).
+        unknown = unreadable - set(failed) - {row["id"] for row in rows}
+        if unknown:
+            raise EnvironmentsUnlisted(f"{len(unknown)} record(s) of environments cannot be read, "
+                                       "so it is not known whose they are")
         return failed
 
     def _remove(self, env: Environment) -> bool:
         """Container, then volume, network, record and mark. False, with the record and the
         mark kept, when docker still lists the container afterwards: a container whose mount
         a check refused may still run, and without its record a later `get` would rebuild it
-        without the project folder that marks it for a check."""
+        without the project folder that marks it for a check. False as well while docker keeps
+        the volume: the record is what a later try finds it by. Without a readable record the
+        volume of this id is asked for all the same."""
         try:
             containers.docker(["rm", "-f", env.container], timeout=60)
         except Exception:
@@ -1285,8 +1311,9 @@ class EnvironmentManager:
             return False
         if env.network == "registries" and env.net:
             containers.docker(["network", "disconnect", "-f", env.net, PROXY_CONTAINER], timeout=30)
-        if env.volume:
-            containers.docker(["volume", "rm", "-f", env.volume], timeout=60)
+        if (env.volume or self._read_state(env.id) is None) \
+                and not containers.volume_removed(f"vaf-env-vol-{env.id}"):
+            return False
         if env.net:
             containers.docker(["network", "rm", env.net], timeout=30)
         with self._locked():

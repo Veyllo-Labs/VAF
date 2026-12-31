@@ -13,20 +13,25 @@ What is removed belongs to this account and to nobody else:
   the stores use), or when it says so inside. Never by a prefix.
 - The project folder is named after eight digits of the scope. It stays while another account,
   standing or kept, has the same eight.
-- A room goes when nobody else who stands or is kept is in it. One that others are in stays, with
-  its shared folder and with what this account wrote there.
+- A room goes when nobody else is in it: no other account that stands or is kept, and no guest
+  without an account here. One that others are in stays, with its shared folder and with what
+  this account wrote there.
+- A folder that the file system shares between two names ("Alice" and "alice") is set aside for
+  both and goes with the last of them.
 - A messenger chat's id can be another account's by now. What is stored under the id alone (the
   working memory, a queued result) stays while a chat of somebody else has it.
 
-Whatever cannot be removed, read or attributed stays, is named, and is tried again. Every step can
-run twice.
+"Deleted" is only said when everything is proven gone. Whatever cannot be removed, asked, read or
+attributed stays, is named, and is tried again; the ids of the chats and rooms that went are kept
+in the record until then, because what is stored under them is found by nothing else. Every step
+can run twice.
 
 NAMED BOUNDARIES:
 - Logs and other short-lived files (`Store.account == "ages"`) are not searched; they are rotated.
-- A copy of a long chat from before it was shortened (``context_archive``) names its chat since
-  this module exists. An older one names nobody and goes with the others after
-  `context_archive_max_age_days`. The working memory of a run without a chat is found by its
-  start folder, which nothing records; it holds that run's plan and notes.
+- A copy of a long chat from before it was shortened (``context_archive``) that names no chat, or
+  cannot be read, may be this account's. It is named until `context_archive_max_age_days` have
+  taken it. The working memory of a run without a chat is found by its start folder, which
+  nothing records; it holds that run's plan and notes.
 - An account that ended without a record (an earlier version's deletion) is known by its name
   alone. What lay under the name is removed; what is stored under its scope cannot be told from
   other old data and stays.
@@ -37,11 +42,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Set, Tuple
 
-from vaf.core.path_jail import PathEscape, describe_error, portable_name_key, safe_entry_name
+from vaf.core.account_end import _why, is_there, remove_whole
+from vaf.core.path_jail import PathEscape, portable_name_key, safe_entry_name
 
 logger = logging.getLogger("vaf.core.account_data")
 
@@ -56,34 +63,52 @@ class _Work:
     """One removal: whose data, who else there is, and what is left so far."""
 
     def __init__(self, entry: Dict[str, Any], standing: Iterable[Any],
-                 others: Iterable[Dict[str, Any]]):
-        from vaf.core.config import former_owner_scopes
+                 others: Iterable[Dict[str, Any]], accounts: Any = None):
         self.entry, self.scope, self.name = entry, entry["scope"], entry["name"]
-        self.standing = list(standing)
-        self.others = list(others)
+        self.others, self.accounts = list(others), accounts
         self.mine = spellings(self.scope)
+        self.left: List[Dict[str, Any]] = []
+        self.know(standing)
+
+    def know(self, standing: Iterable[Any]) -> None:
+        from vaf.core.config import former_owner_scopes
+        self.standing = list(standing)
         scopes = [s.scope for s in self.standing] + [e.get("scope") or "" for e in self.others]
         scopes += former_owner_scopes()
         self.foreign: Set[str] = set().union(*(spellings(s) for s in scopes)) if scopes else set()
-        self.left: List[Dict[str, Any]] = []
+
+    def remember(self, kind: str, ids: Set[str]) -> Set[str]:
+        """The ids (``chats`` or ``rooms``) of this and every earlier try, written into the record
+        before the first of them goes."""
+        from vaf.core.account_end import _load, _put, names_held
+        known = self.entry.setdefault("ids", {})
+        everything = {*known.get(kind, ()), *ids}
+        if everything != set(known.get(kind, ())):
+            known[kind] = sorted(everything)
+            with names_held():
+                # Into what is stored: another account's end can have written to it meanwhile.
+                stored = next((e for e in _load() if e["id"] == self.entry["id"]), None)
+                if stored is not None:
+                    _put({**stored, "ids": known})
+        return everything
 
     def is_mine(self, value: Any) -> bool:
         return str(value or "").strip().casefold() in self.mine
 
-    def stays(self, what: str, why: str) -> None:
-        self.left.append({"what": what, "why": why})
+    def stays(self, what: str, why: str, shared: bool = False) -> None:
+        """``shared``: it is somebody else's as well, so no other try changes it."""
+        self.left.append({"what": what, "why": why, **({"shared": True} if shared else {})})
 
     def attempt(self, what: str, fn: Callable[[], Any]) -> None:
         try:
             fn()
         except Exception as e:                                            # noqa: BLE001
-            why = describe_error(e) or type(e).__name__
+            why = _why(e)
             logger.warning("%s of a deleted account could not be removed: %s", what, why)
             self.stays(what, why)
 
     def remove(self, what: str, path: Path) -> None:
-        from vaf.core.verified_download import remove_tree_or_link
-        self.attempt(what, lambda: remove_tree_or_link(os.fspath(path)))
+        self.attempt(what, lambda: remove_whole(path))
 
 
 def spellings(scope: Any) -> Set[str]:
@@ -115,11 +140,12 @@ def _scope_entries(work: _Work) -> None:
             continue
         folder = named[store.root] / store.pattern
 
-        def found() -> List[str]:
-            return [n for n in _names(folder) if n.casefold() not in taken and any(
-                n.casefold() == mine + end for mine in work.mine for end in _ENDINGS)]
-        for name in found():
-            work.remove(store.pattern, folder / name)
+        def clear() -> None:
+            for name in _names(folder):
+                if name.casefold() not in taken and any(
+                        name.casefold() == mine + end for mine in work.mine for end in _ENDINGS):
+                    work.remove(store.pattern, folder / name)
+        work.attempt(store.pattern, clear)
 
 
 def project_digits(scope: Any) -> str:
@@ -135,7 +161,7 @@ def _projects(work: _Work, staying_rooms: Set[str]) -> None:
     if not name or safe_entry_name(name) != name:
         return work.stays("the project folder", "its folder cannot be told from another account's")
     folder = projects_dir() / name
-    if not os.path.lexists(folder):
+    if not is_there(folder):
         return None
     if any(project_digits(s) == name for s in work.foreign):
         return work.stays("the project folder", "another account uses a folder of the same name")
@@ -153,16 +179,28 @@ def _named_folders(work: _Work) -> None:
     from vaf.core.account_end import _ASIDE, _Folders, _user_roots
     places = {label: root for label, (root, _file) in zip(("app", "data"), _user_roots())}
     folders = _Folders(work.standing)
+    theirs = {f for other in work.others for f in other.get("folders") or ()}
     for recorded in list(work.entry.get("folders") or []):
         label, _, name = recorded.partition("/users/")
         path = places[label] / name if label in places else None
         if path is None or not _ASIDE.search(name) or safe_entry_name(name) != name:
             work.stays(f"the folder users/{name}", "it is not the name of a folder set aside")
-        elif os.path.lexists(path):
-            if folders.owner_of(path) is not None:
-                work.stays(f"the folder users/{name}", "another account uses this folder")
-            else:
-                work.remove(f"the folder users/{name}", path)
+            continue
+        try:
+            there = is_there(path)
+            os.lstat(path.parent)               # without it nobody can say what is gone
+        except OSError as e:
+            work.stays(f"the folder users/{name}", _why(e))
+            continue
+        if not there:
+            continue
+        if recorded in theirs:
+            work.stays(f"the folder users/{name}", "kept data of another deleted account is in it",
+                       shared=True)
+        elif folders.owner_of(path) is not None:
+            work.stays(f"the folder users/{name}", "another account uses this folder")
+        else:
+            work.remove(f"the folder users/{name}", path)
 
 
 # ── chats ─────────────────────────────────────────────────────────────────────
@@ -170,6 +208,7 @@ def _named_folders(work: _Work) -> None:
 def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
     """(id, file) of every chat that is this account's, in use or archived, and the ids that
     are somebody else's as well."""
+    from vaf.core.account_end import _is_link
     from vaf.core.session import (InvalidSessionId, SessionManager, default_sessions_dir,
                                   existing_session_files)
     base = default_sessions_dir()
@@ -177,10 +216,11 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
     archive = base / "archive"
     mine: List[Tuple[str, Path]] = []
     others: Set[str] = set()
+    unclear: List[Path] = []
     unreadable = 0
-    last_of_its_name = work.scope or not any(
-        not e.get("scope") and portable_name_key(e.get("name") or "")
-        == portable_name_key(work.name) for e in work.others)
+    alike = [e for e in work.others if portable_name_key(e.get("name") or "")
+             == portable_name_key(work.name)]
+    last_of_its_name = work.scope or all(e.get("scope") for e in alike)
 
     def chats(folder: Path) -> List[Path]:
         found: List[Path] = []
@@ -207,47 +247,69 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
                 unreadable += 1
             return
         if by_name:
-            if owner not in work.foreign and portable_name_key(username) \
-                    == portable_name_key(work.name):
+            if owner in work.foreign or portable_name_key(username) != portable_name_key(work.name):
+                return
+            if username != work.name and any(e.get("name") == username for e in alike):
+                return                          # exactly the name of another deleted account
+            if last_of_its_name:
                 mine.append((sid, path))
+            else:
+                unclear.append(path)
         elif (owner in work.mine) if owner else own_place:
             mine.append((sid, path))
         else:
             others.add(sid)
 
+    def folders_of(place: Path) -> List[Path]:
+        """An archive and the folders in it. No link: it leads to somebody else's place."""
+        if _is_link(place):
+            return []
+        return [place] + [place / inner for inner in _names(place)
+                          if stat.S_ISDIR(os.lstat(place / inner).st_mode)
+                          and not _is_link(place / inner)]
+
     if work.scope:
         for path in chats(base):
             look(path, own_place=False, by_name=False)
-        for name in _names(archive):
-            if name.casefold() in work.mine and name.casefold() not in work.foreign:
-                for folder in [archive / name] + [
-                        archive / name / inner for inner in _names(archive / name)
-                        if (archive / name / inner).is_dir()]:
-                    for path in chats(folder):
-                        look(path, own_place=True, by_name=False)
-    elif last_of_its_name:
+        for place in _own_archives(work, archive):
+            for folder in folders_of(place):
+                for path in chats(folder):
+                    look(path, own_place=True, by_name=False)
+    else:
         # Its chats were put with nobody's, or under the owner they name, whom nobody knows now.
         for name in _names(archive):
             if name.casefold() in work.foreign or name in ("default", "_default"):
                 continue
-            for folder in [archive / name] + [archive / name / inner
-                                              for inner in _names(archive / name)
-                                              if (archive / name / inner).is_dir()]:
+            for folder in folders_of(archive / name):
                 for path in chats(folder):
                     look(path, own_place=False, by_name=True)
-        others = {p.name.split(".json")[0] for p in chats(base)}
         unreadable = 0                          # none of them is known to be this account's
+        if unclear:
+            work.stays("the chats", "more than one deleted account had this name, and they do not "
+                                    "say whose they are", shared=True)
+    # The same id in any other place, archived there or not to be read, is somebody else's chat too.
+    known = {path for _sid, path in mine}
+    others |= {path.name.split(".json")[0] for place in [base] + [
+        folder for name in _names(archive) for folder in folders_of(archive / name)]
+        for path in chats(place) if path not in known}
     if unreadable:
         work.stays("the chats", f"{unreadable} chat file(s) in {base.name} cannot be read, so it "
                                 "is not known whose they are")
     return mine, others
 
 
+def _own_archives(work: _Work, archive: Path) -> List[Path]:
+    """The archive folders that are this account's by their whole name."""
+    return [archive / name for name in _names(archive)
+            if name.casefold() in work.mine and name.casefold() not in work.foreign]
+
+
 def _chats(work: _Work, rooms: Set[str]) -> None:
     from vaf.core.main_persistence import SESSIONS_DIR, MainPersistenceManager, store_dir
     from vaf.core.session import CHAT_REWRITE_LOCK, default_sessions_dir, note_transcript_changed
     files, others = _chat_files(work)
-    ids = {sid for sid, _path in files} - others
+    everything = work.remember("chats", {sid for sid, _path in files})
+    ids, twice = everything - others, everything & others
     memories = store_dir() / SESSIONS_DIR
     # First what is found by the chat's id: once the chat is gone nobody knows the id.
     for sid in sorted(ids):
@@ -259,58 +321,87 @@ def _chats(work: _Work, rooms: Set[str]) -> None:
     if ids:
         from vaf.memory.rag import forget_compaction_state
         work.attempt("the summary state of the chats", lambda: forget_compaction_state(sorted(ids)))
-    work.attempt("the copies of long chats", lambda: _context_archives(ids))
-    if ids or work.scope:
+    work.attempt("the copies of long chats", lambda: _context_archives(work, ids, twice))
+    if everything or work.scope:
         from vaf.core.subagent_ipc import get_ipc
-        work.attempt("the queued work", lambda: get_ipc().forget_account(
-            work.is_mine, ids, rooms))
+
+        def queued() -> None:
+            if get_ipc().forget_account(work.is_mine, ids, rooms, twice):
+                work.stays("the queued work", "it can be another account's, which has a chat of the "
+                                              "same id", shared=True)
+        work.attempt("the queued work", queued)
+    if work.scope:
+        from vaf.core import learn_ledger
+        work.attempt("the records of learned files", lambda: learn_ledger.forget_account(
+            work.is_mine, work.scope))
     for sid, path in files:
         with CHAT_REWRITE_LOCK:                 # a rewrite at the start would put the file back
             work.remove("a chat", path)
         note_transcript_changed(sid)
-    archive = default_sessions_dir() / "archive"
-    for name in _names(archive) if work.scope else []:
-        if name.casefold() in work.mine and name.casefold() not in work.foreign:
-            _drop_empty(archive / name)
+    # Nobody else's chat is put into its archive: what is still there is its own, unless a chat
+    # names another owner.
+    for place in _own_archives(work, default_sessions_dir() / "archive") if work.scope else []:
+        if others and any(n.split(".json")[0] in others for _d, _dirs, names in os.walk(place)
+                          for n in names):
+            work.stays("the archive of its chats", "a chat of another account is in it",
+                       shared=True)
+        else:
+            work.remove("the archive of its chats", place)
 
 
-def _drop_empty(folder: Path) -> None:
-    for name in _names(folder):
-        try:
-            os.rmdir(folder / name)
-        except OSError:
-            pass
-    try:
-        os.rmdir(folder)
-    except OSError:
-        pass
-
-
-def _context_archives(ids: Set[str]) -> None:
+def _context_archives(work: _Work, ids: Set[str], twice: Set[str]) -> None:
+    """``twice`` are ids another account has a chat under as well. A copy names the chat alone, so
+    one of those may be the other account's and stays until that account's data goes."""
     from vaf.core import data_files
     from vaf.core.platform import Platform
     folder = Platform.vaf_dir() / "context_archive"
-    for name in _names(folder) if ids else []:
+    unknown = both = 0
+    for name in _names(folder) if ids or twice else []:
         try:
             chat = json.loads(data_files.read_bytes(folder / name).decode("utf-8")).get("chat")
+        except FileNotFoundError:
+            continue
         except Exception:                                                 # noqa: BLE001
-            continue                            # whose it is cannot be told; it ages out
+            chat = None
+        unknown += not chat
+        both += chat in twice
         if chat in ids:
             os.unlink(folder / name)
+    if both:
+        work.stays("the copies of long chats", f"{both} of them can be another account's, which has "
+                                               "a chat of the same id", shared=True)
+    if unknown:
+        raise ValueError(f"{unknown} of them do not say whose they are; they are removed when "
+                         "they are old enough")
+
+
+def _chats_by_name(work: _Work) -> None:
+    """The chats of an account whose scope nobody knows. An account of the same name can have
+    been created since the removal began, so who stands is asked again, and no new account can
+    come in between."""
+    from vaf.core.account_end import _standing, names_held
+    with names_held():
+        standing = _standing(work.accounts)
+        if standing is None:
+            return work.stays("the chats", "the list of accounts could not be read")
+        work.know(standing)
+        _chats(work, set())
 
 
 # ── rooms ─────────────────────────────────────────────────────────────────────
 
 def _rooms(work: _Work) -> Tuple[Set[str], Set[str]]:
-    """Remove the rooms nobody else is in. (removed, staying) ids; staying are those whose
+    """Remove the rooms nobody else is in, a guest without an account here included.
+    (removed, staying) ids; staying are those whose
     shared folder lies in this account's project folder."""
     from vaf.core.a2a.room import (PARTICIPANT_LANES, Room, conversation_key, derive_peer_id,
                                    owner_tenant, participant_key)
-    from vaf.core.a2a.store import RoomStore, list_rooms
+    from vaf.core.a2a.store import RoomStore, list_rooms, rooms_root
     from vaf.core.main_persistence import CONVERSATIONS_DIR, MainPersistenceManager, store_dir
     from vaf.core.platform import Platform
     removed: Set[str] = set()
     staying: Set[str] = set()
+    known = work.remember("rooms", set())
     unreadable = 0
     for room_id in list_rooms():
         try:
@@ -329,6 +420,20 @@ def _rooms(work: _Work) -> Tuple[Set[str], Set[str]]:
         if not host or any(spellings(p) & work.foreign for p in people if not work.is_mine(p)):
             staying.add(room_id)
             continue
+        try:
+            store = RoomStore(room_id)
+            seats = {derive_peer_id(participant_key(lane, who), room_id)
+                     for lane in PARTICIPANT_LANES for who in {*people, work.scope, *work.mine}}
+            guests = set(Room.open(room_id).members()) - seats
+            torn = len([n for n in _names(store.members_dir) if n.endswith(".json")]) \
+                - len(store.members())
+        except Exception:                                                 # noqa: BLE001
+            guests, torn = set(), 1
+        if guests or torn:
+            unreadable += not guests
+            staying.add(room_id)
+            continue
+        known = work.remember("rooms", known | {room_id})
 
         def remove() -> None:
             room = Room.open(room_id)
@@ -347,6 +452,14 @@ def _rooms(work: _Work) -> Tuple[Set[str], Set[str]]:
             work.remove("a room", Platform.vaf_dir() / "a2a" / "session" / room_id)
         else:
             staying.add(room_id)
+    # A room an earlier try took apart without finishing has nothing left that names it.
+    for room_id in sorted(known - removed - staying):
+        if safe_entry_name(room_id) == room_id and not (rooms_root() / room_id / "room.json").exists():
+            before = len(work.left)
+            work.remove("a room", rooms_root() / room_id)
+            work.remove("a room", Platform.vaf_dir() / "a2a" / "session" / room_id)
+            if len(work.left) == before:
+                removed.add(room_id)
     if unreadable:
         work.stays("the rooms", f"{unreadable} room(s) cannot be read, so it is not known whose "
                                 "they are")
@@ -365,18 +478,20 @@ def _rooms(work: _Work) -> Tuple[Set[str], Set[str]]:
 
 def _drop_keys(path: Path, work: _Work) -> None:
     """Take the account's entry out of a file that holds one entry per scope."""
+    from vaf.core.last_interaction import SCOPE_FILES
     from vaf.core.secure_store import atomic_write_bytes, read_past_a_writer
-    try:
-        raw = read_past_a_writer(path)
-    except FileNotFoundError:
-        return
-    data = json.loads(raw) if raw.strip() else {}
-    if not isinstance(data, dict):
-        raise ValueError(f"{path.name} does not hold one entry per account")
-    kept = {k: v for k, v in data.items() if not work.is_mine(k)}
-    if len(kept) != len(data):
-        atomic_write_bytes(path, json.dumps(kept, indent=2, ensure_ascii=False).encode("utf-8"),
-                           keep_mode=True)
+    with SCOPE_FILES:
+        try:
+            raw = read_past_a_writer(path)
+        except FileNotFoundError:
+            return
+        data = json.loads(raw) if raw.strip() else {}
+        if not isinstance(data, dict):
+            raise ValueError(f"{path.name} does not hold one entry per account")
+        kept = {k: v for k, v in data.items() if not work.is_mine(k)}
+        if len(kept) != len(data):
+            atomic_write_bytes(path, json.dumps(kept, indent=2, ensure_ascii=False).encode("utf-8"),
+                               keep_mode=True)
 
 
 def _rows(work: _Work) -> None:
@@ -409,16 +524,25 @@ def _browser(work: _Work) -> None:
 
 
 def _memories(work: _Work) -> None:
-    """The long-term memory in the database. Rows without a scope are nobody's and stay."""
+    """The long-term memory in the database. Rows without a scope are nobody's and stay. With
+    the memory switched off the database is asked all the same: it can be from before."""
     import asyncio
-    from vaf.core.config import Config
     from vaf.memory.rag import delete_account_memories
     try:
         asyncio.run(delete_account_memories(work.scope))
     except (ConnectionError, OSError, TimeoutError):
-        # Switched off and out of reach is an application without this database.
-        if Config.get("memory_enabled", True):
+        if not _never_had_the_database():
             raise
+
+
+def _never_had_the_database() -> bool:
+    """An application on the framework without VAF's memory database: the memory is switched off,
+    the address of the database is still the one VAF comes with, and VAF's services were never
+    started here (`service_stack.compose_env_file`, written before their first start)."""
+    from vaf.core.config import Config
+    from vaf.core.service_stack import compose_env_file
+    return not Config.get("memory_enabled", True) and not is_there(compose_env_file()) \
+        and Config.get("memory_db_url") == Config.DEFAULTS["memory_db_url"]
 
 
 # The rows of the store list with one file for everybody, and the kinds that are covered as a
@@ -431,14 +555,15 @@ REMOVERS: Dict[str, Tuple[str, ...]] = {
 
 
 def remove_account_data(entry: Dict[str, Any], standing: Iterable[Any],
-                        others: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                        others: Iterable[Dict[str, Any]], accounts: Any = None) -> List[Dict[str, Any]]:
     """Remove for good what the ended account of `entry` stored. ``standing`` are the accounts
-    that stand (`account_end._standing`), ``others`` the other recorded ends. Returns what is
-    left, as ``{"what", "why"}`` rows. Blocks for as long as the files take."""
-    work = _Work(entry, standing, others)
+    that stand (`account_end._standing`, which got ``accounts``), ``others`` the other recorded
+    ends. Returns what is left, as ``{"what", "why"}`` rows, with ``"shared"`` in one about
+    something of another deleted account. Blocks for as long as the files take."""
+    work = _Work(entry, standing, others, accounts)
     work.attempt("the account's folders", lambda: _named_folders(work))
     if not work.scope:
-        work.attempt("the chats", lambda: _chats(work, set()))
+        work.attempt("the chats", lambda: _chats_by_name(work))
         return work.left
     try:
         one_name = safe_entry_name(work.scope) == work.scope
@@ -459,7 +584,7 @@ def remove_account_data(entry: Dict[str, Any], standing: Iterable[Any],
     work.attempt("the sandbox environments", lambda: _environments(work))
     work.attempt("the browser profile", lambda: _browser(work))
     work.attempt("the memories", lambda: _memories(work))
-    _rows(work)
+    work.attempt("the files with one entry per account", lambda: _rows(work))
     work.attempt("the account's files", lambda: _scope_entries(work))
     if rooms_known:
         work.attempt("the project folder", lambda: _projects(work, rooms[1]))

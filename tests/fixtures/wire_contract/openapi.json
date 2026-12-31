@@ -14582,6 +14582,22 @@
        "title": "Entry Id",
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "name",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Name"
+      }
      }
     ],
     "responses": {
@@ -14651,6 +14667,22 @@
        ],
        "title": "Data",
        "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "name",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Name"
       }
      }
     ],

@@ -166,9 +166,9 @@ def _name_refusal(e: Exception) -> UserAdminError:
             "The keyring of this computer does not answer, and it may still hold passwords and "
             "sign-ins of an earlier account with this user name. Start VAF where the keyring is "
             "unlocked and create the account again. If that keyring is gone for good, "
-            "remove the old connection in VAF's settings, where the users are: this message offers "
-            f"it there. By hand it is this entry in config.json, with VAF quit: {entry}. Remove only "
-            "that; the other entries of the same list belong to other accounts. Or choose another "
+            "remove the old connection where the users are managed (POST "
+            f"/api/users/ended/forget-connection): {entry}. By hand it is this entry in "
+            "config.json, with VAF quit. Remove only that; the other entries of the same list belong to other accounts. Or choose another "
             "user name.", 500,
             entry=entry, entries=tuple(sorted(set(e.entries))))
     return UserAdminError(
@@ -617,29 +617,42 @@ def _iso_time(at: str) -> str:
 
 
 def _kept_refusal(e: Exception) -> UserAdminError:
-    from vaf.core.account_end import NoSuchEnd, OwnersData
+    from vaf.core.account_end import NoSuchEnd, OwnersData, _why
     if isinstance(e, NoSuchEnd):
         return UserAdminError("not_there", "This entry is not there any more.", 404)
     if isinstance(e, OwnersData):
         return UserAdminError("owners_data", OWNERS_DATA, 400)
     if getattr(e, "file", ""):
-        return _unreadable(e.file, "Nothing was changed. ")
-    return UserAdminError("nothing_changed", f"Nothing was changed: {describe_error(e)}. Try again "
-                                             "in a moment.", 500)
+        return _unreadable(e.file)
+    # Some of it can have happened: the last write of a deletion comes after the removal.
+    return UserAdminError("not_finished", f"This was not finished: {_why(e)}. What is left is in the "
+                                          "list of deleted accounts; try again in a moment.", 500)
 
 
-async def delete_kept_data(entry_id: str, *, by: str = "") -> Dict[str, Any]:
+def confirm_name(name: str, given: Optional[str]) -> None:
+    """A request that deletes data for good names the account it means. Raises otherwise."""
+    if given is None or given.strip() != name.strip():
+        raise UserAdminError(
+            "name_needed", "Nothing was deleted. This cannot be undone, so the request has to carry "
+                           "the user name of the account as `name`.", 400)
+
+
+async def delete_kept_data(entry_id: str, *, name: str, by: str = "") -> Dict[str, Any]:
     """Delete the kept data of a deleted account for good, or try again what was left of it. The
-    same function for the page and the terminal; the answer is `delete_account`'s."""
+    same function for the page and the terminal; the answer is `delete_account`'s. ``name`` is
+    the account's, from whoever asks (`confirm_name`)."""
     import asyncio
     from vaf.core import account_end
     try:
         entries = await asyncio.to_thread(account_end.ended_accounts)
+        entry = next((e for e in entries if e["id"] == entry_id), None)
+        if entry is None:
+            raise account_end.NoSuchEnd("there is no kept data under this id")
+        confirm_name(entry["name"], name)
         report = await asyncio.to_thread(account_end.delete_kept_data, entry_id)
     except (account_end.AccountEndError, OSError) as e:
         raise _kept_refusal(e) from e
-    name = next((e["name"] for e in entries if e["id"] == entry_id), "")
-    _log_deletion(name, report, by, later=True)
+    _log_deletion(entry["name"], report, by, later=True)
     return _answer(report, entry_id)
 
 

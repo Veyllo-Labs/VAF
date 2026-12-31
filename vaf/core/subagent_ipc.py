@@ -552,25 +552,45 @@ class SubAgentIPC:
 
         return task_id
 
+    @staticmethod
+    def _say_unreadable(file: Path) -> None:
+        from vaf.core import data_files
+        try:
+            text = data_files.decrypt_bytes(file.read_bytes()).strip()
+            if text and json.loads(text) != []:
+                raise ValueError("not a list")
+        except FileNotFoundError:
+            return
+        except ValueError as e:
+            raise ValueError(f"{file.name} of the queue cannot be read") from e
+
     def forget_account(self, is_theirs: Callable[[Any], bool], session_ids: Set[str],
-                       room_ids: Set[str]) -> None:
+                       room_ids: Set[str], unclear_ids: Set[str] = frozenset()) -> int:
         """Remove what the queue holds of an account that is deleted for good: the records of its
         chats, its rooms and its automations, with the texts stored for them. ``is_theirs``
         answers for a stored scope; a record that names another account's stays, whatever chat
-        it names."""
+        it names. Returns how many records stay that name only one of ``unclear_ids``, chats
+        another account has under the same id. Raises for a file that cannot be read: nobody
+        knows then what is in it."""
         def gone(record: Dict[str, Any]) -> bool:
             automation = record.get("automation")
             scope = record.get("user_scope_id") or (
                 automation.get("user_scope_id") if isinstance(automation, dict) else None)
             if scope:
                 return is_theirs(scope)
+            if record.get("session_id") in unclear_ids:
+                nonlocal unclear
+                unclear += 1
+                return False
             return record.get("session_id") in session_ids or record.get("room_id") in room_ids
+        unclear = 0
         with self._mutation_guard():
             for file in (self.pending_file, self.results_file, self.active_file,
                          self.paused_workflows_file):
-                if not file.exists():
-                    continue
                 records = self._read_json(file)
+                if not records:                 # which is also the answer for a torn file
+                    self._say_unreadable(file)
+                    continue
                 theirs = [r for r in records if isinstance(r, dict) and gone(r)]
                 if not theirs:
                     continue
@@ -579,6 +599,7 @@ class SubAgentIPC:
                     if re.fullmatch(r"[A-Za-z0-9-]+", task):
                         (self.task_payloads_dir / f"{task}.txt").unlink(missing_ok=True)
                 self._write_json(file, [r for r in records if r not in theirs])
+        return unclear
 
     def store_task_payload(self, task_id: str, payload: str) -> bool:
         """Store the text a sub-agent works on (its task, a job spec, a workflow's values) in a

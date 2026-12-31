@@ -282,10 +282,13 @@ async def forget_connection(data: ForgetConnection, admin: Dict[str, Any] = Depe
 
 
 @router.delete("/ended/{entry_id}")
-async def delete_ended_account(entry_id: str, admin: Dict[str, Any] = Depends(require_admin)):
-    """Delete the kept data of a deleted account for good, or try again what was left (admin only)."""
+async def delete_ended_account(entry_id: str, name: Optional[str] = None,
+                               admin: Dict[str, Any] = Depends(require_admin)):
+    """Delete the kept data of a deleted account for good, or try again what was left (admin only).
+    ``name`` is the user name the entry carries; without it nothing is deleted (400, code
+    ``name_needed``)."""
     return await _to_its_end(lambda: user_admin.delete_kept_data(
-        entry_id, by=str(admin.get("username") or "")), "delete the kept data")
+        entry_id, name=name, by=str(admin.get("username") or "")), "delete the kept data")
 
 
 @router.get("/{user_id}")
@@ -631,10 +634,12 @@ async def _to_its_end(work, doing: str):
 
 @router.delete("/{user_id}")
 async def delete_user(user_id: str, data: Literal["keep", "delete"] = "keep",
+                      name: Optional[str] = None,
                       admin: Dict[str, Any] = Depends(require_admin)):
     """Delete a user account (admin only). Its logins, passwords, keys and registered numbers go
     with it. ``data`` says what becomes of what it stored: ``keep`` (also without the parameter)
-    keeps it where no later account reaches it, ``delete`` removes it for good. ``message`` as
+    keeps it where no later account reaches it, ``delete`` removes it for good and needs the user
+    name as ``name`` (400, code ``name_needed``). ``message`` as
     ever, ``data`` ("kept", "deleted" or "partly_deleted"), ``left`` (what could not be ended or
     removed yet) and, while there is a record, its ``kept_id``."""
     async def _run() -> Dict[str, Any]:
@@ -649,6 +654,8 @@ async def delete_user(user_id: str, data: Literal["keep", "delete"] = "keep",
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="User not found"
                 )
+            if data == "delete":
+                user_admin.confirm_name(str(user.username), name)
             report = await user_admin.delete_account(
                 db, user, caller=caller_identity(admin), delete_data=data == "delete",
                 by=str(admin.get("username") or ""))

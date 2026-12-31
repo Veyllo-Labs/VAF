@@ -4333,8 +4333,11 @@ vaf.resume_account_ends()                        # once, when your application s
   An account that still stands does (`AccountEndError`), and then nothing was changed: it is not
   revoked either. It blocks for as long as the files take. To free a lock of your own in between,
   call its two halves: `end_access(accounts)`, then `remove_data(accounts)`, which gives the answer.
-  An application without VAF's memory database sets `memory_enabled` to `False` in the config; with
-  it on, a database out of reach leaves the end `"partly_deleted"`.
+  `"deleted"` means that everything is proven gone. What cannot be removed, read or asked is a row
+  in `left`, the entry stays, and `resume_account_ends` tries again. That includes the memory
+  database with `memory_enabled` off, because an account may have used it before. An application
+  that never had one sets `memory_enabled` to `False` and leaves `memory_db_url` as shipped; then
+  nothing is asked.
 - **`leave()`** on what `begin_account_end` returned: call it instead of `withdraw()` when you
   cannot tell whether your account row is gone. The record stays, and `resume_account_ends`
   decides when your directory answers again.

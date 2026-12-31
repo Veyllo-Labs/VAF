@@ -361,15 +361,21 @@ def _put(root, name, text, file="soul.md"):
 
 
 def test_a_twins_folder_stays(world):
-    """Two accounts from before names were compared folded. MUTATION: no owner check - red."""
+    """Two accounts from before names were compared folded. The ended one's own folder is set
+    aside where the disk tells the two names apart, and stays where it does not.
+    MUTATION: no owner check - red."""
     world.add("Alice")
     _put(world.app_users, "Alice", "hers")
     world.add("alice")
-    _put(world.app_users, "alice", "his")
+    if not (world.app_users / "alice").exists():
+        _put(world.app_users, "alice", "his")
     answer = world.delete("alice")
     assert (world.app_users / "Alice" / "soul.md").read_text("utf-8") == "hers"
-    assert (world.app_users / "alice" / "soul.md").read_text("utf-8") == "his"
-    assert any("another account uses this folder" == row["why"] for row in answer["left"])
+    if (world.app_users / "alice").exists():        # one folder for both names
+        assert any("another account uses this folder" == row["why"] for row in answer["left"])
+        return
+    (aside,) = [p for p in world.app_users.iterdir() if p.name.startswith("alice.ended-")]
+    assert (aside / "soul.md").read_text("utf-8") == "his" and answer["left"] == []
 
 
 def test_the_folder_of_a_reduced_name_stays(world):

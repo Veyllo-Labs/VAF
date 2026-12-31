@@ -942,7 +942,8 @@ def pool_status() -> dict:
 def remove_profile(scope: str) -> str:
     """Remove the personal browser of an account that is deleted for good: its container, its
     profile volume (logins, history, downloads) and its network. Returns why something is
-    left, or "" when nothing is. A machine without a docker client never had one."""
+    left, or "" when nothing is. A machine without a docker client on which VAF never started its
+    services never had one."""
     scope = str(scope or "").strip()
     if not scope:
         raise ValueError("no account to remove the browser of")
@@ -953,7 +954,8 @@ def remove_profile(scope: str) -> str:
     try:
         containers.docker(["rm", "-f", _NAME_PREFIX + key], timeout=60)
     except FileNotFoundError:
-        return ""
+        from vaf.core.service_stack import compose_env_file
+        return "Docker is not installed any more" if os.path.lexists(compose_env_file()) else ""
     except Exception:                                                     # noqa: BLE001
         return "Docker does not answer"
     if not containers.container_gone(_NAME_PREFIX + key):

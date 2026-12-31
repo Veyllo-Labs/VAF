@@ -499,7 +499,8 @@ def test_a_command_gets_the_run_but_not_its_provider(iso):  # noqa: F811
 
 @pytest.mark.parametrize("declared, passed_on", [
     (None, {}),
-    (BackgroundRun("automation"), {"VAF_BACKGROUND_RUN": "automation"}),
+    (BackgroundRun("automation"), {"VAF_BACKGROUND_RUN": "automation",
+                                   "VAF_BACKGROUND_RUN_ID": ""}),
     (BackgroundRun("thinking", "runS0002"),
      {"VAF_BACKGROUND_RUN": "thinking", "VAF_BACKGROUND_RUN_ID": "runS0002"}),
 ])
@@ -507,7 +508,7 @@ def test_a_command_gets_nothing_of_an_inherited_run(iso, monkeypatch, declared, 
                                                     passed_on):
     """In a sub-agent of a thinking run, whose own environment names that run: a context that
     declares another run, or none, decides alone. MUTATIONS: keep either inherited name in
-    `processes.agent_env` - red."""
+    `processes.agent_env`; leave the id out of `declaration_env` for a run without one - red."""
     monkeypatch.setenv("VAF_BACKGROUND_RUN", "thinking")
     monkeypatch.setenv("VAF_BACKGROUND_RUN_ID", "runS0001")
 

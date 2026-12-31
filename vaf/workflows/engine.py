@@ -1809,10 +1809,19 @@ class WorkflowEngine:
                 # The workflow will be resumed when the sub-agent finishes. Only a task
                 # this run started and the queue holds counts (delegated_task): a marker
                 # in a step's text alone would pause the run on a task nobody runs.
+                from vaf.core.subagent_ipc import in_automation_run
                 from vaf.core.subagent_spawn import delegated_task
                 result_str_check = str(result) if result else ""
                 _delegated = delegated_task(result_str_check)
-                
+
+                # In an automation the step waits instead: nobody could go on with a paused run
+                # of it, whose record names no chat. The call itself went through the funnel
+                # above, so the account's tool permissions were asked.
+                if _delegated is not None and in_automation_run():
+                    result = self._await_subagent(
+                        result, step.tool, check_stop, _step_timeout, _stop_poll)
+                    _delegated = None
+
                 if _delegated is not None:
                     task_id, agent_type = _delegated
                     
@@ -2172,6 +2181,8 @@ class WorkflowEngine:
                 from vaf.core.platform import Platform
                 if _sid:
                     Platform.stop_webui_subagent_processes(str(_sid))
+                else:
+                    Platform.stop_webui_subagent_process_by_task(task_id)
             except Exception:
                 pass
 

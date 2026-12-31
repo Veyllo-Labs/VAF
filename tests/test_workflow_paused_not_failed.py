@@ -49,6 +49,10 @@ _KNOWN_CONSUMERS = {
     "vaf/workflows/resume.py",
 }
 
+# An automation's run never pauses: its step waits for the helper
+# (tests/test_automation_helper_results.py), because nobody could go on with it later.
+_NEVER_PAUSED = {"vaf/core/automation.py"}
+
 
 def _source(rel: str) -> str:
     # read_bytes().decode("utf-8"): 77 first-party files are not cp1252-decodable, so a bare
@@ -98,7 +102,7 @@ def test_every_engine_consumer_branches_on_paused():
     """A lane that inspects a WorkflowResult must know all THREE outcomes: success, failure
     and paused. Knowing only two is exactly what produced 'failed: None'."""
     offenders = []
-    for rel in sorted(_KNOWN_CONSUMERS):
+    for rel in sorted(_KNOWN_CONSUMERS - _NEVER_PAUSED):
         src = _source(rel)
         if "WorkflowEngine(" not in src and "resume_workflow(" not in src:
             continue

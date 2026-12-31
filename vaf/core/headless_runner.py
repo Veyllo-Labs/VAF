@@ -23,6 +23,7 @@ hide_gpu_from_inprocess_torch()
 
 import requests
 from vaf.core.agent import Agent
+from vaf.core.automation import deliver_helper_result
 from vaf.core.channels import CHAT_CHANNELS, CHAT_SESSION_PREFIXES
 from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES
 from vaf.core.identity_binding import (Identity, identity_from_metadata,
@@ -1865,12 +1866,18 @@ def _result_chat(record):
 
 def _split_results_by_chat(results):
     """(results with a chat, results without one). The drain delivers the first kind into
-    their own chats and leaves the second pending: no lane may read them yet, and consuming
-    them would drop them. The queue is cleared at the next start."""
+    their own chats. Of the second kind it delivers what an automation ordered, to that
+    automation's account; the rest stays pending, because no lane may read it and consuming it
+    would drop it. The next start drops that rest."""
     with_chat, without_chat = [], []
     for record in results or []:
         (with_chat if _result_chat(record) else without_chat).append(record)
     return with_chat, without_chat
+
+
+# How long a finished helper's result waits for the next start of this process: a machine that
+# was off for a week's break still delivers it.
+RESULT_KEEP_HOURS = 168
 
 # The threads this process runs the agent loop in, by worker id: the health check
 # (vaf/core/health.py) asks whether they still live. A loop that died answers no chat
@@ -1954,24 +1961,21 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
     except Exception as e:
         print(f"[Headless] Failed to write startup log: {e}")
 
-    # Clean up ALL IPC queues from previous runs.
-    # Active/pending tasks from a dead process can never complete,
-    # and completed results from old sessions confuse the new agent.
+    # Clean up the IPC queues of the previous process: its active and pending tasks can never
+    # complete. Finished results that name a chat or an automation are delivered by this
+    # loop's drain, however long the machine was off, up to a week.
     _lifecycle("IPC cleanup starting")
     if worker_id == 1:
         try:
             from vaf.core.subagent_ipc import get_ipc
             ipc = get_ipc()
-            stale_active = ipc._read_json(ipc.active_file)
-            stale_pending = ipc._read_json(ipc.pending_file)
-            stale_results = ipc._read_json(ipc.results_file)
-            total = len(stale_active) + len(stale_pending) + len(stale_results)
-            if total:
-                ipc.clear_all()
-                append_domain_log_always("headless", f"[STARTUP] Cleared {total} stale IPC entries "
-                                  f"(active={len(stale_active)}, pending={len(stale_pending)}, "
-                                  f"results={len(stale_results)})")
-                print(f"[Headless] Cleared {total} stale IPC entries from previous run")
+            # The age first: a workflow waiting for a result that is too old goes with it.
+            ipc.cleanup_old_tasks(max_age_hours=RESULT_KEEP_HOURS)
+            swept = ipc.clear_unfinished()
+            if any(swept.values()):
+                append_domain_log_always(
+                    "headless", "[STARTUP] sub-agent queue of the previous run: "
+                                + " ".join(f"{k}={v}" for k, v in swept.items()))
         except Exception as e:
             _lifecycle(f"IPC cleanup failed (non-critical): {e}")
             print(f"[Headless] IPC cleanup failed (non-critical): {e}")
@@ -4201,11 +4205,14 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         # terminal's `_check_subagent_results`, its own session's as Rich
                         # panels) and they consume differently; no embedder has asked.
                         pending_results = agent._check_subagent_results(all_sessions=True)
-                        # A result that names no chat is delivered into none: it stays pending,
-                        # logged once (_split_results_by_chat).
+                        # A result that names no chat is delivered into none. One an automation
+                        # ordered goes the way of that automation's own results; the rest stays
+                        # pending, logged once (_split_results_by_chat).
                         pending_results, _no_chat = _split_results_by_chat(pending_results)
                         for _rt in _no_chat:
-                            if _rt.task_id not in _unrouted_results:
+                            if _rt.automation:
+                                deliver_helper_result(_rt)
+                            elif _rt.task_id not in _unrouted_results:
                                 _unrouted_results.add(_rt.task_id)
                                 append_domain_log_always(
                                     "headless",

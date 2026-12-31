@@ -201,6 +201,10 @@ class SubAgentTask:
     # The provider the child process was started with ("local" for the one local server, which a
     # switch of the engine stops). None: no process of its own, or a record of an older version.
     provider: Optional[str] = None
+    # The automation whose run started this work and ended before it was done: its id, name and
+    # user_scope_id (`SubAgentIPC.mark_automation`). Such a record names no chat; this says
+    # whose result it is.
+    automation: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -259,6 +263,16 @@ class PausedWorkflow:
         # same reason as SubAgentTask.from_dict above.
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in (data or {}).items() if k in known})
+
+
+def _deliverable(record: Dict[str, Any]) -> bool:
+    """A finished result somebody waits for: it names a chat or an automation. Such a result
+    outlives the process that wrote it. A `timeout` does not: it is the note a clean-up wrote
+    about work that never ended."""
+    return bool(record.get('completed_at')
+                and record.get('status') in (SubAgentStatus.COMPLETED.value,
+                                             SubAgentStatus.FAILED.value)
+                and (record.get('session_id') or record.get('automation')))
 
 
 def _queue_log(message: str) -> None:
@@ -543,6 +557,24 @@ class SubAgentIPC:
             self._write_json(self.pending_file, pending)
             self._write_json(self.active_file, active)
     
+    def mark_automation(self, task_ids: Iterable[str], automation: Dict[str, Any]) -> None:
+        """Note on these tasks, wherever they stand, that an automation ordered them: their
+        results are then delivered to its account (`automation.deliver_helper_result`).
+
+        Called once the run's turn is over, not when the task starts: until then the turn may
+        still take the result into its own answer, and the drain must leave it alone."""
+        wanted = {str(t) for t in task_ids}
+        if not wanted:
+            return
+        with self._mutation_guard():
+            for file in (self.pending_file, self.active_file, self.results_file):
+                records = self._read_json(file)
+                own = [r for r in records if r.get('task_id') in wanted]
+                for record in own:
+                    record['automation'] = dict(automation)
+                if own:
+                    self._write_json(file, records)
+
     def cancel_task(self, task_id: str) -> bool:
         """
         Remove a task from pending/active without recording a result.
@@ -1188,6 +1220,27 @@ class SubAgentIPC:
             self._write_json(self.active_file, still_active)
             self._write_json(self.results_file, results)
     
+    def clear_unfinished(self) -> Dict[str, int]:
+        """Drop what no process works on any more, at the start of the process that delivers
+        results. Finished results that name a chat or an automation stay (`_deliverable`), and
+        so do the paused workflows waiting for one of them. How many were kept and dropped."""
+        with self._mutation_guard():
+            unfinished = len(self._read_json(self.pending_file)) + len(
+                self._read_json(self.active_file))
+            results = self._read_json(self.results_file)
+            paused = self._read_json(self.paused_workflows_file)
+            kept = [r for r in results if _deliverable(r)]
+            ids = {r.get('task_id') for r in kept}
+            waiting = [wf for wf in paused if wf.get('waiting_for_task_id') in ids]
+            self._write_json(self.pending_file, [])
+            self._write_json(self.active_file, [])
+            self._write_json(self.results_file, kept)
+            self._write_json(self.paused_workflows_file, waiting)
+        return {"unfinished": unfinished, "results_kept": len(kept),
+                "results_dropped": len(results) - len(kept),
+                "workflows_kept": len(waiting),
+                "workflows_dropped": len(paused) - len(waiting)}
+
     def clear_all(self):
         """Clear all queues (for testing/debugging)."""
         self._write_json(self.pending_file, [])
@@ -1436,11 +1489,10 @@ class BackgroundRun:
     def declaration_env(self) -> Dict[str, str]:
         """The run as environment entries, without its pins: for a command the run's agent
         starts (`processes.agent_env`), where a program built on VAF is still part of the run
-        but chooses its own provider and model."""
-        env = {"VAF_BACKGROUND_RUN": self.kind}
-        if self.run_id:
-            env["VAF_BACKGROUND_RUN_ID"] = str(self.run_id)
-        return env
+        but chooses its own provider and model. The id is always there, empty for a run without
+        one: a child inherits this process's environment, and with it another run's id."""
+        return {"VAF_BACKGROUND_RUN": self.kind,
+                "VAF_BACKGROUND_RUN_ID": str(self.run_id or "")}
 
     def child_env(self) -> Dict[str, str]:
         """The environment entries a child process of this run starts with. Data for the child's
@@ -1657,8 +1709,11 @@ def cleanup_other_sessions():
     Should be called when a new session starts.
     
     - Moves active tasks from other sessions to results with status 'stale'
-    - Removes completed results from other sessions (old results)
+    - Removes results of other sessions that nobody waits for
     - Removes pending tasks from other sessions
+
+    A finished result of another chat stays, and so do an automation's tasks and results: the
+    service delivers them when it starts next (`_deliverable`).
     """
     ipc = get_ipc()
     current_session = get_current_session_id()
@@ -1682,8 +1737,8 @@ def _cleanup_other_sessions_locked(ipc: SubAgentIPC, current_session: str):
     for task in active:
         task_session = task.get('session_id')
         
-        # Keep tasks from current session
-        if task_session == current_session:
+        # Keep tasks from current session, and an automation's: another process may run it.
+        if task_session == current_session or task.get('automation'):
             still_active.append(task)
         elif task_session is None:
             # Old tasks without session_id - mark as stale
@@ -1698,10 +1753,11 @@ def _cleanup_other_sessions_locked(ipc: SubAgentIPC, current_session: str):
             task['error'] = f"Task from previous session ({task_session})"
             stale_tasks.append(task)
     
-    # Filter results - REMOVE old results from other sessions
-    # Only keep results from current session
-    current_results = [r for r in results if r.get('session_id') == current_session]
-    
+    # Filter results: this session's, and the finished ones the service still delivers.
+    current_results = [r for r in results
+                       if r.get('session_id') == current_session or _deliverable(r)]
+    awaited = {r.get('task_id') for r in current_results}
+
     # Add new stale tasks to results
     current_results.extend(stale_tasks)
     
@@ -1710,16 +1766,18 @@ def _cleanup_other_sessions_locked(ipc: SubAgentIPC, current_session: str):
     
     # Also clean up pending tasks from other sessions
     pending = ipc._read_json(ipc.pending_file)
-    still_pending = [t for t in pending if t.get('session_id') == current_session]
+    still_pending = [t for t in pending
+                     if t.get('session_id') == current_session or t.get('automation')]
     ipc._write_json(ipc.pending_file, still_pending)
     
     # Clean up paused workflows from other sessions. Paused records now carry a session_id,
     # so this keeps the CURRENT session's runs alive instead of discarding every paused
     # workflow on a session switch (which silently dropped runs that were still waiting for
-    # their sub-agent). Legacy records without a session cannot be routed to anyone and are
-    # dropped, same rule as the pending/active queues above.
+    # their sub-agent). So does one whose result is kept above. Legacy records without a
+    # session cannot be routed to anyone and are dropped, same rule as the queues above.
     paused = ipc._read_json(ipc.paused_workflows_file)
-    still_paused = [wf for wf in paused if wf.get('session_id') == current_session]
+    still_paused = [wf for wf in paused if wf.get('session_id') == current_session
+                    or wf.get('waiting_for_task_id') in awaited]
     if len(still_paused) != len(paused):
         ipc._write_json(ipc.paused_workflows_file, still_paused)
 

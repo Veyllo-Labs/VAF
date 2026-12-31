@@ -427,24 +427,6 @@ def test_an_answer_starting_with_error_is_ok(env):
     assert _record(env)["last_run"]
 
 
-# ── AC9: a paused workflow ───────────────────────────────────────────────────
-
-@pytest.mark.parametrize("frequency", ["daily", "once"])
-def test_paused_workflow_counts_and_writes_no_file(env, frequency):
-    """MUTATION: the file gate reads `completed` instead of `status == "ok"`."""
-    _workflow(env, success=False, paused=True, waiting_for_agent="librarian_agent",
-              waiting_for_task="t-1")
-    manager, task = _task(env, frequency, workflow_steps=STEPS)
-    out = manager.run_task(task, new_terminal=False)
-    assert out.startswith("# Workflow Still Running")
-    assert _pushed(env) == [("success", out)]
-    assert list(env.out.iterdir()) == [], "a paused workflow's report became an output file"
-    if frequency == "once":
-        assert _record(env) is None
-    else:
-        assert _record(env)["last_run"] and _log(env) == ["success"]
-
-
 # ── AC10: the room-trigger lane ──────────────────────────────────────────────
 
 def test_room_triggered_failed_turn_is_not_done(env):
@@ -471,7 +453,7 @@ def test_room_triggered_failed_turn_is_not_done(env):
 # ── AC11: `vaf automation run` ───────────────────────────────────────────────
 
 @pytest.mark.parametrize("status, success", [
-    ("failed", False), ("timed_out", False), ("ok", True), ("paused", True), (None, False),
+    ("failed", False), ("timed_out", False), ("ok", True), (None, False),
 ])
 def test_cli_run_holds_the_window_on_failure(monkeypatch, status, success):
     """The window is held with "the output above is the log", so the reason is printed into
@@ -1080,11 +1062,11 @@ def test_outcome_is_decided_once():
 
 def test_run_outcome_coerces_at_the_boundary():
     """An unknown status is a failure, so it never counts as done."""
-    for status in ("done", "", None, 1, "OK"):
+    for status in ("done", "", None, 1, "OK", "paused"):
         outcome = RunOutcome(status, None)
         assert outcome.status == "failed" and outcome.text == "" and not outcome.completed
         assert outcome.wire_status == "error"
-    assert [RunOutcome(s).completed for s in automation.RUN_STATUSES] == [True, True, False, False]
+    assert [RunOutcome(s).completed for s in automation.RUN_STATUSES] == [True, False, False]
     assert RunOutcome("ok", "short", report="long").returned == "long"
     assert RunOutcome("ok", "short").returned == "short"
 
@@ -1167,7 +1149,7 @@ def test_prompt_outcome_fuzz():
         want = _reference(answer, turn, timed_out, frequency)
         if (outcome.status, outcome.text) != want:
             mismatches.append((n, answer, turn, timed_out, (outcome.status, outcome.text), want))
-        assert outcome.completed == (outcome.status in ("ok", "paused"))
+        assert outcome.completed == (outcome.status == "ok")
         if streamed:
             assert outcome.status == "ok", "a status other than ok came from the stream path"
         else:

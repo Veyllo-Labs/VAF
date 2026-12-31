@@ -890,6 +890,37 @@ def _push_result_to_web_ui(
     return web_ok
 
 
+def deliver_helper_result(record) -> bool:
+    """Deliver what a helper finished after the automation that ordered it had ended: to that
+    automation's account, on the way its own results take. True once it went out.
+
+    `record` carries the automation (`SubAgentIPC.mark_automation`), so this also works for a
+    task that is gone by now: the work was ordered. Taking the result out of the queue is the
+    claim, before anything is sent, so of two drains one delivers. A stop between the two loses
+    this one result; the other order would deliver it twice."""
+    from vaf.core.completion import strip_think_blocks
+    from vaf.core.revocation import account_stands
+    from vaf.core.subagent_ipc import SubAgentStatus, get_ipc
+
+    mark = record.automation
+    task = AutomationTask(id=str(mark.get("id") or ""), name=str(mark.get("name") or ""),
+                          user_scope_id=mark.get("user_scope_id"))
+    stands = account_stands(task.user_scope_id)
+    record = get_ipc().consume_result(record.task_id)
+    if record is None:
+        return False
+    if not stands:
+        append_domain_log_always("backend", f"[AUTOMATION] the result of {record.agent_type} for "
+                                            f"'{task.name}' ({task.id}) is not delivered: its "
+                                            f"account has no access.")
+        return False
+    if record.status == SubAgentStatus.COMPLETED.value:
+        status, text = "success", strip_think_blocks(str(record.result or "")) or "Completed"
+    else:
+        status, text = "error", f"{FAILED_LEAD}{record.error or record.status}"
+    return _push_result_to_web_ui(task, status, text)
+
+
 def _file_note(name: str, reason: str) -> str:
     """The notification's sentence about a result file the messenger did not get."""
     from vaf.core.messaging_connections import UNCONFIRMED, person_step
@@ -993,11 +1024,8 @@ def _revoked_run_note(task) -> str:
     return msg
 
 
-# The four ways a run can end. `paused` is a workflow that handed a step to a background helper:
-# the drain resumes the remaining steps without the automation's context, so nothing could stamp
-# the run later, and it counts as done now (a daily task would otherwise read "Due" forever).
-RUN_STATUSES = ("ok", "paused", "failed", "timed_out")
-_COMPLETED_STATUSES = frozenset({"ok", "paused"})
+# The three ways a run can end.
+RUN_STATUSES = ("ok", "failed", "timed_out")
 
 # What the person reads about a run that did not complete. German literals, like the rest of
 # this module's delivery texts: the backend has no message catalogue (named boundary in
@@ -1048,7 +1076,7 @@ class RunOutcome:
     Every consumer reads this one value: the stamp of `last_run` and
     `last_completed_local_date` (`completed` only), the run log, the delivery to chat,
     messenger and notification and the thinking workspace (`wire_status`), the legacy output
-    file (`ok` only) and `vaf automation run`, which holds its window and exits 1 when the run
+    file and `vaf automation run`, which holds its window and exits 1 when the run
     did not complete (`on_outcome`). A one-time task is consumed by its run whatever the
     outcome, and no outcome is retried: a failed run may already have acted (sent a message),
     and a recurring task's next slot is its retry.
@@ -1069,8 +1097,8 @@ class RunOutcome:
 
     @property
     def completed(self) -> bool:
-        """The run counts as done: it stamps `last_run` (ok and paused)."""
-        return self.status in _COMPLETED_STATUSES
+        """The run counts as done: it stamps `last_run`."""
+        return self.status == "ok"
 
     @property
     def wire_status(self) -> str:
@@ -3044,26 +3072,9 @@ vaf automation restore <id>  # Bring back from the trash
                     steps, variables=variables,
                     check_stop=lambda: is_revoked(task.user_scope_id))
 
-                if getattr(workflow_result, "paused", False):
-                    # PAUSED, NOT FAILED: a step handed off to an async sub-agent, so the run
-                    # is still alive and its remaining steps continue when the drain resumes
-                    # it. The old code fell through to the failure branch below and wrote
-                    # "# Workflow Failed / Error: None" into the automation report (error is
-                    # None precisely because nothing failed).
-                    _agent_t = getattr(workflow_result, "waiting_for_agent", "") or "a background helper"
-                    _task_t = str(getattr(workflow_result, "waiting_for_task", "") or "?")
-                    result = (
-                        f"# Workflow Still Running\n\n"
-                        f"Step {len([s for s in step_results if s.get('status') == 'success']) + 1} "
-                        f"of {len(steps)} handed off to {_agent_t} [Task: {_task_t}].\n"
-                        f"Nothing failed. The remaining steps continue on their own and the "
-                        f"result is delivered when the helper is done.\n\n"
-                    )
-                    result += "## Steps so far:\n"
-                    for i, step_result in enumerate(step_results, 1):
-                        result += f"{i}. {step_result['tool']} - {step_result['status']}\n"
-                    outcome = RunOutcome("paused", result)
-                elif workflow_result.success:
+                # Never paused: a step that hands its work to a helper is waited for in an
+                # automation (WorkflowEngine.execute), because nothing would go on with it later.
+                if workflow_result.success:
                     # MULTI-STEP AUTOMATION: Build detailed output showing each step
                     result_parts = ["# Workflow Execution Report\n"]
                     result_parts.append(f"**Automation:** {task.name}\n")
@@ -3333,6 +3344,22 @@ vaf automation restore <id>  # Bring back from the trash
                 delivered_in_run = _delivered_via_agent_history(getattr(agent, "history", None))
                 file_delivered_in_run = _file_delivered_via_agent_history(
                     getattr(agent, "history", None))
+                # The helpers this run started and did not wait for: their results name no
+                # chat, so they carry the automation they belong to. Not after a timeout, whose
+                # note says that nothing follows.
+                _helpers = list(getattr(agent, "_async_subagent_tasks", None) or ())
+                if _helpers and not prompt_timeout_unresolved \
+                        and not is_revoked(task.user_scope_id):
+                    try:
+                        from vaf.core.subagent_ipc import get_ipc
+                        get_ipc().mark_automation(_helpers, {
+                            "id": task.id, "name": task.name,
+                            "user_scope_id": task.user_scope_id})
+                    except Exception as e:
+                        # The run did its work; only the way back of its helpers is lost.
+                        append_domain_log_always(
+                            "backend", f"[AUTOMATION] helpers of {task.id} not marked, their "
+                                       f"results will not be delivered: {type(e).__name__}")
 
                 agent.shutdown()
 
@@ -3342,8 +3369,8 @@ vaf automation restore <id>  # Bring back from the trash
             if is_revoked(task.user_scope_id):
                 return _revoked_run_note(task)
 
-            # Save output if path specified, and only for an answer: never for a failure, a
-            # timeout or a paused workflow (wrapping a timeout note or a half stream into an
+            # Save output if path specified, and only for an answer: never for a failure or a
+            # timeout (wrapping a timeout note or a half stream into an
             # output file produced the junk HTML attachments of 2026-07-13), and never a second
             # time for a workflow whose own step already saved it.
             if task.output_path and outcome.status == "ok" and not workflow_saved_file:

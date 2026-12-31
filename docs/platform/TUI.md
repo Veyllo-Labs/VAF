@@ -1147,7 +1147,8 @@ sub-agent results (every 2.5 seconds) and fired timers (every second), and short
 bridge's `busy` means a reply that runs or a message that waits, in both kinds of terminal; the
 lane's own `_busy` is true for all of the above. Named boundary: when a poll finds a sub-agent's
 result, it writes a summary or goes on with the paused workflow, and when it finds a fired timer, it
-runs that timer's whole turn. A switch given in the moment before waits for that.
+runs that timer's whole turn. A switch given in the moment before waits for that, and a `/clear`
+given in it also hides what that poll goes on to write.
 
 ## Named boundaries (this round)
 

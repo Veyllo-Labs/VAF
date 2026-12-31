@@ -912,7 +912,7 @@ def test_attached_clear_opens_a_new_chat(attached_app):  # noqa: F811
     """Asked first, with what happens to this chat; the new chat is on screen, empty, with the
     note; the old one is not deleted and its running reply is no longer drawn, which the note
     says. MUTATION: send `delete_session`; ask the registry's question; drop the reply's
-    clause - red."""
+    clause; count the clear as one of this terminal's own agent - red."""
     from vaf.cli.commands import parse
     from vaf.cli.tui_app.widgets import AgentMessage
     app, service, bridge = attached_app.app, attached_app.service, attached_app.bridge
@@ -935,6 +935,8 @@ def test_attached_clear_opens_a_new_chat(attached_app):  # noqa: F811
         await pilot.pause(0.2)
         assert _users(app) == 0 and not app.query(AgentMessage)
         assert bridge.send_refusal() == ""
+        # No reset is announced here, so none may be waited for: replies would stay hidden.
+        assert app._clears_due == 0
     _run(app, drive)
     assert "delete_session" not in service.sent_types()
     assert "stop_generation" not in service.sent_types()

@@ -415,7 +415,8 @@ def test_behind_a_reply_or_a_message_it_is_said(term, monkeypatch, before):
 
 
 def test_behind_a_switch_it_is_said(term, monkeypatch):
-    """An installation takes minutes; what is given meanwhile waits for it and says so."""
+    """An installation takes minutes; what is given meanwhile waits for it and says so, the second
+    message too. MUTATION: ask for a waiting message before the switch - red."""
     running = term.hold()
 
     async def drive(pilot):
@@ -428,9 +429,11 @@ def test_behind_a_switch_it_is_said(term, monkeypatch):
         assert await _shows(pilot, "/session: queued, runs after the switch")
         term.app._send_user("the first question")
         assert await _shows(pilot, "queued, runs after the switch", 2)
+        term.app._send_user("the second question")
+        assert await _shows(pilot, "queued, runs after the switch", 3)
         assert QUEUED not in _painted(term.app)
         running.go.set()
-        assert await _shows(pilot, "Streamed reply.")
+        assert await _shows(pilot, "Streamed reply.", 2)
     term.run(drive)
 
 

@@ -335,7 +335,8 @@ class AgentBridge(LocalCommands):
             return self._current is not None or bool(self._waiting)
 
     def queued_line(self) -> str:
-        return super().queued_line() or (QUEUED_SWITCH_NOTE if self._switching else "")
+        # The switch first: none runs behind a reply, so a message that waits as well waits for it.
+        return QUEUED_SWITCH_NOTE if self._switching else super().queued_line()
 
     def command_refusal(self, word: str, *, toast: bool = False) -> str:
         """Why the command `word` cannot run now, or "": only a switch of the provider, the model

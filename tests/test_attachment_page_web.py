@@ -189,7 +189,7 @@ _APP = r"""([viewer, page, grid, documents, handler]) => {
     const icons = new Proxy({}, {get: (_t, name) => name === '__esModule' ? true : p => h('i', {className: p.className})});
     const stubs = {
         'react': {...React, default: React},
-        'next-intl': {useTranslations: ns => key => `${ns}.${key}`},
+        'next-intl': {useTranslations: ns => (key, v) => `${ns}.${key}${v?.name ? ' ' + v.name : ''}`},
         'next/dynamic': {__esModule: true, default: () => p => h('div', {className: 'pdf', 'data-of': p.documentId}, p.src)},
         'mammoth': {}, 'lucide-react': icons,
         '@/lib/utils': {cn: (...c) => c.filter(Boolean).join(' ')},
@@ -331,7 +331,7 @@ def test_a_request_nobody_waits_for_is_given_up(viewer, end):
     page = viewer(one=_docs(*"ab"))
     _waits(page, "/x/a.pdf")
     if end == "removed":
-        page.click("[aria-label='Remove a.pdf']")
+        page.click("[aria-label='documentViewer.removeNamed a.pdf']")
         _waits(page, "/x/b.pdf")
     else:
         page.evaluate("setOpen(false)")
@@ -386,7 +386,7 @@ def test_a_card_that_moves_up_still_gets_its_page(viewer):
     page.wait_for_timeout(200)
     assert page.evaluate("asked.length") == 0
     page.add_style_tag(content="[data-card]{height:2000px}")
-    page.click("[aria-label='Remove a.pdf']")
+    page.click("[aria-label='documentViewer.removeNamed a.pdf']")
     page.wait_for_timeout(200)
     assert page.evaluate("asked.length") == 0
     page.evaluate("document.querySelector('.overflow-auto').scrollTop = 1e6")

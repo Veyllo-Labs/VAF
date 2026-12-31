@@ -316,8 +316,11 @@ def test_an_own_account_route_never_takes_a_sign_in_for_the_owner(machine, ident
 def test_the_room_door_refuses_when_the_secret_cannot_be_read(machine, monkeypatch):
     """MUTATION: let a verifier's error through in `wire.resolve_account` - red."""
     import vaf.auth.crypto as crypto
-    import vaf.main  # noqa: F401  registers VAF's verifier
+    import vaf.main
     from vaf.core.a2a import wire
+
+    # Set here: its registration at import is undone when a test that swapped it imported it first.
+    monkeypatch.setattr(wire, "_verifier", vaf.main._a2a_credential_verifier)
 
     def gone():
         raise RuntimeError("the keyring is locked")

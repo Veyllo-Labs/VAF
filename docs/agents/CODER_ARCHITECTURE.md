@@ -107,8 +107,14 @@ A file target is split into `(dirname, basename)`; the basename becomes the **ta
 injected as a `target_file:` line into the planner and per-task system prompts so the model
 writes exactly that file. This prevents two real incidents: `os.makedirs` on an existing file
 crashed the run, and a nonexistent file path became a DIRECTORY named like the file with the
-deliverable nested inside. `os.makedirs` failures (`FileExistsError` / `NotADirectoryError`)
-return an actionable error string instead of a traceback.
+deliverable nested inside.
+
+**Making the folder.** Only `run()` makes it, after `_settled` resolved and judged where it lies: an
+existing folder is spelled as the disk spells it (`real_folder`), a missing one is named like the
+place of any new file (`place_for_write`), so below `VAF_Projects` the account's and the chat's folder
+have to be ordinary ones. `make_folder` (`vaf/core/path_jail.py`) then makes the missing levels one by
+one, never behind a link. What stands in the way, a file for example, comes back as an error the
+person can act on, not as a traceback.
 
 ### `_determine_base_dir(task, provided_path)` (The Smart Switch)
 *   **Account guard:** with `owner_scope`/`owner_role` (the caller's), the explicit path and the cwd are asked `_run_dir_refusal`, so a folder outside the caller's own is never used, and `_generate_project_directory` gets the same pair.

@@ -420,7 +420,7 @@ def test_a_resume_is_decided_by_reading_before_anything_is_written():
                         "TaskManager.stored_unfinished_plan")
     assert len(early) == 1
     assert _calls(early[0].body[-1], "_nothing_to_resume")
-    for later in ("os.makedirs", "self._ensure_git_repo", "task_mgr.initialize"):
+    for later in ("_make_project_folder", "self._ensure_git_repo", "task_mgr.initialize"):
         assert early[0].lineno < _first_call(tree, later), later
 
 

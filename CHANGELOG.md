@@ -78,8 +78,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `VAF_Projects` is a link, no file is saved behind it, no new chat folder is made in it, and the
   answer says why. A workflow run has no project folder there, and a step that names a file without
   a full path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead;
-  those may be links. This also holds for `write_file` with a full path and for saving in the web
-  editors.
+  those may be links. This also holds for `write_file` with a full path, for saving in the web
+  editors and for new projects of the coder.
 - The same holds for links you set up yourself below `VAF_Projects`: a project folder that is a link,
   and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
   or automation output any more, for administrators too. To save where such a link leads, name that

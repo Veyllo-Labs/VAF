@@ -50,7 +50,7 @@ from typing import Optional, Tuple
 __all__ = ["FolderMoved", "JudgedEntry", "JudgedRoot", "JudgedWalk", "NAME_CHARS_MAX",
            "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
            "contained_path", "describe_error", "discard_written", "folder_below", "is_overlong_path",
-           "is_remote_path", "is_rooted", "links_without_end", "open_folder", "open_for_read",
+           "is_remote_path", "is_rooted", "links_without_end", "make_folder", "open_folder", "open_for_read",
            "open_for_write", "place_for_write", "remove_below",
            "replace_below", "safe_entry_name"]
 
@@ -1140,9 +1140,14 @@ def place_for_write(path) -> Tuple[str, str]:
         raise WriteRefused(f"refusing to write {raw}: {e}") from None
 
 
-def _make_folder(folder: str) -> None:
-    """Make the missing levels of ``folder`` (a REAL path) with `folder_below`, starting at the
-    nearest one that exists, so nothing is made behind a link."""
+def make_folder(folder: str) -> None:
+    """Make the missing levels of ``folder`` (a REAL path, `place_for_write`) with `folder_below`,
+    starting at the nearest one that exists, so nothing is made behind a link. `PathEscape` where
+    a link stands on the way, ``OSError`` for a file there or a missing right.
+
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: its callers are the writers
+    of this module and the coder's project folder. An application makes its own folders and passes
+    their real path to ``vaf.open_for_write(expect_folder=)``."""
     _from_nearest(os.path.abspath(folder),
                   lambda there, missing: folder_below(there, missing, create=True))
 
@@ -1187,7 +1192,7 @@ def replace_below(folder, name, data: bytes, *, create: bool = False,
     if what:
         raise WriteRefused(f"refusing to write {target}: it is {what}; choose another folder")
     if create:
-        _make_folder(folder)
+        make_folder(folder)
     # Not hidden: in the home folder a dot name counts as its configuration.
     temporary = f"vaf_{secrets.token_hex(8)}.tmp"
 

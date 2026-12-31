@@ -2928,13 +2928,38 @@ def _settled(base_dir, hint, notes, source, *, scope, role) -> "_BaseDirChoice":
     that text, and returned as exactly that text. Every git call of the run passes it as
     ``expect_folder`` and the notes are pinned to it, so a folder swapped for a link after
     this answer is refused rather than worked on, and one swapped before it resolves
-    elsewhere and meets the rule here."""
-    resolved = os.path.realpath(base_dir)
+    elsewhere and meets the rule here.
+
+    A folder that exists is spelled as the disk spells it, also one reached through a link. A
+    missing one is a place to write like any other (`place_for_write`): below ``VAF_Projects``
+    the account's and the chat's folder have to be ordinary ones. Nothing is made here."""
+    from vaf.core.path_jail import WriteRefused, describe_error, place_for_write, real_folder
+    try:
+        resolved = (real_folder(base_dir) if os.path.isdir(base_dir)
+                    else os.path.join(*place_for_write(base_dir)))
+    except OSError as e:
+        why = str(e) if isinstance(e, WriteRefused) else describe_error(e)
+        return _BaseDirChoice(base_dir, hint, notes,
+                              f"Error: cannot work in '{base_dir}': {why}.", source)
     reason = _run_dir_refusal(resolved, scope=scope, role=role)
     if reason:
         return _BaseDirChoice(resolved, hint, notes,
                               f"Error: cannot work in '{base_dir}': {reason}.", source)
     return _BaseDirChoice(resolved, hint, notes, "", source)
+
+
+def _make_project_folder(base_dir: str) -> str:
+    """Make the run's folder where `_settled` judged it (`make_folder`): "" when it is there, else
+    why not. A folder on the way that became a link is not named: it may be somebody else's."""
+    from vaf.core.path_jail import FolderMoved, PathEscape, describe_error, make_folder
+    try:
+        if not os.path.isdir(base_dir):
+            make_folder(base_dir)
+        return ""
+    except FolderMoved:
+        return "a folder on the way was replaced by a link or another folder"
+    except (OSError, PathEscape) as e:
+        return describe_error(e)
 
 
 def _base_dir_tool(tool_class, base_dir, *, owner_scope, owner_role):
@@ -3884,8 +3909,7 @@ class CodingAgentTool(BaseTool):
             docs_dir, "VAF_Projects",
             *(p for p in (_user_prefix, _session_folder) if p)
         )
-        os.makedirs(projects_root, exist_ok=True)
-        
+        # Only named here: run() makes the folder, once `_settled` judged where it really lies.
         base_dir = os.path.join(projects_root, project_name)
         
         # Handle duplicates safely (no while loop)
@@ -4421,12 +4445,12 @@ Thumbs.db
         base_dir = _choice.base_dir
         if _choice.source == "project_path":
             # Continue existing project OR create new one at specific path
-            if not os.path.exists(base_dir):
-                try:
-                    os.makedirs(base_dir, exist_ok=True)
-                    tui.append_stream(f"Created project directory: {base_dir}")
-                except Exception as e:
-                    return f"❌ Error: Could not create project directory: {base_dir}\n{e}"
+            if not os.path.isdir(base_dir):
+                _not_made = _make_project_folder(base_dir)
+                if _not_made:
+                    return (f"❌ Error: Could not create project directory: {base_dir}\n"
+                            f"{_not_made}")
+                tui.append_stream(f"Created project directory: {base_dir}")
             else:
                 tui.append_stream(f"Using existing directory: {os.path.basename(base_dir)}")
         elif _choice.source == "content_only":
@@ -4436,17 +4460,13 @@ Thumbs.db
             base_dir = os.path.realpath(tempfile.mkdtemp(prefix="vaf_content_"))
             tui.append_stream("Content-only mode: Using temporary directory")
         else:
-            try:
-                os.makedirs(base_dir, exist_ok=True)
-            except OSError as e:
-                # Typically a file sitting where the project directory should be
-                # (FileExistsError; a path COMPONENT being a file surfaces as
-                # NotADirectoryError on POSIX but as different OSError subclasses
-                # on Windows) - catch the whole family and fail with an
-                # actionable message instead of a raw traceback through the
-                # sub-agent runner.
+            _not_made = _make_project_folder(base_dir)
+            if _not_made:
+                # Typically a file sitting where the project directory, or a folder on
+                # the way, should be: an actionable message instead of a raw traceback
+                # through the sub-agent runner.
                 return (
-                    f"Error: cannot use '{base_dir}' as the project directory ({e}). "
+                    f"Error: cannot use '{base_dir}' as the project directory ({_not_made}). "
                     f"If a file with that name is in the way, move or delete it, or "
                     f"pass an actual directory via project_path."
                 )
@@ -9338,15 +9358,11 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                         msg = f"[DEBUG-X] CRITICAL: Base dir {base_dir} does not exist!"
                         tui.append_stream(msg)
                         _log_to_file(msg)
-                        try:
-                            os.makedirs(base_dir, exist_ok=True)
-                            msg = f"[DEBUG-X] Created base dir."
-                            tui.append_stream(msg)
-                            _log_to_file(msg)
-                        except Exception as e:
-                            msg = f"[DEBUG-X] FAILED to create base dir: {e}"
-                            tui.append_stream(msg)
-                            _log_to_file(msg)
+                        _not_made = _make_project_folder(base_dir)
+                        msg = (f"[DEBUG-X] FAILED to create base dir: {_not_made}" if _not_made
+                               else "[DEBUG-X] Created base dir.")
+                        tui.append_stream(msg)
+                        _log_to_file(msg)
                 
                 if fn_name in self.local_tools:
                      # tui.append_stream(f"[DEBUG] Found in local_tools")

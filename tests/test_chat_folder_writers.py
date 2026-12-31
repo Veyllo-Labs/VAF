@@ -943,7 +943,7 @@ def test_a_deep_path_is_asked_about_once(chat, monkeypatch, first):
 
 
 def test_missing_folders_are_made_in_one_walk(chat, monkeypatch):
-    """MUTATION: one try per missing level in `_make_folder` - red."""
+    """MUTATION: one try per missing level in `make_folder` - red."""
     chat.folder.mkdir()
     levels, walks, named = 200, [], []
     real, entry = path_jail.folder_below, path_jail._entry_name

@@ -215,26 +215,19 @@ def test_ensure_git_repo_refuses_nonexistent_path(tmp_path):
     CodingAgentTool()._ensure_git_repo(str(tmp_path / "missing"))  # must not raise
 
 
-# ── makedirs failure classes used by run()'s graceful fallback ───────────────
+# ── a file where the project folder should be: run()'s graceful fallback ─────
 
-def test_makedirs_on_existing_file_raises_oserror(tmp_path):
-    # run() catches OSError broadly: the file-in-the-way case is FileExistsError
-    # everywhere, but a file as a path COMPONENT maps to different OSError
-    # subclasses per platform (NotADirectoryError on POSIX, varying WinError
-    # mappings on Windows) - the exact subclass is deliberately not pinned.
-    blocker = tmp_path / "page.html"
-    blocker.write_text("placeholder")
-    try:
-        os.makedirs(str(blocker), exist_ok=True)
-        raised = None
-    except OSError as e:
-        raised = e
-    assert raised is not None
-
-    nested = blocker / "sub"
-    try:
-        os.makedirs(str(nested), exist_ok=True)
-        raised = None
-    except OSError as e:
-        raised = e
-    assert raised is not None
+@pytest.mark.parametrize("handles", [True, False], ids=["handles", "by path"])
+def test_a_file_in_the_way_is_a_reason_and_not_a_traceback(tmp_path, monkeypatch, handles):
+    """MUTATION: only `OSError` in `_make_project_folder` - red (without folder handles it is a
+    `PathEscape`)."""
+    from vaf.core import path_jail
+    from vaf.tools.coder import _make_project_folder
+    monkeypatch.setattr(path_jail, "_DIR_FD", handles and path_jail._DIR_FD)
+    root = os.path.realpath(tmp_path)
+    blocker = os.path.join(root, "page.html")
+    Path(blocker).write_text("placeholder")
+    assert _make_project_folder(blocker)
+    assert _make_project_folder(os.path.join(blocker, "sub"))
+    assert _make_project_folder(os.path.join(root, "new", "deeper")) == ""
+    assert sorted(os.listdir(root)) == ["new", "page.html"]

@@ -386,6 +386,130 @@ def test_the_folder_settled_on_is_asked_once_more(world, monkeypatch):
     assert not (world.b_root / "generated").exists()
 
 
+class _FolderMade(BaseException):
+    """Raised where a run starts to work in its folder."""
+
+
+def _start(monkeypatch, project_path, scope, role):
+    """run() up to the moment its folder exists: ``(the folder, its answer)``."""
+    import vaf.core.subagent_ipc as ipc
+    import vaf.tools.coder as coder
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+    monkeypatch.setenv("VAF_PROVIDER", "local")
+    monkeypatch.setattr(ipc, "get_current_session_id", lambda: "chat1")
+
+    def health(url, *_a, **_k):
+        assert url.endswith("/health"), url
+        return SimpleNamespace(status_code=200)
+    monkeypatch.setattr(coder.requests, "get", health)
+
+    def made(_self, base_dir):
+        raise _FolderMade(base_dir)
+    monkeypatch.setattr(coder.CodingAgentTool, "_ensure_git_repo", made)
+    try:
+        return "", coder.CodingAgentTool().run(
+            task="Erstelle eine Webseite Baeckerei", project_path=project_path,
+            user_scope_id=scope, user_role=role)
+    except _FolderMade as e:
+        return str(e), ""
+
+
+@pytest.fixture(params=[True, False], ids=["handles", "by path"])
+def chat_of_a(request, world, monkeypatch):
+    """A's chat, named by the session as well, so an administrator's run lands there too."""
+    import vaf.core.session as session
+    from vaf.core import path_jail
+    if request.param and not path_jail._DIR_FD:
+        pytest.skip("no folder handles on this host")
+    monkeypatch.setattr(path_jail, "_DIR_FD", request.param)
+    monkeypatch.setattr(session.SessionManager, "load", lambda self, sid: SimpleNamespace(
+        runtime_state={}, project_path="", metadata={"user_scope_id": A}))
+    monkeypatch.chdir(world.home)
+    return world.a_root / "chat1"
+
+
+def _dir_link(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+
+
+def _all_below(folder):
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+
+
+@pytest.mark.parametrize("named", ["", "site", "new/deeper/site"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("at", ["chat", "account", "replaced"])
+def test_a_run_makes_its_folder_only_where_it_was_judged(world, chat_of_a, monkeypatch, at, role,
+                                                         named):
+    """A link in the place of the chat's or the account's folder, or put there after the folder was
+    chosen. MUTATION, one each - red: ``os.makedirs(projects_root)`` in
+    `_generate_project_directory`; ``os.path.realpath`` for a missing folder in `_settled`;
+    ``os.makedirs`` in `_make_project_folder`."""
+    import vaf.tools.coder as coder
+    behind = world.b_root / "behind"
+    behind.mkdir()
+
+    def link():
+        if at == "account":
+            world.a_root.rmdir()
+            _dir_link(world.a_root, behind)
+        else:
+            if chat_of_a.is_dir():
+                chat_of_a.rename(chat_of_a.with_name("moved"))
+            _dir_link(chat_of_a, behind)
+    if at == "replaced":
+        chat_of_a.mkdir()
+        real = coder._settled
+
+        def then_replaced(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            assert _all_below(chat_of_a) == [], "choosing makes nothing"
+            link()
+            return answer
+        monkeypatch.setattr(coder, "_settled", then_replaced)
+    else:
+        link()
+    folder, said = _start(monkeypatch, str(chat_of_a / named) if named else "", A, role)
+    assert not folder and said.lstrip("❌ ").startswith("Error: "), (folder, said)
+    assert _all_below(behind) == [] and world.b_root.name not in said, said
+
+
+@pytest.mark.parametrize("case", ["new", "several missing levels", "linked VAF_Projects",
+                                  "a project reached through a link", "a file in the way"])
+def test_new_and_linked_projects_start_as_before(world, chat_of_a, monkeypatch, case):
+    """MUTATION, one each - red: `place_for_write` for a folder that exists as well; `real_folder`
+    for a missing one."""
+    role, wanted, lands = "user", "", chat_of_a
+    if case == "several missing levels":
+        wanted = lands = chat_of_a / "a" / "b" / "site"
+    elif case == "linked VAF_Projects":
+        projects = world.a_root.parent
+        disk = world.home / "disk"
+        projects.rename(disk)
+        _dir_link(projects, disk)
+        lands = disk / chat_of_a.relative_to(projects)
+    elif case == "a project reached through a link":
+        role, lands = "admin", world.home / "code" / "site"
+        lands.mkdir(parents=True)
+        chat_of_a.mkdir()
+        wanted = chat_of_a / "site"
+        _dir_link(wanted, lands)
+    elif case == "a file in the way":
+        chat_of_a.mkdir()
+        (chat_of_a / "site").write_text("x")
+        wanted = chat_of_a / "site" / "page"
+    folder, said = _start(monkeypatch, str(wanted), A, role)
+    if case == "a file in the way":
+        assert "Error: " in said and "outside" not in said and not folder, said
+        return
+    assert not said and os.path.isdir(folder), said
+    lands = os.path.realpath(lands)
+    assert folder == lands if wanted else os.path.dirname(folder) == lands, folder
+
+
 def test_a_folder_the_file_tools_refuse_is_no_work_folder(world, monkeypatch):
     """The coder and the file tools give one answer: a run that worked there had every file
     refused. A named project is refused with the reason; the folder it runs in, the chat's last

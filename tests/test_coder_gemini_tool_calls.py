@@ -61,3 +61,17 @@ def test_two_calls_of_one_answer_keep_their_own_key(google):
         google.run(PLAN, _sse(one, two))
     calls = {c["id"]: c for c in _calls(google.requests[2])}
     assert calls["c2"]["surprise"] == EXTRA and "surprise" not in calls["c3"]
+
+
+def test_claude_opus_4_8_is_asked_without_a_temperature(rig, monkeypatch):  # noqa: F811
+    """MUTATION: drop the anthropic condition in openai_request_params."""
+    from vaf.core.config import Config
+    rig.url = "https://api.anthropic.com/v1/chat/completions"
+    monkeypatch.setenv("VAF_PROVIDER", "anthropic")
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, k, d=None, _g=Config.get: "claude-opus-4-8" if k == "api_model_anthropic"
+        else _g(k, d)))
+    with pytest.raises(_Stop):
+        rig.run(_sse(_call("c1", "read_file", path="index.html")))
+    assert rig.requests and all(r["model"] == "claude-opus-4-8" for r in rig.requests)
+    assert not any("temperature" in r for r in rig.requests)

@@ -6150,13 +6150,16 @@ Task {task_idx + 1}: {current_task}
             _vr_headers = {"Content-Type": "application/json"}
             if _llm_api_key:
                 _vr_headers["Authorization"] = f"Bearer {_llm_api_key}"
+            from vaf.core.api_backend import openai_request_params
+            _vr_model = _llm_model or "user-model"
             _vr_body = {
-                "model": _llm_model or "user-model",
+                "model": _vr_model,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 1000,
-                "temperature": 0.0,
                 "stream": False,
             }
+            _vr_body.update(openai_request_params(_provider, _vr_model, temperature=0.0,
+                                                  max_tokens=1000, has_tools=False,
+                                                  reasoning_effort=_deepseek_effort))
             _vr_resp = send_gated(
                 _rate_gate,
                 lambda: requests.post(_llm_chat_url, headers=_vr_headers, json=_vr_body, timeout=90),

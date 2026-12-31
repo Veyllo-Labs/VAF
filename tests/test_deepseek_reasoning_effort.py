@@ -174,11 +174,11 @@ def test_product_mode_reads_the_fresh_machine_config(monkeypatch):
 
 # ── The coder's raw HTTP lane (static guard) ──────────────────────────────────
 
-def test_both_coder_request_sites_pass_the_deepseek_effort():
+def test_every_coder_request_site_passes_the_deepseek_effort():
     text = (_ROOT / "vaf" / "tools" / "coder.py").read_bytes().decode("utf-8")
     calls = [m.start() for m in re.finditer(r"openai_request_params\(", text)]
     sites = [text[i:i + 400] for i in calls]
-    assert len(sites) == 2, f"expected the two coder request sites, found {len(sites)}"
+    assert len(sites) == 3, f"expected the three coder request sites, found {len(sites)}"
     for block in sites:
         assert "reasoning_effort=_deepseek_effort" in block[:block.index(")") + 120], block
     assert "_deepseek_effort = deepseek_reasoning_effort(Config)" in text

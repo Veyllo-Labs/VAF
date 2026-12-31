@@ -264,6 +264,30 @@ def test_coder_request_body_uses_the_shared_request_shape():
     )
 
 
+def test_no_coder_request_builds_its_own_limits():
+    """The yes-or-no check of a stuck task was the one request with a hand-written shape, so
+    it failed on every model that refuses max_tokens or temperature. MUTATION: put
+    `"temperature": 0.0,` back into that body."""
+    import re
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "vaf" / "tools" / "coder.py"
+    text = src.read_bytes().decode("utf-8")
+    assert not re.search(r'"(max_tokens|temperature)"\s*:', text)
+    assert text.count("requests.post(_llm_chat_url") == text.count("openai_request_params(_provider")
+
+
+# ── Anthropic's OpenAI-compatible endpoint, which the coder uses ──────────────
+
+def test_claude_from_4_7_on_gets_no_temperature():
+    """A temperature below 1 is a 400 there, so no coder run on Claude Opus 4.8 could start.
+    MUTATION: drop the anthropic condition in openai_request_params, or widen it to every
+    provider (OpenRouter handles the field itself)."""
+    assert "temperature" not in _params("claude-opus-4-8", provider="anthropic")
+    assert _params("claude-opus-4-8", provider="anthropic")["max_tokens"] == 8192
+    assert _params("claude-sonnet-4-6", provider="anthropic")["temperature"] == 0.7
+    assert _params("anthropic/claude-opus-4-8", provider="openrouter")["temperature"] == 0.7
+
+
 # ── What belongs to another provider stays home ───────────────────────────────
 
 def test_no_private_key_leaves_and_the_history_keeps_it():

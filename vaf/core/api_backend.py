@@ -322,7 +322,11 @@ def openai_request_params(provider_name: str, model: str, *, temperature: float,
         params["max_completion_tokens"] = max_tokens
     else:
         params["max_tokens"] = max_tokens
-        params["temperature"] = temperature
+        # Anthropic's OpenAI-compatible endpoint (the coder's lane) refuses the same
+        # temperature on the same models as its native API.
+        if not ((provider_name or "").lower() == "anthropic"
+                and AnthropicProvider._rejects_sampling(model)):
+            params["temperature"] = temperature
     if has_tools:
         if direct_openai and openai_tools_need_effort_none(model):
             params["reasoning_effort"] = "none"

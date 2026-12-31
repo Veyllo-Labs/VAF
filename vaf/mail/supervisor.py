@@ -181,6 +181,7 @@ def _tidy_store(scope: str) -> None:
         store = MailStore(scope)
         try:
             store.maybe_compact()
+            store.maybe_empty_log()
         finally:
             store.close()
     except Exception as e:

@@ -19,6 +19,7 @@ Safety rules:
 """
 import base64
 import logging
+import sqlite3
 import time
 from typing import Any, Dict, Optional
 
@@ -27,6 +28,8 @@ from vaf.mail.store import MailStore
 logger = logging.getLogger("vaf.mail.writeback")
 
 MAX_ATTEMPTS = 5
+#: How long the outcome of a send waits for a store another process holds.
+RECORD_WAIT_S = 600.0
 
 
 class _SendRetry(RuntimeError):
@@ -122,9 +125,9 @@ class OpExecutor:
                 continue
             handler = getattr(self, f"_op_{kind}", None)
             if handler is None:
-                self.store.mark_op(op["id"], "failed", error=f"unknown kind {kind}",
-                                   expect_state="pending")
-                stats["failed"] += 1
+                if self.store.mark_op(op["id"], "failed", error=f"unknown kind {kind}",
+                                      expect_state="pending"):
+                    stats["failed"] += 1
                 continue
             # Atomic claim: exactly ONE executor runs this op. The loser (another
             # process/thread, or a meanwhile-cancelled op) gets False and skips,
@@ -142,8 +145,9 @@ class OpExecutor:
                     # server may already have accepted) is parked - SMTP has no
                     # idempotency key, so a possibly-delivered mail is never re-sent.
                     retry = isinstance(e, _SendRetry)
-                    self.store.mark_op(op["id"], "pending" if retry else "failed",
-                                       error=str(e), expect_state="sending")
+                    state, reason = "pending" if retry else "failed", str(e)
+                    self._recorded(lambda: self.store.mark_op(
+                        op["id"], state, error=reason, expect_state="sending"))
                     if not retry:
                         self._case_after_send(op["payload"], delivered=False,
                                               handed_off=bool(getattr(e, "handed_off", False)))
@@ -155,14 +159,34 @@ class OpExecutor:
             # The handler returned: for a send the mail left, so nothing below may take the
             # failure path. A failed state write leaves the op in 'sending', where
             # reclaim_stale_ops parks a send (never re-sent) and re-arms an idempotent kind.
+            # One it parked while this write waited is `failed` by now, and offered for another
+            # try although it left: the fact wins, and takes the "interrupted" along.
             try:
-                self.store.mark_op(op["id"], "done", expect_state="sending")
+                self._recorded(lambda: self.store.mark_op(op["id"], "done", expect_state="sending")
+                               or self.store.mark_op(op["id"], "done", error="", expect_state="failed"))
             except Exception as e:
                 logger.warning("op %s (%s) ran but its state was not recorded: %s", op["id"], kind, e)
             if kind == "send":
                 self._case_after_send(op["payload"], delivered=True)
             stats["done"] += 1
         return stats
+
+    def _recorded(self, write):
+        """``write()``, repeated for up to `RECORD_WAIT_S` while another process holds the store.
+        One write waits 15 s by itself (``busy_timeout``), and a compaction of a large store on
+        a slow disk takes longer (`MailStore.maybe_compact`): it does not start while a mail is
+        being sent, but one can be claimed right before it does. What became of a send must not
+        be lost to that, or a delivered mail is parked as one that failed."""
+        deadline = time.monotonic() + RECORD_WAIT_S
+        while True:
+            try:
+                return write()
+            except sqlite3.OperationalError as e:
+                # The failed write left its transaction open.
+                self.store._conn().rollback()
+                if "locked" not in str(e) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
     def _case_after_send(self, payload: Dict[str, Any], *, delivered: bool,
                          handed_off: bool = False) -> None:
@@ -281,7 +305,11 @@ class OpExecutor:
         Sent-APPEND for plain IMAP accounts (Gmail/Graph file Sent server-side)
         when writes are enabled."""
         from vaf.mail import sender
-        raw = base64.b64decode(payload["raw_b64"]) if payload.get("raw_b64") else b""
+        if not payload.get("raw_b64"):
+            # A decided op has no message any more. This version never re-arms one, an older one
+            # that still runs on the same store can.
+            raise _SendFailed("the message is no longer stored, nothing was sent")
+        raw = base64.b64decode(payload["raw_b64"])
         msg = sender.OutgoingMessage(
             account=self.account,
             raw_bytes=raw,
@@ -311,8 +339,9 @@ class OpExecutor:
             if res.classification == "transient" and not res.handed_off:
                 raise _SendRetry(res.error or "transient send failure")
             try:
-                self.store.mark_sent_delivery(self.account_pk, payload.get("message_id") or "",
-                                              "ambiguous" if res.handed_off else "failed")
+                self._recorded(lambda: self.store.mark_sent_delivery(
+                    self.account_pk, payload.get("message_id") or "",
+                    "ambiguous" if res.handed_off else "failed"))
             except Exception:
                 pass
             if res.refusal:
@@ -327,7 +356,8 @@ class OpExecutor:
         # The whole tail (find_special_folder + b64decode + append) is wrapped.
         try:
             # The ledger: this id left, and the mail it answered is answered.
-            self.store.mark_sent_delivery(self.account_pk, payload.get("message_id") or "", "sent")
+            self._recorded(lambda: self.store.mark_sent_delivery(
+                self.account_pk, payload.get("message_id") or "", "sent"))
             answered_pk = payload.get("reply_to_pk")
             if answered_pk is None and payload.get("in_reply_to"):
                 answered_pk = self.store.pk_by_message_id(str(payload["in_reply_to"]),

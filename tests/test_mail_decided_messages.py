@@ -11,13 +11,14 @@ import asyncio
 import base64
 import os
 import sqlite3
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 import vaf.mail.crypto as mail_crypto
-from vaf.mail import case_token, sender, supervisor
+from vaf.mail import case_token, sender, supervisor, writeback
 from vaf.mail import store as mail_store
 from vaf.mail.imap_client import NullImapClient
 from vaf.mail.parser import ParsedMessage
@@ -193,8 +194,8 @@ def test_a_crash_leaves_the_old_state_with_the_bytes_or_the_new_one_without(tmp_
 def test_nothing_leaves_a_final_state(svc, monkeypatch):
     """An undo or a delivery between the outbox reading an op and writing its state wins: the row
     has no message any more, and one parked as failed would offer an empty one for sending.
-    MUTATION: drop ``expect_state`` from the attempts cap or the unknown kind in
-    `OpExecutor.process` - red; drop the
+    Nor is it counted. MUTATION: drop ``expect_state`` from the attempts cap or the unknown kind in
+    `OpExecutor.process`, or count either without asking `mark_op` - red; drop the
     state from either UPDATE of `reclaim_stale_ops` - red."""
     store, apk = svc.store, svc.store.account_pk("bob@example.com")
     worn, sent = _queue(svc), _queue(svc)
@@ -223,12 +224,12 @@ def test_nothing_leaves_a_final_state(svc, monkeypatch):
 
         def __getattr__(self, name):
             return getattr(conn, name)
-    real = store.reclaim_stale_ops
+    real, reclaimed = store.reclaim_stale_ops, []
 
     def reclaim(*args):
         monkeypatch.setattr(store, "_conn", _Finishing)
         try:
-            return real(*args)
+            reclaimed.append(real(*args))
         finally:
             monkeypatch.setattr(store, "_conn", lambda: conn)
     monkeypatch.setattr(store, "reclaim_stale_ops", reclaim)
@@ -236,7 +237,10 @@ def test_nothing_leaves_a_final_state(svc, monkeypatch):
     stats = OpExecutor(store, apk, NullImapClient(), _ACCOUNT, _SCOPE).process(write_enabled=True)
     assert [store.get_op(op)["state"] for op in (worn, strange, sent, flags)] == [
         "cancelled", "cancelled", "done", "done"]
-    assert stats["done"] == 0
+    assert (stats["done"], stats["failed"], reclaimed) == (0, 0, [0])
+    conn.execute("UPDATE ops SET state='sending', updated_at='2020-01-01T00:00:00+00:00' WHERE id=?", (flags,))
+    conn.commit()
+    assert real(apk) == 1
 
 
 def test_every_connection_overwrites_what_it_deletes(tmp_path, monkeypatch):
@@ -343,6 +347,155 @@ def test_a_failed_attempt_is_not_repeated_the_same_day(roomy, monkeypatch):
     assert roomy.store.maybe_compact() is True
 
 
+
+class _Compaction:
+    """A real ``VACUUM`` of the store by another connection, held in the middle until `release`."""
+
+    def __init__(self, path):
+        self.path, self.step, self.held, self.open = path, threading.Semaphore(0), threading.Event(), False
+        self.worker = threading.Thread(target=self._run, daemon=True)
+        self.worker.start()
+        while not self._locks():
+            assert self.held.wait(20)
+            self.held.clear()       # the handler runs before VACUUM takes the store too
+            self.step.release()
+
+    def _run(self):
+        conn = sqlite3.connect(self.path, timeout=20)
+        conn.set_progress_handler(self._pause, 50)
+        conn.execute("VACUUM")
+        conn.close()
+
+    def _pause(self):
+        if not self.open:
+            self.held.set()
+            self.step.acquire(timeout=20)
+        return 0
+
+    def _locks(self):
+        probe = sqlite3.connect(self.path, timeout=0)
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+            return False
+        except sqlite3.OperationalError:
+            return True
+        finally:
+            probe.close()
+
+    def release(self):
+        self.open = True
+        self.step.release()
+        self.worker.join(20)
+
+
+@pytest.mark.parametrize("since", ["the transport", "the last write"])
+@pytest.mark.parametrize("became", ["sent", "sent, parked meanwhile", "unanswered"])
+def test_what_became_of_a_send_is_recorded_after_a_compaction(roomy, monkeypatch, since, became):
+    """It was claimed right before the compaction took the store, whose hold outlasts the wait of
+    one write. A sweep may park the op as interrupted before its outcome is written. One the
+    server never answered keeps that, so nobody is offered to send it again. MUTATION: write once,
+    in either place of `_op_send` or of `process` - red; do not take a parked one back - red."""
+    store, account = roomy.store, roomy.store.account_pk("bob@example.com")
+    op, holds, tries, handed, parked = _queue(roomy), [], [], [], became == "sent, parked meanwhile"
+    answer = OK if became != "unanswered" else sender.SendResult(False, "ambiguous", handed_off=True, error="gone")
+    store._conn().execute("PRAGMA busy_timeout=20")
+
+    def begin():
+        holds.append(_Compaction(store.db_path))
+
+    def counting(write):
+        def counted(*args, **kwargs):
+            if not holds:
+                begin()
+            tries.append(write.__name__)
+            if len(tries) == 3:
+                holds[0].release()
+            if parked and write.__name__ == "mark_op" and holds[0].open and parked_now == []:
+                parked_now.append(store.reclaim_stale_ops(account, lease_seconds=-5))
+            return write(*args, **kwargs)
+        return counted
+    parked_now = []
+    if since == "the transport":
+        monkeypatch.setattr(store, "mark_sent_delivery", counting(store.mark_sent_delivery))
+    monkeypatch.setattr(store, "mark_op", counting(store.mark_op))
+    monkeypatch.setattr(sender, "send", lambda msg: handed.append(msg) or (
+        since == "the transport" and begin()) or answer)
+    try:
+        OpExecutor(store, account, NullImapClient(), _ACCOUNT, _SCOPE).process(
+            write_enabled=False, now_ts=int(time.time()) + 60)
+    finally:
+        holds[0].release()
+    assert len(handed) == 1 and len(tries) >= 3 and parked_now == ([1] if parked else [])
+    state, delivery, error = ("failed", "ambiguous", "gone") if became == "unanswered" else ("done", "sent", "")
+    assert roomy.send_outcome(op) == {"state": state, "delivery": delivery, "error": error,
+                                      "message_id": handed[0].message_id}
+    assert ("raw_b64" in store.get_op(op)["payload"]) is (state == "failed")
+
+
+def test_only_a_store_that_is_held_is_waited_for(svc, monkeypatch):
+    """And not for ever. MUTATION: repeat every error, or drop the deadline - red."""
+    executor = OpExecutor(svc.store, 1, NullImapClient(), _ACCOUNT, _SCOPE)
+    for error, wait in (("disk I/O error", 600.0), ("database is locked", 0.0)):
+        monkeypatch.setattr(writeback, "RECORD_WAIT_S", wait)
+        tries = []
+
+        def write():
+            tries.append(1)
+            assert len(tries) == 1, "repeated"
+            raise sqlite3.OperationalError(error)
+        with pytest.raises(sqlite3.OperationalError, match=error):
+            executor._recorded(write)
+
+
+def test_an_op_without_its_message_is_never_sent(svc, monkeypatch):
+    """An older VAF on the same store may re-arm a decided op. MUTATION: hand the sender an empty
+    message in `_op_send` - red."""
+    op = _queue(svc)
+    assert svc.cancel_send(op)
+    for _retry in range(2):
+        svc.store._conn().execute("UPDATE ops SET state='pending' WHERE id=?", (op,))
+        svc.store._conn().commit()
+        assert _drain(svc, monkeypatch, OK) == []
+        row = svc.store.get_op(op)
+        assert (row["state"], row["payload"]["last_error"]) == (
+            "failed", "the message is no longer stored, nothing was sent")
+
+
+def _log_size(store):
+    return store.db_path.with_name("mail.db-wal").stat().st_size
+
+
+def test_the_log_is_emptied_once_a_day(roomy, monkeypatch):
+    """What was removed is gone from it. MUTATION: leave the checkpoint out - red; ask for no
+    marker - red."""
+    store = roomy.store
+    assert _log_size(store) > 0
+    assert store.maybe_empty_log() is True and _log_size(store) == 0
+    assert _queue(roomy, hold=True)
+    assert store.maybe_empty_log() is False and _log_size(store) > 0
+
+
+@pytest.mark.parametrize("state", ["pending", "sending"])
+def test_the_log_stays_while_a_mail_is_leaving(svc, state):
+    """MUTATION: take either state out of `maybe_empty_log` - red."""
+    op = _queue(svc, undo=30)
+    assert state == "pending" or svc.store.claim_op(op)
+    assert svc.store.maybe_empty_log() is False and _log_size(svc.store) > 0
+    assert not svc.store._ran_lately("log_last_run")
+
+
+def test_a_log_somebody_still_reads_is_emptied_at_the_next_sweep(svc):
+    """MUTATION: keep the marker of an attempt that was held off - red."""
+    reader = sqlite3.connect(svc.store.db_path)
+    reader.execute("BEGIN")
+    reader.execute("SELECT * FROM ops").fetchall()
+    svc.store._conn().execute("PRAGMA busy_timeout=20")
+    _queue(svc, hold=True)
+    assert svc.store.maybe_empty_log() is False
+    reader.close()
+    assert svc.store.maybe_empty_log() is True and _log_size(svc.store) == 0
+
+
 # ── when it runs ─────────────────────────────────────────────────────────────
 
 _OTHER, _NO_MAIL = "22222222-1234-1234-1234-123456789abc", "33333333-1234-1234-1234-123456789abc"
@@ -369,7 +522,7 @@ def sweep(tmp_path, monkeypatch):
 def test_every_scope_with_a_store_is_tidied_once_after_a_sweep(sweep, tmp_path, monkeypatch):
     """A damaged one does not stop the next, and none is created. MUTATION: walk ``wanted`` in
     `after_sweep` - red; walk the accounts, not the scopes - red; drop `MailStore.exists` in
-    `_tidy_store` - red; let its error out - red."""
+    `_tidy_store` - red; let its error out - red; leave `maybe_empty_log` out - red."""
     asked = []
 
     def compact(store):
@@ -378,4 +531,8 @@ def test_every_scope_with_a_store_is_tidied_once_after_a_sweep(sweep, tmp_path, 
     monkeypatch.setattr(MailStore, "maybe_compact", compact)
     sweep()
     assert asked == [_SCOPE, _OTHER]
+    monkeypatch.setattr(MailStore, "maybe_compact", lambda _store: False)
+    monkeypatch.setattr(MailStore, "maybe_empty_log", lambda store: asked.append(store.user_scope_id))
+    sweep()
+    assert asked == [_SCOPE, _OTHER] * 2
     assert not (tmp_path / "scopes" / _NO_MAIL).exists()

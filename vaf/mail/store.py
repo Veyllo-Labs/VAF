@@ -249,7 +249,8 @@ class MailStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=15000")
-            # Deleted content is overwritten, also where SQLite was built without that default.
+            # Deleted content is overwritten in the database file, also where SQLite was built
+            # without that default. The log beside it keeps its copies until `maybe_empty_log`.
             conn.execute("PRAGMA secure_delete=ON")
             self._local.conn = conn
         return conn
@@ -1681,18 +1682,19 @@ class MailStore:
             "SELECT id, kind FROM ops WHERE account_id=? AND state='sending' "
             "AND updated_at IS NOT NULL AND updated_at < ?",
             (account_pk, cutoff)).fetchall()
+        reclaimed = 0
         for r in rows:
             if r["kind"] == "send":
-                conn.execute(
+                reclaimed += conn.execute(
                     "UPDATE ops SET state='failed', updated_at=?, "
                     "payload=json_set(payload, '$.last_error', ?) WHERE id=? AND state='sending'",
-                    (_now(), INTERRUPTED_SEND, int(r["id"])))
+                    (_now(), INTERRUPTED_SEND, int(r["id"]))).rowcount
             else:
-                conn.execute("UPDATE ops SET state='pending', updated_at=? "
-                             "WHERE id=? AND state='sending'",
-                             (_now(), int(r["id"])))
+                reclaimed += conn.execute(
+                    "UPDATE ops SET state='pending', updated_at=? WHERE id=? AND state='sending'",
+                    (_now(), int(r["id"]))).rowcount
         conn.commit()
-        return len(rows)
+        return reclaimed
 
     def cancel_op(self, op_id: int, account_pk: Optional[int] = None) -> bool:
         """Cancel a pending op (undo-send). Only pending ops can be cancelled. The message
@@ -1850,11 +1852,13 @@ class MailStore:
         and only from `COMPACT_MIN_FREE` on. SQLite reuses the pages of what was removed, but
         never shrinks the file by itself. Whether it did.
 
-        Not while a mail is being sent: writers wait for the rewrite, and a send whose state
-        could not be written afterwards reads as one that may have gone out. Not without room
-        for the copies it writes. A crash or an error leaves the file as it was.
+        Not while a mail is being sent: writers wait for the rewrite. One that is claimed right
+        before it starts records its outcome afterwards (`OpExecutor._recorded`). Not without
+        room for the copies it writes. A crash or an error leaves the file as it was.
         NAMED BOUNDARY: SQLite keeps one of the copies in the system's temp folder, whose free
-        space is not asked; when it is full, the attempt fails and the next day tries again."""
+        space is not asked; when it is full, the attempt fails and the next day tries again.
+        That copy has no name and only this user can read it, but the messages of waiting mails
+        lie in it as they do in the store, not encrypted, perhaps on another disk."""
         conn = self._conn()
         try:
             size, pages, unused = (int(conn.execute(f"PRAGMA {name}").fetchone()[0])
@@ -1873,6 +1877,27 @@ class MailStore:
             logger.warning("mail store not compacted: %s", type(e).__name__)
             return False
         return True
+
+    def maybe_empty_log(self) -> bool:
+        """Write the write-ahead log into the database file and cut it to nothing, at most once
+        per 20 h and not while a mail is waiting to leave or leaving. SQLite keeps the log at
+        its size and overwrites it from the start, so without this it holds what was removed
+        from the store for as long as nothing lands on the same place. Whether it did."""
+        conn = self._conn()
+        try:
+            if (self._ran_lately("log_last_run") or conn.execute(
+                    "SELECT 1 FROM ops WHERE state IN ('pending', 'sending') LIMIT 1").fetchone()):
+                return False
+            # The marker first: written afterwards it would start the next log.
+            self._mark_run("log_last_run")
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            if busy:
+                conn.execute("DELETE FROM schema_meta WHERE key='log_last_run'")
+                conn.commit()
+            return not busy
+        except sqlite3.Error as e:
+            logger.warning("mail store log not emptied: %s", type(e).__name__)
+            return False
 
     # ── counters ────────────────────────────────────────────────────────────
 

@@ -436,14 +436,22 @@ retry it. The UPDATE that sets `done`, `discarded` or `cancelled` removes the me
 message or the new one without it. The Sent copy is filed before `done`. Recipients, subject,
 text and the names of the files stay in the row, and the card and `list_drafts` read those.
 Nothing leaves one of the three states: every state change names the state it starts from.
-Every connection sets `PRAGMA secure_delete`, so removed content is overwritten. A VAF backup
-taken before the decision holds the message until that backup is rotated.
+An op without its message is never sent: `_op_send` refuses it for good. Every connection sets
+`PRAGMA secure_delete`, so removed content is overwritten in the database file. The write-ahead log
+beside it (`mail.db-wal`) can hold it longer: the supervisor empties the log once per 20 hours, when
+no mail is waiting to leave (`MailStore.maybe_empty_log`). A VAF backup taken before the decision
+holds the message until that backup is rotated, and what a disk or a file system keeps of
+overwritten blocks is not VAF's to say.
 
 SQLite reuses the space of what was removed but never shrinks the file. After a sweep the mail
 supervisor therefore gives it back once per 20 hours at most, for every scope with a mail account
 (`supervisor._tidy_store`, `MailStore.maybe_compact`): only from 64 MiB of unused space on
 (`COMPACT_MIN_FREE`), not while a mail is being sent, and only with twice the size of the content
-free on the disk. An attempt that fails leaves the file as it was. The supervisor runs in the VAF
+free on the disk. An attempt that fails leaves the file as it was. Writers wait meanwhile, and a
+send that was claimed right before writes its outcome when the store is free again
+(`OpExecutor._recorded`, up to ten minutes), so a delivered mail is not left as a failed one. SQLite
+keeps a temporary copy in the system's temp folder, without a name and readable by this user only;
+it holds the messages of waiting mails as the store does, not encrypted. The supervisor runs in the VAF
 service, so a machine where only `vaf run --local` is used keeps the larger file.
 Guarded by `tests/test_mail_decided_messages.py`.
 

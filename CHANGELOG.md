@@ -50,6 +50,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   account reaches nobody unless it is about the machine** (`model_state`, `stats`, the model
   download, `maintenance_progress`, `tts_state`). Affected: a program of your own that posts such
   frames. Name the chat in `sessionId`.
+- **`tts_state` has no field `text`, and `state_full` always says `idle`.** Affected: an interface of
+  your own that reads one of the two. The spoken text is in the chat's own messages, and a turn's
+  state is in `status_update` and in `isActive` of `history_update`.
 
 ### Added
 

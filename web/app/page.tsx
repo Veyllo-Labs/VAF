@@ -24,6 +24,7 @@ import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useLatestCallback } from '@/hooks/useLatestCallback';
 import { copyText } from '@/lib/clipboard';
+import { gaugeAfterStats } from '@/lib/contextGauge';
 import { downloadText } from '@/lib/download';
 import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx } from '@/lib/docxNative';
 import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
@@ -6318,19 +6319,7 @@ function VAFDashboardContent() {
                     setTokenStats(data.stats);
                     // Also drive the context bar (X / Y Tokens) from stats so it's never stuck at 0
                     // when context_status is not received (e.g. headless only sends stats)
-                    const s = data.stats;
-                    if (s && typeof s.used === 'number' && typeof s.total === 'number') {
-                        const percent = s.percent != null ? s.percent : (s.total ? Math.round((s.used / s.total) * 1000) / 10 : 0);
-                        setContextStats((prev: any) => ({
-                            ...(prev || {}),
-                            tokens: s.used,
-                            max_tokens: s.total,
-                            percent,
-                            message_count: prev?.message_count ?? 0,
-                            ...(s.input_tokens != null && { input_tokens: s.input_tokens }),
-                            ...(s.output_tokens != null && { output_tokens: s.output_tokens }),
-                        }));
-                    }
+                    setContextStats((prev: any) => gaugeAfterStats(prev, data));
                 }
                 else if (data.type === 'speaker_confirm_pending') {
                     // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);

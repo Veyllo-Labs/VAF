@@ -2596,9 +2596,10 @@ def _scan_tool_modules() -> List[dict]:
 TRUSTED_SOURCE_WRITES = ("add_trusted_source", "create_trusted_category",
                          "delete_trusted_category", "remove_trusted_source")
 
-# Names a country's registry uses as the second level (`co.uk`, `com.au`, `gov.br`): below them
+# Names a country's registry uses as the second level (`co.uk`, `gob.mx`, `go.jp`): below them
 # are other people's sites, as below a top-level domain.
-_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
+_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "govt", "gv",
+                              "ne", "net", "or", "org"})
 
 
 def _trusted_source_domain(url: str) -> Optional[str]:
@@ -7645,8 +7646,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "percent": round((est_tokens / max_ctx) * 100, 1) if max_ctx else 0.0,
                                 "api": is_api
                             }
+                            # With the chat: 0 for an empty one is its size, and without a
+                            # chat it would mean "the window alone".
                             await websocket.send_json({
                                 "type": "stats",
+                                "sessionId": sid,
                                 "stats": stats
                             })
                         except Exception as e:

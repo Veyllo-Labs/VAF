@@ -1585,7 +1585,12 @@ def _deliver_frame(event_type: str, event) -> None:
         elif event_type == "message_complete":
             web.emit_message_complete(data.get("content", ""), session_id=event.session_id)
         elif event_type == "stats":
-            web.emit_stats(data["stats"], session_id=event.session_id)
+            # Figures that name an account alone are that person's, not the machine's: to
+            # their screens, and not kept for whoever connects next.
+            if event.user_scope_id and not (event.session_id or event.room_id):
+                web.push_update_to_user(event.user_scope_id, {"type": event_type, **data})
+            else:
+                web.emit_stats(data["stats"], session_id=event.session_id)
         elif event_type == "model_state" or event_type in _MODEL_DOWNLOAD_FRAMES:
             # The machine's model and its downloads: every connection, as they always went.
             web.push_update({"type": event_type, **data})

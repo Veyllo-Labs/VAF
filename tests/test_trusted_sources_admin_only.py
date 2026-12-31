@@ -125,6 +125,28 @@ def test_an_admin_changes_the_list(config_file, monkeypatch):
     assert "Mine" in [c["id"] for c in answers[-1]["categories"]]
 
 
+@pytest.mark.parametrize("command, fields", [*sorted(WRITES.items()),
+                                             ("remove_trusted_source", {"domain": "bbc.com"})])
+def test_a_change_waits_for_the_settings_off_the_event_loop(config_file, monkeypatch, command,
+                                                            fields):
+    """The settings lock can take ten seconds, and on the event loop every connection would wait
+    with it. MUTATION: call the writer without `asyncio.to_thread` - red."""
+    import asyncio
+    save, on_loop = Config.save.__func__, []
+
+    def watched(cls, config):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        save(cls, config)
+
+    monkeypatch.setattr(Config, "save", classmethod(watched))
+    (answer,) = _ask(monkeypatch, SECOND_ADMIN, {"type": command, **fields})
+    assert answer["ok"] is True and on_loop == [False]
+
+
 @pytest.mark.parametrize("command, stored", [
     ({"type": "add_trusted_source", "category_id": "Team", "name": "Web", "url": "web.de"},
      lambda custom, off: [s["name"] for s in custom["Team"]] == ["Example", "Web"]),
@@ -192,6 +214,13 @@ def test_an_address_that_names_no_host_is_refused_and_not_stored(config_file, mo
     ("www.net.au", "www.net.au"),
     ("www.ac.at", "www.ac.at"),
     ("www.edu.au", "www.edu.au"),
+    ("www.gob.mx", "www.gob.mx"),
+    ("www.gouv.fr", "www.gouv.fr"),
+    ("www.go.jp", "www.go.jp"),
+    ("www.or.jp", "www.or.jp"),
+    ("www.ne.jp", "www.ne.jp"),
+    ("www.govt.nz", "www.govt.nz"),
+    ("www.gv.at", "www.gv.at"),
     ("www.bbc.co.uk", "bbc.co.uk"),                 # below the registry again a site
     ("www.web.gov.uk", "web.gov.uk"),
     ("www.com.example", "com.example"),
@@ -226,7 +255,8 @@ def test_the_stored_domain_is_the_host_of_the_address(url, domain):
 
 # Addresses that once failed the oracle below; replayed first on every run.
 _REGRESSIONS: list = ["https://www.de", "https://www.gov.uk", "a@b@www.gov..7/"]
-_REGISTRIES = ("ac", "co", "com", "edu", "gov", "net", "org")
+_REGISTRIES = ("ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "govt", "gv", "ne", "net", "or",
+               "org")
 
 _LABELS = ("www", "web", "co", "gov", "uk", "de", "wired", "w", "ww", "wwww", "a", "xn--mnchen-3ya", "m\u00fcnchen",
            "\u4f8b\u3048", "\u212a", "\u00df", "a b", 'a"b', "a(b)", "-a", "a-", "a_b", "",

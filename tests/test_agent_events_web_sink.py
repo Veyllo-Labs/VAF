@@ -782,6 +782,22 @@ def test_an_unaddressed_frame_of_the_contract_reaches_nobody(web, monkeypatch):
             assert len(dropped) == 3 and all(event_type in line for line in dropped), event_type
 
 
+def test_stats_of_an_account_alone_go_to_that_account_only(web):
+    """ALICE's agent answers without a chat: her screens hear it, and it is not kept for the next
+    connection. With neither, the figures are the machine's. MUTATIONS: send every `stats` through
+    `emit_stats`; keep them in `last_stats` - red."""
+    _add_bob_elsewhere(web)
+    hers = {"used": 4711, "total": 9999, "percent": 47.1, "api": True}
+    agent_events.publish(_agent(current_session_id=None), "stats", {"stats": hers})
+    out = _take(web)
+    assert _types(out) == {"a": ["stats"], "a2": ["stats"]}
+    assert json.loads(out["a"][0]) == {"type": "stats", "stats": hers}
+    assert web.last_stats is None
+    agent_events.publish(_agent(), "stats", {"stats": hers}, session_id=None, user_scope_id=None)
+    assert set(_types(_take(web))) == {"a", "a2", "b", "c"}
+    assert web.last_stats == hers
+
+
 class _NewSock(_Sock):
     async def accept(self):
         pass

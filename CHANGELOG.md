@@ -162,6 +162,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - WhatsApp setup, Re-link and Disconnect now say when something did not work, and why. The setup no
   longer offers to remove a login that was just linked, and it names the linked number again.
+- A message no longer goes missing from a chat when several arrive at the same moment in an account
+  that had none before.
 - `vaf update` no longer prints npm's raw output when the WhatsApp packages cannot be installed. It
   gives the reason in one warning and names the log with the details.
 - WhatsApp status, chat list and sending also work when an account's name is stored in two spellings

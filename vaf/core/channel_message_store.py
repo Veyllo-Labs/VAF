@@ -35,6 +35,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 from vaf.core.platform import Platform
+from vaf.core.sqlite_wal import use_wal
 
 logger = logging.getLogger("vaf.core.channel_message_store")
 
@@ -104,7 +105,7 @@ def _get_conn(username: Optional[str] = None, user_scope_id: Optional[str] = Non
     path = _db_path(username, user_scope_id)
     conn = sqlite3.connect(str(path), timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    use_wal(conn)
     return conn
 
 

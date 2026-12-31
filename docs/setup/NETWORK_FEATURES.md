@@ -167,7 +167,7 @@ Network clients must authenticate via JWT tokens. The `AuthMiddleware` enforces 
 
 #### Which token, and whose request
 
-One module reads the token of a request, `vaf/auth/access_token.py`, for this middleware, for `/api/auth/me` and the logout, for the two 2FA steps and for the page gate. The scheme's name counts in any spelling (`Bearer`, `bearer`), a header that carries no Bearer token does not hide the cookie, and a token without a scheme is no token:
+One module reads the token of a request, `vaf/auth/access_token.py`, for this middleware, `/api/auth/me`, the logout, `/api/auth/setup-2fa`, the page gate and the cookie of `/ws`. The scheme's name counts in any spelling (`Bearer`, `bearer`), a header that carries no Bearer token does not hide the cookie, and a token without a scheme is no token:
 
 | Request | Token taken |
 |---|---|

@@ -432,7 +432,9 @@ def _resolve_username(user_scope_id: Optional[str]) -> str:
 # Outbound send tools a workflow step can use for in-run delivery. When one of
 # them already reached the user, the post-run messenger push is skipped (the Web
 # UI trace and the notification still happen) - otherwise every workflow with a
-# delivery step would message the user twice.
+# delivery step would message the user twice. `send_whatsapp` is in the set, but its answer
+# ("Message sent via WhatsApp.") never says "sent to the user": it is the same for a contact,
+# so it does not stand for the report, confirmed or not, and the push goes out.
 _SEND_STEP_TOOLS = frozenset(ALL_SEND_TOOLS) | frozenset({
     "send_to_user", "send_mail", "reply_mail", "forward_mail",
 })

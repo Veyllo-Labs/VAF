@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, is_admin_account, is_local_admin_lane  # noqa: F401 (is_local_admin_lane re-exported)
 from vaf.core.config import is_local_admin_name, messenger_lane_identity
-from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile
+from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile, PartlySent
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.platform import Platform
 from vaf.core.channel_secrets import channel_secret, has_channel_secret
@@ -1055,6 +1055,9 @@ class Delivery:
     file_error: str = ""
     """Why the file did not go out although a send was tried, in one plain sentence; "" when there
     was no file, when it arrived, and when the text itself did not go out."""
+    text_cut: str = ""
+    """The last words that arrived when a long text broke off after its first parts; "" when all
+    of it arrived. `sent` is true then: send only the rest."""
 
     @property
     def file_unconfirmed(self) -> bool:
@@ -1175,12 +1178,13 @@ def _via_telegram(chat_id: str, with_file: bool) -> "tuple[Callable, Callable]":
         # With a file everything goes directly and in order, never through the bridge's queue:
         # no open file waits there, and its text cannot arrive after the document. A bridge
         # that is switched off (no callback) sends nothing, as for a text alone.
-        return has_telegram_reply_callback() and send_telegram_message(chat_id, text)[0]
+        return has_telegram_reply_callback() and send_telegram_message(
+            chat_id, text, raise_unclear=True)[0]
 
     def send_file(caption: str, file: OutgoingFile) -> str:
         if not has_telegram_reply_callback():
             return "The Telegram connection is not running."
-        ok, error = send_telegram_message(chat_id, caption, file_path=file)
+        ok, error = send_telegram_message(chat_id, caption, file_path=file, raise_unclear=True)
         if ok:
             return ""
         _log_file(file.name, "Telegram", error)
@@ -1220,7 +1224,7 @@ def _via_discord(bot_token: str, user_id: str) -> "tuple[Callable, Callable]":
         return bool(send_discord_dm(bot_token, user_id, text, chunk=True))
 
     def send_file(caption: str, file: OutgoingFile) -> str:
-        return "" if send_discord_dm(bot_token, user_id, caption, file_path=file) else \
+        return "" if send_discord_dm(bot_token, user_id, caption, file_path=file, raise_unclear=True) else \
             "Discord did not accept it."
 
     return send_text, send_file
@@ -1297,7 +1301,11 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
         together = main == "veyllo_app" and attach is not None and not error
         if together:
             error = try_file()
-        delivered = bool((together and not error) or (text and send_text(text)))
+        cut = ""
+        try:
+            delivered = bool((together and not error) or (text and send_text(text)))
+        except PartlySent as e:
+            delivered, cut = True, e.until
         if text and not delivered:
             return Delivery(False, None)
         if attach and not error and not together:
@@ -1308,7 +1316,7 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
                              None if error else attach, kind=kind)
         if error:
             _tell_file_error(main, str(endpoint), name, error, send_text, uname, user_scope_id, record)
-        return Delivery(delivered, main if delivered else None, error)
+        return Delivery(delivered, main if delivered else None, error, cut)
     except Exception:
         return Delivery(False, None)
 

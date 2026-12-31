@@ -303,9 +303,9 @@ send_telegram(message="Here is your contract", file_path="/path/to/invoice.pdf")
 
 The tool sends the file itself via the `sendDocument` API with the message as caption (`telegram_send.send_telegram_message`), in VAF's own process as in background runs, and its answer says whether Telegram took it. Supports PDF, DOCX, and other document types.
 
-A document may have up to 50 MB, Telegram's limit for a bot (`Channel.file_limit` in `vaf/core/channels.py`). A larger one is refused before it is read, and the answer names the limit. When Telegram is the main messenger, `send_to_user` and an automation's result send the text first and the document after it, both directly; a text of more than 4096 characters goes out in parts, as an answer in the chat does.
+A document may have up to 50 MB, Telegram's limit for a bot (`Channel.file_limit` in `vaf/core/channels.py`). A larger one is refused before it is read, and the answer names the limit. When Telegram is the main messenger, `send_to_user` and an automation's result send the text first and the document after it, both directly; a text of more than 4096 characters goes out in parts, as an answer in the chat does. A part Telegram puts off (429) is sent once more after the pause it names, at most 10 seconds for one text. When a later part does not get through, the document still follows, and `send_to_user` says up to which words the text arrived, so that only the rest is sent again.
 
-The upload has 30 seconds and one more per MiB, at most 75 (`telegram_send._upload_timeout`), so a document of 50 MB needs about 5.5 Mbit/s of upload; Telegram's answer has another 30. A connection or an upload that breaks off is a failure. When the document was uploaded and no answer came, it may have arrived (`outgoing_file.ArrivalUnknown`): the tool says so and tells the agent not to send it again unasked.
+The upload has 30 seconds and one more per MiB, at most 75 (`telegram_send._upload_timeout`), so a document of 50 MB needs about 5.5 Mbit/s of upload; Telegram's answer has another 30. A connection or an upload that breaks off is a failure. When the document was uploaded and no answer came, it may have arrived (`outgoing_file.ArrivalUnknown`, for a caller that passes `raise_unclear=True`): the tool says so and tells the agent not to send it again unasked.
 
 ### Proactive Voice Delivery
 

@@ -24,12 +24,13 @@ import logging
 import os
 import re
 import tempfile
+import time
 from contextlib import nullcontext
 from typing import Any, Dict, Optional, Tuple
 
 import requests
 
-from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile
+from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile, PartlySent
 from vaf.core.whatsapp_send import chunk_whatsapp_text
 
 logger = logging.getLogger("vaf.core.telegram_send")
@@ -127,23 +128,59 @@ def without_token(text: Any, bot_token: str) -> str:
     return out
 
 
+#: The most one text waits in all when Telegram asks for a pause. With the 105 s of the largest
+#: upload after it that stays inside the 120 s a tool call has.
+_WAIT_LIMIT = 10.0
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _asked_wait(resp) -> float:
+    """The seconds Telegram asks to wait before this chat takes another message; 0 for none."""
+    try:
+        return float(resp.json()["parameters"]["retry_after"]) if resp.status_code == 429 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _post_part(url: str, chat_id: str, part: str):
+    resp = requests.post(url, json=text_payload(chat_id, part), timeout=10)
+    if _markup_refused(resp):
+        resp = requests.post(url, json={"chat_id": chat_id, "text": part}, timeout=10)
+    return resp
+
+
 def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
     """sendMessage, formatted when the text carries markup, and once more as plain text when
     Telegram cannot parse the markup. A text over TEXT_LIMIT goes out in parts, in order; the
-    first part that fails ends it. ``(True, "")`` on success, else ``(False, reason)``:
-    ``"<status> <body>"`` (the body cut at 200 characters) or the exception's text, with
-    the bot token taken out of it."""
+    first part that fails ends it. A part Telegram puts off (429) is sent once more after the
+    pause it names, when that is at most _WAIT_LIMIT. ``(True, "")`` on success, else
+    ``(False, reason)``: ``"<status> <body>"`` (the body cut at 200 characters) or the
+    exception's text, with the bot token taken out of it. Raises `PartlySent` with that reason
+    when parts before the failed one arrived."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendMessage"
+    arrived, spare = "", _WAIT_LIMIT
     try:
         for part in chunk_whatsapp_text(str(text or ""), TEXT_LIMIT) or [""]:
-            resp = requests.post(url, json=text_payload(chat_id, part), timeout=10)
-            if _markup_refused(resp):
-                resp = requests.post(url, json={"chat_id": chat_id, "text": part}, timeout=10)
+            resp = _post_part(url, chat_id, part)
+            wait = _asked_wait(resp)
+            if 0 < wait <= spare:
+                spare -= wait
+                _pause(wait)
+                resp = _post_part(url, chat_id, part)
             if not resp.ok:
-                return False, _failure(resp)
-        return True, ""
+                error = _failure(resp)
+                break
+            arrived = part
+        else:
+            return True, ""
     except Exception as e:
-        return False, without_token(e, bot_token)
+        error = without_token(e, bot_token)
+    if arrived:
+        raise PartlySent(arrived, error)
+    return False, error
 
 
 def _upload_timeout(size: int) -> Tuple[float, float]:
@@ -298,6 +335,7 @@ def send_telegram_message(
     *,
     voice_lang: Optional[str] = None,
     file_path: "str | OutgoingFile | None" = None,
+    raise_unclear: bool = False,
 ) -> Tuple[bool, str]:
     """
     Send a Telegram message directly via Bot API without relying on the in-process
@@ -305,8 +343,12 @@ def send_telegram_message(
     the main process callback registry.
 
     A document or a voice reply that fails is returned as the failure, never replaced by a
-    text (see the module docstring). ``file_path`` is a path or an `OutgoingFile`. A document
-    that was uploaded without an answer raises `ArrivalUnknown`: it may have arrived.
+    text (see the module docstring). ``file_path`` is a path or an `OutgoingFile`.
+
+    Two outcomes are neither sent nor failed: a document that was uploaded without an answer
+    may have arrived, and a long text can break off after its first parts. Both answer
+    ``(False, reason)``; with ``raise_unclear=True`` they raise `ArrivalUnknown` and
+    `PartlySent` (`vaf.core.outgoing_file`) instead, for a caller that must not repeat them.
     """
     from vaf.core.channel_secrets import channel_secret
     from vaf.core.config import Config
@@ -347,9 +389,13 @@ def send_telegram_message(
             return True, ""
         _log(f"DIRECT failed chat_id={chat_id} {error}")
         return False, f"Telegram sendMessage failed: {error}"
-    except ArrivalUnknown:
-        _log(f"DIRECT document unconfirmed chat_id={chat_id}: no answer after the upload")
-        raise
+    except (ArrivalUnknown, PartlySent) as e:
+        cut = isinstance(e, PartlySent)
+        _log(f"DIRECT {'text broke off' if cut else 'document unconfirmed'} chat_id={chat_id}: {e}")
+        if raise_unclear:
+            raise
+        return False, ("Telegram sendMessage failed after the first parts had arrived: " if cut
+                       else "Telegram sendDocument failed: ") + str(e)
     except Exception as e:
         error = without_token(e, bot_token)
         _log(f"DIRECT error {type(e).__name__}: {error}")

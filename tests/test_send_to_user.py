@@ -11,6 +11,7 @@ tool must join (thinking-mode strip set, agent/engine scope injection, router
 pin, engine path map), the front-office default-deny, and the automation-lane
 double-delivery dedup.
 """
+import io
 import os
 import pytest
 from pathlib import Path
@@ -511,6 +512,149 @@ def test_the_channels_own_tool_says_so_as_well(accounts, said, monkeypatch, tool
         assert answer.startswith(f"Message and document sent to the user via {LABELS[tool[5:]]}, but "
                                  "they may not have arrived: f.txt. ")
         assert answer.endswith("Send it again only if the user says it did not arrive.")
+
+
+def test_an_application_that_does_not_ask_gets_the_answers_it_knows(accounts, said, monkeypatch, tmp_path):  # noqa: F811
+    """A document without an answer is a plain failure for a caller of the documented senders, and
+    raises only with ``raise_unclear``. So does a text that broke off. MUTATION: raise without the
+    keyword in either sender - red; leave the keyword out on the way in `send_discord_dm` - red."""
+    from vaf.core import discord_send, telegram_send
+    from vaf.core.outgoing_file import ArrivalUnknown, PartlySent
+    _no_answer(monkeypatch)
+    path = str(_pair(accounts, "f.txt"))
+    telegram = lambda **k: telegram_send.send_telegram_message("77", "hi", file_path=path, **k)  # noqa: E731
+    dm = lambda **k: discord_send.send_discord_dm("t", "78", "hi", file_path=path, **k)  # noqa: E731
+    message = lambda **k: discord_send.send_discord_message("t", "7", "hi", file_path=path, **k)  # noqa: E731
+    ok, reason = telegram()
+    assert ok is False and reason.startswith("Telegram sendDocument failed: Nobody confirmed it.")
+    assert dm() is False and message() is False
+    for send in (telegram, dm, message):
+        with pytest.raises(ArrivalUnknown):
+            send(raise_unclear=True)
+
+    monkeypatch.setattr(telegram_send, "post_text", _broken_off)
+    ok, reason = telegram_send.send_telegram_message("77", "hi")
+    assert ok is False and reason.startswith("Telegram sendMessage failed after the first parts had arrived: 500")
+    with pytest.raises(PartlySent):
+        telegram_send.send_telegram_message("77", "hi", raise_unclear=True)
+
+
+def _broken_off(*_a):
+    from vaf.core.outgoing_file import PartlySent
+    raise PartlySent("the first part\n\nends here", "500 no")
+
+
+def _long():
+    return "\n".join(f"line {n} " + "x" * 60 for n in range(150))
+
+
+@pytest.mark.parametrize("outcome", ["ok", "fail"])
+def test_a_text_that_breaks_off_is_not_sent_again_from_the_start(accounts, said, monkeypatch, outcome):  # noqa: F811
+    """The second of three parts is refused: the file still goes out, the agent reads up to where
+    the text arrived, and an automation takes the report as delivered. MUTATION: answer a broken
+    off text as a failure in `post_text` or in `_to_main_messenger` - red; leave ``cut`` out of
+    any of the answers in `SendToUserTool` - red."""
+    import vaf.core.automation as auto
+    from vaf.core import telegram_send
+    post, texts = telegram_send.requests.post, []
+
+    def refusing(url, json=None, files=None, **kw):
+        if not files and "text" in (json or {}):
+            texts.append(json["text"])
+            if len(texts) == 2:
+                return SimpleNamespace(ok=False, status_code=500, text="no")
+        return post(url, json=json, files=files, **kw)
+    monkeypatch.setattr(telegram_send.requests, "post", refusing)
+    said.world.outcome = outcome
+    path = _pair(accounts, "f.txt")
+    monkeypatch.setitem(CALLER, "message", _long())
+    answer = _main("telegram")(said.world, path)
+    end = " ".join(texts[0].split())[-60:]
+    assert f'Only its beginning arrived, up to "{end}". Send the rest, not all of it again.' in answer
+    assert ("Message and document f.txt sent" in answer) is (outcome == "ok")
+    assert bool(said.world.sent) and len([t for t in texts if t.startswith("line")]) == 2
+    steps = [{"tool": "send_to_user", "status": "success", "result": answer}]
+    history = _squash([{"role": "tool", "tool_call_id": "1", "name": "send_to_user", "content": answer}])
+    assert auto._delivered_via_send_step(steps) and auto._delivered_via_agent_history(history)
+
+
+def test_an_unconfirmed_document_after_a_text_that_broke_off_tells_both(monkeypatch):
+    import vaf.core.messaging_connections as mc
+    from vaf.core.outgoing_file import OutgoingFile
+    from vaf.tools import send_to_user
+    monkeypatch.setattr(send_to_user, "outgoing_allowed",
+                        lambda p: (OutgoingFile(io.BytesIO(b"x"), "f.txt"), p, ""))
+    answer, _ = _run(monkeypatch, (True, "telegram", mc.UNCONFIRMED, "the end"), [], message="x", file_path="f.txt")
+    assert "may not have arrived: f.txt" in answer and 'up to "the end"' in answer
+
+
+@pytest.mark.parametrize("asked,pauses,whole", [(3, [3.0], True), (60, [], False), ("soon", [], False)])
+def test_a_part_telegram_puts_off_is_sent_once_more(monkeypatch, asked, pauses, whole):
+    """Only that part, after a pause within the bound. MUTATION: start again with the first part -
+    red; drop the bound - red; do not wait at all - red."""
+    from vaf.core import telegram_send
+    from vaf.core.outgoing_file import PartlySent
+    sent, waited = [], []
+
+    def post(url, json=None, **_k):
+        sent.append(json["text"])
+        if len(sent) == 2:
+            return SimpleNamespace(ok=False, status_code=429, text="slow down",
+                                   json=lambda: {"parameters": {"retry_after": asked}})
+        return SimpleNamespace(ok=True, status_code=200, text="")
+    monkeypatch.setattr(telegram_send.requests, "post", post)
+    monkeypatch.setattr(telegram_send, "_pause", waited.append)
+    if whole:
+        assert telegram_send.post_text("token", "77", _long()) == (True, "")
+        assert sent[1] == sent[2] and "\n".join(sent[:1] + sent[2:]) == _long()
+    else:
+        with pytest.raises(PartlySent, match="429 slow down"):
+            telegram_send.post_text("token", "77", _long())
+        assert len(sent) == 2
+    assert waited == pauses
+
+
+def test_the_pauses_of_one_text_have_a_bound_together(monkeypatch):
+    """MUTATION: do not take the pause off ``spare`` - red."""
+    from vaf.core import telegram_send
+    waited = []
+    monkeypatch.setattr(telegram_send, "_pause", waited.append)
+    replies = iter([429, 200, 429, 200, 200])
+    monkeypatch.setattr(telegram_send.requests, "post", lambda *_a, **_k: (lambda code: SimpleNamespace(
+        ok=code == 200, status_code=code, text="", json=lambda: {"parameters": {"retry_after": 6}}))(next(replies)))
+    with pytest.raises(telegram_send.PartlySent):
+        telegram_send.post_text("token", "77", _long())
+    assert waited == [6.0]
+
+
+def test_a_long_text_has_no_blank_part():
+    """MUTATION: return the parts as they are in `chunk_whatsapp_text` - red."""
+    from vaf.core.whatsapp_send import chunk_whatsapp_text
+    parts = chunk_whatsapp_text("a" * 4095 + "\n\n" + "b" * 5000, 4096)
+    assert [len(part) for part in parts] == [4095, 4096, 904]
+
+
+@pytest.mark.parametrize("reason,step", [
+    ("Too many documents are still waiting for a confirmation. Try again in an hour.", "You can send a link to it."),
+    (None, "Send a smaller file or a link to it.")])
+def test_a_smaller_file_is_the_step_for_a_size_refusal_alone(accounts, world, monkeypatch, reason, step):  # noqa: F811
+    """MUTATION: say "a smaller file" for every reason in `SendToUserTool` - red."""
+    from vaf.core import channels, whatsapp_send
+    if reason:
+        monkeypatch.setattr(whatsapp_send, "COPIES_LIMIT", 1)
+    else:
+        monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 1)
+        reason = "The document is larger than 0 MB, the most VAF sends over WhatsApp."
+    assert _main("whatsapp")(world, _pair(accounts, "f.txt")).endswith(
+        f"WARNING: f.txt was not sent. {reason} {step}")
+
+
+def test_the_person_never_reads_what_is_meant_for_the_sender():
+    """MUTATION: drop the "Cannot send" half in `plain_reason` - red."""
+    from vaf.core import whatsapp_send as ws
+    for text in (ws.REPLY_NOT_ALLOWED, ws.SERVER_WITHOUT_REPLY_RULE, ws.NO_ACCOUNT_FOR_REQUEST):
+        assert ws.plain_reason(text) == "WhatsApp did not accept it."
+    assert ws.plain_reason("WhatsApp bridge is not running.") == "WhatsApp bridge is not running."
 
 
 RAW = ("HTTPSConnectionPool", "sendDocument", "error_code", "Errno", "whatsapp_bridge_ipc", "{", "\\")

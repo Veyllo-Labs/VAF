@@ -36,6 +36,7 @@ from vaf.core.config import Config
 from vaf.core.channel_secrets import channel_secret
 from vaf.core.channel_ingress_policy import evaluate_ingress, should_log_unauthorized
 from vaf.core import telegram_send
+from vaf.core.outgoing_file import PartlySent
 from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
 from vaf.core.task_queue import TaskQueue
 from vaf.core.telegram_reply import set_telegram_reply_callback
@@ -584,7 +585,10 @@ def _sender_loop(bot_token: str):
                     logger.warning("Voice reply failed, falling back to text: %s", e)
 
             # 2. Text: send as plain message
-            ok, error = telegram_send.post_text(bot_token, chat_id, text)
+            try:
+                ok, error = telegram_send.post_text(bot_token, chat_id, text)
+            except PartlySent as e:
+                ok, error = False, f"after the first parts: {e}"
             if not ok:
                 logger.warning("Telegram sendMessage failed: %s", error)
                 try:

@@ -24,7 +24,7 @@ from contextlib import nullcontext
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
 from vaf.core.channels import channel_label
-from vaf.core.outgoing_file import SENDER_STEP, UNCONFIRMED_STEP
+from vaf.core.outgoing_file import UNCONFIRMED_STEP
 from vaf.tools.filesystem import outgoing_allowed
 
 
@@ -110,16 +110,21 @@ class SendToUserTool(BaseTool):
 
         with attach or nullcontext():
             done = deliver_to_main_messenger(user_scope_id, username, out, file_path=attach)
+            # Asked while the file is open: only a size refusal is answered with a smaller file.
+            refusal = attach.refusal_for(done.channel) if attach and done.channel else ""
         channel = done.channel
         if done.sent and channel:
             label = channel_label(channel)
+            cut = (f' Only its beginning arrived, up to "{done.text_cut}". Send the rest, not all of it again.'
+                   if done.text_cut else "")
             if attach and done.file_unconfirmed:
                 # The words an automation reads as "do not attach it again", in front of the name:
                 # the turn's summary keeps only the first 200 characters.
                 return (f"Message sent to the user via {label}, but its document may not have "
-                        f"arrived: {attach.name}. {UNCONFIRMED_STEP}")
+                        f"arrived: {attach.name}. {UNCONFIRMED_STEP}{cut}")
             if attach and done.file_error:
-                attach_warning = f" WARNING: {attach.name} was not sent. {done.file_error} {SENDER_STEP}"
+                attach_warning = f" WARNING: {attach.name} was not sent. " + (
+                    refusal or f"{done.file_error} You can send a link to it.")
                 attach = None
             # The Veyllo App keeps a message no device took at once: say so, with whether a
             # push notice goes out, so the model does not send it again.
@@ -133,8 +138,8 @@ class SendToUserTool(BaseTool):
                     kept = ""
             if attach:
                 return (f"Message and document {attach.name} sent to the user via "
-                        f"{label}." + kept + attach_warning)
-            return f"Message sent to the user via {label}." + kept + attach_warning
+                        f"{label}." + cut + kept + attach_warning)
+            return f"Message sent to the user via {label}." + cut + kept + attach_warning
 
         # No messenger reachable (main_messenger unset, channel not connected, or the
         # send failed). Never drop silently: surface a preview in the Web UI

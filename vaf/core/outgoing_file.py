@@ -54,6 +54,15 @@ class ArrivalUnknown(Exception):
         super().__init__(UNCONFIRMED_STEP)
 
 
+class PartlySent(Exception):
+    """A long text went out in parts and broke off: the first ones arrived. ``until`` holds their
+    last words, so that only the rest is sent again. ``str()`` is the reason."""
+
+    def __init__(self, last_part: str, reason: str):
+        super().__init__(reason)
+        self.until = " ".join(last_part.split())[-60:]
+
+
 class OutgoingFile:
     """An open binary file (it must be seekable) and ``name``, what the receiver sees."""
 

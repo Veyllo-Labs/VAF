@@ -668,7 +668,8 @@ delivery RULE is channel-agnostic and exists exactly once:
   to the backend log only. A document that was uploaded and that nobody confirmed (Telegram and
   Discord: `ArrivalUnknown` after a read timeout; WhatsApp: `SEND_UNCONFIRMED`) may have
   arrived: `Delivery.file_unconfirmed` is true, only the caller is told, and nothing sends it a
-  second time by itself.
+  second time by itself. `Delivery.text_cut` holds the last words that arrived when a long
+  Telegram text broke off after its first parts; `sent` is true then.
   `send_to_main_messenger` is the same call for a caller that needs only `(sent, channel)`.
   An EMPTY text with an existing file delivers attachment-only - the document goes
   out as the only message (filename caption) and its send decides success; the
@@ -781,7 +782,8 @@ What a new channel still needs, because it differs per channel:
    which is what makes sends from a workflow, an automation and the terminal app work.
    Its `file_limit` in the row is the platform's own, and the sender asks
    `OutgoingFile.refusal_for` before it reads a file; without one every file is refused. A
-   sender that uploaded a file and got no answer raises `outgoing_file.ArrivalUnknown`.
+   sender that uploaded a file and got no answer raises `outgoing_file.ArrivalUnknown` for a
+   caller that passes `raise_unclear=True`, and answers a failure to every other.
 3. Its tools (`send_<platform>` is named in the row; read/find/inbox as the channel
    supports them) and their rows in [TOOLS_CATALOG.md](../agents/TOOLS_CATALOG.md).
 4. Its ingress: the bridge hands `evaluate_ingress` the two things only it knows,

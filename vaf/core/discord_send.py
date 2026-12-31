@@ -103,6 +103,7 @@ def send_discord_message(
     *,
     chunk: bool = True,
     file_path: "str | OutgoingFile | None" = None,
+    raise_unclear: bool = False,
 ) -> bool:
     """
     Send a message to a Discord channel (DM or guild channel).
@@ -112,7 +113,8 @@ def send_discord_message(
     used to deliver an automation's output document to the user's main channel. A path without a
     file sends the text alone; one that cannot be read or is over Discord's limit sends nothing
     and returns False (the caller asks `OutgoingFile.refusal_for` for the reason). One that was
-    uploaded without an answer raises `ArrivalUnknown`: it may have arrived.
+    uploaded without an answer may have arrived: that answers False too, and raises
+    `ArrivalUnknown` with ``raise_unclear=True``.
     Returns True on success.
     """
     if not bot_token or not channel_id:
@@ -147,7 +149,9 @@ def send_discord_message(
             return True
         except requests.ReadTimeout:
             logger.warning("Discord file send unconfirmed: no answer after the upload")
-            raise ArrivalUnknown() from None
+            if raise_unclear:
+                raise ArrivalUnknown() from None
+            return False
         except Exception as e:
             logger.warning("Discord file send error: %s", e)
             return False
@@ -191,11 +195,12 @@ def send_discord_dm(
     *,
     chunk: bool = True,
     file_path: "str | OutgoingFile | None" = None,
+    raise_unclear: bool = False,
 ) -> bool:
     """
     Send a DM to a Discord user. Resolves DM channel from user_id, then sends.
-    ``file_path`` (optional, a path or an `OutgoingFile`) uploads a document attachment to the DM
-    and raises `ArrivalUnknown` as `send_discord_message` does.
+    ``file_path`` (optional, a path or an `OutgoingFile`) uploads a document attachment to the DM;
+    ``raise_unclear`` as in `send_discord_message`.
     Returns True on success.
     """
     try:
@@ -207,4 +212,5 @@ def send_discord_dm(
         channel_id = _get_dm_channel_id(bot_token, user_id)
         if not channel_id:
             return False
-        return send_discord_message(bot_token, channel_id, text, chunk=chunk, file_path=file)
+        return send_discord_message(bot_token, channel_id, text, chunk=chunk, file_path=file,
+                                    raise_unclear=raise_unclear)

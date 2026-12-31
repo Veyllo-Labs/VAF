@@ -98,7 +98,7 @@ class SendDiscordTool(BaseTool):
 
         unconfirmed = False
         try:
-            ok = send_discord_dm(bot_token, user_id, out, chunk=True, file_path=file)
+            ok = send_discord_dm(bot_token, user_id, out, chunk=True, file_path=file, raise_unclear=True)
             if not ok:
                 return "Failed to send Discord message. Check bot token and user permissions."
         except ArrivalUnknown:

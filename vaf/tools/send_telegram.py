@@ -110,6 +110,7 @@ class SendTelegramTool(BaseTool):
                     out[:4096],
                     voice_lang=voice_lang[:2].lower() if voice_lang else None,
                     file_path=file,
+                    raise_unclear=True,
                 )
             except ArrivalUnknown:
                 ok, unconfirmed = True, True

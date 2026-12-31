@@ -88,9 +88,10 @@ _DELIVERY_FAILED = "WhatsApp could not deliver the message: "
 
 def plain_reason(result: str) -> str:
     """A failed send's answer in one sentence for the person: VAF's own sentences as they are,
-    without the prefix, and none of the bridge's or the Node's technical reasons."""
+    without the prefix, but none that speaks to the sender ("Cannot send") and none of the bridge's or the Node's technical reasons."""
     reason = result.removeprefix(_DELIVERY_FAILED)
-    return reason if reason and (reason == result or reason == COPIES_FULL) else "WhatsApp did not accept it."
+    own = reason == COPIES_FULL or (reason == result and " Cannot send - " not in reason)
+    return reason if reason and own else "WhatsApp did not accept it."
 
 
 # The largest document that is sent (the channel's row). The Node holds the whole file in
@@ -437,4 +438,5 @@ def chunk_whatsapp_text(text: str, max_chars: int = WHATSAPP_CHUNK_LIMIT) -> Lis
     if current:
         chunks.append(current.rstrip("\n"))
 
-    return chunks
+    # No messenger takes a part of blank lines alone, and it would end the send there.
+    return [chunk for chunk in chunks if chunk.strip()]

@@ -19,7 +19,7 @@ def _install_fake_module(monkeypatch, name: str, **attrs):
 def test_send_telegram_uses_direct_fallback_without_bridge_callback(monkeypatch):
     calls = {}
 
-    def fake_direct(chat_id, text, *, voice_lang=None, file_path=None):
+    def fake_direct(chat_id, text, *, voice_lang=None, file_path=None, raise_unclear=False):
         calls["chat_id"] = chat_id
         calls["text"] = text
         calls["voice_lang"] = voice_lang

@@ -705,11 +705,10 @@ def test_clear_discards_a_reply_that_is_still_streaming(smoke_app):
             # before or after the probe below is exactly the timing luck this
             # test must not depend on (it decided the verdict on Windows).
             # The state is set directly instead: a transcript with something
-            # in it, and a lane that says it is busy (`busy` is a read-only
-            # property over the lane's own flag).
+            # in it, and a reply that is being written.
             app._mount_scrolled(UserMessage("something to clear"))
             assert await _settle(pilot, lambda: bool(app.query(UserMessage)))
-            bridge._busy = True
+            bridge._current = object()
             app._cmd_clear(())
             await pilot.pause()
 
@@ -723,7 +722,7 @@ def test_clear_discards_a_reply_that_is_still_streaming(smoke_app):
             assert any("discarded" in t for t in notes), notes
 
             # The NEXT turn paints normally again.
-            bridge._busy = False
+            bridge._current = None
             app.end_agent_message()
             app.feed_agent("a fresh reply")
             assert await _settle(pilot, lambda: bool(app.query(AgentMessage)))
@@ -775,13 +774,14 @@ def test_halt_never_waits_for_the_busy_lane(smoke_app):
 
     app, bridge = smoke_app.app, smoke_app.bridge
     stopped = threading.Event()
-    release = threading.Event()
+    writing, release = threading.Event(), threading.Event()
 
     import vaf.core.speech as speech_mod
     speech_mod.get_speech_manager = lambda: SimpleNamespace(
         stop=lambda: stopped.set())
 
     def _blocking(cb):
+        writing.set()
         release.wait(timeout=5)
         return "done"
 
@@ -791,7 +791,7 @@ def test_halt_never_waits_for_the_busy_lane(smoke_app):
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.pause()
             app._send_user("long answer")
-            assert await _settle(pilot, lambda: bridge.busy)
+            assert await _settle(pilot, writing.is_set)
             # Every turn calls stop() once as barge-in; clear that signal or the
             # test would pass without the command ever running.
             stopped.clear()

@@ -207,7 +207,7 @@ def test_a_crashing_turn_becomes_an_error_note_not_a_dead_lane(quiet_run_module)
 
     assert any(n == "event_note" and a[0] == "Error" and "backend fell over" in a[1]
                for n, a in events.calls)
-    assert not bridge.busy
+    assert _wait_for(lambda: not bridge._busy) and not bridge.busy
 
     # The lane survives: a second turn still runs.
     bridge.agent.script = "recovered"
@@ -718,7 +718,7 @@ def test_the_farewell_survives_quitting_mid_turn(quiet_run_module):
 
     bridge = AgentBridge(agent, session, mgr, events)
     bridge.submit_turn("blocking")
-    assert _wait_for(lambda: bridge.busy)
+    assert _wait_for(lambda: bridge._busy)
 
     bridge.shutdown()
     assert "sess-tui-test" in bridge.farewell

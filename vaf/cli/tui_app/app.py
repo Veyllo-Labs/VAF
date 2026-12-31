@@ -1477,9 +1477,14 @@ class VafApp(App):
         # history that `clear_conversation` deletes moments later. Same shape as
         # the voice round's missing "You" bubble - an answer nobody can see the
         # question for. Chunks are dropped until the next turn starts.
-        self._muted_turn = bool(self._bridge.busy)
-        if self._muted_turn:
+        # Only when one comes: the end of a reply lifts this, so with none the next message's
+        # reply would stay hidden. A message that waits is still answered, before the reset.
+        running = self._bridge.turn_running
+        self._muted_turn = running or self._bridge.busy
+        if running:
             self.add_system_note("cleared - the reply still running was discarded")
+        elif self._muted_turn:
+            self.add_system_note("cleared - the reply to your waiting message will be discarded")
         self._bridge.clear_conversation()
 
     def action_tools(self) -> None:

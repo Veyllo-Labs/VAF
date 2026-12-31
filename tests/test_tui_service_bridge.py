@@ -504,7 +504,8 @@ _IMPLEMENTED = {
     "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
     "repair_stack",
     "request_session_list", "request_transcript_replay", "restore_context", "save_service_setting",
-    "session", "show_context", "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
+    "session", "show_context", "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "turn_running",
+    "undo_last_change",
 }
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
 # The member, a call of it, and the sentence it answers.

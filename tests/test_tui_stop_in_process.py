@@ -379,7 +379,7 @@ def test_a_message_just_submitted_is_found_by_a_stop(lane, texts, said):
     a.bridge._queue.put(lambda: held.wait(WAIT_S))
     for text in texts:
         a.bridge.submit_turn(text)
-    assert not a.bridge.busy
+    assert not a.bridge._busy
     a.bridge.stop_turn(from_key=True)
     assert a.events.notes() == [said]
     held.set()
@@ -593,7 +593,7 @@ def test_with_nothing_running_the_command_says_so_and_the_key_is_silent(lane, mo
     a.bridge.stop_turn()
     assert a.events.notes() == [NOTHING_RUNNING_NOTE]
     a.bridge.drain_tick()
-    assert polling.wait(WAIT_S) and a.bridge.busy
+    assert polling.wait(WAIT_S) and a.bridge._busy
     a.bridge.stop_turn(from_key=True)
     a.bridge.stop_turn()
     go.set()

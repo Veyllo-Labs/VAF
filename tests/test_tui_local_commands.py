@@ -1027,7 +1027,7 @@ def test_no_queued_line_while_attached(attached_app):  # noqa: F811
 
 
 def test_the_queued_line_stays_in_process():
-    """In process the command does wait on the agent's lane. MUTATION: never say it - red."""
+    """In process the command does wait for the reply. MUTATION: never say it - red."""
     from vaf.cli.commands import parse
     from vaf.cli.tui_app.app import TuiEvents, VafApp
     events = TuiEvents()
@@ -1036,9 +1036,13 @@ def test_the_queued_line_stays_in_process():
     events.bind(app)
     release = threading.Event()
 
+    def reply():
+        with bridge._reply():
+            release.wait(10)
+
     async def drive(pilot):
-        assert await _settle(pilot, lambda: not bridge.busy)
-        bridge._submit(lambda: release.wait(10))
+        assert await _settle(pilot, lambda: not bridge._busy)
+        bridge._submit(reply)
         assert await _settle(pilot, lambda: bridge.busy)
         app.run_command(parse("/session current"))
         assert await _settle(pilot, lambda: any(

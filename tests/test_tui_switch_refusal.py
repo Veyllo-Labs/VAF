@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """When the terminal with an agent of its own refuses a switch of the provider, the model or the
-engine, and when the switch only comes a moment later.
+engine, and when the switch only comes a moment later. Also when a message or a command is said to
+wait for a turn, and when `/clear` speaks of a discarded reply.
 
 The lane of the agent is busy for four reasons, which `AgentBridge._busy` does not tell apart: the
 start, a poll, another command or switch, and a reply. The app is real and so is its bridge; the
@@ -10,13 +11,18 @@ agent and what a switch does are stand-ins, so no model, server or key is touche
 lane at a named point with an event, never for a time, and reads what the screen shows.
 
 MUTATIONS, each turns the named test red:
-- decide by `_busy` again in `command_refusal` -> test_a_switch_during_a_poll_comes_after_it;
+- let `busy` read `_busy` again -> test_a_switch_during_a_poll_comes_after_it and both
+  test_without_a_reply_... tests, in the start and in a poll;
 - leave `_starting` out of it -> test_while_the_terminal_starts_a_switch_says_so;
 - gate `refresh_context` on `_busy` again -> the same test (no figures, no end of the start);
 - leave `_current` out of it -> test_during_a_reply_a_switch_is_refused_in_the_attached_words;
 - leave `_waiting` out of it -> test_a_message_that_waits_counts_as_a_reply;
 - run the switch on a thread of its own -> test_a_switch_never_lands_in_a_summary;
 - do not set, or never clear, `_switching` -> test_a_second_switch_is_refused_while_one_runs;
+- leave `_current` or `_waiting` out of `busy` -> test_behind_a_reply_or_a_message_it_is_said;
+- let `turn_running` count waiting messages, or do not mute for them ->
+  test_clear_with_a_waiting_message_names_it;
+- never mute in `clear` -> test_clear_during_a_reply_says_it_was_discarded;
 - keep the old check in `choose_local_engine` -> test_the_toast_over_settings_has_no_esc_hint.
 """
 import asyncio
@@ -27,6 +33,7 @@ import pytest
 
 from test_tui_app_smoke import _lane_done, _settle, smoke_app  # noqa: F401
 from test_tui_model_picker import KEY, _patch_config
+from vaf.cli.commands import parse
 from vaf.cli.tui_app import screens
 from vaf.cli.tui_app.agent_bridge import STARTING_NOTE, AgentBridge
 from vaf.cli.tui_app.screens import ModelScreen
@@ -78,6 +85,7 @@ def term(smoke_app, monkeypatch):  # noqa: F811
         "provider", provider_switch.ProviderSwitch("done", "switched", "ok", "anthropic", "", 1)))
     monkeypatch.setattr(local_engine, "apply", lambda *a, **k: did(
         "engine", local_engine.EngineSwitch("done", "switched_llama", "ok", "llama")))
+    agent.init_chat = lambda: None
     agent.provider, agent.models_dir = "local", ""
     agent.reload_local_model = lambda: did("model", True)
     monkeypatch.setattr(app, "notify", lambda message, **k: toasts.append(message))
@@ -151,7 +159,7 @@ def test_a_switch_during_a_poll_comes_after_it(term, monkeypatch, kind, poll):
         monkeypatch.setattr(term.bridge, body, lambda: (held(), term.did("poll")))
         getattr(term.bridge, poll)()
         await _held(pilot, held)
-        assert term.bridge.busy
+        assert term.bridge._busy
         assert not screens._switch_refused(term.app) and term.toasts == []
         term.app.action_model()
         assert await _settle(pilot, lambda: isinstance(term.app.screen, ModelScreen))
@@ -301,3 +309,136 @@ def test_the_toast_over_settings_has_no_esc_hint(term):
         assert await _lane_done(pilot, term.bridge)
     term.run(drive)
     assert term.done() == []
+
+
+# ── what is said to wait, and what `/clear` discards ─────────────────────────────────
+
+QUEUED = "queued, runs after the current turn"
+
+
+async def _lane_held(term, monkeypatch, pilot, where, held):
+    """The lane stands still in the start or in a poll. For the start, `held` is in place already."""
+    if where == "poll":
+        assert await _lane_done(pilot, term.bridge)
+        monkeypatch.setattr(term.bridge, "_drain_queue_once", held)
+        term.bridge.queue_tick()
+    await _held(pilot, held)
+    assert term.bridge._busy
+
+
+def _hold_start(term, monkeypatch, where):
+    held = term.hold()
+    if where == "start":
+        monkeypatch.setattr(AgentBridge, "list_sessions", lambda self: held() or [])
+    return held
+
+
+@pytest.mark.parametrize("where", ["start", "poll"])
+def test_without_a_reply_nothing_is_said_to_wait(term, monkeypatch, where):
+    """The lane is held, but by no turn: a command and the first message wait for none. The second
+    message waits for the first."""
+    held = _hold_start(term, monkeypatch, where)
+
+    async def drive(pilot):
+        await _lane_held(term, monkeypatch, pilot, where, held)
+        term.app.run_command(parse("/session current"))
+        term.app._send_user("the first question")
+        assert await _shows(pilot, "the first question")
+        assert QUEUED not in _painted(term.app)
+        term.app._send_user("the second question")
+        assert await _shows(pilot, QUEUED)
+        held.go.set()
+        assert await _shows(pilot, "Streamed reply.", 2)
+    term.run(drive)
+
+
+@pytest.mark.parametrize("where", ["start", "poll"])
+def test_without_a_reply_clear_discards_none(term, monkeypatch, where):
+    """`clear` says nothing of a reply, and the next message's reply is shown: hiding it is lifted
+    by the end of a reply only, so it would have hidden that one."""
+    held = _hold_start(term, monkeypatch, where)
+
+    async def drive(pilot):
+        await _lane_held(term, monkeypatch, pilot, where, held)
+        term.app._cmd_clear(())
+        term.app._send_user("the next question")
+        assert await _shows(pilot, "the next question")
+        assert "cleared -" not in _painted(term.app)
+        held.go.set()
+        assert await _shows(pilot, "conversation cleared")
+        assert await _shows(pilot, "Streamed reply.")
+    term.run(drive)
+
+
+@pytest.mark.parametrize("before", ["reply", "waiting message"])
+def test_behind_a_reply_or_a_message_it_is_said(term, monkeypatch, before):
+    """A message and a command behind a reply, or behind a message a poll still holds up."""
+    held = term.hold()
+
+    async def drive(pilot):
+        assert await _lane_done(pilot, term.bridge)
+        if before == "reply":
+            term.agent.script = lambda stream: held() or "calm"
+            term.app._send_user("the first question")
+            await _held(pilot, held)
+        else:
+            await _lane_held(term, monkeypatch, pilot, "poll", held)
+            term.app._send_user("the first question")
+        term.app._send_user("the second question")
+        assert await _shows(pilot, QUEUED)
+        term.app.run_command(parse("/session current"))
+        assert await _shows(pilot, "/session: " + QUEUED)
+        assert _painted(term.app).count(QUEUED) == 2
+        held.go.set()
+        assert await _lane_done(pilot, term.bridge)
+    term.run(drive)
+
+
+async def _next_reply_is_shown(term, pilot):
+    """Once it is drawn, a reply of before that was not hidden is drawn too."""
+    term.agent.script = lambda stream: stream("The next answer.") or "The next answer."
+    term.app._send_user("the next question")
+    assert await _shows(pilot, "The next answer.")
+
+
+def test_clear_during_a_reply_says_it_was_discarded(term):
+    """The rest of that reply is not shown, the next one is."""
+    reply = term.hold()
+
+    def script(stream):
+        stream("Some words. ")
+        reply()
+        stream("Orphaned words.")
+        return "Some words. Orphaned words."
+    term.agent.script = script
+
+    async def drive(pilot):
+        assert await _lane_done(pilot, term.bridge)
+        term.app._send_user("the first question")
+        await _held(pilot, reply)
+        assert await _shows(pilot, "Some words.")
+        term.app._cmd_clear(())
+        assert await _shows(pilot, "cleared - the reply still running was discarded")
+        reply.go.set()
+        assert await _shows(pilot, "conversation cleared")
+        await _next_reply_is_shown(term, pilot)
+        assert "words." not in _painted(term.app)
+    term.run(drive)
+
+
+def test_clear_with_a_waiting_message_names_it(term, monkeypatch):
+    """No reply runs yet, but one is coming for the message `clear` took off the screen: it is
+    named as what it is and not shown."""
+    held = term.hold()
+
+    async def drive(pilot):
+        await _lane_held(term, monkeypatch, pilot, "poll", held)
+        term.app._send_user("the first question")
+        term.app._cmd_clear(())
+        assert await _shows(pilot, "cleared - the reply to your waiting message will be discarded")
+        assert "still running" not in _painted(term.app)
+        held.go.set()
+        assert await _shows(pilot, "conversation cleared")
+        await _next_reply_is_shown(term, pilot)
+        assert "Streamed reply." not in _painted(term.app)
+    term.run(drive)

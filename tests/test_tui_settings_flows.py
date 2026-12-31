@@ -181,9 +181,9 @@ def _drain(bridge, timeout=30.0):
     import time
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not bridge.busy and bridge._queue.empty():
+        if not bridge._busy and bridge._queue.empty():
             time.sleep(0.05)
-            if not bridge.busy:
+            if not bridge._busy:
                 return
         time.sleep(0.02)
 

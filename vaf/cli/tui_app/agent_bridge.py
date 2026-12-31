@@ -233,7 +233,7 @@ class AgentBridge(LocalCommands):
         # The replies of this lane, for a stop (`stop_turn`): the typed messages that have not
         # started, in order, and the one being written. `_busy` cannot say either: it is also
         # True for polls and commands, and still False just after a message was submitted.
-        # `command_refusal` reads them for the same reason.
+        # `busy` and `turn_running` read them for the same reason.
         self._turns_lock = threading.Lock()
         self._waiting: list = []
         self._current: Optional[_Turn] = None
@@ -320,7 +320,17 @@ class AgentBridge(LocalCommands):
 
     @property
     def busy(self) -> bool:
-        return self._busy
+        """A reply is being written or a message waits for its turn, as in the attached bridge.
+        Not `_busy`, which is the lane's own state: also true for the start, polls, commands and
+        switches."""
+        with self._turns_lock:
+            return self._current is not None or bool(self._waiting)
+
+    @property
+    def turn_running(self) -> bool:
+        """A reply is being written; False while messages only wait."""
+        with self._turns_lock:
+            return self._current is not None
 
     def command_refusal(self, word: str, *, toast: bool = False) -> str:
         """Why the command `word` cannot run now, or "": only a switch of the provider, the model
@@ -337,9 +347,7 @@ class AgentBridge(LocalCommands):
             return STARTING_NOTE
         if self._switching:
             return self._switching
-        with self._turns_lock:
-            writing = self._current is not None or bool(self._waiting)
-        if not writing:
+        if not self.busy:
             return ""
         return (REPLY_PLAIN_NOTE if toast else REPLY_NOTE).format(what="switch")
 

@@ -181,7 +181,7 @@ def test_a_reminder_whose_send_was_cut_off_is_shown_not_sent_again(monkeypatch, 
     _isolate(monkeypatch, tmp_path)
     sent, notes = _capture_router(monkeypatch)
     _due(SCOPE, "alice", "dentist")
-    assert rem._claim_due(SCOPE)[0]["message"] == "dentist"
+    assert rem._claim_due(SCOPE, datetime.now(timezone.utc))[0]["message"] == "dentist"
     assert rem.fire_due_reminders() == 0 and sent == [] and notes == []
     items = rem._load(SCOPE)
     items[0]["sending_at"] = (datetime.now(timezone.utc) - timedelta(minutes=rem.SENDING_MINUTES + 1)).isoformat()
@@ -189,6 +189,56 @@ def test_a_reminder_whose_send_was_cut_off_is_shown_not_sent_again(monkeypatch, 
     assert rem.fire_due_reminders() == 1 and sent == []
     assert [k["summary"] for _, k in notes] == ["dentist"]
     assert rem.fire_due_reminders() == 0 and len(notes) == 1
+
+
+def test_the_clean_up_keeps_a_reminder_that_is_being_sent(monkeypatch, tmp_path):
+    """Planned more than 7 days ahead and cut off in the middle: the next write of the store drops
+    old finished entries, not this one. MUTATION: count "sending" as finished in `_kept` -> red."""
+    from datetime import timezone
+    _isolate(monkeypatch, tmp_path)
+    _capture_router(monkeypatch)
+    _due(SCOPE, "alice", "dentist")
+    (entry,) = rem._load(SCOPE)
+    entry["created_at"] = (datetime.now() - timedelta(days=10)).isoformat()
+    rem._save(SCOPE, [entry])
+    assert rem._claim_due(SCOPE, datetime.now(timezone.utc))[0]["message"] == "dentist"
+    assert [r["status"] for r in rem._load(SCOPE)] == ["sending"]
+
+
+def test_a_late_outcome_does_not_replace_a_settled_one(monkeypatch, tmp_path):
+    """A send that outlasted SENDING_MINUTES: the person was already told that it may not have
+    arrived, and the entry stays so. MUTATION: record whatever the status is -> red."""
+    from datetime import timezone
+    _isolate(monkeypatch, tmp_path)
+    _capture_router(monkeypatch)
+    (first,) = _due(SCOPE, "alice", "dentist")
+    rem._claim_due(SCOPE, datetime.now(timezone.utc))
+    items = rem._load(SCOPE)
+    items[0]["status"] = "missed"
+    rem._save(SCOPE, items)
+    rem._record_outcome(SCOPE, first, "delivered")
+    assert rem._load(SCOPE) == items
+
+
+def test_a_tick_ends_although_reminders_come_due_while_it_sends(monkeypatch, tmp_path):
+    """Each send takes long enough for another reminder to come due. The tick sends what was due
+    at its start; the next one sends the rest. MUTATION: ask the clock again for each reminder ->
+    the tick goes on -> red."""
+    _isolate(monkeypatch, tmp_path)
+    sent = []
+
+    def send(scope, user, text, **k):
+        sent.append(text)
+        if len(sent) < 5:
+            assert rem.create_reminder(SCOPE, "alice", f"r{len(sent)}", _in(30))["ok"]
+            items = rem._load(SCOPE)
+            items[-1]["fire_at"] = datetime.now().isoformat()
+            rem._save(SCOPE, items)
+        return True, "whatsapp"
+    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger", send)
+    _due(SCOPE, "alice", "r0")
+    assert rem.fire_due_reminders() == 1 and sent == ["r0"]
+    assert rem.fire_due_reminders() == 1 and sent == ["r0", "r1"]
 
 
 def test_a_reminder_that_cannot_be_marked_is_not_sent(monkeypatch, tmp_path):

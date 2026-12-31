@@ -212,8 +212,8 @@ def _kept(entry: Dict[str, Any]) -> bool:
         return False
 
 
-def _claim_due(scope: Optional[str]) -> "tuple[Optional[Dict[str, Any]], int]":
-    """(the account's next due reminder, now marked "sending", or None; how many others were
+def _claim_due(scope: Optional[str], tick: datetime) -> "tuple[Optional[Dict[str, Any]], int]":
+    """(the account's next reminder due at `tick`, now marked "sending", or None; how many others were
     settled on the way: missed, or left at "sending" by a process that ended)."""
     due, settled, overdue = None, 0, []
     with _LOCK:
@@ -238,7 +238,7 @@ def _claim_due(scope: Optional[str]) -> "tuple[Optional[Dict[str, Any]], int]":
                 r["status"] = "missed"
                 settled += 1
                 continue
-            now = _now_like(when)
+            now = tick.astimezone(when.tzinfo) if when.tzinfo else tick.astimezone().replace(tzinfo=None)
             if when > now:
                 continue
             if now - when > timedelta(hours=GRACE_HOURS):
@@ -276,17 +276,19 @@ def fire_due_reminders() -> int:
     Never raises. Returns the number of state changes.
 
     One reminder of each account in turn, so an account with many behind a WhatsApp that does
-    not answer delays another account's by one of its sends, not by all. Named boundary: the
-    sends run on the caller's thread, the scheduler's, one after another."""
+    not answer delays another account's by one of its sends, not by all. Only what was due when
+    the tick began, so reminders that come due while it sends cannot keep it from returning.
+    Named boundary: the sends run on the caller's thread, the scheduler's, one after another."""
     changed = 0
     d = _dir()
     if not d.exists():
         return 0
+    tick = datetime.now(timezone.utc)
     scopes = [None if p.stem == "local" else p.stem for p in d.glob("*.json")]
     while scopes:
         for scope in list(scopes):
             try:
-                due, settled = _claim_due(scope)
+                due, settled = _claim_due(scope, tick)
                 changed += settled
                 if due is None:
                     scopes.remove(scope)

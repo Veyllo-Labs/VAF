@@ -404,7 +404,8 @@ def test_no_test_leans_on_the_cpu_limit_on_windows():
     """A test that switches the deadline off asserts what the worker's CPU limit alone does,
     and only RLIMIT_CPU is a bound to assert on. Windows' job counts user-mode time only, at an
     interval Windows does not document. On the Windows runner a 1 s job limit left loads of
-    4.4 to 6.3 s whole, which is not explained. Such a test is POSIX only. No Linux run can show a Windows job, so the class is pinned here, statically.
+    4.4 to 6.3 s whole. Such a test is POSIX only. No Linux run can show a Windows job, so the
+    class is pinned here, statically.
     MUTATION: drop the POSIX skip from test_the_cpu_limit_alone_gives_the_time_refusal -
     red."""
     tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
@@ -423,6 +424,65 @@ def test_no_test_leans_on_the_cpu_limit_on_windows():
             unguarded.append(node.name)
     assert leaning, "the deadline switch moved: update this guard"
     assert unguarded == [], unguarded
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real job exists on Windows only")
+def test_the_job_limit_is_in_force_on_a_real_load(monkeypatch, bombs, capsys):
+    """One read of the 60,000-row sheet in a real worker whose job allows 1 s of user time, with
+    the request timeout left as it is. It prints what the load took, what the job counted and
+    how it came out. Windows ends such a load when it next looks, which can be after the load is
+    done, so both outcomes are right and no duration is asserted: only that the reader is in
+    the job and the limit is set. The limit is put on once the reader is ready, so a slow start
+    cannot be ended by it. MUTATION (Windows only): set no time limit - red."""
+    import job_times
+    from vaf.core import win_job
+    library = job_times.kernel32()
+    start, end, seen = workbook_pool._start, workbook_pool._Worker.end, {}
+
+    def started(settings, cpu_s):
+        worker = start(settings, cpu_s)
+        seen["inside"] = win_job.contains_pid(worker.job, worker._watched.pid)
+        seen["reader"] = job_times.open_for_times(library, worker._watched.pid)
+        seen["launched"] = worker._watched.pid != worker.proc.pid
+        memory = job_times.job_limits(library, worker.job).ProcessMemoryLimit
+        seen["set"] = win_job.set_limits(worker.job, kill_on_close=True,
+                                         die_on_unhandled_exception=True,
+                                         process_memory_bytes=memory, process_time_s=1)
+        seen["from"] = time.monotonic()
+        return worker
+
+    def ended(worker, *args, **kwargs):
+        if "from" in seen and "wall" not in seen:       # the job is still open here
+            seen["wall"] = time.monotonic() - seen["from"]
+            seen["limits"] = job_times.job_limits(library, worker.job).BasicLimitInformation
+            seen["count"] = win_job.limit_terminations(worker.job)
+            seen["killed"] = worker.killed
+        return end(worker, *args, **kwargs)
+
+    monkeypatch.setattr(workbook_pool, "_start", started)
+    monkeypatch.setattr(workbook_pool._Worker, "end", ended)
+    refusal = None
+    try:
+        vaf.open_workbook(bombs["honest"], mode="read")
+    except OfficeFileUnreadable as e:
+        refusal = e
+    finally:
+        if "reader" in seen:
+            times = job_times.process_times(library, seen["reader"])
+            library.CloseHandle(seen["reader"])
+    limits = seen["limits"]
+    with capsys.disabled():
+        print("\n" + job_times.report(
+            "a workbook load in its job", wall_s=seen["wall"], times=times,
+            limit_s=limits.PerProcessUserTimeLimit / 10_000_000, ended=seen["count"],
+            behind_a_launcher=seen["launched"], outcome=refusal or "the workbook"))
+    assert seen["inside"] and seen["set"]
+    assert limits.LimitFlags & win_job.JOB_OBJECT_LIMIT_PROCESS_TIME
+    assert limits.PerProcessUserTimeLimit == 10_000_000
+    if refusal is not None:
+        # The job's end, or on a very slow host the deadline's; both are the time refusal.
+        assert "it takes longer than" in str(refusal)
+        assert seen["count"] or seen["killed"] == "time"
 
 
 @pytest.mark.skipif(not _POSIX, reason="stops the worker with SIGSTOP")

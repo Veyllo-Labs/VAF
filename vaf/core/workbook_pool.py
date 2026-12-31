@@ -83,12 +83,16 @@ and POSIX counts the start alike. A worker the job ended for its time is told ap
 job's accounting (`win_job.limit_terminations`): Windows documents no exit status for that
 end, and the time is the only limit of this job that ends a process (past the memory limit
 a commit fails instead). On Windows the deadline is the bound of a request, not the job's
-time. The job counts user-mode time only, at an interval Windows does not document.
-Measured on the Windows CI runner with the deadline off at a 1 s timeout, a read came back
-whole on four of four legs and an edit on one of four, after 4.4 to 6.3 s; the other three
-edits were refused for time, which there can only come from the job's count. Why the limit
-left those loads whole is not explained (the same loads are 98 to 99 % user time on Linux).
-A load the job does not end is ended by the deadline, with the same refusal.
+time. It is armed once for each phase: the start, each request and its answer (`ask`), and
+each raw frame after it (`raw_frame`), so an ``edit_workbook`` can run for about two timeouts.
+The job counts user-mode time only and checks it periodically, at an interval Windows does not
+document. Measured on the Windows CI runner with the deadline off at a 1 s timeout, a read came
+back whole on four of four legs and an edit on one of four, after 4.4 to 6.3 s; the other three
+edits were presumably ended by the job, the only other bound there. Presumably the loads that
+came back whole were done before the next check: in the runner's logs the end of a process with
+a 0.5 s limit also came seconds after it (`tests/test_workbook_worker.py` and
+`tests/test_win_job.py` print both on every Windows run). A load the job does not end is ended
+by the deadline, with the same refusal.
 
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap (measured overshoot at 3 GB/s: 9 to 61 MB). On

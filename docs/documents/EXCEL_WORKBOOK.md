@@ -246,16 +246,22 @@ either end is the time refusal. Excluding the start from the budget is not built
 boundary): the job checks its limit periodically and the watch samples every 20 ms, so the
 two clocks would still race at the margin, and POSIX counts the start alike.
 On Windows the deadline is the bound of a request, not the job's time (a named boundary).
+The deadline is armed once for each phase: the start, each request and its answer, and each
+raw frame after it. So an `edit_workbook`, whose saved file comes back as such a frame, can run
+for about two timeouts.
 `RLIMIT_CPU` counts user and system time. The job counts user-mode time only and checks it
 "periodically", at an interval Windows does not document. Measured on the Windows CI
 runner (Python 3.10 to 3.13), with the deadline switched off at a 1 s timeout, on the
 60,000-row test sheet: a `read` came back whole on all four legs, after 4.4 to 6.3 s; an
 `edit` came back whole on one leg (5.05 s) and was refused for time on the other three.
 With the deadline off that refusal can only come from the job's count, so those three were
-presumably ended by the job. Why the limit left the other loads whole is not explained: on
-Linux the same loads are 98 to 99 % user time (2.9 s user against 0.05 s system for the
-read), and the logs show no user and kernel split. A load the job does not end is ended by
-the deadline, with the same time refusal.
+presumably ended by the job. Presumably the other loads were done before Windows looked again:
+in the logs of the same runner the end of a process that spins against a 0.5 s limit also came
+seconds after the limit. On Linux the same loads are 98 to 99 % user time (2.9 s user against
+0.05 s system for the read). Every Windows run of the suite prints the wall, user and kernel
+time of one such load and one such process (`tests/test_workbook_worker.py`,
+`tests/test_win_job.py`). A load the job does not end is ended by the deadline, with the same
+time refusal.
 
 | Refusal (`too_large`) | When |
 |---|---|

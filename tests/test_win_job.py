@@ -14,10 +14,12 @@ import ctypes
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+import job_times
 from vaf.core import win_job
 
 REPO = Path(__file__).resolve().parent.parent
@@ -283,6 +285,38 @@ def test_no_hand_built_job_object_outside_win_job():
     assert offenders == [], offenders
 
 
+def test_the_report_names_each_time_for_what_it_is(monkeypatch):
+    """GetProcessTimes gives creation, exit, kernel and user time in that order, in ticks of
+    100 nanoseconds, and a job's limits come back in the structure they were set with.
+    MUTATION: swap the user and the kernel time - red."""
+    asked = []
+
+    class Library:
+        @staticmethod
+        def GetProcessTimes(handle, *times):
+            asked.append(handle)
+            for time_, seconds in zip(times, (9, 8, 0.25, 4.5)):
+                time_._obj.value = int(seconds * 10_000_000)
+            return 1
+
+        @staticmethod
+        def QueryInformationJobObject(job, klass, info, size, out):
+            asked.append((job, klass, size, out))
+            info._obj.BasicLimitInformation.LimitFlags = 0x2
+            info._obj.BasicLimitInformation.PerProcessUserTimeLimit = 10_000_000
+            return 1
+
+    times = job_times.process_times(Library, 55)
+    basic = job_times.job_limits(Library, 77).BasicLimitInformation
+    size = ctypes.sizeof(win_job.JOBOBJECT_EXTENDED_LIMIT_INFORMATION)
+    assert asked == [55, (77, 9, size, None)]
+    assert (basic.LimitFlags, basic.PerProcessUserTimeLimit) == (0x2, 10_000_000)
+    assert job_times.report("a load", wall_s=5.125, times=times, limit_s=1.0, ended=0,
+                            behind_a_launcher=True, outcome="the workbook") == (
+        "[a load] wall 5.12 s, user 4.50 s, kernel 0.25 s, job limit 1.00 s of user time, "
+        "ended by a limit: 0, behind a launcher: True, outcome: the workbook")
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the real kernel32 exists on Windows only")
 def test_a_real_job_on_windows():
     """On the Windows runner: a real job takes a real worker's limits."""
@@ -308,13 +342,15 @@ _CHILDREN = {"time": _GATE + "any(iter(int, 1))",
 
 @pytest.mark.skipif(os.name != "nt", reason="the real kernel32 exists on Windows only")
 @pytest.mark.parametrize("ending", ["time", "terminate", "abort"])
-def test_a_real_job_counts_only_its_time_limit_end(ending):
+def test_a_real_job_counts_only_its_time_limit_end(ending, capsys):
     """On the Windows runner, the measurement behind the documentation: a process ended by
     the job's per-process time counts as one limit end; one ended by TerminateJobObject, and
     one that aborts, count none. An end by an unhandled structured exception is not provoked
     here: ctypes turns an access violation into OSError, so there is no honest way to cause
     one from Python. Each child waits on its input until it is in the job (`_CHILDREN`).
-    MUTATION (runs on Windows only): count every ended process - red."""
+    For the time end it prints how long after its release the child was ended and what CPU time
+    it had by then; Windows documents only that it checks the limit periodically, so no
+    duration is asserted. MUTATION (runs on Windows only): count every ended process - red."""
     job = win_job.create_job(kill_on_close=True, die_on_unhandled_exception=True,
                              process_time_s=0.5)
     assert job
@@ -325,12 +361,20 @@ def test_a_real_job_counts_only_its_time_limit_end(ending):
                                 stderr=subprocess.DEVNULL,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         assert win_job.assign(job, proc)
+        released = time.monotonic()
         proc.stdin.write(b"\n")
         proc.stdin.flush()
         if ending == "terminate":
             assert win_job.terminate(job, 1)
         proc.wait(timeout=60)
-        assert win_job.limit_terminations(job) == (1 if ending == "time" else 0)
+        wall = time.monotonic() - released
+        ended = win_job.limit_terminations(job)
+        if ending == "time":
+            times = job_times.process_times(job_times.kernel32(), int(proc._handle))
+            with capsys.disabled():
+                print("\n" + job_times.report("a spinning child in a job", wall_s=wall,
+                                              times=times, limit_s=0.5, ended=ended))
+        assert ended == (1 if ending == "time" else 0)
     finally:
         if proc is not None:
             if proc.poll() is None:

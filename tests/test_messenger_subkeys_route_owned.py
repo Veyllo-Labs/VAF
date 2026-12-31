@@ -225,7 +225,7 @@ def test_a_save_strips_against_the_config_it_loaded():
     tests/test_settings_save_one_lane.py."""
     src = inspect.getsource(Config.apply_settings_save)
     src = src[src.index("before = cls.load()"):src.index("cls.split_connection_toggles(")]
-    assert "body = cls.without_route_owned_keys(body, stored=before)" in src
+    assert "body = cls.without_route_owned_keys(body, stored=before, checked=True)" in src
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])

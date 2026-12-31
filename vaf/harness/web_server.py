@@ -8238,12 +8238,16 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                 elif type == "save_config":
                     new_config = cmd.get("config")
+                    user_scope_id = manager.get_connection_user(websocket) if manager else None
+                    stored_role = manager.get_connection_user_role(websocket) if manager else None
+                    is_admin = is_admin_identity(stored_role, user_scope_id)
                     try:
                         # Not an object (a list of [key, value] pairs became one in
                         # `dict(body)` and skipped every strip below), null, nested deeper
                         # than any config value, or holding text UTF-8 cannot encode;
-                        # PATCH answers these with 422.
-                        Config.require_save_body(new_config)
+                        # PATCH answers these with 422. In a thread, as the save below: both
+                        # walk the whole body, and everybody's socket runs on this loop.
+                        await asyncio.to_thread(Config.require_save_body, new_config, is_admin=is_admin)
                     except (TypeError, ValueError) as e:
                         await websocket.send_json({
                             "type": "config_saved",
@@ -8254,13 +8258,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         })
                         continue
                     if new_config:
-                        user_scope_id = manager.get_connection_user(websocket) if manager else None
-                        stored_role = manager.get_connection_user_role(websocket) if manager else None
-                        is_admin = is_admin_identity(stored_role, user_scope_id)
+                        _save_name = manager.get_connection_username(websocket) if manager else None
                         try:
-                            existing, merged = Config.apply_settings_save(
+                            existing, merged = await asyncio.to_thread(lambda: Config.apply_settings_save(
                                 new_config, user_scope_id=user_scope_id, is_admin=is_admin,
-                                username=manager.get_connection_username(websocket) if manager else None)
+                                username=_save_name, checked=True))
                         except OSError as e:
                             # config.json cannot be read or written now: answered as below.
                             log("WebServer", f"Config save refused: {e}")

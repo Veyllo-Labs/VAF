@@ -1473,6 +1473,9 @@ class Config:
     # a hundred times that. Every config read parses the whole file: with 12 MB stored in one
     # value, each read took a quarter of a second, for every account.
     MAX_SAVE_BYTES = 4 * 1024 * 1024
+    # An ordinary account's save stores a handful of its own values. Its page sends the whole
+    # copy it was given along with them, about 40 KB, so the bound is ten times that and not less.
+    MAX_MEMBER_SAVE_BYTES = 512 * 1024
 
     @staticmethod
     def require_save_object(body) -> None:
@@ -1488,13 +1491,14 @@ class Config:
             raise TypeError(f"a settings save must be a JSON object, not {type(body).__name__}")
 
     @classmethod
-    def require_save_body(cls, body) -> None:
+    def require_save_body(cls, body, *, is_admin: bool = True) -> None:
         """Refuse what a caller sends as a settings save: not a JSON object (``TypeError``,
         ``require_save_object``), nested deeper than ``MAX_SAVE_DEPTH``, larger than
-        ``MAX_SAVE_BYTES``, holding text UTF-8 cannot encode, or carrying ``UNREAD_KEY`` (all
-        ``ValueError``). Both lanes call it first, for an admin's save too, and answer either
-        refusal as an error; the strip calls it again before it restores anything. The key is refused here because a non-admin's save drops every key it does not
-        know, this one with them, and the defaults beside it would be saved.
+        ``MAX_SAVE_BYTES`` (``MAX_MEMBER_SAVE_BYTES`` for an ordinary account), holding text
+        UTF-8 cannot encode, or carrying ``UNREAD_KEY`` (all ``ValueError``). Both lanes call it first, for an admin's save too, and answer either
+        refusal as an error; they hand ``checked=True`` on, because a body near the bound takes
+        half a second to walk. The key is refused here because a non-admin's save drops every
+        key it does not know, this one with them, and the defaults beside it would be saved.
 
         The depth is measured without recursion (`nesting.nesting_depth`): a value nested a
         few hundred levels deep was saved, and every account's config read failed on it
@@ -1510,8 +1514,10 @@ class Config:
             size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
         except UnicodeEncodeError as e:
             raise ValueError("a settings save may hold only text UTF-8 can encode") from e
-        if size > cls.MAX_SAVE_BYTES:
-            raise ValueError(f"a settings save may hold at most {cls.MAX_SAVE_BYTES // (1024 * 1024)} MB")
+        limit = cls.MAX_SAVE_BYTES if is_admin else cls.MAX_MEMBER_SAVE_BYTES
+        if size > limit:
+            raise ValueError("a settings save may hold at most "
+                             + (f"{limit // 1024 ** 2} MB" if is_admin else f"{limit // 1024} KB"))
 
     @classmethod
     def is_route_owned_key(cls, key: str) -> bool:
@@ -1520,7 +1526,7 @@ class Config:
             str(key).startswith(prefix) for prefix in cls.ROUTE_OWNED_PREFIXES)
 
     @classmethod
-    def without_route_owned_keys(cls, payload, *, stored):
+    def without_route_owned_keys(cls, payload, *, stored, checked: bool = False):
         """A settings save without what other lanes own, for every caller. The same object
         back when nothing changes.
 
@@ -1541,8 +1547,10 @@ class Config:
 
         The payload is checked first (``require_save_body``: an object, not too deep, text
         UTF-8 can encode); passed through, a list of ``[key, value]`` pairs became a dict in
-        the next step and skipped this strip. The stored values it puts back are not."""
-        cls.require_save_body(payload)
+        the next step and skipped this strip. ``checked``: the caller has done it. The stored
+        values it puts back are not checked."""
+        if not checked:
+            cls.require_save_body(payload)
         out = payload
         if any(cls.is_route_owned_key(k) for k in payload):
             out = {k: v for k, v in payload.items() if not cls.is_route_owned_key(k)}
@@ -2018,7 +2026,8 @@ class Config:
 
     @classmethod
     def apply_settings_save(cls, body: dict, *, user_scope_id: Optional[str], is_admin: bool,
-                            username: Optional[str] = None) -> Tuple[dict, dict]:
+                            username: Optional[str] = None,
+                            checked: bool = False) -> Tuple[dict, dict]:
         """A settings save, whole: the ONE way both lanes (``PATCH /api/config``, the WebSocket
         ``save_config``) turn a body into a written config. Returns ``(before, merged)``, the
         config as loaded and as saved, for what a lane does about a change; both are
@@ -2032,11 +2041,12 @@ class Config:
         recorded in the security log last, under `username`, the account that saved.
 
         Raises, with nothing of the settings written: ``TypeError`` or ``ValueError`` for a body
-        ``require_save_body`` refuses, ``OSError`` when config.json cannot be read or written,
+        ``require_save_body`` refuses (``checked``: the caller has asked it already), ``OSError`` when config.json cannot be read or written,
         and what the encrypted store raises when it refuses a credential. A credential stored
         before a refused write stays stored."""
         from vaf.core.api_keys import absorb_config_keys
-        cls.require_save_body(body)
+        if not checked:
+            cls.require_save_body(body, is_admin=is_admin)
         # A save that brings a Veyllo key while no speech provider is chosen may be the first key
         # (an admin's: from anybody else no key is stored).
         maybe_first_key = is_admin and bool(body.get("api_key_veyllo")) and not cls.load().get("speech_stt_provider")
@@ -2050,7 +2060,7 @@ class Config:
             current = dict(before)
             if before.get("server_mode", False):
                 body = {k: v for k, v in body.items() if k not in cls.SERVER_MODE_LOCKED_KEYS}
-            body = cls.without_route_owned_keys(body, stored=before)
+            body = cls.without_route_owned_keys(body, stored=before, checked=True)
             body = cls.split_connection_toggles(
                 current, body, str(user_scope_id) if user_scope_id else None, is_admin=is_admin)
             body = pair_subagent_provider(before, body)

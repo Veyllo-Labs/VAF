@@ -16,7 +16,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 
-from vaf.api.user_routes import caller_is_admin, require_admin
+from vaf.api.user_routes import caller_is_admin, request_account, require_admin
 from vaf.core.config import (
     Config,
     get_local_admin_scope_id,
@@ -472,30 +472,33 @@ async def get_provider_models() -> Dict[str, Any]:
 async def patch_config(
     body: Dict[str, Any],
     request: Request,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, Any] = Depends(request_account),
 ) -> Dict[str, Any]:
-    """Merge provided keys into config and save. Non-admins: only their own choices are stored
-    (reading replies aloud, their connection switches); every shared key is ignored."""
+    """Merge provided keys into config and save. A sign-in without an account is refused
+    (`request_account`): its own choices would be stored as the local admin's.
+    Non-admins: only their own choices are stored (reading replies aloud, their connection
+    switches); every shared key is ignored."""
     # Named boundary: this path strips keys other writers own (below) and refuses a body
     # nested too deep, too large or holding text UTF-8 cannot encode, but checks no shared
     # key's VALUE otherwise (an admin's; no other account writes one). A value only some writers check is caught at its reader instead, for
     # example `deepseek_reasoning_effort`: `vaf models config` refuses a bad one, here it is
     # stored, the backend ignores it with a warning and Settings shows it as ignored.
-    try:
-        # A body nested deeper than any config value, or with a lone surrogate in it, would
-        # break every account's config read, and a huge one would slow it down; FastAPI already refused a body that is not an
-        # object.
-        Config.require_save_body(body)
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=422,
-                            detail=f"Settings not saved: {e}.") from e
     # The shared rule (`is_admin_identity` over the request as authenticated), the one the
     # WebSocket save uses too; this path used to know only the role.
     is_admin = caller_is_admin(request)
     try:
-        _, merged = Config.apply_settings_save(
+        # A body nested deeper than any config value, or with a lone surrogate in it, would
+        # break every account's config read, and a huge one would slow it down; FastAPI already
+        # refused a body that is not an object. In a thread, as the save below: both walk the
+        # whole body, and every request runs on this loop.
+        await asyncio.to_thread(Config.require_save_body, body, is_admin=is_admin)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=422,
+                            detail=f"Settings not saved: {e}.") from e
+    try:
+        _, merged = await asyncio.to_thread(lambda: Config.apply_settings_save(
             body, user_scope_id=_user.get("user_scope_id"), is_admin=is_admin,
-            username=_user.get("username"))
+            username=_user.get("username"), checked=True))
     except OSError as e:
         # config.json cannot be read or written now, or could not when these were loaded.
         from vaf import describe_error

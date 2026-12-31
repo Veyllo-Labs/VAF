@@ -17,10 +17,13 @@ route-owned keys (`Config.ROUTE_OWNED_KEYS`: the profile, the
 engine, the own certificate pair, `server_mode` and the per-account cloud, mail and GitHub lists) leave every
 save, for every caller; only their own lane writes them. A save that is not a JSON object, that
 nests deeper than `Config.MAX_SAVE_DEPTH` (64 levels), that is larger than
-`Config.MAX_SAVE_BYTES` (4 MB as UTF-8 JSON, a hundred times a real config) or that holds text
+`Config.MAX_SAVE_BYTES` (4 MB as UTF-8 JSON, a hundred times a real config; an ordinary account's
+at most 512 KB, `Config.MAX_MEMBER_SAVE_BYTES`) or that holds text
 UTF-8 cannot encode is refused on both lanes, for an admin too (`Config.require_save_body`); a
 value stored deeper or larger before that bound existed stays until it is replaced, by a save for a key the Settings page writes and by
-editing `config.json` while VAF is stopped for a route-owned key (see "Config: global vs
+editing `config.json` while VAF is stopped for a route-owned key. A page sends its whole copy with
+every save, so such a value in a key it only carries along has every page save refused: remove that
+one in `config.json` too, while VAF is stopped (see "Config: global vs
 user-scoped" in [USER_ISOLATION.md](../security/USER_ISOLATION.md)). Inside the messenger blocks, the
 sub-keys only their routes and bridges write (`Config.ROUTE_OWNED_SUBKEYS`) are put back to
 their stored value on every save, and one the store does not hold is not created, because a
@@ -410,7 +413,7 @@ PostgreSQL (pgvector) + Redis back the memory system; both are optional for embe
 | `voice_awareness_topics` | `[]` | The owner's interest topics (list of short strings). A proactive chime-in must embedding-match one of these to fire, so an empty list means the agent never chimes in unprompted (conservative default). Admin-only: one list for every account's calls. |
 | `voice_semantic_endpoint_enabled` | `False` | Server-side semantic turn-end for voice calls: the browser streams mic PCM (16 kHz mono, ~43 kB/s while listening) and the server proposes the endpoint from prosody (Smart Turn v3, 8 MB int8 ONNX, CPU, BSD-2, downloaded on first use) instead of waiting out the fixed silence timer. Off (default) keeps the browser-only silence timer; the timer always remains as the fallback. Admin-only/global. |
 | `speaker_id_adaptive_enabled` | `true` | Owner-approved adaptive learning: a YES answer to the confirmation (authenticated web/messenger channel) feeds the confirmed segment into the owner profile as an adaptive sample (similarity floor, 10-sample FIFO cap, enrollment centroid keeps 70% weight; re-enrollment resets all adaptive state). The voice itself can never trigger a profile write. |
-| `tts_auto_speak` | `False` | Read replies aloud in the browser. Each account's own choice: a settings read answers this key with the effective value of the account that asks, and a save of it, an admin's too, is stored under that account in `tts_auto_speak_by_scope`. The value stored here is the default of every account that has not chosen; no save changes it. It starts playback only; what it costs is bounded by the voice switch and the provider keys, which only an admin changes. |
+| `tts_auto_speak` | `False` | Read replies aloud in the browser. Each account's own choice: a settings read answers this key with the effective value of the account that asks, and a save of it, an admin's too, is stored under that account in `tts_auto_speak_by_scope`. The value stored here is the default of every account that has not chosen; no save changes it, only an edit of `config.json` while VAF is stopped. It starts playback only; what it costs is bounded by the voice switch and the provider keys, which only an admin changes. |
 | `tts_auto_speak_by_scope` | `None` | Each account's own `tts_auto_speak`: `{<scope>: bool}`. Read by `Config.own_auto_speak`, written by `Config.set_own_auto_speak` and only when the value differs from the effective one, because a page sends its whole copy with every save. Never sent to a client, and dropped from every body. |
 
 ## Network & server mode

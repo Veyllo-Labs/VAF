@@ -322,7 +322,7 @@ def test_both_save_lanes_pass_the_filter():
     import inspect
 
     from vaf.core.config import Config
-    assert "cls.without_route_owned_keys(body, stored=before)" in inspect.getsource(Config.apply_settings_save)
+    assert "cls.without_route_owned_keys(body, stored=before, checked=True)" in inspect.getsource(Config.apply_settings_save)
     from vaf.network.ssl_utils import CERTIFICATE_KEYS
     assert all(Config.is_route_owned_key(k) for k in CERTIFICATE_KEYS)
 

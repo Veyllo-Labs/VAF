@@ -199,24 +199,88 @@ def _body_of(size: int) -> dict:
 
 
 @LANES
-@pytest.mark.parametrize("who", [NON_ADMIN, LOCAL_ADMIN], ids=["member", "admin"])
-def test_a_save_has_a_largest_size(stored, monkeypatch, lane, who):
-    """MUTATIONS: no comparison in `require_save_body`; `>=` instead of `>`; letters counted
-    instead of bytes - each red."""
-    assert Config.MAX_SAVE_BYTES == 4 * 1024 * 1024
+@pytest.mark.parametrize("who, bound, text", [(NON_ADMIN, 512 * 1024, "at most 512 KB"),
+                                              (LOCAL_ADMIN, 4 * 1024 * 1024, "at most 4 MB")],
+                         ids=["member", "admin"])
+def test_a_save_has_a_largest_size(stored, monkeypatch, lane, who, bound, text):
+    """An ordinary account's is smaller: it stores a handful of its own values. MUTATIONS: no
+    comparison in `require_save_body`; `>=` instead of `>`; letters counted instead of bytes; the
+    admin's bound for everybody - each red."""
     before = stored.path.read_bytes()
-    too_large = _body_of(Config.MAX_SAVE_BYTES + 1)
+    too_large = _body_of(bound + 1)
     if lane == "ws":
         frame = _ws_save(monkeypatch, who, too_large, expect="error")
-        assert "at most 4 MB" in frame["error"] and frame["code"] == "invalid_command"
+        assert text in frame["error"] and frame["code"] == "invalid_command"
     else:
         with pytest.raises(HTTPException) as refused:
             _patch(too_large, who)
-        assert refused.value.status_code == 422 and "at most 4 MB" in str(refused.value.detail)
+        assert refused.value.status_code == 422 and text in str(refused.value.detail)
     assert stored.path.read_bytes() == before
-    fits = _body_of(Config.MAX_SAVE_BYTES)
+    fits = _body_of(bound)
     _save(lane, monkeypatch, who, fits)
     assert (stored.raw().get("theme") == fits["theme"]) is (who is LOCAL_ADMIN)
+
+
+def test_the_bound_leaves_room_for_the_page_which_sends_its_whole_copy(stored):
+    """Ten times what an account's page gets from this installation's defaults."""
+    assert 10 * len(json.dumps(_view(NON_ADMIN)).encode("utf-8")) < Config.MAX_MEMBER_SAVE_BYTES
+
+
+@LANES
+def test_a_save_is_checked_once_and_not_on_the_event_loop(stored, monkeypatch, lane):
+    """Near the bound the check takes half a second, and every request and socket shares the loop.
+    MUTATIONS: the lane does not say `checked`; the check or the save called without the thread -
+    each red."""
+    import asyncio
+    seen = []
+
+    def watch(name):
+        real = getattr(Config, name).__func__
+
+        def spy(cls, *a, **k):
+            try:
+                asyncio.get_running_loop()
+                seen.append(f"{name} on the loop")
+            except RuntimeError:
+                seen.append(name)
+            return real(cls, *a, **k)
+        monkeypatch.setattr(Config, name, classmethod(spy))
+
+    watch("require_save_body")
+    watch("apply_settings_save")
+    _save(lane, monkeypatch, NON_ADMIN, {"tts_auto_speak": True})
+    assert seen == ["require_save_body", "apply_settings_save"]
+
+
+def test_a_direct_caller_is_checked_too(stored):
+    """MUTATION: `checked=True` as the default of either step - red."""
+    for call in (lambda b: Config.apply_settings_save(b, user_scope_id=TENANT_SCOPE, is_admin=False),
+                 lambda b: Config.without_route_owned_keys(b, stored={})):
+        for body in ([["a", 1]], {"theme": "\ud800"}):
+            with pytest.raises((TypeError, ValueError)):
+                call(body)
+
+
+def test_a_sign_in_without_an_account_saves_nothing(stored):
+    """Its own choices used to be stored as the local admin's. MUTATION: the lenient reader as the
+    route's dependency - red."""
+    from fastapi import FastAPI, Request
+    from starlette.testclient import TestClient
+
+    from vaf.api import config_routes
+    from vaf.api.user_routes import UNLINKED_SIGN_IN
+    app, before = FastAPI(), stored.path.read_bytes()
+
+    @app.middleware("http")
+    async def signed_in(request: Request, call_next):
+        request.state.user = {"role": "user", "username": "alice"}
+        return await call_next(request)
+
+    app.include_router(config_routes.router)
+    path, = [r.path for r in config_routes.router.routes if "PATCH" in (getattr(r, "methods", None) or ())]
+    answer = TestClient(app).patch(path, json={"tts_auto_speak": True})
+    assert answer.status_code == 400 and answer.json()["detail"] == UNLINKED_SIGN_IN
+    assert stored.path.read_bytes() == before
 
 
 # ── the whole save, at random ──────────────────────────────────────────────────────────
@@ -299,7 +363,8 @@ def _spans(gate: str) -> list:
 
 def test_the_page_offers_an_ordinary_account_no_control_it_cannot_change():
     """MUTATIONS: take the condition off the Automation section or off the memory numbers; put the
-    voice output switch into the ordinary account's half - each red."""
+    voice output switch into the ordinary account's half; offer reading aloud always, or not
+    while it is on; drop the sentence for voice output that is off - each red."""
     tabs = _spans(r"\{activeTab === '(persona|voice|interface)' && \(")
     assert len(tabs) == 3
     admin = _spans(r"\{currentUser\?\.role === 'admin' && \(")
@@ -316,18 +381,151 @@ def test_the_page_offers_an_ordinary_account_no_control_it_cannot_change():
         assert f"handleChange('{key}'" in SETTINGS, key
     member = SETTINGS[voice_start:voice_end]
     assert "handleChange('tts_auto_speak'" in member and "tVoice('managedByAdmin')" in member
+    # Offered where it does something, and while it is on, so that it can always be turned off.
+    assert re.search(r"\{\(voiceOutputWorks \|\| config\?\.tts_auto_speak \|\| localConfig\.tts_auto_speak\)"
+                     r" && \(\s*<Switch", member)
+    assert re.search(r"const voiceOutputWorks = Boolean\(localConfig\.speech_tts_enabled\)\s*&& !\(leanProfile && "
+                     r"\(localConfig\.speech_tts_provider \|\| 'local'\) === 'local'\);", SETTINGS)
+    # Where the switch would do nothing, a sentence says why.
+    assert re.search(r"\{!voiceOutputWorks && \(\s*<p [^>]*>\{tVoice\('voiceOutputOff'\)\}</p>", member)
     # The heading goes with its controls: nothing of the section is left without them.
     heading, = [m.start() for m in re.finditer(r"<Section title=\{tInterface\('automation'\)\}>", SETTINGS)]
     assert any(a < heading < b for a, b in admin)
 
 
+def _node(script: str, *args):
+    """The JSON a node script prints; `ts` is the page's own TypeScript."""
+    import shutil
+    import subprocess
+
+    from test_live_view_web import _TS
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    done = subprocess.run(["node", "-e", "const ts = require(process.argv[1]); const js = (s) => ts.transpileModule(s,"
+                           " {compilerOptions: {module: 1, target: 6, jsx: 2}}).outputText;" + script,
+                           str(_TS), *args], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_number_field_can_be_emptied_and_typed_anew():
+    """MUTATIONS: write a default into the emptied field; drop a limit; show the stored number
+    while something is typed - each red."""
+    fields = ROOT / "web" / "components" / "settings" / "SettingsFields.tsx"
+    assert _node("""
+        let typed = null; const saved = [];
+        const React = {useState: () => [typed, (v) => { typed = v; }],
+                       createElement: (type, props, ...children) => ({type, props, children})};
+        React.default = React; const mod = {exports: {}};
+        new Function('module', 'exports', 'require', js(require('fs').readFileSync(process.argv[2], 'utf8')))(
+            mod, mod.exports, (name) => name === 'react' ? React : {});
+        let stored = 8; const steps = [];
+        const draw = () => mod.exports.NumberInput({label: 'x', value: stored, min: 1, max: 20,
+                                                    onChange: (n) => { stored = n; }});
+        for (const text of ['', '3', '99', '0']) {
+            draw().children[0].props.onChange(text); steps.push([draw().children[0].props.value, stored]);
+        }
+        draw().props.onBlur(); steps.push([draw().children[0].props.value, stored]);
+        process.stdout.write(JSON.stringify(steps));""", str(fields)) == [
+        ["", 8], ["3", 3], ["99", 20], ["0", 1], [1, 1]]
+
+
+def test_replies_are_read_aloud_as_each_account_chose_after_a_reconnect_too(stored, monkeypatch):
+    """The real consumer: the page's own lines for a new `config_update` and for a finished reply,
+    fed with what a real `/ws` connection of each account answers, then with what the next
+    connection answers. MUTATIONS: answer the stored value to everybody (`config_for_user`); read
+    another key in the page - each red."""
+    _save("ws", monkeypatch, LOCAL_ADMIN, {"speech_tts_enabled": True})
+    _save("ws", monkeypatch, NON_ADMIN, {"tts_auto_speak": True})
+    _save("ws", monkeypatch, OTHER, {"tts_auto_speak": False})
+    views = [[_ws_view(monkeypatch, who) for _ in range(2)] for who in (NON_ADMIN, OTHER, SECOND_ADMIN)]
+    page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    start = page.index("if (completeIsActiveSession && !data.replay && configRef")
+    speak = page[start:_span(page, page.index("{", start))[1] + 1]
+    start = page.index("setConfig((prev: any) => (")
+    update = page[start:page.index("));", start) + 3]
+    assert _node("""
+        const out = JSON.parse(process.argv[4]).map((views) => views.map(() => 0));
+        JSON.parse(process.argv[4]).forEach((views, who) => {
+            let config = {};
+            views.forEach((view, turn) => {
+                new Function('setConfig', 'data', js(process.argv[2]))((f) => { config = f(config); }, {config: view});
+                const sent = [];
+                new Function('completeIsActiveSession', 'data', 'configRef', 'playingMessageIdRef',
+                             'loadingMessageIdRef', 'wsSocketRef', js(process.argv[3]))(
+                    true, {content: 'hello'}, {current: config}, {current: null}, {current: null},
+                    {current: {send: (text) => sent.push(JSON.parse(text).type)}});
+                out[who][turn] = sent;
+            });
+        });
+        process.stdout.write(JSON.stringify(out));""", update, speak, json.dumps(views)) == [
+        [["speak"], ["speak"]], [[], []], [[], []]]
+
+
+def test_the_terminal_agent_does_not_read_the_choice(monkeypatch):
+    """It speaks through the machine's own player, for whoever sits at it, by the voice output
+    switch alone. MUTATION: read `tts_auto_speak` anywhere but in the config module - red."""
+    from types import SimpleNamespace
+
+    from vaf.core import speech
+    from vaf.core.agent import Agent
+    readers = [p.relative_to(ROOT).as_posix() for p in (ROOT / "vaf").rglob("*.py")
+               if '"tts_auto_speak' in p.read_text(encoding="utf-8")]
+    assert readers == ["vaf/core/config.py"]
+    for choice in (True, False):
+        for on in (True, False):
+            said = []
+            monkeypatch.setattr(speech, "get_speech_manager", lambda: SimpleNamespace(
+                is_tts_enabled=lambda: on, speak=lambda text, lang="auto": said.append(text),
+                _clean_markdown=lambda text: text))
+            agent = object.__new__(Agent)
+            agent._host_audio_allowed, agent.config = True, {"language": "en", "tts_auto_speak": choice}
+            agent._speak_filler("thinking")
+            assert bool(said) is on, (choice, on)
+
+
+def test_the_stop_button_stops_the_browsers_own_sound_at_once():
+    """Before and without any answer of the server, which does nothing for an ordinary account.
+    MUTATION: only send the frame - red."""
+    page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    start = page.index("const handleStopSpeech = () => {")
+    stop = page[start:_span(page, page.index("{", start))[1] + 1]
+    assert _node("""
+        const did = []; const audio = {current: {pause: () => did.push('pause')}};
+        new Function('currentAudioRef', 'setPlayingMessageId', 'setLoadingMessageId', 'ws',
+                     js(process.argv[2]) + '; handleStopSpeech();')(
+            audio, (v) => did.push(['playing', v]), (v) => did.push(['loading', v]), null);
+        process.stdout.write(JSON.stringify([did, audio.current]));""", stop) == [
+        ["pause", ["playing", None], ["loading", None]], None]
+
+
+def test_the_helper_of_the_admin_only_tests_asks_the_whole_save(monkeypatch):
+    """A body the save refuses raises instead of reading as "left out", and nothing of it reaches
+    the real config. MUTATIONS: catch the refusal in `member_save`; ask nothing but `{}` - red."""
+    from member_save import admin_only, member_save
+    assert member_save({"mail_engine_write_enabled": True, "tts_auto_speak": True}) == {}
+    assert admin_only("mail_engine_write_enabled")
+    for bad in ([["a", 1]], {"theme": "\ud800"}, {"theme": "a" * Config.MAX_MEMBER_SAVE_BYTES}):
+        with pytest.raises((TypeError, ValueError)):
+            member_save(bad)
+    real = Config.split_connection_toggles.__func__
+    monkeypatch.setattr(Config, "split_connection_toggles", classmethod(
+        lambda cls, existing, body, scope, *, is_admin: (real(cls, existing, body, scope, is_admin=is_admin), body)[1]))
+    assert member_save({"mail_engine_write_enabled": True}) == {"mail_engine_write_enabled": True}
+    assert not admin_only("mail_engine_write_enabled")
+
+
 def test_the_tab_limit_is_the_key_the_search_reads():
     """The field wrote `ux_auto_open_max`, which nobody reads. MUTATION: the old name in the page,
-    or no fallback for an empty field - red."""
+    the field back under the outputs, or without its limits - red."""
     for folder in ("app", "components", "lib", "hooks"):
         for path in (ROOT / "web" / folder).rglob("*.ts*"):
             assert not re.search(r"ux_auto_open_max\b", path.read_text(encoding="utf-8")), path
-    assert "handleChange('ux_auto_open_max_tabs', Math.max(1, Math.min(20, parseInt(v) || 8)))" in SETTINGS
+    # The search applies it only while it opens links itself, so it is offered with that switch.
+    assert re.search(r"handleChange\('ux_auto_open_links', v\)\}\s*/>\s*\{localConfig\.ux_auto_open_links && \("
+                     r"(?:(?!\)\}\n).)*?<NumberInput\s+label=\{tInterface\('maxLimit'\)\}\s+"
+                     r"value=\{localConfig\.ux_auto_open_max_tabs \?\? 8\}\s+min=\{1\}\s+max=\{20\}\s+"
+                     r"onChange=\{\(n: number\) => handleChange\('ux_auto_open_max_tabs', n\)\}", SETTINGS, re.S)
     assert "value={localConfig.ux_auto_open_max_tabs ?? 8}" in SETTINGS
     assert Config.DEFAULTS["ux_auto_open_max_tabs"] == 8
     assert '"ux_auto_open_max_tabs"' in (ROOT / "vaf" / "tools" / "search.py").read_text(encoding="utf-8")
@@ -337,7 +535,7 @@ def test_the_list_of_forbidden_names_is_gone():
     """Two rules for one question is how a key went missing from one of them. MUTATION: name one
     in a comment - red."""
     gone = re.compile(r"GLOBAL_CONFIG_KEY|MEMBER_CONFIG_KEYS|is_global_config_key|filter_for_non_admin")
-    named = [str(path.relative_to(ROOT)) for folder, kind in (("vaf", "*.py"), ("tests", "*.py"), ("docs", "*.md"))
+    named = [path.relative_to(ROOT).as_posix() for folder, kind in (("vaf", "*.py"), ("tests", "*.py"), ("docs", "*.md"))
              for path in (ROOT / folder).rglob(kind)
              if path != Path(__file__).resolve() and "node_modules" not in path.parts
              and gone.search(path.read_text(encoding="utf-8", errors="replace"))]

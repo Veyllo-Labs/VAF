@@ -1788,7 +1788,8 @@ middle) and keeps its answer under 9,000 characters itself. Reading stays with `
 (`sheet=`, `start_line=`), which shows the values as Excel shows them.
 
 1. A share or device path is refused while it is text; the source is screened with the read
-   rule before anything touches the disk; the suffix must be `.xlsx` or `.xlsm` (a new
+   rule before anything touches the disk, and again under its real path (`walk_allowed`), and
+   the file opened from that answer is the one `edit_workbook` reads; the suffix must be `.xlsx` or `.xlsm` (a new
    workbook `.xlsx`). A relative path means the chat's workspace
    (`resolve_agent_output_dir`; the output folder `VAF_Documents` in a lane with no chat).
    A path that does not exist becomes a new workbook only when the call writes values

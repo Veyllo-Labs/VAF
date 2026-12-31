@@ -34,6 +34,7 @@ disk, and the destination with the write rule right before the write.
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Dict, List
 
@@ -281,7 +282,8 @@ class EditSpreadsheetTool(BaseTool):
         scope = kwargs.get("user_scope_id")
         if not path:
             return "Error: path is missing: name the workbook (e.g. Budget.xlsx)."
-        from vaf.tools.filesystem import REMOTE_PATH_REFUSAL, is_safe_path
+        from vaf.tools.filesystem import (REMOTE_PATH_REFUSAL, is_missing, is_safe_path,
+                                          walk_allowed)
         # A share or device path is refused while it is text, before anything below asks
         # the disk about the source or a destination derived from it.
         if is_remote_path(path) or is_remote_path(str(save_as or "")):
@@ -299,13 +301,18 @@ class EditSpreadsheetTool(BaseTool):
         if source.suffix.lower() not in _SUFFIXES:
             return (f"Error: {source.name} is not an Excel workbook (.xlsx, .xlsm). An .xls "
                     "or .csv is read with read_file; a new workbook is written as .xlsx.")
+        # The file it is, judged under its real path too; the reader gets the file this entry
+        # opens and never looks for it by name again.
         try:
-            exists = source.is_file()
-            if not exists and source.exists():
+            entry = walk_allowed(screened).start()
+            exists = entry.is_file
+            if not exists and not is_missing(entry):
                 return f"Error: {source.name} is not a file."
+        except PathEscape as e:
+            return f"Error: {e}"
         except OSError as e:
             return f"Error: {describe_error(e)}"
-        real = Path(os.path.realpath(source)) if exists else source
+        real = Path(entry.real) if exists else source
         # Resolved once and compared with its name, so the folder that was answered for the chat
         # is the one the result goes into.
         from vaf.core.session import folder_where_it_lies
@@ -367,7 +374,8 @@ class EditSpreadsheetTool(BaseTool):
         from vaf.core.workbook_edit import WorkbookOperationError, edit_workbook
         from vaf.core.workbook_pool import ReaderUnavailable
         try:
-            edit = edit_workbook(str(real) if exists else None, operations, queue_key=scope)
+            with entry.open() if exists else nullcontext() as workbook:
+                edit = edit_workbook(workbook, operations, queue_key=scope)
         except WorkbookOperationError as e:
             return f"Error: {e}. Nothing was saved."
         except OfficeFileUnreadable as e:
@@ -381,6 +389,8 @@ class EditSpreadsheetTool(BaseTool):
                     "again shortly.")
         except ImportError as e:
             return f"Error: {e}"
+        except PathEscape as e:
+            return f"Error: {source.name}: {e}. Nothing was saved."
         except OSError as e:
             return f"Error: {describe_error(e)}. Nothing was saved."
 

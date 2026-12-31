@@ -169,6 +169,59 @@ def test_concurrent_change_is_refused(home, chips, monkeypatch):
     assert chips == []
 
 
+@pytest.mark.parametrize("save_as", [None, "Result"])
+@pytest.mark.parametrize("when", ["screened", "judged", "opened"])
+def test_the_workbook_that_was_judged_is_the_one_that_is_edited(home, chips, monkeypatch, when,
+                                                                save_as):
+    """The folder of the workbook becomes a link to another account's while the call runs: none
+    of its cells reach the answer or a new file. MUTATION: `os.path.realpath` and
+    ``is_file`` in place of `walk_allowed` - red; the path in place of the open file in the call
+    of `edit_workbook` - red."""
+    from vaf.core import path_jail
+    from vaf.tools import filesystem
+    folder = _workspace(home) / "reports"
+    target = _plain(folder / "Q1.xlsx", [["mine", 1]])
+    theirs = _plain(home / "Documents" / "VAF_Projects" / OTHER.replace("-", "")[:8] / "s" /
+                    "Q1.xlsx", [["theirs alone", 2]])
+    before = theirs.read_bytes()
+    where, name = {"screened": (filesystem, "is_safe_path"),
+                   "judged": (path_jail.JudgedWalk, "start"),
+                   "opened": (workbook_edit, "edit_workbook")}[when]
+    real = getattr(where, name)
+
+    def replace_folder():
+        if folder.is_symlink():
+            return
+        try:
+            folder.rename(folder.with_name("moved"))
+            folder.symlink_to(theirs.parent, target_is_directory=True)
+        except PermissionError:     # Windows: a folder with an open file in it stays where it is
+            pytest.skip("this host does not let the folder be replaced here")
+        except OSError:
+            pytest.skip("no permission to create links here")
+
+    def around(*args, **kwargs):
+        if when == "opened":
+            replace_folder()
+        answer = real(*args, **kwargs)
+        replace_folder()
+        return answer
+
+    monkeypatch.setattr(where, name, around)
+    out = _run(path=str(target), save_as=save_as,
+               operations=[{"op": "set_values", "start": "C1", "values": [[3]]}])
+    assert folder.is_symlink() and "theirs alone" not in out, out
+    assert theirs.read_bytes() == before
+    result = _workspace(home) / "Result.xlsx"
+    if when == "opened" and save_as:
+        assert out.startswith("Saved Result.xlsx"), out
+        assert _book(result).active["A1"].value == "mine"
+    else:
+        assert out.startswith(("Error: ", "Access denied: ")) and chips == [], out
+        assert not result.exists()
+    assert _book(folder.with_name("moved") / "Q1.xlsx").active["C1"].value is None
+
+
 # ---- AC 4: a foreign file goes to a copy ---------------------------------------------------------
 
 @pytest.mark.parametrize("where", ["elsewhere", "attachments"])
@@ -340,7 +393,7 @@ def test_screened_before_any_disk_access():
     body = src[src.index("    def run(self, **kwargs)"):]
     assert body.index("is_remote_path(path)") < body.index("is_safe_path(candidate, "
                                                            "read_only=True)")
-    assert body.index("is_safe_path(candidate, read_only=True)") < body.index(".is_file()")
+    assert body.index("is_safe_path(candidate, read_only=True)") < body.index("walk_allowed(screened)")
 
 
 # ---- AC 14: declarations -------------------------------------------------------------------

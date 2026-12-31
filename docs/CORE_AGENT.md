@@ -551,10 +551,12 @@ still runs a hidden tool, but never one outside the allowed set.
   same mistake. The broadcast needs no policy of its own: the `VAF_PROVIDER` pin and the
   `config_overrides` guard live inside the per-instance method, so it reaches exactly the
   agents meant to follow the file. It never raises - one agent refusing must not stop the
-  rest from being repaired. Agents are held weakly; note that an Agent stays reachable for
-  the life of the process anyway: `__init__` hands it to the process's one exit handler
-  (`_stop_server_at_exit`), which keeps a list of every agent it may have to stop a model
-  server for.
+  rest from being repaired. Agents are held weakly; note that an Agent stays reachable until
+  its `shutdown()` anyway: `__init__` hands it to the process's one exit handler
+  (`_stop_server_at_exit`), which keeps a list of the agents it may have to stop a model
+  server for. `shutdown()` takes an agent off that list when it neither uses the local model
+  server nor started one, so an API agent you drop after it is freed; one with a part in the
+  server stays for the life of the process.
   Deliberately NOT on the public facade: it declines for every agent built with config
   overrides, which is every agent an embedder builds the documented way. See
   `tests/test_api_backend_broadcast.py` and the boundary in `docs/EMBEDDING.md`.

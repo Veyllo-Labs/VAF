@@ -10,8 +10,11 @@ in a process that built many (vaf/core/agent.py `_exit_cleanup`).
 A process whose agents neither used that server nor started it does none of it: the server is
 another program's.
 """
+import gc
 import subprocess
 import sys
+import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +35,7 @@ def ending(monkeypatch, tmp_path):
         return seen.others
 
     monkeypatch.setattr(agent_module, "_EXIT_AGENTS", [])
+    monkeypatch.setattr(agent_module, "_exit_handler_registered", False)
     # Building an agent opens stores that register handlers of their own.
     monkeypatch.setattr(agent_module.atexit, "register", lambda handler, *a, **k: (
         seen.handlers.append(handler) if handler.__module__ == agent_module.__name__ else None))
@@ -290,3 +294,73 @@ def test_an_interrupted_model_load_leaves_no_server_behind(ending, monkeypatch, 
             if child.poll() is None:
                 child.kill()
             child.wait(30)
+
+
+def test_a_finished_agent_without_a_server_is_freed(ending):
+    """VAF works for weeks and builds an agent for each automation and thinking run. MUTATION:
+    keep every agent on the list (no `_leave_exit_list` in `shutdown`) - red."""
+    agent = ending.agent(None)
+    gone = weakref.ref(agent)
+    agent.shutdown()
+    del agent
+    gc.collect()
+    assert gone() is None
+
+
+@pytest.mark.parametrize("started, used", [(False, True), (True, False)])
+def test_a_finished_agent_with_a_part_in_a_server_still_stops_it(ending, monkeypatch, started,
+                                                                 used):
+    """Its `shutdown` left the server running, because another VAF used it then. One that only
+    started it (an interrupted load) is asked too. MUTATIONS: drop every agent in
+    `_leave_exit_list`; ask only one of the two questions there - red."""
+    monkeypatch.setattr(agent_module.Agent, "_count_active_sessions", lambda self: 0)
+    monkeypatch.setattr(agent_module, "requests", SimpleNamespace(
+        get=lambda *a, **k: SimpleNamespace(status_code=200)))
+    from vaf.core import backend
+    record = agent_module.Platform.vaf_dir() / "server.pid"
+    record.write_text("4242", encoding="utf-8")
+    monkeypatch.setattr(backend, "ServerManager", lambda: SimpleNamespace(
+        pid_file=str(record), _is_process_running=lambda pid: True))
+    ending.others = 1
+    agent = ending.agent(_server(ending, "own", started=started), use_server=used)
+    agent.shutdown()
+    del agent
+    gc.collect()
+    assert ending.stopped == []
+    ending.others = 0
+    ending.end()
+    assert ending.stopped == (["new", "own"] if used else ["own"])
+
+
+def test_an_agent_windows_can_still_call_is_kept(ending):
+    """The console handler's callback lives on the agent and Windows keeps its pointer.
+    MUTATION: drop the `_win_handler_ref` clause in `_leave_exit_list` - red."""
+    agent = ending.agent(None)
+    agent._win_handler_ref = object()
+    agent.shutdown()
+    assert agent_module._EXIT_AGENTS == [agent]
+
+
+def test_a_signal_never_waits_for_the_list(ending):
+    """A signal's `shutdown` runs inside the code it interrupted, which may hold the list's lock.
+    MUTATION: leave the list whatever `signum` says - red."""
+    agent = ending.agent(None)
+    with agent_module._EXIT_AGENTS_LOCK:
+        stopping = threading.Thread(target=agent.shutdown, args=(15,), daemon=True)
+        stopping.start()
+        stopping.join(20)
+        assert not stopping.is_alive()
+
+
+def test_the_handler_exists_once_after_the_list_ran_empty(ending):
+    """MUTATIONS: register whenever the list is empty; never say in `_exit_cleanup` that the
+    handler is used up - red."""
+    for _ in range(3):
+        ending.agent(None).shutdown()
+    assert agent_module._EXIT_AGENTS == [] and len(ending.handlers) == 1
+    ending.agent(_server(ending, "own"))
+    assert len(ending.handlers) == 1
+    ending.end()
+    assert ending.stopped == ["new", "own"]
+    ending.agent(None)
+    assert len(ending.handlers) == 2

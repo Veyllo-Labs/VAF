@@ -1555,19 +1555,38 @@ def live_agents() -> list:
         return [a for a in _LIVE_AGENTS]
 
 
-# Every agent of this process, for the one look at its end (`_exit_cleanup`). Strong: an agent
-# that was dropped may still hold the handle of the model server it started.
+# The agents the one look at the end of this process asks (`_exit_cleanup`). Strong: an agent
+# that was dropped may still hold the handle of the model server it started. One that is shut
+# down and has no part in a server leaves it (`_leave_exit_list`).
 _EXIT_AGENTS: list = []
 _EXIT_AGENTS_LOCK = threading.Lock()
+# Whether `_exit_cleanup` waits for the end already: the list can run empty in between.
+_exit_handler_registered = False
 
 
 def _stop_server_at_exit(agent) -> None:
     """Have the end of this process stop the model server of `agent`, unless another VAF
     process uses it. One exit handler per process, registered with its first agent."""
+    global _exit_handler_registered
     with _EXIT_AGENTS_LOCK:
-        if not _EXIT_AGENTS:
+        if not _exit_handler_registered:
             atexit.register(_exit_cleanup)
+            _exit_handler_registered = True
         _EXIT_AGENTS.append(agent)
+
+
+def _leave_exit_list(agent) -> None:
+    """`agent` is shut down. Without a part in a model server the end of the process has nothing
+    to ask it, so the list lets go of it and its memory is freed; a server VAF works on for weeks
+    builds one agent per automation and thinking run.
+
+    An agent with a Windows console handler stays: Windows keeps the pointer to the callback the
+    agent holds, and a freed one crashes the process at the next Ctrl+C."""
+    if (agent.use_server or _started_a_server(agent)
+            or getattr(agent, "_win_handler_ref", None) is not None):
+        return
+    with _EXIT_AGENTS_LOCK:
+        _EXIT_AGENTS[:] = [a for a in _EXIT_AGENTS if a is not agent]
 
 
 def _started_a_server(agent) -> bool:
@@ -1596,7 +1615,9 @@ def _exit_cleanup() -> None:
     server that was only started is stopped by the manager that started it. What a crashed VAF
     left behind is cleared by the next VAF that makes one, at the tray's start or a local model
     load."""
+    global _exit_handler_registered
     with _EXIT_AGENTS_LOCK:
+        _exit_handler_registered = False    # used up: it runs once
         agents = [a for a in _EXIT_AGENTS
                   if (a.use_server or _started_a_server(a))
                   and not (a.config or {}).get("persist_server", False)]
@@ -5110,6 +5131,9 @@ class Agent:
         if hasattr(self, '_shutdown_called') and self._shutdown_called:
             return
         self._shutdown_called = True
+        if signum is None:
+            # Not from a signal: the process ends then, and the interrupted code may hold the lock.
+            _leave_exit_list(self)
         
         # Stop Speech
         try:

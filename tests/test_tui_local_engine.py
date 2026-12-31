@@ -18,6 +18,7 @@ MUTATIONS, each turns the named test red:
 - omit `gpu_share` in the bridge's call of apply -> test_a_gpu_share_pick_is_a_switch.
 """
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,7 @@ import pytest
 from attach_harness import at_once
 
 from vaf.cli.tui_app.screens import ConfirmScreen, RenameScreen, SettingsScreen
+from vaf.cli.tui_app.service_bridge import REPLY_NOTE
 from vaf.core import local_engine as le
 from vaf.core import vllm_server as vs
 
@@ -35,6 +37,12 @@ def no_display(monkeypatch):
     and the desktop reserve follows it (vllm_server.desktop_reserve_mb)."""
     from vaf.core import vllm_server
     monkeypatch.setattr(vllm_server, "_display_active", lambda: False)
+
+
+def _at_rest(bridge):
+    """What `AgentBridge.__init__` sets for a switch: nothing starts, runs or waits."""
+    bridge._starting, bridge._switching = False, ""
+    bridge._turns_lock, bridge._current, bridge._waiting = threading.Lock(), None, []
 
 
 def _state(engine="llama", level="supported", profile="local", needs_install=False,
@@ -56,6 +64,8 @@ def _state(engine="llama", level="supported", profile="local", needs_install=Fal
 def _screen(monkeypatch, *, engine="llama", state=None):
     calls, pushed, notified = [], [], []
     bridge = SimpleNamespace(
+        why="",                                 # why a switch is refused now
+        command_refusal=lambda word, toast=False: bridge.why,
         engine_state=lambda model=None: state,
         apply_engine=lambda engine, model=None, install=False, gpu_share=None, **kw: calls.append(
             (engine, model, install) if gpu_share is None else (engine, model, install, gpu_share)),
@@ -274,7 +284,7 @@ def test_gguf_pick_refused_under_vllm(monkeypatch):
     bridge = AgentBridge.__new__(AgentBridge)
     bridge.events = SimpleNamespace(event_note=lambda *a: notes.append(a),
                                     system_note=lambda *a: notes.append(a))
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = submitted.append
     bridge.apply_local_model("q.gguf")
     assert written == {} and submitted == [], "a GGUF was written under vLLM"
@@ -333,11 +343,12 @@ def test_apply_engine_runs_on_the_lane_and_reloads(monkeypatch, tmp_path):
                                     system_note=lambda *a: notes.append(a))
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = True
+    _at_rest(bridge)
+    bridge._current = object()
     bridge._submit = lane.append
     bridge.apply_engine("vllm", install=True)
-    assert lane == [] and "not while a turn" in notes[-1][1]
-    bridge._busy = False
+    assert lane == [] and notes[-1] == (REPLY_NOTE.format(what="switch"),)
+    bridge._current = None
     bridge.apply_engine("vllm", install=True)
     assert seen == [], "the switch ran on the caller's thread, not the lane"
     lane[0]()
@@ -369,7 +380,7 @@ def test_install_failures_name_the_install_log(monkeypatch, tmp_path, code):
                                     system_note=lambda *a: notes.append(a))
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = lane.append
     bridge.apply_engine("vllm", install=True)
     lane[0]()
@@ -377,29 +388,29 @@ def test_install_failures_name_the_install_log(monkeypatch, tmp_path, code):
     assert f"Details: {tmp_path / 'vllm_install.log'}" in notes[-1][1], notes[-1]
 
 
-def test_no_switch_notice_while_the_bridge_is_busy(monkeypatch):
+def test_no_switch_notice_while_the_bridge_refuses(monkeypatch):
     """A running turn makes the bridge refuse the switch; the screen must not then claim it is
     switching (after a confirmed multi-GB install question). An engine pick, which also moves
     the chat, is refused before the question."""
     s, calls, pushed, notified = _screen(monkeypatch, engine="vllm",
                                          state=_state(engine="vllm", needs_install=True))
-    s.app._bridge.busy = True
+    s.app._bridge.why = "not now"
     s._stack = ["main", "local_model"]
     s._load_engine_state()
     s._rows = s._menu_rows("local_model")
     s._activate([r[1] for r in s._rows].index("Qwen/Qwen3-8B-AWQ"))
     assert pushed == [], "an install was asked about that would be refused"
-    s.app._bridge.busy = False
+    s.app._bridge.why = ""
     s._activate([r[1] for r in s._rows].index("Qwen/Qwen3-8B-AWQ"))
-    s.app._bridge.busy = True
+    s.app._bridge.why = "not now"
     pushed[-1][1](True)
-    assert calls == [] and notified == ["not while a turn is running"] * 2
+    assert calls == [] and notified == ["not now"] * 2
     assert s._stack == ["main", "local_model"], "the menu was reset for a switch that never ran"
     s._stack = ["main", "engine"]
     s._rows = s._menu_rows("engine")
     s._activate([r[1] for r in s._rows].index("llama"))
     assert calls == [] and len(pushed) == 1, "an engine pick asked or ran during a turn"
-    assert notified[-1] == "not while a turn is running"
+    assert notified[-1] == "not now"
 
 
 def test_refresh_rebuilds_when_the_menu_changes_shape(monkeypatch):
@@ -515,7 +526,7 @@ def test_the_bridge_passes_the_share(monkeypatch, tmp_path):
     bridge.events = SimpleNamespace(event_note=lambda *a: None, system_note=lambda *a: None)
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = lane.append
     bridge.apply_engine("vllm", gpu_share=0.7)
     lane[0]()
@@ -553,7 +564,7 @@ def test_make_local_moves_after_done_only(monkeypatch, tmp_path, status, code):
     bridge.events = SimpleNamespace(event_note=lambda *a: None, system_note=lambda *a: None)
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = lane.append
     bridge.apply_engine("vllm", make_local=True)
     lane[0]()
@@ -577,7 +588,7 @@ def test_without_make_local_an_api_provider_stays(monkeypatch, tmp_path):
     bridge.events = SimpleNamespace(event_note=lambda *a: None, system_note=lambda *a: None)
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = lane.append
     bridge.apply_engine("vllm")
     lane[0]()
@@ -680,7 +691,8 @@ def test_the_install_question_says_the_chat_moves(monkeypatch):
     from test_tui_model_picker import _patch_config
     from vaf.cli.tui_app import screens as screens_mod
     pushed = []
-    app = SimpleNamespace(_bridge=SimpleNamespace(busy=False, apply_engine=lambda *a, **k: None),
+    app = SimpleNamespace(_bridge=SimpleNamespace(command_refusal=lambda *a, **k: "",
+                                                  apply_engine=lambda *a, **k: None),
                           notify=lambda *a, **k: None,
                           push_screen=lambda s, cb=None: pushed.append(s))
     for provider, moves in (("anthropic", True), ("local", False)):
@@ -710,7 +722,7 @@ def test_make_local_stored_but_not_moved_says_so(monkeypatch, tmp_path):
                                     system_note=lambda *a: notes.append(a))
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = lane.append
     bridge.apply_engine("vllm", make_local=True)
     lane[0]()
@@ -762,7 +774,7 @@ def test_engine_and_model_failures_show_no_exception_text(monkeypatch, tmp_path,
                                     system_note=lambda *a: notes.append(a))
     bridge._emit = lambda *a: None
     bridge._refresh_context = lambda: None
-    bridge._busy = False
+    _at_rest(bridge)
     bridge._submit = lane.append
     if where == "local_model":
         import vaf.core.config as config_mod

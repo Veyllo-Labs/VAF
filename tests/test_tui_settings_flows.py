@@ -188,23 +188,24 @@ def _drain(bridge, timeout=30.0):
         time.sleep(0.02)
 
 
-def test_a_provider_switch_is_refused_while_a_turn_runs(monkeypatch):
+def test_a_provider_switch_is_refused_while_a_reply_is_written(monkeypatch):
     """Swapping the backend under a running turn is not a race worth having."""
     from vaf.cli.tui_app.agent_bridge import AgentBridge
+    from vaf.cli.tui_app.service_bridge import REPLY_NOTE
 
     notes = []
-    events = SimpleNamespace(system_note=lambda t: None,
+    events = SimpleNamespace(system_note=notes.append,
                              event_note=lambda t, m, s: notes.append((t, m)),
                              presence=lambda *a, **k: None,
                              context=lambda *a: None)
     bridge = AgentBridge(SimpleNamespace(set_event_sink=lambda s: None,
                                          shutdown=lambda: None),
                          SimpleNamespace(id="s"), None, events)
-    bridge._busy = True
+    bridge._current = object()
     bridge.apply_provider_change("anthropic")
 
-    assert notes and notes[0][0] == "Provider"
-    bridge._busy = False
+    assert notes == [REPLY_NOTE.format(what="switch")]
+    bridge._current = None
     bridge.shutdown()
 
 

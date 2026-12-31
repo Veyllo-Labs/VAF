@@ -404,14 +404,9 @@ def _cut_off_text(state: dict) -> str:
 def _switch_refused(app) -> bool:
     """Whether the bridge would refuse a switch of the local engine or model now, said as a toast:
     Settings covers the chat, and a toast that promises progress would be false."""
-    bridge = app._bridge
-    if getattr(bridge, "attached", False):
-        why, seconds = bridge.command_refusal("model", toast=True), 5.0
-    else:
-        why = "not while a turn is running" if getattr(bridge, "busy", False) else ""
-        seconds = 2.5
+    why = app._bridge.command_refusal("model", toast=True)
     if why:
-        app.notify(why, severity="warning", timeout=seconds)
+        app.notify(why, severity="warning", timeout=5.0)
     return bool(why)
 
 
@@ -534,7 +529,7 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     """Run the main chat on this machine's ``engine``: the picker's ``local`` rows and the
     Engine submenu's engine rows.
 
-    - a running turn: refused, nothing else;
+    - a reply being written, a start or a switch that is not over: refused, nothing else;
     - an API provider and ``engine`` is already the engine: only the provider moves, also
       attached to the service, where the bridge says what follows (it may ask first);
     - another engine: the engine switch (with its one question), then the provider;
@@ -555,8 +550,7 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
 
     def _provider_only(asked: bool = False) -> None:
         attached = getattr(bridge, "attached", False)
-        if not attached and getattr(bridge, "busy", False):
-            app.notify("not while a turn is running", severity="warning", timeout=2.5)
+        if not attached and _switch_refused(app):
             return
         if not attached and engine == local_engine.VLLM and not asked:
             # Attached, the bridge asks this itself.

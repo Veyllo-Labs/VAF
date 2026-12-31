@@ -33,7 +33,7 @@ from types import SimpleNamespace
 import pytest
 
 from attach_harness import at_once
-from test_tui_app_smoke import _settle, smoke_app  # noqa: F401
+from test_tui_app_smoke import _lane_done, _settle, smoke_app  # noqa: F401
 from vaf.cli.tui_app import screens as screens_mod
 from vaf.cli.tui_app.screens import ConfirmScreen, ModelScreen, SettingsScreen
 from vaf.core import local_engine as le
@@ -61,7 +61,7 @@ def _drive(smoke, word, row_kind, monkeypatch):
 
     async def _run():
         async with app.run_test(size=(110, 40)) as pilot:
-            await pilot.pause()
+            assert await _lane_done(pilot, bridge)      # the start is over
             app._submitted(SimpleNamespace(text=word))
             assert await _settle(pilot, lambda: isinstance(app.screen,
                                                             (SettingsScreen, ModelScreen)))
@@ -342,12 +342,12 @@ def _state(engine="llama", level="supported", profile="local", needs_install=Fal
                      "curated": [{"repo": "Qwen/Qwen3-4B-AWQ", "weights_gb": 2.67}]}}
 
 
-def _rig(monkeypatch, *, provider, engine, state=None, busy=False):
+def _rig(monkeypatch, *, provider, engine, state=None, why=""):
     calls, pushed, notified = [], [], []
     _patch_config(monkeypatch, {"provider": provider})
     monkeypatch.setattr(le, "is_vllm", lambda config=None: engine == "vllm")
     bridge = SimpleNamespace(
-        busy=busy,
+        command_refusal=lambda word, toast=False: why,
         engine_state=lambda model=None: calls.append(("engine_state",)) or state,
         apply_engine=lambda engine, **kw: calls.append(("apply_engine", engine, kw)),
         apply_provider_change=lambda *a, **k: calls.append(("provider", a)))
@@ -359,12 +359,12 @@ def _rig(monkeypatch, *, provider, engine, state=None, busy=False):
 
 def test_choose_local_engine_table(monkeypatch):
     choose = screens_mod.choose_local_engine
-    # 1. a running turn: refused, nothing else
+    # 1. a reply being written: refused, nothing else
     app, calls, pushed, notified = _rig(monkeypatch, provider="anthropic", engine="llama",
-                                        busy=True)
+                                        why="not now")
     choose(app, "vllm")
     choose(app, "llama")
-    assert calls == [] and pushed == [] and notified == ["not while a turn is running"] * 2
+    assert calls == [] and pushed == [] and notified == ["not now"] * 2
 
     # 2. API provider, the engine already the current one: the provider only
     app, calls, pushed, _ = _rig(monkeypatch, provider="anthropic", engine="llama")
@@ -447,7 +447,7 @@ def test_the_largest_provider_fits_at_80x24(smoke_app, monkeypatch, from_api_mod
 
     async def _run():
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.pause()
+            assert await _lane_done(pilot, bridge)      # the start is over
             app.action_model(from_api_model_row)
             assert await _settle(pilot, lambda: isinstance(app.screen, ModelScreen))
             await pilot.pause()

@@ -1060,9 +1060,9 @@ What it can change is decided by where a key is READ, not by how it looks:
   share: key gate, the write, then the engine's own `reload_all_api_backends`, which
   re-reads the config, rebuilds the backend under a lock and re-attaches the event sink.
   The app never calls `init_chat()` afterwards - that would reset the history to the
-  system message and wipe the conversation behind the transcript. A switch is refused
-  while a turn is running, and if the running agent kept its backend anyway the app says
-  so instead of claiming success. A switch to `local` from an API provider leaves the
+  system message and wipe the conversation behind the transcript. When a switch has to
+  wait is said below ("When a switch is refused"), and if the running agent kept its
+  backend anyway the app says so instead of claiming success. A switch to `local` from an API provider leaves the
   agent with no backend, so the bridge then loads the local model on its lane
   (`reload_local_model`, which keeps the conversation) and says so: with llama.cpp and no
   GGUF set the load first downloads the default model, and the note says that; a load
@@ -1111,7 +1111,7 @@ What it can change is decided by where a key is READ, not by how it looks:
   swaps the running agent live through the engine's `reload_local_model` -
   model-aware server swap, parser identity recomputed, conversation kept. The
   swap runs on the agent lane (the new weights block while they load) and
-  refuses during a running turn; with a cloud provider only the config moves,
+  is refused while a reply is being written; with a cloud provider only the config moves,
   as in the classic menu. (The context limit and the microphone left earlier:
   writing `n_ctx` is what the classic menu does and the row says when it
   applies; the microphone submenu enumerates real devices once per entry
@@ -1120,6 +1120,25 @@ What it can change is decided by where a key is READ, not by how it looks:
   storage folder opens from its own row; reads are cached per entry like the
   microphone list. "Show All Tools" pushes the existing tool catalog on top
   of the settings modal.)
+
+**When a switch is refused,** in a terminal with its own agent. A switch of the provider, the
+model or the engine runs on the agent's lane, the one thread that also writes the replies, so it
+can never land inside a turn. It is refused, and `/model` does not open the picker, when it would
+come later than the person expects (`AgentBridge.command_refusal`):
+
+- a reply is being written, or a sent message waits for its turn: "A reply is being written; switch
+  once it has ended (esc stops it).", the sentence of the attached terminal. Over Settings the toast
+  leaves out the hint, because esc closes the menu there;
+- the terminal is still starting, until the lane has read the session list and the context figures:
+  "This terminal is still starting; try again in a moment.";
+- another switch waits or runs: "A provider switch is still running." or "A switch of the local
+  engine or model is still running.".
+
+Everything else the lane does refuses nothing, the switch comes right after it: the polls for
+sub-agent results (every 2.5 seconds) and fired timers (every second), and short commands. `busy`
+cannot tell these apart, it is true for all of them. Named boundary: when a poll finds a sub-agent's
+result, it writes a summary or goes on with the paused workflow, and a switch given in the moment
+before waits for that.
 
 ## Named boundaries (this round)
 

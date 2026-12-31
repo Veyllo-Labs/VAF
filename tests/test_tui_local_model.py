@@ -22,6 +22,7 @@ import pytest
 
 from attach_harness import at_once
 from vaf.cli.tui_app.agent_bridge import AgentBridge
+from vaf.cli.tui_app.service_bridge import REPLY_NOTE
 
 
 def _wait(pred, timeout=30.0):
@@ -87,15 +88,14 @@ def test_the_swap_runs_on_the_lane_and_reports(monkeypatch):
     b.shutdown()
 
 
-def test_a_running_turn_refuses_and_writes_nothing(monkeypatch):
+def test_a_reply_being_written_refuses_and_writes_nothing(monkeypatch):
     b, events, written, reloads = _bridge(monkeypatch)
-    b._busy = True
+    b._current = object()
     b.apply_local_model("qwen-test.gguf")
-    assert any(e[0] == "event_note" and "not while a turn" in e[2]
-               for e in events), events
-    time.sleep(0.1)
+    assert ("system_note", REPLY_NOTE.format(what="switch")) in events, events
+    assert b._queue.empty() and not b._switching, "it was handed to the lane"
     assert written == {} and reloads == []
-    b._busy = False
+    b._current = None
     b.shutdown()
 
 
@@ -226,6 +226,7 @@ def test_an_empty_models_dir_is_an_honest_note():
 def test_a_pick_hands_the_file_to_the_bridge():
     picked = []
     bridge = SimpleNamespace(
+        command_refusal=lambda word, toast=False: "",
         list_local_models=lambda: ["a.gguf"],
         apply_local_model=lambda f: picked.append(f))
     s, fake_app = _screen(bridge)

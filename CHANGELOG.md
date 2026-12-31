@@ -119,6 +119,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A text that ends in a backslash, such as a Windows folder, is shown right in the terminal app.
 - PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`
   instead of an error.
+- In the terminal with its own agent (`vaf run` without the VAF service, or `vaf run --local`) a switch
+  of the provider, the model or the engine is no longer refused at random with "not while a turn is
+  running" although no reply was being written. While one is being written, the terminal says so and
+  that esc stops it, and right after the start it says that it is still starting. There the context
+  display now always gets its figures at the start.
 
 ### Security
 

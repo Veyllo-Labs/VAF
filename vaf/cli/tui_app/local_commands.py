@@ -444,8 +444,8 @@ class LocalCommands:
         return f"{secs}s" if secs < 60 else f"{secs // 60}m {secs % 60}s"
 
     # ── what a bridge brings ────────────────────────────────────────────────────────
-    def command_refusal(self, word: str) -> str:
-        """Why the command `word` cannot run now, or ""."""
+    def command_refusal(self, word: str, *, toast: bool = False) -> str:
+        """Why the command `word` cannot run now, or "". `toast`: it is read over Settings."""
         return ""
 
     def command_question(self, word: str) -> str:

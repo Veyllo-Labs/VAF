@@ -416,7 +416,6 @@ _ORDERING_SLEEPS = {
     ("tests/test_tray_quit_stops_only_its_own.py", "test_our_children_go_with_their_trees_a_namesake_stays"): 1,
     ("tests/test_tui_agent_bridge.py", "test_tool_turns_end_in_success_then_settle_to_idle"): 1,
     ("tests/test_tui_boot_bridge.py", "test_boot_skips_the_stack_without_a_compose_file"): 1,
-    ("tests/test_tui_local_model.py", "test_a_running_turn_refuses_and_writes_nothing"): 1,
     ("tests/test_tui_transcript_replay.py", "test_boot_replay_keeps_the_banner_and_an_empty_session_stays_silent"): 1,
     ("tests/test_tui_unconditional_barge_in.py", "test_the_quiet_stop_stops_but_says_nothing"): 1,
     ("tests/test_tui_voice_capture.py", "test_cancel_stops_the_capture_and_sends_nothing"): 1,

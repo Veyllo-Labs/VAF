@@ -36,8 +36,8 @@ from vaf.cli.tui_app.local_commands import (
     ENGINE_BROKE_NOTE, GGUF_UNDER_VLLM_NOTE, NOT_RESTORED_NOTE, RESTORED_NOTE,
     SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands, check_microphone, install_log)
 from vaf.cli.tui_app.service_bridge import (
-    ALREADY_STOPPING_NOTE, NOTHING_RUNNING_NOTE, STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE,
-    STOPPED_NOTE)
+    ALREADY_STOPPING_NOTE, LOCAL_SWITCH_NOTE, NOTHING_RUNNING_NOTE, REPLY_NOTE, REPLY_PLAIN_NOTE,
+    STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE, STOPPED_NOTE, SWITCH_RUNNING_NOTE)
 from vaf.core.at_files import inline_at_files, read_at_files
 
 
@@ -51,6 +51,8 @@ WAITING_DROPPED_MANY_NOTE = ("Your {n} waiting messages were dropped and will no
                              "arrow brings them back, one after the other.")
 STOP_FAILED_NOTE = ("The reply could not be stopped and goes on; nothing was dropped. Press esc "
                     "to try again.")
+# A switch asked for before the lane has done the start's own work.
+STARTING_NOTE = "This terminal is still starting; try again in a moment."
 # How long the lane waits for the call that stops a reply before it takes its next work.
 STOP_CALL_WAIT_S = 10.0
 
@@ -231,9 +233,14 @@ class AgentBridge(LocalCommands):
         # The replies of this lane, for a stop (`stop_turn`): the typed messages that have not
         # started, in order, and the one being written. `_busy` cannot say either: it is also
         # True for polls and commands, and still False just after a message was submitted.
+        # `command_refusal` reads them for the same reason.
         self._turns_lock = threading.Lock()
         self._waiting: list = []
         self._current: Optional[_Turn] = None
+        # True until the lane has done what the app's start gave it (`refresh_context`).
+        self._starting = False
+        # What a second switch is told while one waits or runs on the lane, else "".
+        self._switching = ""
         # Whether the reply has a bubble on screen that grows: a note would split it.
         self._bubble_open = False
         # Set while the app is tearing down, so no further queue work is claimed.
@@ -314,6 +321,42 @@ class AgentBridge(LocalCommands):
     @property
     def busy(self) -> bool:
         return self._busy
+
+    def command_refusal(self, word: str, *, toast: bool = False) -> str:
+        """Why the command `word` cannot run now, or "": only a switch of the provider, the model
+        or the engine (`model`) waits for something. `toast`: it is read over Settings.
+
+        The lane alone keeps a switch out of a turn, both run on its one thread. The refusal is for
+        the person: behind a reply the switch would come minutes later, unannounced. Work that is
+        no reply and no switch (a poll, a list) refuses nothing, the switch just comes after it.
+        Named boundary: a poll that finds a sub-agent's result goes on to write a summary, or
+        resumes a paused workflow, and a switch given in the moment before waits for that."""
+        if word != "model":
+            return ""
+        if self._starting:
+            return STARTING_NOTE
+        if self._switching:
+            return self._switching
+        with self._turns_lock:
+            writing = self._current is not None or bool(self._waiting)
+        if not writing:
+            return ""
+        return (REPLY_PLAIN_NOTE if toast else REPLY_NOTE).format(what="switch")
+
+    def _start_switch(self, running: str, work) -> None:
+        """Do one switch at a time, on the lane. `running` is what a second one is told."""
+        refusal = self.command_refusal("model")      # again: the picker may have been open long
+        if refusal:
+            self.events.system_note(refusal)
+            return
+        self._switching = running
+
+        def _run():
+            try:
+                work()
+            finally:
+                self._switching = ""
+        self._submit(_run)
 
     # ── turns ────────────────────────────────────────────────────────────────────────
     def submit_turn(self, text: str) -> None:
@@ -1003,11 +1046,7 @@ class AgentBridge(LocalCommands):
             self._emit("chrome_changed")
             self._refresh_context()
 
-        if self._busy:
-            self.events.event_note("Provider", "not while a turn is running",
-                                   "warning")
-            return
-        self._submit(_run)
+        self._start_switch(SWITCH_RUNNING_NOTE, _run)
 
     @staticmethod
     def _log_failure(what: str) -> None:
@@ -1086,7 +1125,7 @@ class AgentBridge(LocalCommands):
         (`reload_local_model`) is the whole job - it re-resolves the file,
         swaps the ONE llama server, recomputes the parser identity and keeps
         the conversation. The swap blocks while the new weights load, which is
-        exactly why it runs on the lane and refuses while a turn is running.
+        exactly why it runs on the lane and is refused while a reply is written.
 
         With a non-local provider only the config moves (the classic contract):
         the file becomes active the next time the local provider serves.
@@ -1125,11 +1164,7 @@ class AgentBridge(LocalCommands):
             self._emit("chrome_changed")
             self._refresh_context()
 
-        if self._busy:
-            self.events.event_note("Model", "not while a turn is running",
-                                   "warning")
-            return
-        self._submit(_run)
+        self._start_switch(LOCAL_SWITCH_NOTE, _run)
 
     def engine_state(self, model=None) -> dict:
         """What the engine and model submenus show (``local_engine.state``)."""
@@ -1139,7 +1174,7 @@ class AgentBridge(LocalCommands):
     def apply_engine(self, engine: str, model=None, install: bool = False,
                      gpu_share=None, *, make_local: bool = False) -> None:
         """Switch the local engine (``local_engine.apply``) on the lane: an install and a
-        model download take minutes, and a running turn refuses it like a model swap. pip's
+        model download take minutes, and a reply being written refuses it like a model swap. pip's
         output goes to ``logs/vllm_install.log`` (the alternate screen has no room for it);
         each phase is a note in the transcript. A running local agent is moved onto the new
         engine's model afterwards (``reload_local_model``). ``gpu_share`` is vLLM's GPU memory
@@ -1191,10 +1226,7 @@ class AgentBridge(LocalCommands):
             self._emit("chrome_changed")
             self._refresh_context()
 
-        if self._busy:
-            self.events.event_note("Engine", "not while a turn is running", "warning")
-            return
-        self._submit(_run)
+        self._start_switch(LOCAL_SWITCH_NOTE, _run)
 
     def stop_speech(self, *, announce: bool = True) -> None:
         """`halt`/`stop`: silence the agent WHILE it is speaking.
@@ -1307,10 +1339,19 @@ class AgentBridge(LocalCommands):
             pass
 
     def refresh_context(self) -> None:
-        """Enqueue a context-usage read on the lane (token counting may hit the
-        tokenizer or the llama server; never on the UI thread)."""
-        if not self._busy:
-            self._submit(self._refresh_context)
+        """The app's start asks for the context figures: read on the lane (token counting may
+        hit the tokenizer or the llama server; never on the UI thread). It is the last work the
+        start gives the lane, so the terminal counts as starting until it is done. Not gated on
+        `_busy`: the session list the start asked for just before may hold the lane, and the
+        figures would then be missing until the first reply."""
+        self._starting = True
+
+        def _run():
+            try:
+                self._refresh_context()
+            finally:
+                self._starting = False
+        self._submit(_run)
 
     def list_sessions(self) -> list:
         """The engine's ONE surface list (`list_ui`): channel and thinking

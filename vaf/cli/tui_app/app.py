@@ -1275,8 +1275,8 @@ class VafApp(App):
             self.run_command(parsed)
 
     def _refused(self, word: str) -> bool:
-        """Whether the bridge cannot do this command now; its reason is said. Attached to the
-        service only: the in-process bridge refuses none."""
+        """Whether the bridge cannot do this command now; its reason is said. The
+        in-process bridge refuses `model` only."""
         reason = self._bridge.command_refusal(word)
         if reason:
             self.add_system_note(reason)

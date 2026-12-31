@@ -115,9 +115,8 @@ For large/complex documents, use document_agent instead."""
         # value in here - a variable extractor turned a video URL into
         # filename="//www.youtube.com" (see tests/test_workflow_tool_overlay.py).
         #
-        # Two guards, because they answer different questions. This one keeps the parameter to
-        # its meaning; the per-user boundary from `file_access` above is what stops a
-        # well-formed name from being written into another tenant's tree.
+        # This guard keeps the parameter to its meaning. WHICH chat's folder it lands in is
+        # decided by `session_id`, which the dispatcher assigns and the model cannot set.
         if Path(filename).is_absolute() or any(sep in filename for sep in ("/", "\\")):
             return ("Tool Error: filename must be a bare file name, not a path "
                     f"(got {filename!r}). Use write_file for a specific location.")

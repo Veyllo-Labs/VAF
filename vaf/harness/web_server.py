@@ -2864,6 +2864,14 @@ async def _init_auth_db(spawn_retry: bool) -> None:
             from vaf.auth.database import init_auth_db_with_retry
             await init_auth_db_with_retry()
             log("WebServer", "Auth database tables initialized (background retry)")
+            # The claims at the start asked for the accounts while the database was still booting
+            # and left everything as it was. The bridges run by now, so the WhatsApp login moves
+            # the way the browser set-up moves it.
+            from vaf.api.auth_routes import _bring_whatsapp_along
+            from vaf.auth.permissions import invalidate_permissions_cache
+            invalidate_permissions_cache()
+            await _claim_for_the_owner(move_login=False)
+            await asyncio.to_thread(_bring_whatsapp_along)
 
         # ONE retry lane per process; a task stranded on a stopped loop (a tray restart)
         # counts as stale.
@@ -2876,19 +2884,13 @@ async def _init_auth_db(spawn_retry: bool) -> None:
                 log("WebServer", "Auth DB background retry already running - not spawning a duplicate")
 
 
-async def _run_one_time_repairs() -> None:
-    """The repairs that run once per process: a tray restart runs a new lifespan in the same
-    process, and `start_maintenance_broadcast` starts a new thread on every call."""
+async def _claim_for_the_owner(move_login: bool) -> None:
+    """The machine owner's chats and what is kept under the owner's former name. A repeat finds
+    nothing to do."""
     # A data repair for chats without an owner (from before scope stamping, or
     # saved by a lane that records none; see SessionManager.claim_unscoped):
     # the owner rule already makes them the machine owner's, the claim writes
     # that owner into the files.
-    global _legacy_claim_done
-    with _auth_db_init_gate:
-        run_claim = not _legacy_claim_done
-        _legacy_claim_done = True
-    if not run_claim:
-        return
     try:
         from vaf.core.config import get_local_admin_scope_id
         claimed = await asyncio.to_thread(
@@ -2898,12 +2900,25 @@ async def _run_one_time_repairs() -> None:
     except Exception as e:
         log("WebServer", f"Legacy session claim skipped: {e}")
     # What the owner had under the name from before the first account, when the set-up could not
-    # finish it. The bridges start later, so nothing writes into the WhatsApp login yet.
+    # finish it.
     try:
-        from vaf.core.owner_claim import claim_names
-        await asyncio.to_thread(claim_names, move_login=True)
+        from vaf.auth.owner_claim import claim_names
+        await asyncio.to_thread(claim_names, move_login=move_login)
     except Exception as e:
         log("WebServer", f"Claim of the owner's former name skipped: {e}")
+
+
+async def _run_one_time_repairs() -> None:
+    """The repairs that run once per process: a tray restart runs a new lifespan in the same
+    process, and `start_maintenance_broadcast` starts a new thread on every call."""
+    global _legacy_claim_done
+    with _auth_db_init_gate:
+        run_claim = not _legacy_claim_done
+        _legacy_claim_done = True
+    if not run_claim:
+        return
+    # The bridges start later, so nothing writes into the WhatsApp login yet.
+    await _claim_for_the_owner(move_login=True)
 
     # At-rest migration + retention, under the SAME once-per-process gate. The CLI
     # start path calls this too: a repair wired into one lane only is how a

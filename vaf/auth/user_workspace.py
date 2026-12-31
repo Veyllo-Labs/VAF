@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 # The persona name `ensure_exists` makes up.
 _MADE_UP_NAME = re.compile(r"Nobel\d{1,4}[A-Za-z]+")
+_MADE_UP_EMOJIS = ["🤖", "🧠", "⚡", "🔮", "🧿", "🧬", "🛸", "🌌", "💠", "🪐",
+                   "🚀", "🎭", "🧪", "📡", "🔋", "📟", "💿", "🕹️", "🔌", "🖥️"]
 
 class UserWorkspace:
     """Manages files within a user's isolated workspace."""
@@ -53,10 +55,9 @@ class UserWorkspace:
                 "FireBrick", "ForestGreen", "Fuchsia", "Gainsboro", "GhostWhite", "GoldenRod", "HotPink", "IndianRed", "Ivory", "Khaki",
                 "Lavender", "LavenderBlush", "LawnGreen", "LemonChiffon", "LightBlue", "LightCoral", "LightCyan", "LightGoldenRodYellow", "LightGray", "Tan"
             ]
-            emojis = ["🤖", "🧠", "⚡", "🔮", "🧿", "🧬", "🛸", "🌌", "💠", "🪐", "🚀", "🎭", "🧪", "📡", "🔋", "📟", "💿", "🕹️", "🔌", "🖥️"]
             
             color = random.choice(colors)
-            emoji = random.choice(emojis)
+            emoji = random.choice(_MADE_UP_EMOJIS)
             
             default_identity = {
                 "name": f"Nobel{num}{color}",
@@ -285,7 +286,7 @@ def is_default_file(path: Path, username: str) -> bool:
         return False
     if path.name == "identity.json":
         return bool(_MADE_UP_NAME.fullmatch(str(data.get("name") or ""))) and \
-            data.get("theme") == "technical" and not data.get("avatar_url")
+            data.get("emoji") in _MADE_UP_EMOJIS and data.get("theme") == "technical" and not data.get("avatar_url")
     return UserWorkspace(username).is_default_user_identity(data) and not any(
         value not in (None, "", []) for key, value in data.items()
         if key not in ("name", "last_seen_announcement_version"))

@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -359,6 +359,28 @@ def _get_filelock_cls():
                 _FILELOCK_CLS = None
             _FILELOCK_PROBED = True
     return _FILELOCK_CLS
+
+
+@contextlib.contextmanager
+def machine_lock(path: Path, timeout: float = 30) -> Iterator[bool]:
+    """Hold the file `path` as a lock that only one process, and one thread in it, has at a time.
+    The body gets False when it could not be had: another one kept it past `timeout`, the file
+    cannot be made, or filelock is missing. For work that is left for later then."""
+    lock = None
+    try:
+        cls = _get_filelock_cls()
+        if cls is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock = cls(str(path), timeout=timeout)
+            lock.acquire()
+    except Exception as e:  # noqa: BLE001 - also filelock's own Timeout
+        logger.warning("%s could not be locked: %s", path.name, e)
+        lock = None
+    try:
+        yield lock is not None
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 # ---------------------------------------------------------------------------

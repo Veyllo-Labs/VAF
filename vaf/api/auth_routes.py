@@ -283,7 +283,7 @@ def _setup_code_required(request: Request) -> bool:
 
 
 @router.get("/needs-setup")
-async def needs_setup(request: Request):
+async def needs_setup(request: Request, new_name: bool = False):
     """
     Returns whether the first admin account must be created.
     Callable without auth. When true, show Create Admin flow instead of login.
@@ -311,14 +311,18 @@ async def needs_setup(request: Request):
             # The suggestion travels with the answer so the wizard's name step can
             # offer the same shape the terminal setup offers - generated HERE, not
             # duplicated in JavaScript, which is also why the dice button in the
-            # wizard simply asks this endpoint again.
-            from vaf.auth.user_admin import suggest_agent_name
+            # wizard simply asks this endpoint again (`new_name`). The agent's present name comes
+            # first when it has one, but not for a browser that has not shown the setup code yet
+            # (`check_setup_code` answers it).
+            from vaf.auth.user_admin import present_agent_name, suggest_agent_name
             from vaf.core.inference_profile import current as inference_profile
             # The profile tells the wizard whether skipping the provider step leaves a
             # local model to fall back on (only while no admin exists, like the rest).
-            answer = {"needs_setup": True, "agent_name_suggestion": suggest_agent_name(),
+            stranger = _setup_code_required(request)
+            present = "" if new_name or stranger else await asyncio.to_thread(present_agent_name)
+            answer = {"needs_setup": True, "agent_name_suggestion": present or suggest_agent_name(),
                       "inference_profile": inference_profile(),
-                      "setup_code_required": _setup_code_required(request),
+                      "setup_code_required": stranger,
                       "protocolVersion": PROTOCOL_VERSION}
             if answer["inference_profile"] == "local":
                 # The wizard's engine choice: the verdict's class only. No GPU name or
@@ -346,13 +350,14 @@ def _bring_whatsapp_along() -> None:
     """The WhatsApp login linked before the account, under the account's name. The bridge runs in
     this process and stops for it. Never fails the set-up: the next start finishes it."""
     from vaf.core.config import local_admin_former
-    from vaf.core.owner_claim import claim_names
+    from vaf.auth.owner_claim import claim_names
     from vaf.core.whatsapp_auth import get_whatsapp_auth_dir, is_one_folder_name
     try:
-        for old in local_admin_former(Config.load())["names"]:
-            if is_one_folder_name(old) and get_whatsapp_auth_dir(old).exists():
-                from vaf.api.whatsapp_bridge import run_while_stopped
-                run_while_stopped(lambda: claim_names(move_login=True), get_whatsapp_auth_dir(old))
+        logins = [get_whatsapp_auth_dir(old) for old in local_admin_former(Config.load())["names"]
+                  if is_one_folder_name(old) and get_whatsapp_auth_dir(old).exists()]
+        if logins:
+            from vaf.api.whatsapp_bridge import run_while_stopped
+            run_while_stopped(lambda: claim_names(move_login=True), logins)
     except Exception as e:
         logger.warning("The WhatsApp login moves to the new account at the next start: %s", e)
 
@@ -425,17 +430,19 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
 async def check_setup_code(body: SetupCodeRequest, request: Request):
     """First run only: whether a code is the setup code `vaf setup code` shows, so the wizard
     can say so before the rest of the setup is typed. 401 (counted by the address window,
-    `_RATE_LIMITED_PATHS`) for a wrong one, 403 once this installation has an admin."""
+    `_RATE_LIMITED_PATHS`) for a wrong one, 403 once this installation has an admin. A right one
+    also answers the name the agent has already (`agent_name_suggestion`), when it has one."""
     import asyncio
     if account_seal.admin_established():
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Setup already completed")
-    from vaf.auth.user_admin import setup_code_matches
+    from vaf.auth.user_admin import present_agent_name, setup_code_matches
     if not await asyncio.to_thread(setup_code_matches, body.code):
         return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED,
                             content={"detail": "The setup code is not right. Show it with "
                                                "`vaf setup code` in a terminal on the machine "
                                                "VAF runs on.", "code": "setup_code"})
-    return {"ok": True}
+    present = await asyncio.to_thread(present_agent_name)
+    return {"ok": True, **({"agent_name_suggestion": present} if present else {})}
 
 
 @router.post("/test-veyllo-key")

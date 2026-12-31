@@ -6,6 +6,7 @@ import os
 import json
 import tempfile
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -754,7 +755,7 @@ class Config:
         # Local Admin Settings (for localhost without login)
         # user_identity.json and RAG/memory scope use these when no auth (local only)
         "local_admin_scope_id": LEGACY_LOCAL_ADMIN_SCOPE_ID,  # Set to admin UUID by bootstrap; fallback for fresh installs
-        "local_admin_former": None,  # {"names": [], "scopes": [], "placeholder_taken": bool}: what the owner was called before; see former_owner_scopes()
+        "local_admin_former": None,  # what the owner was called before; see local_admin_former()
         "local_admin_username": "admin",  # Username for ~/.vaf/users/<this>/user_identity.json when local (WebSocket + HTTP API)
 
         # Local Network Settings
@@ -1418,6 +1419,12 @@ class Config:
         # terminal on the machine, together with the network it needs. Switched on by a save it
         # locked a desktop installation's network, and only editing config.json undid that.
         "server_mode": "vaf server provision",
+        # Who the machine owner is and was. A page sends its copy of all three with every save:
+        # one that was loaded before the account existed took `placeholder_taken` away again, and
+        # the next start gave one account's chats to another (`claimable_owner_scopes`).
+        "local_admin_scope_id": "user_admin.create_first_admin",
+        "local_admin_username": "user_admin.create_first_admin",
+        "local_admin_former": "user_admin.create_first_admin, owner_claim.claim_names",
         # The per-account connection lists: the cloud routes and the sync worker, the mail
         # routes (`email_accounts.save_email_config`), the GitHub routes
         # (`github_routes._save_github_config`). A body could otherwise point another
@@ -2456,7 +2463,7 @@ def get_local_admin_scope_id() -> str:
 
 def local_admin_former(config: dict) -> Dict[str, Any]:
     """`local_admin_former` out of a settings dict, whatever is stored there:
-    `{"names": [str], "scopes": [str], "placeholder_taken": bool}`."""
+    `{"names": [str], "scopes": [str], "placeholder_taken": bool, "earliest_done": bool}`."""
     raw = config.get("local_admin_former")
     raw = raw if isinstance(raw, dict) else {}
 
@@ -2464,8 +2471,16 @@ def local_admin_former(config: dict) -> Dict[str, Any]:
         value = raw.get(key)
         return [v for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else []
 
-    return {"names": _texts("names"), "scopes": _texts("scopes"),
-            "placeholder_taken": bool(raw.get("placeholder_taken"))}
+    def _is_scope(value: str) -> bool:
+        # Folders are named after it: "-" has none, and every chat of the owner failed on it.
+        try:
+            return str(uuid.UUID(value)) == value.lower()
+        except ValueError:
+            return False
+
+    return {"names": _texts("names"), "scopes": [s for s in _texts("scopes") if _is_scope(s)],
+            "placeholder_taken": bool(raw.get("placeholder_taken")),
+            "earliest_done": bool(raw.get("earliest_done"))}
 
 
 def former_owner_scopes() -> Tuple[str, ...]:
@@ -2488,21 +2503,20 @@ def claimable_owner_scopes(user_scope_id: Optional[str]) -> Tuple[str, ...]:
     """The scopes whose records a start may give to `user_scope_id`: `former_owner_scopes` for the
     machine owner, nothing for anybody else.
 
-    A recorded scope was an account's once, so it counts only while the account directory answers
-    (it knows the owner's present scope) and has no account with it: a database restored from a
-    backup can bring that account back, and then its records are its own. In doubt they stay as
+    Each one counts only while the account directory answers (it knows the owner's present scope)
+    and has no account with it. That holds for the placeholder too: the first account has it, and
+    settings written by hand can miss `placeholder_taken`. A recorded scope was an account's once,
+    and a database restored from a backup can bring that account back. In doubt the records stay as
     they are, and the log says so."""
     scope = str(user_scope_id or "")
     if scope != get_local_admin_scope_id():
         return ()
     former = former_owner_scopes()
-    recorded = local_admin_former({"local_admin_former": Config.get("local_admin_former")})["scopes"]
-    asked = [s for s in former if s in recorded]
-    if not asked:
-        return former
+    if not former:
+        return ()
     from vaf.core.tool_dispatch import resolve_account_directory
     known = {row["user_scope_id"].lower() for row in resolve_account_directory()}
-    held = [s for s in asked if scope.lower() not in known or s.lower() in known]
+    held = [s for s in former if scope.lower() not in known or s.lower() in known]
     if held:
         import logging
         logging.getLogger(__name__).warning(

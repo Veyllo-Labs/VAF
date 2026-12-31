@@ -15,6 +15,8 @@ from uuid import UUID
 
 import pytest
 
+from vaf.core.session import SessionManager as RealSessionManager
+
 SCOPE = "12345678-1234-5678-1234-567812345678"
 
 
@@ -235,6 +237,31 @@ def test_boot_resumes_an_existing_session_without_creating_one(boot_env):
     bridge.shutdown()
 
 
+def test_a_resumed_chat_keeps_the_owner_the_boot_gave_it(boot_env, monkeypatch, tmp_path):
+    """The bridge saves the object it was booted with. MUTATION: load the chat before the claim."""
+    import vaf.core.session as session_mod
+    from vaf.cli.tui_app.agent_bridge import boot_bridge
+    from vaf.core import tool_dispatch
+    from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID, Config
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver",
+                        lambda: [{"username": "dana", "user_scope_id": SCOPE}])
+    monkeypatch.setattr(session_mod, "SessionManager", RealSessionManager)
+    monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: tmp_path / "sessions")
+    chat = session_mod.Session(id="teal000001", name="tea")
+    chat.metadata["user_scope_id"] = LEGACY_LOCAL_ADMIN_SCOPE_ID
+    chat.add_message("user", "tea")
+    mgr = RealSessionManager()
+    path = mgr.save(chat)
+
+    bridge = boot_bridge(_events(), "vaf", "teal000001", False)
+    mgr.save(bridge.session)
+    bridge.shutdown()
+    assert mgr._read_session_file(path)["metadata"]["user_scope_id"] == SCOPE
+
+
 def test_boot_falls_back_to_a_new_session_when_the_id_is_unknown(boot_env):
     from vaf.cli.tui_app.agent_bridge import boot_bridge
 
@@ -328,7 +355,7 @@ def test_boot_brings_along_what_the_owner_had_under_a_former_name(boot_env, monk
     """Without the WhatsApp login: a service beside this terminal may be writing into it.
     MUTATION: drop the call; pass `move_login=True` - red."""
     from vaf.cli.tui_app.agent_bridge import boot_bridge
-    from vaf.core import owner_claim
+    from vaf.auth import owner_claim
     calls = []
     monkeypatch.setattr(owner_claim, "claim_names", lambda **k: calls.append(k))
     boot_bridge(_events(), "vaf", None, False).shutdown()

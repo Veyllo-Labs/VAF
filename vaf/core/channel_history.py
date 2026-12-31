@@ -95,12 +95,17 @@ def _session_rows(session, channel: str) -> List[Dict[str, Any]]:
     return rows
 
 
-def _session_identity(session) -> Tuple[str, Optional[str]]:
-    """Owning (username, user_scope_id) for store isolation, from session metadata."""
+def _session_identity(session, channel: str) -> Tuple[str, Optional[str]]:
+    """Owning (username, user_scope_id) for store isolation, from session metadata. The machine
+    owner's name is the present one: a chat from before the first account still says "admin"."""
+    from vaf.core.config import messenger_lane_identity
+    from vaf.core.contacts_store import message_channel_username
     meta = getattr(session, "metadata", None) or {}
     username = str(meta.get("username") or "admin")
     scope = meta.get("user_scope_id")
-    return username, scope
+    if scope:
+        username = (messenger_lane_identity(scope, username) or (scope, username))[1]
+    return message_channel_username(channel, username), scope
 
 
 def read_channel_session(channel: str, chat_id: str, limit: int = 50) -> List[Dict[str, Any]]:
@@ -149,7 +154,7 @@ def _sync_one(sm, channel: str, chat_id: str, *, use_cache: bool) -> int:
     except Exception:
         return 0
     rows = _session_rows(session, channel)
-    username, scope = _session_identity(session)
+    username, scope = _session_identity(session, channel)
     from vaf.core.channel_message_store import replace_chat_rows
     n = replace_chat_rows(username, str(chat_id), channel, rows, user_scope_id=scope)
     if path is not None:

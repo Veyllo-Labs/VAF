@@ -36,6 +36,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 from vaf.core.platform import Platform
 from vaf.core.sqlite_wal import use_wal
+from vaf.core.whatsapp_auth import is_one_folder_name
 
 logger = logging.getLogger("vaf.core.channel_message_store")
 
@@ -78,6 +79,12 @@ def _local_admin() -> str:
     return get_local_admin_username().lower()
 
 
+def _is_local_admin(name: str) -> bool:
+    """Whose rows a call without a scope means: the machine owner's for no name, the owner's name
+    and the literal "admin", which the Discord lane writes whatever the owner is called."""
+    return name.lower() in ("", "admin", _local_admin())
+
+
 def _local_admin_scope_id() -> str:
     return get_local_admin_scope_id()
 
@@ -93,7 +100,7 @@ def _db_path(username: Optional[str] = None, user_scope_id: Optional[str] = None
         scope_dir.mkdir(parents=True, exist_ok=True)
         return scope_dir / _DB_NAME
     u = (username or "").strip()
-    if not u or u.lower() == _local_admin():
+    if _is_local_admin(u):
         return data_dir / _DB_NAME
     user_dir = data_dir / "users" / u
     user_dir.mkdir(parents=True, exist_ok=True)
@@ -101,8 +108,11 @@ def _db_path(username: Optional[str] = None, user_scope_id: Optional[str] = None
 
 
 def _get_conn(username: Optional[str] = None, user_scope_id: Optional[str] = None):
+    return _open(_db_path(username, user_scope_id))
+
+
+def _open(path: Path):
     import sqlite3
-    path = _db_path(username, user_scope_id)
     conn = sqlite3.connect(str(path), timeout=30.0)
     conn.row_factory = sqlite3.Row
     use_wal(conn)
@@ -132,10 +142,13 @@ def _migrate_legacy_db(new_path: Path) -> None:
 
 def init_store(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> None:
     """Create the channel_messages table if absent; migrate the legacy whatsapp_messages db/table."""
+    _init_db(_db_path(username, user_scope_id))
+
+
+def _init_db(path: Path) -> None:
     import sqlite3
-    new_path = _db_path(username, user_scope_id)
-    _migrate_legacy_db(new_path)
-    conn = _get_conn(username, user_scope_id)
+    _migrate_legacy_db(path)
+    conn = _open(path)
     try:
         # Rename the legacy table if the migrated/old db still uses the old name.
         try:
@@ -258,8 +271,7 @@ def _announce_changed(username: Optional[str], user_scope_id: Optional[str]) -> 
     try:
         scope = str(user_scope_id).strip() if user_scope_id else ""
         if not scope:
-            u = (username or "").strip()
-            if not u or u.lower() == _local_admin():
+            if _is_local_admin((username or "").strip()):
                 scope = _local_admin_scope_id() or ""
         if not scope:
             return
@@ -1100,26 +1112,53 @@ def list_chats_from_store(
             for row in chat_overview(username, user_scope_id=user_scope_id, channel=channel or None, limit=limit)]
 
 
+def _is_there(path: Path) -> bool:
+    """Also as the file of an older version, which `init_store` brings along."""
+    return path.exists() or (path.parent / _OLD_DB_NAME).exists()
+
+
 def rename_owner(old: str, new: str) -> None:
     """The machine owner's rows under the name `old` get the name `new`, in one transaction: the
     messages, the marks per chat and the waiting sends. A message `new` already has stays that
-    one; of two marks for one chat the later times count. Run again, it finds nothing."""
+    one; of two marks for one chat the later times count. Run again, it finds nothing.
+
+    Discord's rows stay: that lane writes and reads them under "admin" whatever the owner is called
+    (`contacts_store.message_channel_username`). An owner with another name used to have those in a
+    store of their own, `users/admin/`; what a store under the former name holds comes into the
+    owner's store first. A waiting send keeps its id, its card in the chat asks for it by that; one
+    whose id the owner's store has already stays where it is."""
     scope = _local_admin_scope_id()
-    if old == new or not store_exists(new, scope):
+    if old == new:
         return
+    aside = Platform.data_dir() / "users" / old / _DB_NAME
+    has_aside = is_one_folder_name(old) and _is_there(aside)
+    if not (has_aside or _is_there(_db_path(new, scope))):
+        return
+    if has_aside:
+        _init_db(aside)
     init_store(new, scope)
     conn = _get_conn(new, scope)
     try:
+        if has_aside:
+            conn.execute("ATTACH DATABASE ? AS aside", (str(aside),))
         with conn:
-            conn.execute("UPDATE OR IGNORE channel_messages SET username = ? WHERE username = ?", (new, old))
-            conn.execute("DELETE FROM channel_messages WHERE username = ?", (old,))
+            for table in ("channel_messages", "chat_marks", "held_sends") if has_aside else ():
+                columns = ", ".join(row["name"] for row in conn.execute(f"PRAGMA main.table_info({table})"))
+                conn.execute(f"INSERT OR IGNORE INTO main.{table} ({columns}) "
+                             f"SELECT {columns} FROM aside.{table}")
+                if table != "held_sends":
+                    conn.execute(f"DELETE FROM aside.{table}")
+            conn.execute("UPDATE OR IGNORE channel_messages SET username = ? "
+                         "WHERE username = ? AND channel != 'discord'", (new, old))
+            conn.execute("DELETE FROM channel_messages WHERE username = ? AND channel != 'discord'", (old,))
             later = ", ".join(f"{c} = NULLIF(MAX(COALESCE({c}, 0), COALESCE(excluded.{c}, 0)), 0)"
                               for c in ("seen_ts", "done_ts", "owner_asked_ts"))
             conn.execute(
                 "INSERT INTO chat_marks (username, channel, chat_id, seen_ts, done_ts, owner_asked_ts) "
-                "SELECT ?, channel, chat_id, seen_ts, done_ts, owner_asked_ts FROM chat_marks WHERE username = ? "
+                "SELECT ?, channel, chat_id, seen_ts, done_ts, owner_asked_ts FROM chat_marks "
+                "WHERE username = ? AND channel != 'discord' "
                 f"ON CONFLICT (username, channel, chat_id) DO UPDATE SET {later}", (new, old))
-            conn.execute("DELETE FROM chat_marks WHERE username = ?", (old,))
+            conn.execute("DELETE FROM chat_marks WHERE username = ? AND channel != 'discord'", (old,))
             conn.execute("UPDATE held_sends SET username = ? WHERE username = ?", (new, old))
     finally:
         conn.close()

@@ -1002,7 +1002,8 @@ _VOLUME_NAME = __import__("re").compile(r"^vaf-(env-vol|browser-profile)-[A-Za-z
 # unlinking a held lock lets a second process lock a fresh inode while the first still holds
 # the old one, and on Windows the unlink of an open file fails and stops the restore.
 _KEEP_ON_TARGET = frozenset({"secure_store.kek", "secure_store.kek.where", "secure_store.kek.lock",
-                             "config.json.lock", "inference_profile.lock", "update.lock"})
+                             "config.json.lock", "inference_profile.lock", "update.lock",
+                             "owner_claim.lock"})
 
 
 @dataclass

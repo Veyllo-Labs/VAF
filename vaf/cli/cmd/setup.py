@@ -189,18 +189,19 @@ def _ask_password() -> Optional[str]:
 
 
 def _ask_agent_name(preset: str, interactive: bool) -> str:
-    """The name the agent calls itself. Never empty - a suggestion stands in.
+    """The name the agent calls itself. Never empty - a suggestion stands in: the name it has
+    already, else a made-up one.
 
     Without a preset and without a terminal (an agent driving the CLI), the
     suggestion is taken silently rather than asked: the account must not hang
     on a question nobody is there to answer. End of input takes the suggestion
     too; Ctrl+C cancels the setup, it never means "the default".
     """
-    from vaf.auth.user_admin import suggest_agent_name
+    from vaf.auth.user_admin import present_agent_name, suggest_agent_name
 
     if preset.strip():
         return preset.strip()
-    suggestion = suggest_agent_name()
+    suggestion = present_agent_name() or suggest_agent_name()
     if not interactive:
         return suggestion
     try:

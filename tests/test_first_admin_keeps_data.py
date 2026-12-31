@@ -11,9 +11,13 @@ VAF works with while no account exists.
 """
 import inspect
 import json
+import os
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,7 +25,7 @@ from auth_harness import Harness
 from vaf.auth import account_seal, user_admin
 from vaf.auth.user_workspace import UserWorkspace
 from vaf.core import channel_message_store as messages
-from vaf.core import owner_claim
+from vaf.auth import owner_claim
 from vaf.core import session as session_module
 from vaf.core import tool_dispatch, whatsapp_auth
 from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID as PLACEHOLDER
@@ -72,6 +76,15 @@ def _lose_the_accounts(h):
     async def _delete(db):
         await db.execute(delete(UserSession))
         await db.execute(delete(LocalUser))
+    h.run_db(_delete)
+
+
+def _delete_account(h, name):
+    from sqlalchemy import delete
+    from vaf.auth.models import LocalUser
+
+    async def _delete(db):
+        await db.execute(delete(LocalUser).where(LocalUser.username == name))
     h.run_db(_delete)
 
 
@@ -233,6 +246,37 @@ def _history_found():
         get_local_admin_username(), PHONE, user_scope_id=get_local_admin_scope_id())]
 
 
+def _telegram():
+    """What the find tools read: the index they rebuild from the chat before they look."""
+    from vaf.core.session import Session, SessionManager
+    chat = Session(id="telegram_7", name="tea")
+    chat.metadata.update(user_scope_id=get_local_admin_scope_id(), username=get_local_admin_username())
+    chat.add_message("user", "tea")
+    SessionManager().save(chat)
+
+
+def _telegram_found():
+    from vaf.core import channel_history
+    channel_history._sync_mtime_cache.clear()
+    channel_history.sync_channel_history("telegram")
+    return [m["body"] for m in messages.search_messages(
+        get_local_admin_username(), "tea", user_scope_id=get_local_admin_scope_id(), channel="telegram")]
+
+
+def _discord():
+    from vaf.api.discord_bridge import _store_discord_message
+    _store_discord_message("9", "tea", "in", message_id="d1")
+    messages.mark_seen("admin", "discord", "9", None)
+
+
+def _discord_found():
+    """As the inbox reads them."""
+    from vaf.core.contacts_store import message_channel_username
+    name = message_channel_username("discord", get_local_admin_username())
+    assert messages.chat_marks(name, None)
+    return [m["body"] for m in messages.get_chat_messages(name, "9", channel="discord")]
+
+
 def _held():
     messages.park_held_send(get_local_admin_username(), "whatsapp", "send_whatsapp", "{}",
                             preview="tea", chat_id=PHONE, user_scope_id=get_local_admin_scope_id())
@@ -270,7 +314,8 @@ STORES = {f.__name__[1:]: (f, g) for f, g in [
     (_note, _note_found), (_suggestion, _suggestion_found), (_device, _device_found),
     (_chat, _chat_found),
     (_profile, _profile_found), (_persona, _persona_found), (_soul, _soul_found),
-    (_front_office, _front_office_found), (_history, _history_found), (_held, _held_found),
+    (_front_office, _front_office_found), (_history, _history_found),
+    (_telegram, _telegram_found), (_discord, _discord_found), (_held, _held_found),
     (_github, _github_found), (_owner_number, _owner_number_found)]}
 
 
@@ -288,7 +333,8 @@ def test_what_was_there_before_the_account_is_there_after_it(h, store, name):
     assert str(user.user_scope_id) == get_local_admin_scope_id() == PLACEHOLDER
     assert get_local_admin_username() == name
     assert found() == ["tea"]
-    assert local_admin_former(Config.load()) == {"names": [], "scopes": [], "placeholder_taken": True}
+    assert local_admin_former(Config.load()) == {"names": [], "scopes": [], "placeholder_taken": True,
+                                                 "earliest_done": False}
     before = _files()
     assert _start() == [] and _files() == before, "a second run changed something"
 
@@ -388,7 +434,7 @@ def test_accounts_that_cannot_be_read_give_a_new_scope(h):
     import asyncio
     scope, former, names = asyncio.run(user_admin._first_admin_identity(Broken(), "dana"))
     assert str(scope) != PLACEHOLDER and names == set()
-    assert former == {"names": [], "scopes": [], "placeholder_taken": True}
+    assert former == {"names": [], "scopes": [], "placeholder_taken": True, "earliest_done": True}
 
 
 def test_unreadable_settings_give_a_new_scope(h):
@@ -487,11 +533,78 @@ def test_a_step_that_fails_is_done_by_the_next_start(h, monkeypatch, step):
     assert _all_found()
 
 
+def test_discord_rows_from_a_store_of_their_own_come_along(h):
+    """An owner called "dana" had Discord's rows in `users/admin/`, apart from the earlier ones.
+    MUTATION: do not read that store."""
+    from vaf.api.discord_bridge import _store_discord_message
+    _discord()
+    aside = Platform.data_dir() / "users" / "admin"
+    aside.mkdir(parents=True)
+    os.replace(Platform.data_dir() / "channel_messages.db", aside / "channel_messages.db")
+    _create(h)
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
+    _store_discord_message("9", "milk", "in", message_id="d2")
+
+    assert _start() == []
+    assert sorted(_discord_found()) == ["milk", "tea"]
+    assert _start() == [] and len(_discord_found()) == 2
+
+
+@pytest.mark.parametrize("folder", ["", "users/admin"])
+def test_a_history_file_of_an_older_version_gets_the_name(h, folder):
+    """`whatsapp_messages.db`, which no start has opened since. MUTATION: ask for the present file
+    only, in the owner's store or in the one under the former name."""
+    messages.append_message(username="admin", chat_id=PHONE, body="tea", direction="in", message_id="m1",
+                            channel="whatsapp")
+    messages.park_held_send("admin", "whatsapp", "send_whatsapp", "{}", preview="milk", chat_id=PHONE)
+    old = Platform.data_dir() / folder / "whatsapp_messages.db"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(Platform.data_dir() / "channel_messages.db", old)
+    _create(h)
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
+    for _ in range(2):
+        assert _start() == []
+        assert [m["body"] for m in messages.get_chat_messages(
+            "dana", PHONE, user_scope_id=get_local_admin_scope_id(), channel="whatsapp")] == ["tea"]
+        assert [r["preview"] for r in messages.held_sends("dana", get_local_admin_scope_id())] == ["milk"]
+
+
+def test_a_discord_chat_with_the_owners_scope_is_indexed_where_the_inbox_reads(h):
+    """MUTATION: take the owner's name for every channel in `_session_identity`."""
+    from vaf.core import channel_history
+    from vaf.core.session import Session, SessionManager
+    _create(h)
+    chat = Session(id="discord_9", name="tea")
+    chat.metadata.update(user_scope_id=get_local_admin_scope_id(), username="admin")
+    chat.add_message("user", "tea")
+    SessionManager().save(chat)
+    channel_history._sync_mtime_cache.clear()
+    channel_history.sync_channel_history("discord")
+    assert [m["body"] for m in messages.get_chat_messages("admin", "9", channel="discord")] == ["tea"]
+
+
+def test_two_starts_take_turns(h, monkeypatch):
+    """MUTATION: claim the names without `machine_lock`."""
+    from filelock import FileLock
+
+    from vaf.core import secure_store
+    _create(h)
+    old = UserWorkspace("admin")
+    old.ensure_exists()
+    old.save_soul("tea")
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
+    real = secure_store.machine_lock
+    monkeypatch.setattr(secure_store, "machine_lock", lambda p: real(p, timeout=0.1))
+    with FileLock(str(Config.APP_DIR / "owner_claim.lock")):
+        assert _start() == ["admin"] and _soul_found() == []
+    assert _start() == [] and _soul_found() == ["tea"]
+
+
 def test_the_start_waits_for_the_accounts(h, monkeypatch):
     """MUTATION: treat a directory that does not answer as one without accounts."""
     _profile()
     Config.set("local_admin_username", "dana")
-    Config.set("local_admin_former", {"names": ["admin"]})
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
     monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: [])
     assert _start() == ["admin"] and _profile_found() == []
 
@@ -511,6 +624,20 @@ def test_a_name_another_account_has_stays_theirs(h):
     assert (folder / "soul.md").read_text(encoding="utf-8") == "bob's"
 
 
+def test_a_persona_with_an_emoji_of_ones_own_stays(h):
+    """MUTATION: leave the emoji out of `is_default_file`."""
+    _persona()
+    _create(h)
+    workspace = UserWorkspace("dana")
+    workspace.save_identity({"name": "Nobel123Red", "emoji": "\N{CAT FACE}", "theme": "technical", "avatar_url": None})
+    old = UserWorkspace("admin")
+    old.ensure_exists()
+    old.save_identity({"name": "old"})
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
+    _start()
+    assert workspace.get_identity()["name"] == "Nobel123Red"
+
+
 def test_the_owners_own_file_stays(h):
     """Both names have a file: the present one's stays, the old one is left where it is.
     MUTATION: replace whatever is there."""
@@ -527,14 +654,201 @@ def test_the_owners_own_file_stays(h):
     assert (UserWorkspace("dana").logs_dir / "a.log").is_file()
 
 
+def _earliest(**profile):
+    folder = Config.APP_DIR / "users" / "Local Admin"
+    folder.mkdir(parents=True)
+    (folder / "user_identity.json").write_text(
+        json.dumps({"name": "Local Admin", "city": "tea", **profile}), encoding="utf-8")
+    return folder / "user_identity.json"
+
+
 def test_the_name_from_before_admin(h):
     """"Local Admin" was never written down. MUTATION: ask for the recorded names only."""
     _create(h)
-    (Config.APP_DIR / "users" / "Local Admin").mkdir()
-    (Config.APP_DIR / "users" / "Local Admin" / "user_identity.json").write_text(
-        json.dumps({"name": "Local Admin", "city": "tea"}), encoding="utf-8")
+    _earliest()
     assert _start() == []
     assert _profile_found() == ["tea"]
+
+
+def test_the_name_from_before_admin_is_not_forgotten_when_a_step_fails(h, monkeypatch):
+    """Its folder is how it is found, and moving that is one of the steps.
+    MUTATION: do not write the name down before the first step."""
+    _create(h)
+    _earliest()
+    messages.append_message(username="Local Admin", chat_id="7", body="tea", direction="in", message_id="m1",
+                            channel="telegram", user_scope_id=get_local_admin_scope_id())
+    with monkeypatch.context() as m:
+        m.setattr(messages, "rename_owner", lambda *a: 1 / 0)
+        assert _start() == ["Local Admin"]
+    assert _profile_found() == ["tea"] and not (Config.APP_DIR / "users" / "Local Admin").exists()
+    assert _start() == []
+    assert [m["body"] for m in messages.get_chat_messages("dana", "7", user_scope_id=get_local_admin_scope_id(),
+                                                          channel="telegram")] == ["tea"]
+
+
+def test_the_name_from_before_admin_without_any_account(h, caplog):
+    """The person never made an account. MUTATION: ask the directory only, which names nobody;
+    and never read a name out of settings that were never saved."""
+    _earliest()
+    assert _start() == []
+    assert _profile_found() == ["tea"] and "could be read" not in caplog.text
+
+
+def test_accounts_that_do_not_answer_are_not_no_accounts(h, monkeypatch, caplog):
+    """MUTATION: answer `_no_account_yet` without the keyring, or without the settings."""
+    old = _earliest()
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: [])
+    h.established.append(1)
+    _start()
+    assert old.is_file() and "could be read" in caplog.text
+    h.established.clear()
+    for key, value in (("local_admin_former", {"placeholder_taken": True}), ("local_admin_scope_id", REAL)):
+        Config.set(key, value)
+        _start()
+        assert old.is_file()
+        Config.set("local_admin_former", None)
+
+
+def test_an_account_called_like_the_owner_before_keeps_its_files(h):
+    """The account was made by an earlier version and is deleted later: its folder is not the
+    owner's. MUTATION: do not write `earliest_done` down; look for the folder although it is set."""
+    _create(h)
+    old = _earliest()
+    h.add_user("Local Admin", "x" * 14)
+    before = old.read_bytes()
+    _start()
+    assert old.read_bytes() == before
+    _delete_account(h, "Local Admin")
+    _start()
+    assert old.read_bytes() == before and _profile_found() == []
+
+
+@pytest.mark.parametrize("name", ["Local Admin", " local admin ", "LOCAL ADMIN"])
+def test_nobody_gets_the_name_from_before_admin(h, name):
+    """MUTATION: drop the comparison in `create_local_user`; compare the exact text."""
+    with pytest.raises(user_admin.UserAdminError) as first:
+        _create(h, name)
+    _create(h)
+    with pytest.raises(user_admin.UserAdminError) as later:
+        h.run_db(lambda db: user_admin.create_local_user(db, username=name, password="a-long-test-word-1"))
+    assert first.value.code == later.value.code == "username_reserved"
+
+
+def test_the_briefing_of_an_account_with_the_same_folder_stays(h):
+    """The briefing's folder is the name without spaces. MUTATION: move it without a look at the
+    other accounts' folders; let `_move_tree` take it."""
+    from vaf.core.front_office_profile import load_front_office_profile, profile_path
+    _create(h)
+    h.add_user("LocalAdmin", "x" * 14)
+    h.add_user("ad min", "x" * 14)
+    _earliest()
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
+    for name in ("LocalAdmin", "ad min"):
+        profile_path(name).parent.mkdir(parents=True, exist_ok=True)
+        profile_path(name).write_text(json.dumps({"briefing": name}), encoding="utf-8")
+    assert _start() == [] and _profile_found() == ["tea"]
+    for name in ("LocalAdmin", "ad min"):
+        assert load_front_office_profile(name)["briefing"] == name
+    assert _front_office_found() == []
+
+
+@pytest.mark.parametrize("name", ["Dana B.", "Who?", "a:b", "jose\u0301"])
+def test_a_name_that_is_no_folder_name_stays_on_the_list(h, name, caplog):
+    """MUTATION: return nothing for it in `_user_folders` or in `_whatsapp`."""
+    _soul()
+    _link("admin")
+    _create(h, name)
+    assert _start() == ["admin"] == local_admin_former(Config.load())["names"]
+    assert "the files" in caplog.text and "the WhatsApp login" in caplog.text
+    assert UserWorkspace("admin").get_soul() == "tea" and whatsapp_auth.whatsapp_auth_exists("admin")
+
+
+def test_a_former_name_that_is_no_folder_name_stays_on_the_list(h, caplog):
+    """MUTATION: skip a source that is no folder name without a word."""
+    (Config.APP_DIR / "users" / "Dana B.").mkdir(parents=True)
+    Config.set("local_admin_username", "Dana B.")
+    Config.set("local_admin_scope_id", REAL)
+    _create(h)
+    assert _start() == ["Dana B."] and "the files" in caplog.text
+
+
+# ── the paired phone ────────────────────────────────────────────────────────────────
+
+class _Phone:
+    """A connected Veyllo App: what VAF sends it."""
+    transport, relay_cid = "direct", None
+
+    def __init__(self, row):
+        self.device, self.sent = row, []
+
+    def send_json(self, message):
+        self.sent.append(message)
+        return True
+
+    def close(self, *_a, **_k):
+        self.sent.append("closed")
+
+
+def test_a_phone_paired_before_the_account_loses_no_message(h, monkeypatch):
+    """One message waits until the phone connects again, one comes over the connection it had
+    before the account. Measured before: the first was dropped, the second stood under "admin" and its turn
+    ran as "admin".
+    MUTATION: hand out the name in the device list (`devices._public`); answer from the row the
+    phone connected with (`bridge.on_message`)."""
+    from vaf.core import task_queue
+    from vaf.core.app_link import bridge, devices
+    turns = []
+    monkeypatch.setattr(task_queue.TaskQueue, "add", lambda self, **k: turns.append(k))
+    _device()
+    scope = get_local_admin_scope_id()
+    phone = _Phone(devices.for_scope(scope)[0])
+    assert bridge.deliver(scope, get_local_admin_username(), "waiting")
+
+    _create(h)
+    again = _Phone(devices.for_scope(scope)[0])
+    bridge.replay(again)
+    assert [m["text"] for m in again.sent] == ["waiting"]
+    bridge.on_message(phone, {"t": "msg", "id": str(uuid.uuid4()), "text": "from the phone",
+                              "chat": devices.chat_session_id(scope)}, [])
+
+    assert phone.sent[-1]["t"] == "ack"
+    assert [t["metadata"]["username"] for t in turns] == ["dana"]
+    assert {m["body"] for m in messages.get_chat_messages(
+        "dana", devices.chat_key(scope), user_scope_id=scope, channel="veyllo_app")} \
+        == {"waiting", "from the phone"}
+
+
+def test_another_accounts_phone_keeps_its_name(h):
+    from vaf.core.app_link import devices
+    devices.add_device(user_scope_id=REAL, username="erin", spki_sha256="cd" * 32, cert_serial="2",
+                       model="m", platform="ios", app_version="1")
+    assert devices.for_scope(REAL)[0]["username"] == "erin"
+
+
+# ── the agent's name ────────────────────────────────────────────────────────────────
+
+def test_the_browser_setup_offers_the_name_the_agent_has(h):
+    """A suggestion nobody touched is sent as the answer. The dice asks for a new one, and another
+    device learns the name with the code only.
+    MUTATION: offer a made-up name first; ignore `new_name`; tell a browser without the code."""
+    ask = "/api/auth/needs-setup"
+    made_up = h.client(None).get(ask).json()["agent_name_suggestion"]
+    assert made_up.startswith("Nobel") and not (Config.APP_DIR / "users" / "admin").exists()
+    _persona()
+    assert h.client(None).get(ask).json()["agent_name_suggestion"] == "tea"
+    assert h.client(None).get(ask + "?new_name=true").json()["agent_name_suggestion"].startswith("Nobel")
+    stranger = h.client("192.168.1.50")
+    assert stranger.get(ask).json()["agent_name_suggestion"].startswith("Nobel")
+    code = user_admin.first_run_setup_code()
+    assert "agent_name_suggestion" not in stranger.post("/api/auth/setup-code", json={"code": "x"}).json()
+    assert stranger.post("/api/auth/setup-code", json={"code": code}).json() == {
+        "ok": True, "agent_name_suggestion": "tea"}
+
+
+def test_the_terminal_setup_offers_the_name_the_agent_has(h):
+    from vaf.cli.cmd.setup import _ask_agent_name
+    _persona()
+    assert _ask_agent_name("", interactive=False) == "tea"
 
 
 def test_two_marks_for_one_chat_keep_the_later_times(h):
@@ -594,11 +908,67 @@ def test_a_login_in_use_waits_for_the_next_start(h, monkeypatch, why):
     if why == "bridge":
         monkeypatch.setattr(wa, "_stop_and_wait", lambda: False)
     else:
-        monkeypatch.setattr(wa, "login_in_use", lambda path: path.parent.name == "admin")
+        monkeypatch.setattr(wa, "_login_taken", lambda login: "/admin/" in Path(login[0]).as_posix())
     r = h.client(None).post("/api/auth/bootstrap", json={"username": "dana", "password": "a-long-test-word-1"})
     assert r.status_code == 200, r.text
     assert whatsapp_auth.whatsapp_auth_exists("admin") and local_admin_former(Config.load())["names"] == ["admin"]
     assert _start() == [] and whatsapp_auth.whatsapp_auth_exists("dana")
+
+
+def test_every_former_name_is_asked_before_a_login_moves(h, monkeypatch):
+    """The owner was called "admin" and "bob" before, and a QR link runs for bob only.
+    MUTATION: ask for the first login only."""
+    from vaf.api import auth_routes
+    from vaf.api import whatsapp_bridge as wa
+    _link("admin", "1")
+    _link("bob", "2")
+    _create(h)
+    Config.set("local_admin_former", {"names": ["admin", "bob"], "placeholder_taken": True})
+    monkeypatch.setattr(wa, "_login_taken", lambda login: "/bob/" in Path(login[0]).as_posix())
+    auth_routes._bring_whatsapp_along()
+    assert whatsapp_auth.whatsapp_auth_exists("admin") and whatsapp_auth.whatsapp_auth_exists("bob")
+    assert local_admin_former(Config.load())["names"] == ["admin", "bob"]
+
+
+def test_no_link_starts_while_a_login_moves(h, monkeypatch, tmp_path):
+    """MUTATION: call `work` outside `_spawned_nodes_lock`."""
+    from vaf.api import whatsapp_bridge as wa
+    login, order = _link("admin"), []
+    monkeypatch.setattr(wa.subprocess, "Popen", lambda *a, **k: order.append("a link starts") or SimpleNamespace(
+        poll=lambda: 0))
+    link = threading.Thread(target=lambda: wa.spawn_node_bridge("node", tmp_path / "wa.js", login), daemon=True)
+
+    def _work():
+        link.start()
+        link.join(0.5)
+        order.append("moved")
+    assert wa.run_while_stopped(_work, [login])
+    link.join(10)
+    assert order == ["moved", "a link starts"]
+
+
+@pytest.mark.parametrize("when", ["while the login moves", "while the bridge starts"])
+def test_a_stop_during_the_move_stays(h, monkeypatch, when):
+    """MUTATION: start whatever happened meanwhile; do not look again after the start."""
+    from vaf.api import whatsapp_bridge as wa
+    runs = [True]
+    # What a stop leaves set is the module's, and later tests would find the bridge stopping.
+    monkeypatch.setattr(wa, "_bridge_stop", threading.Event())
+    monkeypatch.setattr(wa, "_whole_stops", 0)
+    monkeypatch.setattr(wa, "_outgoing_queue", None)
+    monkeypatch.setattr(wa, "is_bridge_running", lambda: runs[0])
+    monkeypatch.setattr(wa, "_stop_and_wait", lambda: runs.__setitem__(0, False) or True)
+    monkeypatch.setattr(wa, "_write_bridge_state", lambda on: runs.__setitem__(0, on))
+
+    def _start_bridge():
+        if when == "while the bridge starts":
+            wa.stop_bridge()
+        runs[0] = True
+        return True
+    monkeypatch.setattr(wa, "start_bridge", _start_bridge)
+    work = wa.stop_bridge if when == "while the login moves" else (lambda: None)
+    assert wa.run_while_stopped(work, []) and runs == [False]
+    assert wa.run_while_stopped(lambda: None, []) and runs == [False], "it did not run before"
 
 
 def test_the_terminal_leaves_the_login_alone(h):
@@ -645,6 +1015,48 @@ def test_the_web_start_moves_everything_before_the_bridges(h, monkeypatch):
     assert _all_found()
     source = inspect.getsource(ws._lifespan)
     assert source.index("_run_one_time_repairs()") < source.index("_start_process_services()")
+
+
+def test_a_database_that_boots_later_is_asked_again(h, monkeypatch):
+    """The database starts beside the server, often after it. MUTATION: do not claim again when
+    `_init_auth_db`'s second lane got through."""
+    import asyncio
+
+    import vaf.auth.database as database
+    import vaf.harness.web_server as ws
+    from vaf.api import whatsapp_bridge as wa
+    from vaf.auth.permissions import list_accounts
+    from vaf.core.session import SessionManager
+    _everything()
+    h.add_user("dana", "x" * 14, role="admin")
+    scope = h.user("dana").user_scope_id
+    Config.set("local_admin_username", "dana")
+    Config.set("local_admin_scope_id", str(scope))
+    Config.set("local_admin_former", {"names": ["admin"]})
+    up = []
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: list_accounts() if up else [])
+    monkeypatch.setattr(ws, "session_mgr", SessionManager())
+    monkeypatch.setattr(ws, "_auth_db_init_task", None)
+    monkeypatch.setattr(wa, "_stop_and_wait", lambda: True)
+
+    async def _refused():
+        raise ConnectionRefusedError
+
+    async def _later():
+        await asyncio.sleep(0)
+        up.append(1)
+        return True
+    monkeypatch.setattr(database, "init_auth_db", _refused)
+    monkeypatch.setattr(database, "init_auth_db_with_retry", _later)
+
+    async def _boot():
+        await ws._claim_for_the_owner(move_login=True)
+        assert _chat_found() == [] and _profile_found() == []
+        await ws._init_auth_db(spawn_retry=True)
+        await ws._auth_db_init_task
+    asyncio.run(_boot())
+    assert _chat_found() == ["tea"] and _profile_found() == ["tea"]
+    assert whatsapp_auth.whatsapp_auth_exists("dana")
 
 
 def test_the_planner_asks_who_the_owner_was(h):

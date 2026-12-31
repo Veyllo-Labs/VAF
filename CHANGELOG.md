@@ -197,6 +197,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   link was refused, and no longer loads the links again and again while it is open.
 - Creating the first administrator account no longer hides what you did before it: automations keep
   running, and calendar, reminders, memories, paired devices, your profile and the WhatsApp link stay.
+  The set-up suggests the name your agent has already, and the user name "Local Admin" is reserved.
+  For other interfaces: `GET /api/auth/needs-setup?new_name=true` always makes a new name up, as it
+  did before (wire contract `6110e79d9a99`).
 - Chats from before the first admin account was created are in the list again after the next start,
   archived ones too. When an administrator deletes somebody's chat and keeps a copy, the copy is in
   that person's archive. A chat file copied or renamed by hand is no longer opened under the other

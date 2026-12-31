@@ -3106,23 +3106,30 @@ def _stop_and_wait() -> bool:
     return True
 
 
-def run_while_stopped(work: Callable[[], Any], auth_dir: Path) -> bool:
-    """`work()` on the login folder `auth_dir` while no Node of VAF writes into it, a QR link
-    included; the bridge runs again afterwards if it ran before. False, and `work` is not called,
-    when a process did not end. What `work` raises is the caller's, after the start."""
+def run_while_stopped(work: Callable[[], Any], auth_dirs: List[Path]) -> bool:
+    """`work()` on the login folders `auth_dirs` while no Node of VAF writes into one of them, a QR
+    link included; none starts before it is done (`_spawned_nodes_lock`, so `work` may not ask
+    `login_in_use`). The bridge runs again afterwards if it ran before and nobody stopped it
+    meanwhile. False, and `work` is not called, when a process did not end. What `work` raises is
+    the caller's, after the start."""
     with _lifecycle_lock:
         ran = is_bridge_running()
         if not _stop_and_wait():
             return False
+        stops = _whole_stops
         try:
-            if login_in_use(auth_dir):
-                logger.warning("WhatsApp: a process still runs on the login %s", auth_dir)
-                return False
-            work()
-            return True
+            with _spawned_nodes_lock:
+                taken = [d for d in auth_dirs if _login_taken(_login_identity(d))]
+                if not taken:
+                    work()
+            if taken:
+                logger.warning("WhatsApp: a process still runs on the login %s", taken[0])
+            return not taken
         finally:
-            if ran:
+            if ran and _whole_stops == stops:
                 start_bridge()
+                if _whole_stops != stops:
+                    stop_bridge()       # it came before the new run was there to be stopped
 
 
 def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:

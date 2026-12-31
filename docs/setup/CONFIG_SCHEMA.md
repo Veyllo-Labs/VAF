@@ -14,7 +14,8 @@ account's own: `tts_auto_speak` (into `tts_auto_speak_by_scope`) and its channel
 `connection_enabled_by_scope`). The rest is left out, and the save still answers success
 (`Config.split_connection_toggles`). The
 route-owned keys (`Config.ROUTE_OWNED_KEYS`: the profile, the
-engine, the own certificate pair, `server_mode` and the per-account cloud, mail and GitHub lists) leave every
+engine, the own certificate pair, `server_mode`, the machine owner's identity (`local_admin_scope_id`,
+`local_admin_username`, `local_admin_former`) and the per-account cloud, mail and GitHub lists) leave every
 save, for every caller; only their own lane writes them. A save that is not a JSON object, that
 nests deeper than `Config.MAX_SAVE_DEPTH` (64 levels), that is larger than
 `Config.MAX_SAVE_BYTES` (4 MB as UTF-8 JSON, a hundred times a real config; an ordinary account's
@@ -613,10 +614,11 @@ all `*_oauth_*_client_secret`, `cloud_credentials_key`, `cloud_oauth_callback_ba
 `email_oauth_callback_base_url`, `mcp_oauth_callback_base_url`.
 
 `local_admin_former` (default `None`) is what VAF called the machine owner before the present
-account: `names` (what is kept by name still has to move, `vaf/core/owner_claim.py`; empty when
-it has), `scopes` (no account had them when they were written down) and
-`placeholder_taken`, true once an account has the placeholder scope. `former_owner_scopes()` in
-`vaf/core/config.py` reads it.
+account: `names` (what is kept by name still has to move, `vaf/auth/owner_claim.py`; empty when
+it has), `scopes` (no account had them when they were written down),
+`placeholder_taken`, true once an account has the placeholder scope, and `earliest_done`, true once
+the folder of the owner's very first name ("Local Admin") was moved or turned out to be an
+account's. `former_owner_scopes()` in `vaf/core/config.py` reads it.
 
 `local_admin_scope_id` and `local_admin_former` are not sent to non-admins either: they name
 another account, and no page reads them. `local_admin_username` is, because the Connections page compares it with the

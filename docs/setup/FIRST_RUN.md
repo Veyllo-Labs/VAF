@@ -39,7 +39,8 @@ also have done - language, theme, the soul questionnaire - is not asked here; th
 in Settings, and your agent starts with a default soul.
 
 Both paths ask what to call your agent; leave the question unanswered on either and it
-takes a generated suggestion, something like `Nobel4831SkyBlue`.
+takes the suggestion: the name the agent has already, else a generated one, something like
+`Nobel4831SkyBlue`.
 
 **For scripts and AI agents.** Give the password on stdin, never as an argument (an
 argument is visible in `ps` to every user on the machine):
@@ -96,9 +97,9 @@ counts toward the same limit (by default five per 15 minutes per address).
 
 ### 2. Agent name
 The same question the terminal setup asks: what do you want to call your agent? First the
-agent gets its name, then its character. The field offers a generated suggestion (the
-shape the terminal setup suggests, minted by the server so the two never drift); leaving
-it empty takes the suggestion, and the dice button rolls a new one. The name lands in the
+agent gets its name, then its character. The field offers the name the agent has already,
+else a generated suggestion (the shape the terminal setup suggests, minted by the server so
+the two never drift); leaving it empty takes the suggestion, and the dice button rolls a new one. The name lands in the
 agent's workspace identity (`~/.vaf/users/<admin>/identity.json`), which the system
 prompt reads - it is how the agent introduces itself in chat and in agent rooms, and it
 can be changed later in Settings.

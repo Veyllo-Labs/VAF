@@ -75,8 +75,10 @@ def _chat(mgr, sid, owner, *, age=0, gz=False, archived=None, text="hello", **me
 
 
 def _owner_scope(scope=None, **former):
-    """The config after an account got its scope: `scope` is the machine owner's now."""
+    """The config after an account got its scope: `scope` is the machine owner's now, and the only
+    account there is."""
     scope = scope or str(uuid.uuid4())
+    _directory(scope)
     Config.set("local_admin_scope_id", scope)
     if former:
         Config.set("local_admin_former", former)
@@ -234,28 +236,102 @@ def test_unreadable_settings_leave_every_chat(mgr, content, caplog):
     assert _bytes(mgr.storage_dir) == before and "cannot be read" in caplog.text
 
 
+def test_an_archived_chat_without_an_owner_has_one_place(mgr):
+    """Archived, looked at by two starts and archived again it lies where its owner's list reads.
+    MUTATION: file a chat without an owner under another name than the owner's."""
+    owner = _owner_scope()
+    path = _chat(mgr, "teal000001", None)
+    assert mgr.archive("teal000001", owner)
+    first = _bytes(mgr.storage_dir)
+    for _ in range(2):
+        mgr.claim_unscoped(owner)
+        assert _bytes(mgr.storage_dir) == first and _ids(mgr.list_archived(owner)) == ["teal000001"]
+    assert not path.exists()
+
+
 def test_a_start_asks_the_accounts_about_a_recorded_scope(mgr, caplog):
     """A scope the owner had before the accounts were lost. No directory, one that does not
-    know the owner (down), or one with an account of that scope: the chat keeps its owner. The
-    placeholder needs no question.
-    MUTATION: take the recorded scopes without asking; do not look for the owner's own row."""
+    know the owner (down), or one with an account of that scope: the chat keeps its owner.
+    MUTATION: take the scopes without asking; do not look for the owner's own row."""
     owner = str(uuid.uuid4())
     _owner_scope(owner, scopes=[FORMER, owner, "", 7])
     path = _chat(mgr, "teal000001", FORMER)
     placeholder = _chat(mgr, "teal000002", PLACEHOLDER)
+    before = _bytes(mgr.storage_dir)
+    tool_dispatch.set_account_directory_resolver(None)
     with caplog.at_level(logging.WARNING):
-        assert mgr.claim_unscoped(owner) == 1 and _owner(mgr, placeholder) == owner
+        assert mgr.claim_unscoped(owner) == 0
     assert "keep their owner" in caplog.text
     _directory(BOB)
-    assert mgr.claim_unscoped(owner) == 0
+    assert mgr.claim_unscoped(owner) == 0 and _bytes(mgr.storage_dir) == before
     _directory(owner, FORMER.upper())
-    assert mgr.claim_unscoped(owner) == 0 and _owner(mgr, path) == FORMER
+    assert mgr.claim_unscoped(owner) == 1
+    assert _owner(mgr, path) == FORMER and _owner(mgr, placeholder) == owner
     _directory(owner, BOB)
     assert claimable_owner_scopes(owner) == (PLACEHOLDER, FORMER)
     assert mgr.claim_unscoped(owner) == 1 and _owner(mgr, path) == owner
 
 
+@pytest.mark.parametrize("how", ["another administrator saves", "an old page saves", "by hand"])
+def test_an_accounts_chats_stay_when_the_settings_forget_it(mgr, how):
+    """An account has the placeholder scope and the settings no longer say so. Measured before:
+    each of the three gave its chats to the other administrator for good.
+    MUTATION: do not ask the accounts about the placeholder; for the two saves also: take
+    `local_admin_former` or `local_admin_scope_id` out of `ROUTE_OWNED_KEYS`."""
+    path = _chat(mgr, "teal000001", PLACEHOLDER)
+    dana, carl = PLACEHOLDER, FORMER
+    if how == "another administrator saves":
+        Config.set("local_admin_former", {"placeholder_taken": True})
+        Config.apply_settings_save({"local_admin_scope_id": carl, "local_admin_username": "carl",
+                                    "local_admin_former": {}}, is_admin=True, user_scope_id=carl)
+        assert Config.get("local_admin_scope_id") == dana
+        assert Config.get("local_admin_username") == "admin"
+    else:
+        _owner_scope(carl, placeholder_taken=True)
+        if how == "an old page saves":
+            Config.apply_settings_save({"local_admin_former": None, "theme": "dark"},
+                                       is_admin=True, user_scope_id=carl)
+            assert Config.get("local_admin_former") == {"placeholder_taken": True}
+            assert claimable_owner_scopes(carl) == ()
+    Config.set("local_admin_scope_id", carl)
+    Config.set("local_admin_former", None)
+    _directory(dana, carl)
+    before = path.read_bytes()
+    assert mgr.claim_unscoped(carl) == 0 and path.read_bytes() == before
+
+
 # ── stopped in the middle, written to meanwhile, many ───────────────────────────────
+
+def test_two_starts_take_turns(mgr, monkeypatch):
+    """The web server and a terminal start together. Without the lock one of them moved an archived
+    chat while the other wrote it back, and the copy came back after it had been deleted.
+    MUTATION: claim without `machine_lock`; go on when it is not held."""
+    import subprocess
+    import sys
+
+    from vaf.core import secure_store
+    owner = _owner_scope()
+    path = _chat(mgr, "teal000001", PLACEHOLDER)
+    other = subprocess.Popen(
+        [sys.executable, "-c", "import sys, filelock\n"
+         "with filelock.FileLock(sys.argv[1]): print('held', flush=True); sys.stdin.read()",
+         str(Config.APP_DIR / "owner_claim.lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout.readline().strip() == "held"
+        claim = threading.Thread(target=mgr.claim_unscoped, args=(owner,))
+        claim.start()
+        claim.join(0.3)
+        assert claim.is_alive() and _owner(mgr, path) == PLACEHOLDER
+        real = secure_store.machine_lock
+        with monkeypatch.context() as m:
+            m.setattr(secure_store, "machine_lock", lambda p: real(p, timeout=0.1))
+            assert mgr.claim_unscoped(owner) == 0
+    finally:
+        other.communicate("")
+    claim.join(20)
+    assert _owner(mgr, path) == owner
+
 
 class _Killed(BaseException):
     pass
@@ -404,34 +480,49 @@ def test_a_reowned_chat_finds_its_files(mgr):
     assert get_session_attachments_dir("teal000001", BOB, create=False).parent.parent.name == BOB[:8]
 
 
+def test_a_former_scope_that_names_no_folder_is_none(mgr):
+    """Written by hand. "-" has no folder, and every look at a chat's folder failed on it.
+    MUTATION: take every text for a scope."""
+    owner = _owner_scope(scopes=["-", "..", " ", FORMER])
+    _chat(mgr, "teal000001", owner)
+    folder = get_session_workspace_dir("teal000001", create=True)
+    assert folder.parent.name == owner[:8]
+    assert get_session_attachments_dir("teal000001", owner, create=False).parent == folder
+    assert is_chat_attachment(folder / "attachments" / "a.pdf", user_scope_id=owner)
+    assert not is_chat_attachment(folder.parent.parent / "x" / "y.pdf", user_scope_id=owner)
+    assert claimable_owner_scopes(owner) == (PLACEHOLDER, FORMER)
+
+
+def _in_chat(session_id, run):
+    """`run()` in a context of its own: the current chat is declared there and nowhere else."""
+    import contextvars
+    from vaf.core.subagent_ipc import set_current_session_id
+
+    def _run():
+        set_current_session_id(session_id)
+        return run()
+    return contextvars.copy_context().run(_run)
+
+
 def test_the_coder_makes_its_projects_in_the_chats_folder(mgr):
     """MUTATION: the coder derives the account folder from the scope alone."""
-    from vaf.core.subagent_ipc import set_current_session_id
     from vaf.tools.coder import CodingAgentTool
     _chat(mgr, "teal000001", PLACEHOLDER)
     before = get_session_workspace_dir("teal000001", create=True)
     mgr.claim_unscoped(_owner_scope())
-    set_current_session_id("teal000001")
-    try:
-        made = CodingAgentTool._generate_project_directory(None, "a small website about birds")
-    finally:
-        set_current_session_id(None)
+    made = _in_chat("teal000001", lambda: CodingAgentTool._generate_project_directory(
+        None, "a small website about birds"))
     assert Path(made).parent == before
 
 
 def test_a_workflow_runs_in_the_chats_folder(mgr):
     """MUTATION: the engine derives the account folder from the scope alone."""
-    from vaf.core.subagent_ipc import set_current_session_id
     _chat(mgr, "teal000001", PLACEHOLDER)
     before = get_session_workspace_dir("teal000001", create=True)
     owner = _owner_scope()
     mgr.claim_unscoped(owner)
-    set_current_session_id("teal000001")
-    try:
-        first = _run_workflow(owner)
-        again = _run_workflow(owner, workflow_project_path=first)
-    finally:
-        set_current_session_id(None)
+    first = _in_chat("teal000001", lambda: _run_workflow(owner))
+    again = _in_chat("teal000001", lambda: _run_workflow(owner, workflow_project_path=first))
     assert Path(first).parent == before.resolve()
     assert again == first, "a resumed run lost its folder"
 
@@ -510,6 +601,27 @@ def test_the_archive_belongs_to_the_owner(mgr):
     assert mgr.archive("teal000001", user_scope_id=BOB), "a chat without an owner is the machine owner's"
     assert _ids(mgr.list_archived(BOB)) == ["navy000001"]
     assert _ids(mgr.list_archived(admin)) == ["teal000001"]
+
+
+def test_a_link_in_the_archive_is_not_followed(mgr, tmp_path):
+    """MUTATION: look for the archived chats with `glob`."""
+    owner = _owner_scope()
+    live = _chat(mgr, "teal000001", PLACEHOLDER)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    foreign = _chat(mgr, "teal000002", PLACEHOLDER)
+    foreign = foreign.replace(outside / foreign.name)
+    archive = mgr.storage_dir / "archive"
+    archive.mkdir()
+    try:
+        (archive / "loop").symlink_to(mgr.storage_dir, target_is_directory=True)
+        (archive / "out").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    before = foreign.read_bytes()
+    assert mgr.claim_unscoped(owner) == 1
+    assert live.is_file() and _ids(mgr.list_conversations(owner)) == ["teal000001"]
+    assert foreign.read_bytes() == before
 
 
 def test_an_owner_that_is_no_folder_name_stays_inside(mgr):

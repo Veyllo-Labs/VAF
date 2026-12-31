@@ -209,6 +209,12 @@ async def create_local_user(
     """
     cleaned = validate_username(username)
     validate_password(password)
+    # What the owner was called before "admin": the start brings that folder to the owner.
+    from vaf.auth.owner_claim import EARLIEST_NAME
+    from vaf.core.path_jail import portable_name_key
+    if portable_name_key(cleaned) == portable_name_key(EARLIEST_NAME):
+        raise UserAdminError("username_reserved",
+                             "This user name is reserved. Choose another user name.", 409)
     if not first_admin:
         from vaf.core.config import is_local_admin_name
         if is_local_admin_name(cleaned):
@@ -440,7 +446,8 @@ async def _first_admin_identity(db, username: str) -> Tuple[uuid.UUID, Dict[str,
     from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID, Config, local_admin_former
     from vaf.core.path_jail import portable_name_key
     fresh = uuid.uuid4()
-    nothing: Dict[str, Any] = {"names": [], "scopes": [], "placeholder_taken": True}
+    nothing = local_admin_former({"local_admin_former": {"placeholder_taken": True,
+                                                         "earliest_done": True}})
     stored = Config.stored_or_none()
     try:
         rows = (await db.execute(select(LocalUser.username, LocalUser.user_scope_id))).all()
@@ -573,7 +580,7 @@ async def create_first_admin(
     _retire_setup_code()
 
     # Never raises; what it cannot finish, the next start does. In a thread: files and a database.
-    from vaf.core.owner_claim import claim_names
+    from vaf.auth.owner_claim import claim_names
     await asyncio.to_thread(claim_names, in_use=other_names)
     _prepare_user_home(user.username, agent_name)
     return user
@@ -609,6 +616,16 @@ def _prepare_user_home(username: str, agent_name: Optional[str]) -> None:
             workspace.save_identity(identity)
     except Exception as e:
         logger.warning("Could not prepare the agent workspace: %s", e)
+
+
+def present_agent_name() -> str:
+    """The name the agent of this machine has already, or "". Offered first by both set-ups: a
+    suggestion nobody touched is taken as the answer, and a made-up one took the place of the name
+    the person had given."""
+    from vaf.auth.user_workspace import UserWorkspace
+    from vaf.core.config import get_local_admin_username
+    workspace = UserWorkspace(get_local_admin_username())
+    return str(workspace.get_identity()["name"] or "").strip() if workspace.identity_file.is_file() else ""
 
 
 def suggest_agent_name() -> str:

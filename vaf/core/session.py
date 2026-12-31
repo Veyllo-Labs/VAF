@@ -1909,14 +1909,20 @@ class SessionManager:
         if not scope:
             return 0
         from vaf.core.config import Config, claimable_owner_scopes
+        from vaf.core.secure_store import machine_lock
         if Config.stored_or_none() is None:
             import logging
             logging.getLogger(__name__).warning(
                 "The settings cannot be read, so nobody can say who the machine owner is; the "
                 "chats keep their owner until the next start")
             return 0
-        with CHAT_REWRITE_LOCK:
-            return self._claim_unscoped(scope, claimable_owner_scopes(scope))
+        # The web server and a terminal can start together. The locks on the chats hold inside one
+        # process only: one process moved an archived chat while the other wrote it back.
+        with machine_lock(Config.APP_DIR / "owner_claim.lock") as held:
+            if not held:
+                return 0
+            with CHAT_REWRITE_LOCK:
+                return self._claim_unscoped(scope, claimable_owner_scopes(scope))
 
     def _claim_unscoped(self, scope: str, former) -> int:
         """`former` are the earlier owner scopes, compared exactly. A chat's folder is not moved,
@@ -1925,8 +1931,12 @@ class SessionManager:
         for path in sorted(self.storage_dir.glob("*.json*")):
             if self._claim_file(path, scope, former, ownerless=True):
                 claimed.add(path.name.split(".json")[0])
-        # An archived chat without an owner is the machine owner's as it stands.
-        for path in sorted((self.storage_dir / "archive").glob("*/*.json*")):
+        # An archived chat without an owner is the machine owner's as it stands. Links are left
+        # out: one to the live chats took them for archived ones and moved them away.
+        from vaf.core.path_jail import walk_without_links
+        archive = self.storage_dir / "archive"
+        for path in [archive / rel for rel, folder in walk_without_links(archive)
+                     if not folder and rel.count("/") == 1 and ".json" in rel.rpartition("/")[2]]:
             if self._claim_file(path, scope, former, ownerless=False):
                 claimed.add(path.name.split(".json")[0])
             self._archive_with_its_owner(path)

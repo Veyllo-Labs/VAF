@@ -4155,11 +4155,32 @@
   "/api/auth/needs-setup": {
    "get": {
     "operationId": "needs_setup_api_auth_needs_setup_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "new_name",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "New Name",
+       "type": "boolean"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
        }
       }
      }

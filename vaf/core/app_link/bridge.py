@@ -386,9 +386,10 @@ def _replay_file(session, device_id: str, chat: str, entry: Dict[str, Any],
 
 
 def on_message(session, message: Dict[str, Any], files: List[Dict[str, Any]]) -> None:
-    row = session.device
-    did = row["device_id"]
-    if not devices.stands(did):
+    # Read anew for every message: the account's name can have changed since the phone connected.
+    did = session.device["device_id"]
+    row = devices.get(did)
+    if not devices.row_stands(row):
         close_device(did)
         session.close("removed", bye=True)
         return

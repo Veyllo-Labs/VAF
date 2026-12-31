@@ -127,7 +127,13 @@ def _save(state: Dict[str, Any]) -> None:
 
 
 def _public(row: Dict[str, Any]) -> Dict[str, Any]:
-    return dict(row, caps=list(row.get("caps") or []), outbox=[dict(e) for e in row.get("outbox") or []])
+    """The row as everybody reads it. The machine owner's name is the present one: a device can be
+    paired before the first account exists, and the history is kept by name."""
+    from vaf.core import config
+    out = dict(row, caps=list(row.get("caps") or []), outbox=[dict(e) for e in row.get("outbox") or []])
+    if _scope(row.get("user_scope_id")) == config.get_local_admin_scope_id():
+        out["username"] = config.get_local_admin_username()
+    return out
 
 
 def _scope(value: Any) -> str:

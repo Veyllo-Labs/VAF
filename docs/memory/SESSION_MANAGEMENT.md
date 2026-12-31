@@ -329,8 +329,10 @@ earlier version gave it a random one, or the database was lost) found them gone
 from the list, though every file was there.
 `config.former_owner_scopes()` names the earlier scopes: the placeholder, unless
 it is the owner's own or an account ever got it, and the scopes recorded in
-`local_admin_former`. `claimable_owner_scopes` leaves a recorded one out unless
-the account directory answers and has no account with it. The stored owner is
+`local_admin_former`. `claimable_owner_scopes` leaves each of them out unless
+the account directory answers, knows the owner and has no account with it; the
+web start asks once more when the database came up after it. One process claims
+at a time (`owner_claim.lock` in the settings folder). The stored owner is
 compared exactly; any other chat stays byte for byte as it is, and with settings
 that cannot be read no chat is claimed at all. Only the owner field changes, in
 one atomic write per chat, and the file keeps its time, so the list keeps its

@@ -102,7 +102,7 @@ def test_the_setup_code_route(h):
     from vaf.auth import user_admin
     code = user_admin.first_run_setup_code()
     stranger = h.client(STRANGER)
-    assert stranger.post("/api/auth/setup-code", json={"code": code}).json() == {"ok": True}
+    assert stranger.post("/api/auth/setup-code", json={"code": code}).json()["ok"] is True
     r = stranger.post("/api/auth/setup-code", json={"code": "nope"})
     assert r.status_code == 401 and r.json()["code"] == "setup_code"
     for _ in range(4):

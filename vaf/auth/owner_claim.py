@@ -15,7 +15,12 @@ the defaults, and every start runs it while a name is left. Each step first make
 complete and then lets go of the old one, and finds nothing to do when it is repeated.
 
 Whose data it is: a former name counts only while no other account has it. The start asks the
-account directory and leaves everything alone when that does not answer.
+account directory and leaves everything alone when that does not answer, unless this installation
+never had an account (`_no_account_yet`).
+
+"Local Admin" is what the owner was called before "admin". No installation wrote that down, so its
+folder is looked for, once: `earliest_done` is set when it was moved or when an account had the
+name, and new accounts are refused it (`user_admin.create_local_user`).
 
 The WhatsApp login moves only when the caller says that no bridge process writes into it
 (`move_login`): the web start before the bridges, and the browser set-up through
@@ -24,8 +29,11 @@ The WhatsApp login moves only when the caller says that no bridge process writes
 
 Named boundaries: the id of the agent's chat with a WhatsApp contact carries the name
 (`messaging_connections.whatsapp_session_id`), so the contact's next message opens a new chat and
-the earlier one stays in the list; the messenger history itself moves. Where the new name already has a file of its own, that one stays and the old
-one is left in the old folder.
+the earlier one stays in the list; the messenger history itself moves. Where the new name already
+has a file of its own, that one stays and the old one is left in the old folder. A present name
+that is no folder name on every system ("Dana B.", "Who?") keeps its files where they are, the
+name on the list and a line in the log at every start. An account named "Local Admin" that was
+deleted before `earliest_done` existed cannot be told from the owner.
 """
 from __future__ import annotations
 
@@ -36,8 +44,8 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
-#: The name before "admin". Its folder is looked for at every start, no installation recorded it.
-_EARLIEST_NAME = "Local Admin"
+#: The name before "admin".
+EARLIEST_NAME = "Local Admin"
 
 
 def claim_names(*, move_login: bool = False, in_use: Optional[Iterable[str]] = None) -> List[str]:
@@ -46,15 +54,32 @@ def claim_names(*, move_login: bool = False, in_use: Optional[Iterable[str]] = N
 
     `in_use` are the names of the other accounts, for the caller that has just read them; without
     it the account directory is asked."""
+    from vaf.core.config import Config
+    from vaf.core.secure_store import machine_lock
+    if not (Config.stored_or_none() or (Config.APP_DIR / "users" / EARLIEST_NAME).is_dir()):
+        return []
+    # The web server and a terminal can start together.
+    with machine_lock(Config.APP_DIR / "owner_claim.lock") as held:
+        return _claim_names(move_login, in_use) if held else _names_left()
+
+
+def _names_left() -> List[str]:
+    from vaf.core.config import Config, local_admin_former
+    return local_admin_former(Config.stored_or_none() or {})["names"]
+
+
+def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]:
     from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID, Config, local_admin_former
     stored = Config.stored_or_none()
-    if not stored:
+    if stored is None:
         return []
-    new = str(stored.get("local_admin_username") or "").strip()
-    recorded = local_admin_former(stored)["names"]
+    new = str(stored.get("local_admin_username") or "admin").strip()
+    former = local_admin_former(stored)
+    recorded = former["names"]
     names = list(recorded)
-    if _EARLIEST_NAME not in names and (Config.APP_DIR / "users" / _EARLIEST_NAME).is_dir():
-        names.append(_EARLIEST_NAME)
+    if not former["earliest_done"] and EARLIEST_NAME not in names \
+            and (Config.APP_DIR / "users" / EARLIEST_NAME).is_dir():
+        names.append(EARLIEST_NAME)
     names = [name for name in names if name != new]
     if not new or not (names or recorded):
         return []
@@ -63,20 +88,29 @@ def claim_names(*, move_login: bool = False, in_use: Optional[Iterable[str]] = N
     if in_use is None:
         from vaf.core.tool_dispatch import resolve_account_directory
         rows = resolve_account_directory()
-        if not rows:
-            logger.warning("What is kept under the owner's former name is not looked at: the "
-                           "accounts could not be read. The next start tries again.")
+        if not rows and not _no_account_yet(stored):
+            logger.warning("What is kept under the owner's former name is not looked at: no "
+                           "account could be read. The next start tries again.")
             return names
         own = str(stored.get("local_admin_scope_id") or LEGACY_LOCAL_ADMIN_SCOPE_ID).lower()
         in_use = [row["username"] for row in rows if row["user_scope_id"].lower() != own]
+    in_use = list(in_use)
     taken = {portable_name_key(name) for name in in_use}
+
+    if EARLIEST_NAME in names and EARLIEST_NAME not in recorded:
+        # Written down before anything moves: its folder, by which it was found, is one of the steps.
+        try:
+            _note_the_earliest()
+        except Exception as e:  # noqa: BLE001 - the next start finds it again
+            logger.warning("The owner's earliest name could not be written down: %s", e)
+            return names
 
     left = []
     for old in names:
         if portable_name_key(old) in taken:
             logger.warning("What is kept under the owner's former name %r stays there: another "
                            "account has that name", old)
-        elif not _claim(old, new, move_login):
+        elif not _claim(old, new, move_login, in_use):
             left.append(old)
     try:
         _write_down(names, new, left, taken)
@@ -86,11 +120,31 @@ def claim_names(*, move_login: bool = False, in_use: Optional[Iterable[str]] = N
     return left
 
 
-def _claim(old: str, new: str, move_login: bool) -> bool:
+def _note_the_earliest() -> None:
+    from vaf.core.config import Config, local_admin_former
+    with Config._locked():
+        config = Config.load()
+        former = local_admin_former(config)
+        if EARLIEST_NAME not in former["names"]:
+            config["local_admin_former"] = {**former, "names": [*former["names"], EARLIEST_NAME]}
+            Config.save(config)
+
+
+def _no_account_yet(stored: Dict[str, Any]) -> bool:
+    """Nobody is asked about here because nobody exists: the owner has the scope from before the
+    first account, no account ever got it, and the keyring knows no administrator."""
+    from vaf.auth import account_seal
+    from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID, local_admin_former
+    scope = str(stored.get("local_admin_scope_id") or LEGACY_LOCAL_ADMIN_SCOPE_ID).strip()
+    return (scope == LEGACY_LOCAL_ADMIN_SCOPE_ID and not local_admin_former(stored)["placeholder_taken"]
+            and not account_seal.admin_established())
+
+
+def _claim(old: str, new: str, move_login: bool, in_use: List[str]) -> bool:
     """Every step for one name, each on its own; True when none is left."""
     from vaf.core.channel_message_store import rename_owner
     done = True
-    for what, step in (("the front office profile", _front_office),
+    for what, step in (("the front office profile", lambda old, new: _front_office(old, new, in_use)),
                        ("the GitHub activity", _github_activity),
                        ("the messenger history", rename_owner),
                        ("the files", _user_folders),
@@ -102,6 +156,14 @@ def _claim(old: str, new: str, move_login: bool) -> bool:
                            "(%s). The next start tries again.", old, what, e)
             done = False
     return done
+
+
+def _no_folder_name(old: str, new: str, what: str) -> bool:
+    """Logged; False, so the name stays on the list."""
+    from vaf.core.whatsapp_auth import is_one_folder_name
+    logger.warning("What is kept under the owner's former name %r stays there (%s): %r is not a "
+                   "folder name on every system", old, what, old if is_one_folder_name(new) else new)
+    return False
 
 
 def _folder(root: Path, name: str) -> Optional[Path]:
@@ -117,24 +179,31 @@ def _same(a: Path, b: Path) -> bool:
         return False
 
 
-def _user_folders(old: str, new: str) -> None:
+def _user_folders(old: str, new: str) -> Optional[bool]:
     from vaf.core.config import Config
     from vaf.core.platform import Platform
+    done = None
     for root in dict.fromkeys((Path(Config.APP_DIR), Path(Platform.data_dir()))):
         source, target = _folder(root, old), _folder(root, new)
-        if source is None or target is None or not source.is_dir() or _same(source, target):
+        if source is None or target is None:
+            if (root / "users" / old).is_dir():
+                done = _no_folder_name(old, new, "the files")
+            continue
+        if not source.is_dir() or _same(source, target):
             continue
         _name_the_profile(source / "user_identity.json", old, new)
         _move_tree(source, target, new, top=True)
+    return done
 
 
 def _move_tree(source: Path, target: Path, new: str, *, top: bool = False) -> None:
     """What `target` lacks or has only as a default comes from `source`. A folder both have is
     gone through; an entry that is the new name's own stays, and so does the old one."""
+    from vaf.core.front_office_profile import PROFILE_FILE
     target.mkdir(parents=True, exist_ok=True)
     for entry in sorted(source.iterdir()):
-        if top and entry.name.startswith("whatsapp"):
-            continue                                    # `_whatsapp`
+        if top and (entry.name.startswith("whatsapp") or entry.name == PROFILE_FILE):
+            continue                                    # `_whatsapp`, `_front_office`
         place = target / entry.name
         if not os.path.lexists(place) or _is_default(place, new):
             os.replace(entry, place)
@@ -178,9 +247,17 @@ def _move_file(source: Path, target: Path) -> None:
     os.replace(source, target)
 
 
-def _front_office(old: str, new: str) -> None:
-    # Its folder is the name without spaces and signs, so it is not always the account's.
+def _front_office(old: str, new: str, in_use: List[str]) -> None:
+    # Its folder is the name without spaces and signs, so "Local Admin" and "LocalAdmin" have one.
     from vaf.core.front_office_profile import profile_path
+    from vaf.core.path_jail import portable_name_key
+
+    def key(name: str) -> str:
+        return portable_name_key(profile_path(name).parent.name)
+    if profile_path(old).is_file() and {key(old), key(new)} & {key(name) for name in in_use}:
+        logger.warning("The front office profile of the owner's former name %r stays where it is: "
+                       "another account's name gives the same folder", old)
+        return
     _move_file(profile_path(old), profile_path(new))
 
 
@@ -203,18 +280,22 @@ def _no_whatsapp(old: str, new: str) -> bool:
     return not _whatsapp_entries(old)
 
 
-def _whatsapp(old: str, new: str) -> None:
+def _whatsapp(old: str, new: str) -> Optional[bool]:
     from vaf.core.config import Config
     from vaf.core.verified_download import remove_tree_or_link
     from vaf.core.whatsapp_auth import whatsapp_auth_exists
     target = _folder(Path(Config.APP_DIR), new)
     entries = _whatsapp_entries(old)
-    if target is None or not entries or _same(entries[0].parent, target):
-        return
+    if not entries:
+        return None
+    if target is None:
+        return _no_folder_name(old, new, "the WhatsApp login")
+    if _same(entries[0].parent, target):
+        return None
     if whatsapp_auth_exists(new):
         logger.warning("A WhatsApp login is linked under the owner's present name; the one under "
                        "the former name stays in %s and is not used", entries[0].parent)
-        return
+        return None
     target.mkdir(parents=True, exist_ok=True)
     # The login last: while it is under the old name, a repeat still moves the rest.
     for entry in sorted(entries, key=lambda p: p.name == "whatsapp"):
@@ -227,6 +308,7 @@ def _whatsapp(old: str, new: str) -> None:
         entries[0].parent.rmdir()
     except OSError:
         pass
+    return None
 
 
 def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) -> None:
@@ -255,8 +337,9 @@ def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) ->
                                for k, v in block.items()}
         former: Dict[str, Any] = local_admin_former(config)
         still = [name for name in former["names"] if name in left or name not in names and name != new]
-        if still != former["names"]:
-            config["local_admin_former"] = {**former, "names": still}
+        looked = former["earliest_done"] or EARLIEST_NAME in names and EARLIEST_NAME not in left
+        if still != former["names"] or looked != former["earliest_done"]:
+            config["local_admin_former"] = {**former, "names": still, "earliest_done": looked}
             changed = True
         if changed:
             Config.save(config)

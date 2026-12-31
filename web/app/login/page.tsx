@@ -81,8 +81,9 @@ export default function LoginPage() {
     const [setupCode, setSetupCode] = useState('');
     const [setupCodeError, setSetupCodeError] = useState<string | null>(null);
     // The agent's name, asked the way the terminal setup asks it: an empty field
-    // takes the suggestion, and the suggestion comes from the SERVER (needs-setup),
-    // so its shape is never duplicated in JavaScript.
+    // takes the suggestion, and the suggestion comes from the SERVER (needs-setup: the
+    // name the agent has already, else a made-up one), so its shape is never duplicated
+    // in JavaScript.
     const [agentName, setAgentName] = useState('');
     const [agentNameSuggestion, setAgentNameSuggestion] = useState('');
     // inference_profile from /needs-setup: "api" means skipping the key leaves no local
@@ -324,6 +325,10 @@ export default function LoginPage() {
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok) {
+                // The name the agent has already is told to a browser with the code only.
+                if (typeof data?.agent_name_suggestion === 'string' && data.agent_name_suggestion) {
+                    setAgentNameSuggestion(data.agent_name_suggestion);
+                }
                 setCreateAdminSubStep('username');
             } else if (res.status === 401) {
                 setSetupCodeError(t('errSetupCode'));
@@ -357,7 +362,7 @@ export default function LoginPage() {
     // terminal setup's shape and is never rebuilt in JavaScript.
     const rerollAgentName = async () => {
         try {
-            const res = await fetch(`${getApiBase()}/api/auth/needs-setup`, { cache: 'no-store' });
+            const res = await fetch(`${getApiBase()}/api/auth/needs-setup?new_name=true`, { cache: 'no-store' });
             const data = await res.json().catch(() => ({}));
             if (typeof data?.agent_name_suggestion === 'string' && data.agent_name_suggestion) {
                 setAgentNameSuggestion(data.agent_name_suggestion);

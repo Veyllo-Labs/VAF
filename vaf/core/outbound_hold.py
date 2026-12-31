@@ -101,7 +101,9 @@ the terminal cannot disagree about what a click does:
   automation for as long as the person reads - the confirmation gate does exactly that and
   needs a five-minute timeout for it. Ending the turn and waking the chat blocks nothing and
   needs no timeout.
-- DISCARD (`discard_draft`) ends it. Nothing is queued.
+- DISCARD (`discard_draft`) ends it. Nothing is queued. Deleting the chat discards what still
+  waits in it (`discard_chat_drafts`): its card is the only place in the web UI that shows a
+  parked call. Archiving the chat keeps them.
 - EDIT (`revise_draft`) changes the words first, in the stored draft itself: a mail is edited
   inside its frozen bytes (`MailService.revise_draft`), a parked call gets new arguments.
 
@@ -1005,6 +1007,31 @@ def discard_draft(kind: str, entry_id: int, *, username: str,
         finally:
             _close_quietly(svc)
     raise ValueError(f"unknown draft kind {kind!r}")
+
+
+def discard_chat_drafts(session_id: str, *, username: str, user_scope_id: Optional[str]) -> int:
+    """Drop every draft of one chat that still waits for this person's word, and return how many.
+
+    For a chat that was deleted. A draft on its way (`sending`) is left alone, it left the
+    person's hands, and one that cannot be dropped does not keep the next one. The copy of a
+    file a parked call waits with goes with it.
+
+    NAMED BOUNDARY: a turn still running in the deleted chat can park a draft afterwards. It
+    is listed where every waiting draft is (`pending`: `vaf outbox list`, a mail also in the
+    mail window)."""
+    dropped = 0
+    for row in chat_drafts(username, user_scope_id, session_id):
+        if row.get("state") not in _ACTIONABLE:
+            continue
+        try:
+            if discard_draft(str(row["kind"]), int(row["id"]), username=username,
+                             user_scope_id=user_scope_id):
+                dropped += 1
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Could not discard draft %s of a deleted chat", row.get("ref"), exc_info=True)
+    return dropped
 
 
 def revise_draft(kind: str, entry_id: int, *, username: str, user_scope_id: Optional[str],

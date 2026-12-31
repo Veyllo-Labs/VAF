@@ -98,6 +98,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   says so when you press Send, and nothing is sent.
 - VAF says before sending when a file is too large: 50 MB for Telegram, 20 MiB for Discord, 50 MiB of
   attachments for one mail, and for the cloud folder the limit set for the sync.
+- Deleting a chat discards its messages that still wait for your decision. Archiving it keeps them.
 
 ### Fixed
 

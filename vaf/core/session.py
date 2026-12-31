@@ -1675,6 +1675,7 @@ class SessionManager:
         except InvalidSessionId:
             return False
         want = _scope_key(user_scope_id)
+        owner = _record_owner(self, paths)
         removed = False
         for path in paths:
             try:
@@ -1688,6 +1689,8 @@ class SessionManager:
                 logging.getLogger(__name__).warning(
                     "Could not delete archived session %s", session_id, exc_info=True)
                 return False
+        if removed:
+            _discard_waiting_drafts(session_id, owner)
         return removed
 
     def delete(self, session_id: str) -> bool:
@@ -1702,6 +1705,9 @@ class SessionManager:
         chat's title is saved into the workspace label first so the surviving
         folder keeps a human name in the Data Explorer instead of falling
         back to the raw session-id folder name.
+
+        What the chat wrote and still waits for the person's word is discarded with it
+        (`outbound_hold.discard_chat_drafts`). `archive` keeps those drafts.
         """
         try:
             check_session_id(session_id)
@@ -1714,9 +1720,13 @@ class SessionManager:
 
         deleted = False
 
-        for filepath in existing_session_files(self.storage_dir, session_id):
+        paths = existing_session_files(self.storage_dir, session_id)
+        owner = _record_owner(self, paths)
+        for filepath in paths:
             filepath.unlink()
             deleted = True
+        if deleted:
+            _discard_waiting_drafts(session_id, owner)
 
         if self._current and self._current.id == session_id:
             self._current = None
@@ -2637,6 +2647,39 @@ def _cleanup_empty_session_workspace(session_id: str) -> None:
         remove_below(real.parent, real.name, keep_going=True)
     except Exception:
         pass
+
+
+def _record_owner(manager, paths: List[Path]) -> Optional[str]:
+    """The account scope a chat's record names, or None when the record cannot be read. A record
+    without one is the machine owner's. Read from the file, never with `load`, which would make
+    the chat the active one."""
+    if not paths:
+        return None
+    try:
+        metadata = manager._read_session_file(paths[0]).get("metadata") or {}
+        from vaf.core.config import get_local_admin_scope_id
+        return str(metadata.get("user_scope_id") or "").strip() or get_local_admin_scope_id()
+    except Exception:
+        return None
+
+
+def _discard_waiting_drafts(session_id: str, owner: Optional[str]) -> None:
+    """The drafts of a chat that is gone, dropped for the account its record named (`owner`).
+    Without that name nothing is dropped: the chat id alone does not say whose drafts they are.
+    Best effort, a removed chat stays removed."""
+    import logging
+    log = logging.getLogger(__name__)
+    if owner is None:
+        log.warning("The record of deleted session %s could not be read; its drafts are kept",
+                    session_id)
+        return
+    try:
+        from vaf.core.config import resolve_caller_username
+        from vaf.core.outbound_hold import discard_chat_drafts
+        discard_chat_drafts(session_id, user_scope_id=owner,
+                            username=resolve_caller_username(None, owner, allow_lookup=True))
+    except Exception:
+        log.warning("Could not discard the drafts of deleted session %s", session_id, exc_info=True)
 
 
 def _preserve_workspace_title(manager, session_id: str) -> None:

@@ -10,6 +10,7 @@ Endpoints:
 - POST  /api/config/model-roles - Which provider and model does each job use (admin)
 """
 
+import asyncio
 import logging
 from typing import Any, Dict, Optional
 
@@ -247,7 +248,8 @@ async def delete_archived_chat(chat_id: str, request: Request) -> Dict[str, Any]
     mgr = SessionManager()
     if chat_id not in {c["id"] for c in mgr.list_archived(user_scope_id=scope)}:
         raise HTTPException(status_code=404, detail="Not found")
-    if not mgr.delete_archived(chat_id, user_scope_id=scope):
+    # In a thread: it opens the message and the mail store, to discard the chat's waiting drafts.
+    if not await asyncio.to_thread(mgr.delete_archived, chat_id, user_scope_id=scope):
         raise HTTPException(status_code=404, detail="Not found")
     return {"deleted": chat_id}
 

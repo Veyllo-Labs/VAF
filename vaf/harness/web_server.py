@@ -7374,14 +7374,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # MOVES the file, so a delete afterwards would have nothing to
                     # remove - and if the move failed we must still delete rather
                     # than silently leave a chat the user asked to be gone.
-                    gone = False
-                    if bool(cmd.get("archive")):
-                        if not session_mgr.archive(sid, user_scope_id=user_scope_id):
-                            gone = session_mgr.delete(sid)
+                    def _remove_chat(sid=sid, keep=bool(cmd.get("archive")), scope=user_scope_id) -> bool:
+                        if keep:
+                            if not session_mgr.archive(sid, user_scope_id=scope):
+                                gone = session_mgr.delete(sid)
+                            else:
+                                gone = True      # the move IS the removal
                         else:
-                            gone = True          # the move IS the removal
-                    else:
-                        gone = session_mgr.delete(sid)
+                            gone = session_mgr.delete(sid)
+                        return gone
+                    # In a thread: a delete opens the message and the mail store, to discard the
+                    # chat's waiting drafts, and every other connection waits on this loop.
+                    gone = await asyncio.to_thread(_remove_chat)
                     if gone:
                         manager.live_view.forget(sid)
                     # The answer goes out BEFORE the list. The browser decides where

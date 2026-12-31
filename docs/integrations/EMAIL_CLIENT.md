@@ -313,7 +313,8 @@ is BUILT (bytes, Message-ID, ledger row) and parked as a held draft, and the too
 nothing was sent. The chat turn ends there, and the card in the conversation sends, edits or
 discards it, and so do `vaf outbox send|discard|edit`
 and the mail window's own draft buttons (a send from the card or the mail window wakes the chat
-the draft came from, `outbound_hold.wake_after_send`); the decision itself is
+the draft came from, `outbound_hold.wake_after_send`). Deleting that chat discards the drafts
+that still wait in it, archiving keeps them; the decision itself is
 [`vaf/core/outbound_hold.py`](../../vaf/core/outbound_hold.py) and the switch is
 `outward_send_hold`. A request of the Veyllo App's own agent is held the same way, whatever the
 switch says (its text may carry what that agent read elsewhere; the card waits in the web UI's

@@ -211,6 +211,7 @@ cannot be kept and one that would take the account's waiting files over 500 MiB 
 (`channel_message_store.HELD_FILES_LIMIT`) make no draft: nothing is sent, and the agent is told
 why. A draft whose copy is missing or damaged is not sent and says that it has to be asked for
 again. A Send that fails before the tool runs leaves the draft waiting as it was, with its file.
+Deleting the chat discards the drafts that still wait in it, with their files; archiving keeps them.
 What the send answered decides
 what becomes of the draft, read from the tool's own declaration (`SendWhatsAppTool.delivery_markers`,
 the send entry's words in `whatsapp_send.SENT_TEXTS` / `SEND_UNCONFIRMED`): sent uses it up; a

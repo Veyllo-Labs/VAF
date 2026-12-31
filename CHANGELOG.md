@@ -57,9 +57,27 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   refused.** Affected: an interface or script of your own that saves settings such as
   `default_language`, `theme`, `memory_enabled` or `memory_rag_k` through `PATCH /api/config` or
   `save_config` as an ordinary account. They are left out and the save still answers success. Save
+- **A settings save by an ordinary account changes no shared setting, and a save above 4 MB, for an
+  ordinary account above 512 KB, is refused.** Affected: an interface or script of your own that
+  saves settings such as `default_language`, `theme`, `memory_enabled` or `memory_rag_k` through
+  `PATCH /api/config` or `save_config` as an ordinary account. They are left out and the save still answers success. Save
   them as an administrator. `tts_auto_speak` and the account's own switches under Connections are
   saved for that account. An administrator's `tts_auto_speak` is also only their own: it no longer
   changes the value of the other accounts.
+- **`PATCH /api/config` answers 400 for a sign-in that names no account.** Affected: a script of your
+  own that signs its requests itself without `user_scope_id` or `username`. Sign in through VAF.
+- **`protocolVersion` is 2.** Affected: every page and program of your own that checks it. In the
+  configuration of `config_update` and `save_config`, `tts_auto_speak` is now the asking account's own
+  value and no longer one for the whole installation, and `stop_speech` works for an administrator
+  only. A chat page that uses neither only has to check for the new number. Tabs with VAF's own web interface reload by themselves; restart a terminal that is
+  connected to the running VAF (wire contract `d2b44383e7b8`).
+- **Some requests are for administrators only.** Affected: an interface of your own that sends them
+  as an ordinary account: `POST /api/tts/install`, `/api/tts/uninstall` and `/api/tts/config`,
+  `POST /api/whare_wananga/train/{name}`, and `GET /api/tools/{name}/source` for a custom tool answer
+  403; the message `stop_speech` does nothing. Offer these to an administrator only.
+- **The routes under `/api/memory/tag-links` list, add and remove the asking account's own links.**
+  Affected: an interface of your own that read or changed the links of every account there. Links
+  from before the update belong to the machine owner. `vaf.memory.tag_links` takes the account as a further argument.
 
 ### Added
 
@@ -176,7 +194,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- The maximum number of tabs a search opens (Settings, Interface) takes effect.
+- The maximum number of tabs a search opens takes effect. The field stands under "Auto-open links" in
+  Settings, Interface, while that is on.
+- Number fields in Settings such as this one can be emptied and typed anew.
 - WhatsApp setup, Re-link and Disconnect now say when something did not work, and why. The setup no
   longer offers to remove a login that was just linked, and it names the linked number again.
 - A message no longer goes missing from a chat when several arrive at the same moment in an account
@@ -361,6 +381,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   themselves, can only be changed by an administrator. Reading answers aloud is each person's own
   choice; until somebody chooses, the setting from before the update applies. The Settings page
   shows an ordinary account only what it can change. Restart a running VAF.
+- Installing and removing the languages of the local voice service, starting the training of a tool,
+  reading the source of a custom tool, and whether and under which name VAF adds itself to the
+  commits it makes are an administrator's. Stopping the sound of the computer VAF runs on is too;
+  everybody still stops what plays in their own browser.
+- Tag links on the Memory page belong to each person: a link changes only the memories of whoever
+  made it. Links from before the update stay with the owner of the machine; everybody else starts without any.
 - The check of commands that delete folders compares the folder a path names. It now also protects
   whole drives and, on a Mac, `/Library`, `/Applications` and the drives under `/Volumes`. Single
   apps and folders inside a project can be deleted as before when the path is written out; a

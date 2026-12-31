@@ -12,7 +12,7 @@
 // /ws listener receives (ServerFrame) and the speakers of a step line.
 // The protocol and its version rule: docs/web-ui/WEBUI_WEBSOCKET_FLOW.md, "Message Types".
 
-export const WS_PROTOCOL_VERSION = 1 as const;
+export const WS_PROTOCOL_VERSION = 2 as const;
 
 export const CLIENT_FRAME_TYPES = [
     'accept_room_invite',

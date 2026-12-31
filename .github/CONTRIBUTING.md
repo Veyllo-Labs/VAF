@@ -329,7 +329,8 @@ The second question is for you and the review. These tests ask the other two:
 | `tests/test_engine_upward_calls_ratchet.py`, `tests/test_slim_base_import.py` | the framework answers, uses a tool, asks and publishes its events without VAF's own product | move what the engine needs into the framework, or let the product register it |
 
 **Never adapt one of these tests only to make it green.** That hides what the change does to everybody
-else. The page in `tests/fixtures/own_ui_protocol_1/` is therefore frozen, and a test pins its content.
+else. The pages in `tests/fixtures/own_ui_protocol_<version>/` are therefore frozen, and a test pins their
+content.
 When it stops working, either keep the message compatible (the old field or type as before, the new one
 beside it), or raise the version as above and freeze a new page beside the old one. The old page stays:
 from then on its test proves that it says it needs an update instead of misreading the messages. The

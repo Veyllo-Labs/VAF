@@ -50,6 +50,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from vaf.harness.ws_protocol import PROTOCOL_VERSION
+
 _CLOSED = object()
 # The frames the server stamps with the turn they belong to.
 _TURN_FRAMES = ("agent_message_update", "tool_update", "message_complete")
@@ -127,7 +129,7 @@ class FakeService:
     def greeting(self) -> Dict[str, Any]:
         """As the server greets a connection from this machine."""
         first: Dict[str, Any] = {"type": "auth_state", "authenticated": True,
-                                 "accountId": self.account, "protocolVersion": 1}
+                                 "accountId": self.account, "protocolVersion": PROTOCOL_VERSION}
         return first if self.legacy else dict(first, chatFields=["atFiles", "workFolder"])
 
     def rows(self) -> List[dict]:

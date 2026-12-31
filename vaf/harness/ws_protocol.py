@@ -219,7 +219,9 @@ from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import (VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS,
                                VAF_LIVE_VIEW_SHAPE_TYPES)
 
-PROTOCOL_VERSION = 1
+# 2: `tts_auto_speak` in the configuration (`config_update`, `save_config`) is the asking account's
+# own value; `stop_speech` stops the machine's player for an administrator only.
+PROTOCOL_VERSION = 2
 
 # The types the browser may send. A frame whose type is not here is answered `unknown_type`
 # and never reaches the handler's chain.

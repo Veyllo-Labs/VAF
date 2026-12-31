@@ -94,7 +94,7 @@ const socket = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
 Every message is one JSON object with a `type`, in both directions.
 
 - **You must wait for `auth_state`,** the first message, before you send anything.
-- **You must check `protocolVersion` in it.** This page describes version 1. On any other number, say
+- **You must check `protocolVersion` in it.** This page describes version 2. On any other number, say
   that your page needs an update and stop.
 - **You must ignore every `type` you do not know.** VAF sends more than a chat page needs.
 - If `auth_state` has not come after 15 seconds, close the socket and connect again.

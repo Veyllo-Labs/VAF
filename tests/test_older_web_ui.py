@@ -47,6 +47,10 @@ FROZEN = {
         "index.html": "b95cb29018830c8c4ca2c2b2787b8c6102064049272dc1c5c2735f18759881a3",
         "login.html": "692f0271dbb556f15a83568ad9f6fb7821fc0ac3b200b431d56dff1dcbe32afa",
     },
+    2: {
+        "index.html": "ac759b32b6199f3a667fdb80dfd2a1f81b215e2b3a7e46d8484c2830a9a0152e",
+        "login.html": "692f0271dbb556f15a83568ad9f6fb7821fc0ac3b200b431d56dff1dcbe32afa",
+    },
 }
 
 DO_NOT_ADAPT = """{name} differs from the page that was frozen.

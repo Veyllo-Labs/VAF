@@ -9,7 +9,7 @@
 //   - every message it handles is one method of `on`, and `f` is that message.
 // Everything the server sends enters the page as text (textContent), never as HTML.
 
-const PROTOCOL = 1;             // the version of the messages this page was written for
+const PROTOCOL = 2;             // the version of the messages this page was written for
 const LOAD_TIMEOUT = 15000;     // VAF answers at once; an older VAF, or a broken line, with nothing
 
 const $ = (id) => document.getElementById(id);

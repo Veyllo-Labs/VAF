@@ -397,7 +397,8 @@ name the snapshot's digest.
 ### Version, registry and errors
 
 - **The version.** `protocolVersion` in `auth_state`, the first frame of every connection, is
-  version 1 (`PROTOCOL_VERSION`). It goes up only for a break: a type or a field a client reads
+  version 2 (`PROTOCOL_VERSION`): since it, `tts_auto_speak` in `config_update` and `save_config` is
+  the asking account's own value, and `stop_speech` is an administrator's. It goes up only for a break: a type or a field a client reads
   removed or renamed, or a field whose meaning changed. A new type, a new optional field or a
   new error code keeps the version. Every change of the registry's types, version or codes,
   breaking or not, changes the snapshot's digest and therefore needs a `CHANGELOG.md` line; a
@@ -488,8 +489,8 @@ name the snapshot's digest.
   `vaf_ws_protocol_reload` lists every version the tab already reloaded for, and there is no
   reload without it), which fetches the matching bundle; any other difference (an older server, a
   server that names no version, a version already reloaded for) is reported once in the browser
-  console and the page goes on. At version 1 nothing of this is visible. At a later bump, a tab
-  with older code reloads once.
+  console and the page goes on. A tab with code from before a bump
+  reloads once.
   The reload waits, and asks again every five seconds, while the page holds work it would
   destroy (`protocolReloadHold` in `web/lib/socketAccount.ts`); while it waits, a quiet line
   above the message box (`main.protocolUpdateWaiting`) says a newer version is ready, shown

@@ -103,7 +103,8 @@ the terminal cannot disagree about what a click does:
   needs no timeout.
 - DISCARD (`discard_draft`) ends it. Nothing is queued. Deleting the chat discards what still
   waits in it (`discard_chat_drafts`): its card is the only place in the web UI that shows a
-  parked call. Archiving the chat keeps them.
+  parked call. Archiving the chat keeps them, and the hourly cleanup of old thinking chats
+  leaves a chat with an open draft alone (`open_chat_drafts`).
 - EDIT (`revise_draft`) changes the words first, in the stored draft itself: a mail is edited
   inside its frozen bytes (`MailService.revise_draft`), a parked call gets new arguments.
 
@@ -1007,6 +1008,12 @@ def discard_draft(kind: str, entry_id: int, *, username: str,
         finally:
             _close_quietly(svc)
     raise ValueError(f"unknown draft kind {kind!r}")
+
+
+def open_chat_drafts(username: str, user_scope_id: Optional[str],
+                     session_id: str) -> List[Dict[str, Any]]:
+    """The drafts of one chat that still wait for the person or are on their way."""
+    return [r for r in chat_drafts(username, user_scope_id, session_id) if r.get("state") in _OPEN]
 
 
 def discard_chat_drafts(session_id: str, *, username: str, user_scope_id: Optional[str]) -> int:

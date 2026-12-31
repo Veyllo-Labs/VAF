@@ -221,7 +221,8 @@ class GarbageCollector:
                     updated_dt = datetime.fromisoformat(updated[:19])
                 except Exception:
                     continue
-                if updated_dt < cutoff:
+                # A chat with a message that waits for the person stays until they decided.
+                if updated_dt < cutoff and not sm.has_waiting_drafts(sid):
                     sm.delete(sid)
                     stats["thinking_sessions_deleted"] = stats.get("thinking_sessions_deleted", 0) + 1
                     logger.debug("[GC] Deleted old thinking session %s", sid)

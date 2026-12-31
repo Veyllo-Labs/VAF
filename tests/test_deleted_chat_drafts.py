@@ -8,6 +8,7 @@ the delete nobody would decide on it while its kept file went on counting. Pinne
 stores (the parked calls with their encrypted file copy, the mail outbox), on a scratch home: what
 goes, and above all what stays. Nothing is ever sent. Every test names the mutation that turns it
 red."""
+import gzip
 import json
 import threading
 
@@ -99,6 +100,47 @@ def test_a_chat_that_was_archived_keeps_its_drafts_until_it_is_deleted_there():
     assert _states() == {f"call:{call}": "held", f"mail:{mail}": "held"} and copy.is_file()
     assert manager.delete_archived(CHAT, user_scope_id=ALICE) is True
     assert set(_states().values()) == {"discarded"} and not copy.exists()
+
+
+def test_a_stray_archived_record_of_another_account_changes_nothing():
+    """Alice's archive folder also holds a record of Bob's under the same id. Only her own goes, and
+    only her drafts with it. MUTATION: take the owner from the first record found in
+    `delete_archived` - red."""
+    manager = _chat()
+    assert manager.archive(CHAT, user_scope_id=ALICE)
+    [own] = manager.archive_dir(ALICE).glob(f"{CHAT}.json*")
+    record = manager._read_session_file(own)
+    own.unlink()
+    with gzip.open(own.with_name(f"{CHAT}.json.gz"), "wt", encoding="utf-8") as f:
+        json.dump(record, f)
+    record["metadata"]["user_scope_id"] = BOB
+    stray = own.with_name(f"{CHAT}.json")
+    stray.write_text(json.dumps(record), encoding="utf-8")
+    _call(), _call(scope=BOB)
+    assert manager.delete_archived(CHAT, user_scope_id=ALICE) is True
+    assert stray.is_file() and not own.with_name(f"{CHAT}.json.gz").exists()
+    assert list(_states().values()) == ["discarded"] and list(_states(scope=BOB).values()) == ["held"]
+
+
+@pytest.mark.parametrize("state,stays", [("held", True), ("sending", True), ("discarded", False), (None, False)])
+def test_the_cleanup_keeps_a_thinking_chat_with_an_open_draft(state, stays):
+    """MUTATION: drop the question in `_clean_old_thinking_sessions` - red; ask for `_ACTIONABLE`
+    in `open_chat_drafts` - red (the one on its way)."""
+    from vaf.core.garbage_collector import GarbageCollector
+    manager = _chat()
+    [path] = manager.storage_dir.glob(f"{CHAT}.json*")
+    record = manager._read_session_file(path)
+    record["metadata"]["source"] = "thinking"
+    record["updated_at"] = "2020-01-01T00:00:00"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    if state:
+        entry = _call()[0]
+        if state != "held":
+            store.settle_held_send(entry, "alice", state, ALICE)
+    GarbageCollector()._clean_old_thinking_sessions({})
+    assert path.exists() is stays
+    if state:
+        assert list(_states().values()) == [state]
 
 
 def test_the_drafts_of_other_chats_and_other_accounts_stay():
@@ -217,6 +259,37 @@ def _ws(monkeypatch, scope, frames):
         reader.join(30)
     assert len(box["replies"]) == len(frames), f"missing replies ({box.get('error')!r})"
     return box["replies"]
+
+
+def test_nothing_fits_between_the_question_and_the_removal(monkeypatch):
+    """Unconfirmed, an empty chat goes at once. While the handler judges it another connection is
+    ready to fill it, and gets its turn only when the record is gone; discarding the drafts then
+    waits in a thread. MUTATION: remove the record in a thread again (`asyncio.to_thread` around
+    `session_mgr.delete`) - red; discard on the event loop - red."""
+    import asyncio
+
+    import vaf.core.session as session_module
+    import vaf.harness.web_server as web_server
+    manager = SessionManager()
+    chat = manager.new(name="Empty", user_scope_id=ALICE)
+    chat.id = CHAT
+    manager.save(chat)
+    [record] = manager.storage_dir.glob(f"{CHAT}.json*")
+    judge, discard = web_server._session_record_exists, session_module._discard_waiting_drafts
+    seen, threads = [], []
+
+    def judged(sid):
+        asyncio.get_running_loop().call_soon(lambda: seen.append(record.exists()))
+        threads.append(threading.get_ident())
+        return judge(sid)
+
+    monkeypatch.setattr(web_server, "_session_record_exists", judged)
+    monkeypatch.setattr(session_module, "_discard_waiting_drafts",
+                        lambda *a: threads.append(threading.get_ident()) or discard(*a))
+    [gone] = _ws(monkeypatch, ALICE, [{}])
+    assert (gone["deleted"], gone["needsConfirm"]) == (True, False)
+    assert seen == [False]
+    assert len(threads) == 2 and threads[0] != threads[1]
 
 
 def test_only_a_delete_that_happened_discards(monkeypatch):

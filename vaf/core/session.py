@@ -14,6 +14,7 @@ import random
 import threading
 from pathlib import Path
 from datetime import datetime
+from functools import partial
 from typing import Callable, Dict, Any, Iterator, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict, fields
 
@@ -1675,15 +1676,15 @@ class SessionManager:
         except InvalidSessionId:
             return False
         want = _scope_key(user_scope_id)
-        owner = _record_owner(self, paths)
         removed = False
+        owner = None
         for path in paths:
             try:
                 data = self._read_session_file(path)
                 if _scope_key((data.get("metadata") or {}).get("user_scope_id")) != want:
                     continue
                 path.unlink()
-                removed = True
+                removed, owner = True, _owner_in(data)
             except Exception:
                 import logging
                 logging.getLogger(__name__).warning(
@@ -1693,7 +1694,19 @@ class SessionManager:
             _discard_waiting_drafts(session_id, owner)
         return removed
 
-    def delete(self, session_id: str) -> bool:
+    def has_waiting_drafts(self, session_id: str) -> bool:
+        """Whether a message this chat wrote still waits for the person or is on its way. A
+        cleanup nobody asked for keeps such a chat: discarding a draft cannot be undone."""
+        owner = _record_owner(self, existing_session_files(self.storage_dir, session_id))
+        if owner is None:
+            return False
+        from vaf.core.config import resolve_caller_username
+        from vaf.core.outbound_hold import open_chat_drafts
+        return bool(open_chat_drafts(resolve_caller_username(None, owner, allow_lookup=True),
+                                     owner, session_id))
+
+    def delete(self, session_id: str,
+               later: Optional[Callable[[Callable[[], None]], Any]] = None) -> bool:
         """Delete a session.
 
         Also removes the session's workspace folder (VAF_Projects/<uid8>/<sid>/)
@@ -1707,7 +1720,9 @@ class SessionManager:
         back to the raw session-id folder name.
 
         What the chat wrote and still waits for the person's word is discarded with it
-        (`outbound_hold.discard_chat_drafts`). `archive` keeps those drafts.
+        (`outbound_hold.discard_chat_drafts`). `archive` keeps those drafts. That step opens the
+        message and the mail store; ``later`` receives it as a function to call instead, for a
+        caller on an event loop, which then removes the record without giving up the loop.
         """
         try:
             check_session_id(session_id)
@@ -1726,7 +1741,8 @@ class SessionManager:
             filepath.unlink()
             deleted = True
         if deleted:
-            _discard_waiting_drafts(session_id, owner)
+            discard = partial(_discard_waiting_drafts, session_id, owner)
+            later(discard) if later else discard()
 
         if self._current and self._current.id == session_id:
             self._current = None
@@ -2656,11 +2672,15 @@ def _record_owner(manager, paths: List[Path]) -> Optional[str]:
     if not paths:
         return None
     try:
-        metadata = manager._read_session_file(paths[0]).get("metadata") or {}
-        from vaf.core.config import get_local_admin_scope_id
-        return str(metadata.get("user_scope_id") or "").strip() or get_local_admin_scope_id()
+        return _owner_in(manager._read_session_file(paths[0]))
     except Exception:
         return None
+
+
+def _owner_in(data: Dict[str, Any]) -> str:
+    from vaf.core.config import get_local_admin_scope_id
+    scope = (data.get("metadata") or {}).get("user_scope_id")
+    return str(scope or "").strip() or get_local_admin_scope_id()
 
 
 def _discard_waiting_drafts(session_id: str, owner: Optional[str]) -> None:

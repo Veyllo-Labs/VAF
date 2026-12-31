@@ -7374,18 +7374,22 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # MOVES the file, so a delete afterwards would have nothing to
                     # remove - and if the move failed we must still delete rather
                     # than silently leave a chat the user asked to be gone.
-                    def _remove_chat(sid=sid, keep=bool(cmd.get("archive")), scope=user_scope_id) -> bool:
-                        if keep:
-                            if not session_mgr.archive(sid, user_scope_id=scope):
-                                gone = session_mgr.delete(sid)
-                            else:
-                                gone = True      # the move IS the removal
+                    #
+                    # No await between the check above and the removal: another connection
+                    # could fill the chat in between. Only what follows the removal waits in a
+                    # thread, discarding the chat's drafts, which opens the message and the
+                    # mail store.
+                    gone = False
+                    afterwards = []
+                    if bool(cmd.get("archive")):
+                        if not session_mgr.archive(sid, user_scope_id=user_scope_id):
+                            gone = session_mgr.delete(sid, later=afterwards.append)
                         else:
-                            gone = session_mgr.delete(sid)
-                        return gone
-                    # In a thread: a delete opens the message and the mail store, to discard the
-                    # chat's waiting drafts, and every other connection waits on this loop.
-                    gone = await asyncio.to_thread(_remove_chat)
+                            gone = True          # the move IS the removal
+                    else:
+                        gone = session_mgr.delete(sid, later=afterwards.append)
+                    for step in afterwards:
+                        await asyncio.to_thread(step)
                     if gone:
                         manager.live_view.forget(sid)
                     # The answer goes out BEFORE the list. The browser decides where

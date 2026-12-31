@@ -884,7 +884,7 @@ Debug log: `logs/vaf_think_YYYY-MM-DD.log` (human-readable, all users in one fil
 | Loop protection | `vaf/core/agent.py` | `chat_step()` - `thinking_done` hard break, max 15 tool turns, redundant call block; see [Loop protection (API cost safety)](#loop-protection-api-cost-safety) |
 | Debug log | `vaf/core/log_helper.py` | `log_thinking_run()` → `logs/vaf_think_YYYY-MM-DD.log` |
 | Session context | `vaf/core/agent.py` | `load_session_context()` |
-| GC | `vaf/core/garbage_collector.py` | `_clean_old_thinking_sessions()`; dated log files deleted by date in filename (older than gc_max_age_hours) |
+| GC | `vaf/core/garbage_collector.py` | `_clean_old_thinking_sessions()`, which keeps a chat while a message it wrote still waits for the person (`SessionManager.has_waiting_drafts`); dated log files deleted by date in filename (older than gc_max_age_hours) |
 
 ---
 

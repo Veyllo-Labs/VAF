@@ -3355,6 +3355,31 @@ def test_no_update_test_expects_one_systems_command():
                         "typed_vaf fixture (tests/_update_checkout.py): " + ", ".join(hits))
 
 
+# 32 -- a test that starts a POSIX shell itself and runs on Windows
+
+def _shells_started(tree) -> list:
+    return [f"{node.lineno}: {fn.name}" for fn in _functions_run_on_windows(tree)
+            if fn.name.startswith("test_") for node in ast.walk(fn)
+            if isinstance(node, ast.Call) and _is_spawn(node) and node.args
+            and isinstance(node.args[0], ast.List) and node.args[0].elts
+            and isinstance(node.args[0].elts[0], ast.Constant)
+            and node.args[0].elts[0].value in ("bash", "sh")]
+
+
+def test_no_test_starts_a_posix_shell_on_windows():
+    """The bash of a Windows runner, where there is one, knows no `venv/bin/python` and no
+    executable stub. Named boundary: a helper that starts the shell for a test is not followed.
+    MUTATION: no `_needs_bash` on test_install_sh_recreates_a_venv_without_the_filter - red."""
+    read = lambda source: _shells_started(ast.parse(source))  # noqa: E731
+    test = "def test_x():\n    subprocess.run(['bash', '-c', s])\n"
+    assert read(test) == ["2: test_x"]
+    assert read("@pytest.mark.skipif(os.name == 'nt', reason='r')\n" + test) == []
+    assert read("def test_x():\n    subprocess.run([sys.executable, 'bash'])\n") == []
+    hits = [f"{rel}:{hit}" for rel, tree, _ in _test_trees(mention=r"[\"'](ba)?sh[\"']")
+            for hit in _shells_started(tree)]
+    assert hits == [], "skip it on Windows, as its siblings are: " + ", ".join(hits)
+
+
 # ---------------------------------------------------------------------------
 # A signal a test sends to the runner's own process
 # ---------------------------------------------------------------------------

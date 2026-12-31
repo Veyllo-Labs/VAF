@@ -444,7 +444,6 @@ def test_install_ps1_takes_no_python_built_for_arm():
     assert "if (-not $armProcessor) { return $false }" in ps1
 
 
-@_needs_bash
 def test_install_ps1_names_the_python_for_x64_on_an_arm_computer():
     """Without uv the person installs Python by hand, and python.org offers the one for ARM too.
     MUTATION: drop the line, or say it on every computer - red."""
@@ -454,6 +453,7 @@ def test_install_ps1_names_the_python_for_x64_on_an_arm_computer():
     assert "Windows installer (64-bit)" in said and "ARM64" not in end.replace(said, "")
 
 
+@_needs_bash
 def test_install_sh_recreates_a_venv_without_the_filter(tmp_path):
     """The existing-venv check run as it is, in a folder holding a venv whose interpreter has
     the filter (kept) or lacks it (removed, with the reason). MUTATION: drop the call from the

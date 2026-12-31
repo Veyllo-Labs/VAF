@@ -84,7 +84,7 @@ def test_every_read_route_asks_the_one_decision():
     import vaf.harness.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
-    for route in ('@router.get("/api/file")', '@router.get("/api/file/as-pdf")',
+    for route in ('@router.get("/api/file")', '@router.get("/api/file/as-pdf"',
                   '@router.get("/api/file/as-html")',
                   '@router.get("/api/file/docx-model")', '@router.get("/api/file/xlsx-model")',
                   '@router.post("/api/image/describe")'):

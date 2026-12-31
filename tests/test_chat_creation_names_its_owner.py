@@ -396,7 +396,7 @@ def test_cloud_show_in_viewer_creates_the_chat_for_its_account(store, monkeypatc
             return True
 
         def get_file_metadata(self, file_id):
-            return SimpleNamespace(name="plan.pdf", is_folder=False, mime_type="application/pdf")
+            return SimpleNamespace(name="plan.pdf", is_folder=False, size=0, mime_type="application/pdf")
 
         def download_file(self, file_id, path):
             Path(path).write_bytes(b"%PDF-1.4")

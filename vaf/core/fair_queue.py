@@ -86,7 +86,9 @@ Named boundaries, each with the measurement that supports it:
 - The browser agent's runs wait in one queue per browser container
   (``browser:<container>``, in vaf/tools/browser_agent.py) and the document preview in
   ``gotenberg`` (vaf/harness/web_server.py; Gotenberg converts one document at a time,
-  measured 0.20 / 0.39 / 0.59 s for three at once against 0.21 s alone). A per-user
+  measured 0.20 / 0.39 / 0.59 s for three at once against 0.21 s alone). An attachment whose
+  pages are made again waits in ``attachment-page`` before its file is read, and holds that
+  turn while it waits in ``gotenberg``, never the other way round. A per-user
   browser instance's queue is unlisted: its name is a scope hash. Per process, like every
   queue here: a spawned browser child does not share its parent's queue, and across
   processes the browser's holder record answers busy. No live place is shown for a

@@ -15,6 +15,7 @@ import contextlib
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -186,6 +187,44 @@ def test_a_busy_queue_starts_no_second_converter(accounts, web, converters, temp
     assert converters.local == [] and _all_files(temporary) == {}
 
 
+def test_a_request_without_a_turn_never_opens_the_file(accounts, web, converters, monkeypatch):
+    """One runs and three wait for one person; the fifth is refused before the file is opened.
+    MUTATIONS: open the file before the turn - red; one place in line for all - red (the other
+    person); no limit per person - red."""
+    from concurrent.futures import ThreadPoolExecutor
+    from vaf import resource_queue
+    path = _pair(accounts, "f.docx", "docx")
+    opened, first, go = [], threading.Event(), threading.Event()
+
+    def slow(*args):
+        opened.append(args[0])
+        first.set()
+        assert go.wait(20)
+        return open(path, "rb")
+    monkeypatch.setattr(web_server, "_open_allowed_file", slow)
+
+    def of(scope):
+        return SimpleNamespace(state=SimpleNamespace(user={
+            "user_scope_id": scope, "username": scope, "role": "user"}))
+    with ThreadPoolExecutor(6) as pool:
+        running = [pool.submit(web_server._pdf_of_file, path, ".docx", of(ALICE))]
+        assert first.wait(20)
+        running += [pool.submit(web_server._pdf_of_file, path, ".docx", of(ALICE)) for _ in range(3)]
+        queue = web_server._attachment_page_queue()
+        for _ in range(400):
+            if queue.metrics()["waiting"] == 3:
+                break
+            time.sleep(0.01)
+        with pytest.raises(QueueBusy) as busy:
+            web_server._pdf_of_file(path, ".docx", of(ALICE))
+        other = pool.submit(web_server._pdf_of_file, path, ".docx", of("bob"))
+        assert busy.value.reason == "full" and len(opened) == 1
+        go.set()
+        assert [f.result(20) for f in [*running, other]] == [b"%PDF-1.4 pages"] * 5
+    assert queue is not web_server._gotenberg_queue() is resource_queue(
+        "gotenberg", slots=1, max_waiting=12, max_waiting_per_key=3)
+
+
 @pytest.mark.parametrize("kind", ["docx", "pptx"])
 def test_without_the_service_a_word_file_has_a_second_chance(accounts, web, converters, temporary,
                                                              kind):
@@ -265,13 +304,15 @@ def test_a_reopened_report_has_its_page(accounts, web, converters, monkeypatch, 
 
 @pytest.fixture
 def chat(accounts, monkeypatch):
-    """A chat of Alice's on disk with one attachment stored by an older version, whole, and what
-    is published to its viewers."""
+    """A chat of Alice's on disk with one attachment stored by an older version, whole, whose file
+    is still where it was, and what is published to its viewers."""
+    old = accounts[0].parent / "old.pdf"
+    old.write_bytes(b"OLD")
     chats = session_mod.SessionManager(storage_dir=str(accounts[0].parent / "chats"))
     stored = chats.new(name="Chat", user_scope_id=ALICE)
     stored.id = SID
     stored.runtime_state = {"sidebar_documents": [
-        {"id": "a" * 32, "name": "old.pdf", "content": "old", "path": "/x/old.pdf", "data": "T0xE"}]}
+        {"id": "a" * 32, "name": "old.pdf", "content": "old", "path": str(old), "data": "T0xE"}]}
     chats.save(stored)
     monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: chats)
     monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: SID)
@@ -289,9 +330,9 @@ def cloud(monkeypatch):
     """Opens the file `f-1` of a cloud, a PDF, for Alice."""
     import vaf.tools.cloud_storage as tool
     provider = SimpleNamespace(
-        authenticate=lambda: True, data=_pdf("CLOUD"),
+        authenticate=lambda: True, data=_pdf("CLOUD"), size=0,
         get_file_metadata=lambda file_id: SimpleNamespace(
-            name="Plan 2026/Q1.pdf", is_folder=False, mime_type="application/pdf"),
+            name="Plan 2026/Q1.pdf", is_folder=False, size=provider.size, mime_type="application/pdf"),
         download_file=lambda file_id, path: Path(path).write_bytes(provider.data))
     monkeypatch.setattr(tool, "create_cloud_provider", lambda *a, **k: provider)
     provider.show = lambda: tool._action_show_in_viewer("alice", "acc-1", "nextcloud", "f-1",
@@ -355,6 +396,124 @@ def test_a_cloud_file_no_chat_names_is_removed(chat, cloud, monkeypatch):
     monkeypatch.setattr(chat.store, "save", refused)
     assert "Could not save to session" in cloud.show()
     assert list(chat.folder.iterdir()) == [] and chat.sent == []
+
+
+@pytest.mark.parametrize("says", [True, False], ids=["the cloud says so", "it does not"])
+def test_a_cloud_file_over_the_upload_limit_is_not_opened(chat, cloud, monkeypatch, says):
+    """MUTATIONS: no question before the download - red (the first); none after it - red (the
+    second)."""
+    monkeypatch.setattr(session_mod, "MAX_ATTACHMENT_BYTES", len(cloud.data) - 1)
+    loaded, read = [], []
+    if says:
+        cloud.size = len(cloud.data)
+        cloud.download_file = lambda *a: loaded.append(a)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: read.append(self) or b"")
+    answer = cloud.show()
+    monkeypatch.undo()
+    assert "too large" in answer and "has been opened" not in answer
+    assert loaded == read == [] and not chat.folder.exists()
+
+
+# -- bytes an older version left in the chat ----------------------------------------------------
+
+LABEL = "Cloud (nextcloud): Plan 2026/Q1.pdf"
+
+
+@pytest.fixture
+def left(chat):
+    """An entry of an older version: a cloud file that is nowhere but in the chat."""
+    stored = chat.store.load(SID)
+    stored.runtime_state["sidebar_documents"] = [
+        {"name": "Plan 2026/Q1.pdf", "content": "old", "path": LABEL, "data": "T0xE"}]
+    chat.store.save(stored)
+    return chat
+
+
+def _another(accounts, cloud, tool):
+    if tool == "document_viewer":
+        return _view(_pair(accounts, "f.pdf", "pdf"))
+    cloud.get_file_metadata = lambda file_id: SimpleNamespace(
+        name="other.pdf", is_folder=False, size=0, mime_type="application/pdf")
+    return cloud.show()
+
+
+@pytest.mark.parametrize("tool", ["document_viewer", "cloud_storage"])
+def test_another_document_leaves_no_older_one_without_its_file(accounts, left, cloud, web, tool):
+    """MEASURED BEFORE: the bytes stayed in the chat. They are its only copy, so they become a
+    file, and the page loads from it. The same cloud file is still known as open. MUTATIONS:
+    `as_stored` alone - red (both); know it by its label alone - red."""
+    assert "has been opened" in _another(accounts, cloud, tool)
+    old, _new = left.docs()
+    assert "data" not in old and b"T0xE" not in left.raw()
+    assert Path(old["path"]).parent == left.folder and old["path"].endswith("_Q1.pdf")
+    assert web.client.get("/api/file", params={"path": old["path"]}).content == b"OLD"
+    assert left.sent[0][0]["path"] == old["path"]
+    cloud.get_file_metadata = lambda file_id: SimpleNamespace(
+        name="Plan 2026/Q1.pdf", is_folder=False, size=0, mime_type="application/pdf")
+    assert "already open" in cloud.show()
+
+
+@pytest.mark.parametrize("why", ["disk full", "no folder", "dangerous", "not base64"])
+def test_bytes_that_cannot_be_saved_stay_in_the_chat(accounts, left, cloud, monkeypatch, why):
+    """They are not sent again. MUTATIONS: drop them - red; let the error end the call - red
+    ("disk full"); save without the known-bad question - red ("dangerous")."""
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    data = "T0xE"
+    if why == "dangerous":
+        monkeypatch.setattr("vaf.core.threat_db.refuse_known_bad", lambda data, **who: data == b"OLD")
+    elif why == "not base64":
+        data = "T0x"
+        stored = left.store.load(SID)
+        stored.runtime_state["sidebar_documents"][0]["data"] = data
+        left.store.save(stored)
+    else:
+        monkeypatch.setattr(session_mod, "save_chat_attachment",
+                            full if why == "disk full" else lambda *a: None)
+    assert "has been opened" in _another(accounts, cloud, "document_viewer")
+    old, _new = left.docs()
+    assert (old["data"], old["path"]) == (data, LABEL)
+    assert "data" not in left.sent[0][0] and "data" in left.sent[0][1]
+
+
+@pytest.mark.parametrize("tool", ["document_viewer", "cloud_storage"])
+def test_a_file_written_for_a_list_that_was_not_saved_is_removed(accounts, left, cloud,
+                                                                 monkeypatch, tool):
+    """MUTATION, one per tool: leave it - red."""
+    def refused(*args, **kwargs):
+        assert any(left.folder.iterdir())
+        raise OSError("disk full")
+    monkeypatch.setattr(left.store, "save", refused)
+    assert "Could not save to session" in _another(accounts, cloud, tool)
+    assert list(left.folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_list_the_page_sends_keeps_the_older_bytes_too(accounts, web, monkeypatch, tmp_path, fails):
+    """The page names the document it was given and adds one. MUTATIONS: `as_stored` for a kept
+    entry - red (False); `as_stored` drops a kept entry's bytes - red (True)."""
+    with _bob(monkeypatch, tmp_path) as (ws, server):
+        _set(ws, {"name": "a.txt", "data": "YQ=="})
+        stored = server.session_mgr.load(SID)
+        stored.runtime_state["sidebar_documents"] = [
+            {"name": "Q1.pdf", "content": "old", "path": "Cloud (x): Q1.pdf", "data": "T0xE"}]
+        server.session_mgr.save(stored)
+        folder = tmp_path / "older"
+        folder.mkdir()
+        real = session_mod.save_chat_attachment
+        monkeypatch.setattr(session_mod, "get_session_attachments_dir", lambda *a, **k: folder)
+        monkeypatch.setattr(session_mod, "save_chat_attachment",
+                            lambda data, *a: None if fails and data == b"OLD" else real(data, *a))
+        given, = _reopened(ws)
+        assert "data" not in given
+        _set(ws, {"id": given["id"], "name": "Q1.pdf"}, {"name": "b.txt", "data": "Yg=="})
+        old, new = _stored(server)
+    assert new["name"] == "b.txt" and "data" not in new
+    if fails:
+        assert (old["data"], old["path"]) == ("T0xE", "Cloud (x): Q1.pdf")
+    else:
+        assert "data" not in old and Path(old["path"]).read_bytes() == b"OLD"
+    assert "kept" not in old and old["id"] == given["id"]
 
 
 @pytest.mark.parametrize("why", ["no folder", "disk full"])

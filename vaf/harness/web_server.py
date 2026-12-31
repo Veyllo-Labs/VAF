@@ -5,7 +5,7 @@ from vaf.startup_logger import log
 log("WebServer", "Module load started")
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect, Depends
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, Response
 from fastapi import HTTPException, Query
 from starlette.requests import Request
 import asyncio
@@ -40,6 +40,7 @@ import json
 from vaf.core.config import Config, is_admin_identity
 from vaf.core import inference_profile as _inference_profile
 from vaf.core.attachment_list import as_stored, document_id, match, with_ids
+from vaf.core.session import MAX_ATTACHMENT_BYTES, attachments_on_disk
 from vaf.core.channels import CHAT_SESSION_PREFIXES
 from vaf.core.channel_secrets import has_channel_secret
 from vaf import __version__
@@ -5376,7 +5377,9 @@ def _load_document(target, request: Request, want: str) -> tuple:
     return headers, document.data
 
 
-@router.get("/api/file/as-pdf")
+@router.get("/api/file/as-pdf", response_class=Response, responses={200: {
+    "description": "The pages as PDF",
+    "content": {"application/pdf": {"schema": dict(type="string", format="binary")}}}})
 async def get_file_as_pdf(request: Request, path: str = Query(..., description="Path to a .docx, .pptx, .xlsx, .odt, .ods or .odp to convert to PDF")):
     """The pages of an Office file as PDF, for an interface that shows an attachment of a chat
     opened again: the PDF made for the first view is not kept, and is made again here. Nothing
@@ -5402,16 +5405,34 @@ async def get_file_as_pdf(request: Request, path: str = Query(..., description="
             "code": "preview_unavailable",
             "message": "The document converter gave no result; open Update and Repair, or run "
                        "vaf repair."})
-    from fastapi.responses import Response
     from urllib.parse import quote
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": f"attachment; filename*=utf-8''{quote(target.stem + '.pdf')}",
         "Cache-Control": "no-store"})
 
 
+def _attachment_page_queue():
+    """The turns of `_pdf_of_file`, with the numbers of the converter's queue. One of its own:
+    the conversion inside a turn waits in `gotenberg`, and a thread may not hold two of one."""
+    from vaf import resource_queue
+    return resource_queue("attachment-page", slots=GOTENBERG_SLOTS,
+                          max_waiting=GOTENBERG_MAX_WAITING,
+                          max_waiting_per_key=GOTENBERG_MAX_WAITING_PER_KEY)
+
+
 def _pdf_of_file(target: Path, suffix: str, request: Request) -> bytes | None:
     """The PDF of the Office file at ``target``, made from the file that was judged: the
-    converters open what they are given by name, so they get a private copy. Blocking."""
+    converters open what they are given by name, so they get a private copy. Blocking.
+
+    The person's turn comes before the file is opened, and a request without one is refused
+    (QueueBusy) having cost nothing: up to 100 MB are read and copied here, and the package is
+    checked in this process."""
+    key = _request_scope(request)
+    with _attachment_page_queue().slot(key, deadline_s=GOTENBERG_WAIT_S):
+        return _pdf_of_file_now(target, suffix, request, key)
+
+
+def _pdf_of_file_now(target: Path, suffix: str, request: Request, key) -> bytes | None:
     import tempfile
 
     from vaf.core.office_package import read_at_most
@@ -5427,7 +5448,7 @@ def _pdf_of_file(target: Path, suffix: str, request: Request) -> bytes | None:
         refusal = _preview_refusal(copy.name, suffix)
         if refusal:
             raise HTTPException(status_code=422, detail=refusal)
-        return _office_pdf(copy.name, target.name, suffix, user_key=_request_scope(request))
+        return _office_pdf(copy.name, target.name, suffix, user_key=key)
     finally:
         try:
             os.unlink(copy.name)
@@ -12454,10 +12475,9 @@ def _spawn_attachment_index(manager, session_id: str, user_scope_id, contents: l
     return task
 
 
-# Per-file upload ceiling for chat attachments: 100 MB raw leaves the 200 MB
-# WebSocket frame (WS_MAX_SIZE_BYTES) headroom after base64's ~1.37x inflation.
-# The client gates before encoding with the same number.
-_MAX_ATTACH_BYTES = 100 * 1024 * 1024
+# Per-file upload ceiling for chat attachments, below the WebSocket frame
+# (WS_MAX_SIZE_BYTES).
+_MAX_ATTACH_BYTES = MAX_ATTACHMENT_BYTES
 
 
 def _discard_sidebar_uploads(contents, session_id, user_scope_id) -> int:
@@ -12521,7 +12541,8 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
     account. An entry that names one of those documents (`attachment_list.match`: by `id`, or by
     name when it has neither an id nor `data`) is answered with the stored fields and `kept`,
     without `data`: nothing is read, converted or saved again, and whatever else the client
-    says about it is ignored. An entry that names a document the chat no longer has is left out.
+    says about it is ignored. Only the bytes an older version stored in the chat itself are
+    saved as a file here (`attachments_on_disk`); when that fails the entry still has them. An entry that names a document the chat no longer has is left out.
 
     A client that knows no ids sends each document again as it was answered. An Office file
     shown as the PDF made of it so comes back as that PDF under its Office name: an entry of
@@ -12580,9 +12601,14 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
     kept_ids = {m.kept["id"] for m in matches if m.kept is not None}
     renderings = [doc for doc in stored
                   if doc.get("previewSha256") and doc["id"] not in kept_ids]
+    # Bytes an older version left in the chat become files; `data` stays where that failed.
+    on_disk, _written = await asyncio.to_thread(
+        attachments_on_disk, [m.kept for m in matches if m.kept is not None],
+        session_id, user_scope_id)
+    kept = iter(on_disk)
     for file_obj, meant in zip(files, matches):
         if meant.kept is not None:
-            results.append({**as_stored(meant.kept), "kept": True})
+            results.append({**next(kept), "kept": True})
             continue
         if not meant.new_id:
             log("WebServer", "sidebar_documents: left out an entry the chat no longer has")

@@ -73,8 +73,11 @@ def with_ids(documents: Any) -> list:
 
 def as_stored(entry: dict) -> dict:
     """An entry as a chat stores it: without the file's bytes, which can be 10-25 MB in the
-    chat's file, and without ``kept``, which says something about one answer only."""
-    return {key: value for key, value in entry.items() if key not in ("data", "kept")}
+    chat's file, and without ``kept``, which says something about one answer only. A ``kept``
+    entry that has bytes keeps them: they could not be saved as a file
+    (`session.attachments_on_disk`), so the chat has the only copy."""
+    left_out = ("kept",) if entry.get("kept") else ("data", "kept")
+    return {key: value for key, value in entry.items() if key not in left_out}
 
 
 @dataclass(frozen=True)

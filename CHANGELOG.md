@@ -125,10 +125,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `learn_document_start` takes one. `learn_started` and `learn_denied` name it too, and `learn_state` has
   it as `docId` (wire contract `3a608231fa24`). Existing interfaces keep working.
 - A file the agent shows from a connected cloud is saved in the chat's attachments folder instead of
-  inside the chat's own file, and is checked against the list of known dangerous files first.
+  inside the chat's own file, and is checked against the list of known dangerous files first. Like an
+  uploaded file, this copy stays in the folder when the chat is deleted. A file over 100 MB is not opened.
 - For interfaces built on VAF: `GET /api/file/as-pdf` answers an Office file as PDF
-  (wire contract `a1ed5f914590`). When the agent opens a document, `sidebar_documents_set` carries
-  `data` for that document only; load the others from their `path`.
+  (wire contract `8ff577b2bdf1`). When the agent opens a document, `sidebar_documents_set` carries
+  `data` for that document only. This affects an interface that drew the earlier documents from this
+  message: keep what you hold by `id`, or load them from their `path`.
 
 ### Fixed
 
@@ -222,7 +224,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   mixed up, also when one of them is opened from the workspace, and learning one no longer marks both.
   A document removed while the connection is down stays removed.
 - A PDF, Word, PowerPoint or OpenDocument attachment shows its pages again after the page is reloaded
-  or the chat is opened on another device. Before, only its text was shown.
+  or the chat is opened on another device. Before, only its text was shown. A report or a file from a
+  connected cloud that was opened before this version may still show its text until it is opened again;
+  remove the cloud file from the list first.
 - A workspace file that changed on disk is shown with its new content when you open it again. The browser
   could show it as it was before, and the agent then got the old content too.
 - The learn button of a document shows when the learning is finished. Before, it kept turning until the

@@ -123,7 +123,9 @@ def test_attachment_gates_share_the_number():
     """Client (before base64) and server (after decode) gate at the same 100 MB;
     a drifted pair silently re-opens the dropped-socket window between them."""
     server = (ROOT / "vaf" / "harness" / "web_server.py").read_bytes().decode("utf-8")
-    assert "_MAX_ATTACH_BYTES = 100 * 1024 * 1024" in server
+    assert "_MAX_ATTACH_BYTES = MAX_ATTACHMENT_BYTES" in server
+    from vaf.core.session import MAX_ATTACHMENT_BYTES
+    assert MAX_ATTACHMENT_BYTES == 100 * 1024 * 1024
     m = re.search(r"if len\(decoded_data\) > _MAX_ATTACH_BYTES:", server)
     assert m, "the server-side attachment gate is gone"
     page = (ROOT / "web" / "app" / "page.tsx").read_bytes().decode("utf-8")

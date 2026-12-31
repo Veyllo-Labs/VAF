@@ -316,7 +316,7 @@ def test_a_second_cloud_file_of_the_same_name_opens_too(monkeypatch):
             return True
 
         def get_file_metadata(self, file_id):
-            return SimpleNamespace(name=names.get(file_id, "plan.pdf"), is_folder=False,
+            return SimpleNamespace(name=names.get(file_id, "plan.pdf"), is_folder=False, size=0,
                                    mime_type="application/pdf")
 
         def download_file(self, file_id, path):

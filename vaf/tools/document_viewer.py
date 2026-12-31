@@ -137,7 +137,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
             from vaf.core.attachment_list import as_stored, document_id, with_ids
             from vaf.core.subagent_ipc import get_current_session_id
             from vaf.core.path_jail import PathEscape, describe_error
-            from vaf.core.session import SessionManager
+            from vaf.core.session import SessionManager, attachments_on_disk, discard_attachments
             from vaf.tools.librarian import LibrarianTool
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
@@ -169,6 +169,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
         if mime_type:
             new_doc["mimeType"] = mime_type
 
+        written = []
         try:
             session_mgr = SessionManager()
             # On a chat's first turn the file does not exist yet: it is created here, owned
@@ -182,10 +183,11 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
                 return f'Document "{name}" is already open in the Document Viewer (Anhänge).'
             # The bytes go to the chat's viewers once. The chat keeps the path, from which an
             # interface that opens it later loads the file (`GET /api/file`, `/as-pdf`).
-            others = [as_stored(d) for d in sidebar]
+            others, written = attachments_on_disk(sidebar, session_id, user_scope_id)
             session.runtime_state["sidebar_documents"] = [*others, as_stored(new_doc)]
             session_mgr.save(session, sync_state=False)
         except Exception as e:
+            discard_attachments(written)
             return f"Error: Could not save to session: {e}"
 
         if bool(Config.get("attachment_rag_enabled", False)):
@@ -201,8 +203,8 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
 
         # The chat's attachment list as stored, the new document with its bytes; the event's
         # copy is masked, the stored one not.
-        publish(None, "sidebar_documents_set", {"contents": [*others, new_doc]},
-                session_id=session_id)
+        publish(None, "sidebar_documents_set", {
+            "contents": [*map(as_stored, others), new_doc]}, session_id=session_id)
 
         return f"Document \"{name}\" has been opened in the Document Viewer (Anhänge). The user can see it in the right panel."
 

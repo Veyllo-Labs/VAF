@@ -573,7 +573,9 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   (`get_session_attachments_dir`) - and cloud-synced files need none either, because
   `cloud_storage` is a separate tool that never hands out an absolute `cloud_sync` path. A
   cloud file it shows in the Document Viewer (`show_in_viewer`) is saved like an upload, in the
-  attachments folder of the caller's own chat (`save_chat_attachment`), after the known-bad check.
+  attachments folder of the caller's own chat (`save_chat_attachment`), after the known-bad check
+  and only up to the upload limit of 100 MB. Like an upload, this copy is an ordinary file that stays
+  in the chat's folder when the chat is deleted.
   `analyze_image` sits under the same `read` jail (`file_access = "read"`): its
   `image_path` hands a file to the vision model, which is a read by another name, so it may
   name exactly the files `read_file` may and no others. It used to be held to the chat

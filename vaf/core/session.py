@@ -3004,6 +3004,12 @@ def get_session_attachments_dir(
     return target
 
 
+# The largest file a chat takes as an attachment. 100 MB raw leaves the web server's 200 MB
+# WebSocket frame headroom after base64's ~1.37x inflation; the web UI asks the same number
+# before it encodes.
+MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+
+
 def save_chat_attachment(data: bytes, name: str, suffix: str, session_id: Optional[str],
                          user_scope_id: Optional[str]) -> Optional[str]:
     """Saves a file attached to a chat in its attachments folder and returns the path, or None
@@ -3032,6 +3038,54 @@ def save_chat_attachment(data: bytes, name: str, suffix: str, session_id: Option
             discard_written(path, file)
             raise
     return str(path)
+
+
+def attachments_on_disk(entries: List[Dict[str, Any]], session_id: Optional[str],
+                        user_scope_id: Optional[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """The entries of a chat's attachment list (`attachment_list.with_ids`) without the bytes
+    older versions kept in them, and the files written for that, which the caller removes when
+    the list is not stored (`discard_attachments`).
+
+    Such an entry can hold the only copy: the ``path`` of a cloud file was a label, and a file
+    on this computer can be gone. Those bytes are saved with the chat first, and ``path`` names
+    the file. What cannot be saved, or is on the list of files known to be dangerous, stays in
+    the entry as it is."""
+    import base64
+    import logging
+    import os
+    from vaf.core.attachment_list import as_stored
+    from vaf.core.threat_db import refuse_known_bad
+    result, written = [], []
+    for entry in entries:
+        data, path = entry.get("data"), entry.get("path")
+        if data and not (isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)):
+            name = str(entry.get("name") or "")
+            try:
+                raw = base64.b64decode(data.split(",", 1)[-1], validate=True)
+                saved = None if refuse_known_bad(raw, filename=name, origin="web_chat") else (
+                    save_chat_attachment(raw, Path(name).stem, Path(name).suffix or ".bin",
+                                         session_id, user_scope_id))
+            except (AttributeError, ValueError, PathEscape, OSError) as e:
+                logging.getLogger(__name__).warning("the file of an attachment stays in its chat: %s", e)
+                saved = None
+            if not saved:
+                result.append(entry)
+                continue
+            written.append(saved)
+            entry = {**entry, "path": saved}
+        result.append(as_stored(entry))
+    return result, written
+
+
+def discard_attachments(paths: List[str]) -> None:
+    """Removes files saved for a list that was then not stored: no chat names them, so nobody
+    would find them again."""
+    import os
+    for path in paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def path_in_folder(path, folder) -> bool:

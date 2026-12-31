@@ -121,7 +121,8 @@ def _cloud(monkeypatch, tmp_path):
             return True
 
         def get_file_metadata(self, file_id):
-            return SimpleNamespace(name="plan.pdf", is_folder=False, mime_type="application/pdf")
+            return SimpleNamespace(name="plan.pdf", is_folder=False, size=8,
+                                   mime_type="application/pdf")
 
         def download_file(self, file_id, path):
             Path(path).write_bytes(b"%PDF-1.4")

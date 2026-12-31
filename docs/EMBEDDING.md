@@ -3354,7 +3354,7 @@ One model in one process, one speech container, one licence: when several people
 want it at once, somebody waits. `vaf.ResourceQueue` makes that wait fair and
 visible. It is the queue VAF's own speech lanes wait in, and so do the browser agent's
 runs on one Chromium (`browser:<container>`), the document preview in front of
-Gotenberg (`gotenberg`) and every workbook load (`workbook`, see "Reading and editing a
+Gotenberg (`gotenberg`), an attachment whose pages are made again (`attachment-page`) and every workbook load (`workbook`, see "Reading and editing a
 workbook").
 
 ```python

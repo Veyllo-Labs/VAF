@@ -918,16 +918,18 @@ def test_only_what_the_other_disk_does_not_have_is_left_out(lab, monkeypatch, ca
 @pytest.mark.skipif(not path_jail._DIR_FD, reason="needs folder handles")
 def test_a_deep_tree_is_moved_whole_or_not_at_all(lab, monkeypatch):
     """Two handles a level while it is copied, one while it is removed: what could be copied can
-    be removed."""
+    be removed. Room for 200 handles, so 250 levels do not fit and their path is still one macOS
+    takes (1024 characters)."""
     if not path_jail._DIR_FD:
         pytest.skip("needs folder handles")
     _another_disk(monkeypatch)
     top = lab.one / "top"
-    for levels, words in ((60, "Moved "), (900, "Error: ")):
+    for levels, words in ((60, "Moved "), (250, "Error: ")):
         path_jail.make_folder(str(top) + "/d" * levels)
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (min(1024, hard), hard))
+        used = max(int(fd) for fd in os.listdir("/dev/fd"))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(used + 200, hard), hard))
         try:
             said = _move(top, lab.two / "top", "admin")
         finally:

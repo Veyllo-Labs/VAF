@@ -4750,22 +4750,36 @@ async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Reques
 
 
 class _OpenFile:
-    """An open file where `FileResponse` takes a path. Starlette opens that path in three
-    places, and Python's ``open`` takes an integer file descriptor there as well: each of them
-    gets a descriptor of its own on this file, at the first byte, and closes it. A thread may
-    still ask for one while a cancelled answer closes the file, and the number of a closed file
-    is given to the next one opened: one lock keeps the two apart, and a closed file is an
-    error."""
+    """An open file where `FileResponse` takes a path. Starlette opens that path in one of
+    three places, once per answer, and Python's ``open`` takes an integer file descriptor there
+    as well: it gets one of its own on this file, at the first byte, and closes it. A thread
+    may still ask for one while a cancelled answer closes the file, and the number of a closed
+    file is given to the next one opened: one lock keeps the two apart, and a closed file is an
+    error.
+
+    On Windows one ``open`` asks twice, first whether the number is a console, and closes only
+    the one it gets last: a descriptor handed out is handed out again while it is open on this
+    file, so none is left behind, and the second question is answered also when the file was
+    closed in between."""
 
     def __init__(self, fh):
         self._fh = fh
+        self._file = os.fstat(fh.fileno())
+        self._fd = None
         self._lock = threading.Lock()
+
+    def _handed_out(self) -> bool:
+        try:
+            return self._fd is not None and os.path.samestat(os.fstat(self._fd), self._file)
+        except OSError:                         # `open` closed it
+            return False
 
     def __index__(self) -> int:
         with self._lock:
-            fd = os.dup(self._fh.fileno())      # ValueError when it is closed
-            os.lseek(fd, 0, os.SEEK_SET)
-            return fd
+            if not self._handed_out():
+                self._fd = os.dup(self._fh.fileno())    # ValueError when it is closed
+            os.lseek(self._fd, 0, os.SEEK_SET)
+            return self._fd
 
     def close(self) -> None:
         with self._lock:

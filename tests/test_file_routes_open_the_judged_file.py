@@ -14,6 +14,7 @@ mutation that turns it red."""
 import asyncio
 import gc
 import hashlib
+import operator
 import os
 import random
 import re
@@ -467,7 +468,35 @@ def test_a_client_that_goes_away_leaves_no_file_open(tmp_path, how, asked):
     assert _descriptors() <= before
 
 
-def test_an_answer_that_ends_waits_for_a_thread_that_opens_its_file(tmp_path, monkeypatch):
+def _open_asking_twice(file, *args, **kwargs):
+    """Python's ``open`` as on Windows: the number is asked for once more, before, to see
+    whether it is a console."""
+    if hasattr(file, "__index__"):
+        operator.index(file)
+    return open(file, *args, **kwargs)
+
+
+@pytest.mark.parametrize("asked", [{}, {"range": "bytes=70000-"}, {"range": "bytes=0-9,90000-"}],
+                         ids=["whole", "range", "ranges"])
+def test_an_open_that_asks_twice_leaves_no_file_open(tmp_path, monkeypatch, asked):
+    """On Windows a file that is still open cannot be removed. MUTATION: a new descriptor for
+    every question - red."""
+    import anyio._core._fileio as fileio
+    monkeypatch.setattr(fileio, "open", _open_asking_twice, raising=False)
+    path = tmp_path / "f.bin"
+    path.write_bytes(os.urandom(100_000))
+    real, copies = os.dup, []
+    monkeypatch.setattr(os, "dup", lambda fd: copies.append(real(fd)) or copies[-1])
+    ours, theirs = _both(path, _scope(asked))
+    assert ours == theirs
+    assert len(copies) == 1
+    with pytest.raises(OSError):
+        os.fstat(copies[0])
+    path.unlink()
+
+
+@pytest.mark.parametrize("opens", [open, _open_asking_twice], ids=["asks", "asks twice"])
+def test_an_answer_that_ends_waits_for_a_thread_that_opens_its_file(tmp_path, monkeypatch, opens):
     """The answer ends between the question for the file's number and the copy of that number,
     and another file is opened then. MUTATION: `_OpenFile` without its lock, or an answer that
     closes the file past it - red."""
@@ -490,7 +519,7 @@ def test_an_answer_that_ends_waits_for_a_thread_that_opens_its_file(tmp_path, mo
         return real(number)
     monkeypatch.setattr(os, "dup", dup)
     try:
-        with open(answer.path, "rb") as copy:
+        with opens(answer.path, "rb") as copy:
             assert copy.read() == MINE.encode()
         ends.join(10)
         assert not ends.is_alive() and fh.closed

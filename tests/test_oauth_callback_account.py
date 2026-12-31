@@ -141,6 +141,32 @@ def test_an_account_that_ends_during_the_exchange_keeps_nothing(callbacks, monke
     assert listed == ["other@example.com"] + ([] if ends else [here])
 
 
+@pytest.mark.parametrize("which, key", [("github", "github_config_by_user"), ("cloud", "cloud_config_by_user")])
+@pytest.mark.parametrize("name_stands", [True, False])
+def test_the_entry_of_a_new_account_of_the_name_stays(callbacks, monkeypatch, tmp_path, which, key, name_stands):
+    """These lists are kept by name. The name was given again during the exchange, and the new account
+    connected the same account there: its entry stays as it was. MUTATION: always remove the entry -
+    red; never remove it - red; leave what the callback wrote - red."""
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    module = callbacks[which]
+    theirs = {"account_id": "a@example.com", "login": "theirs", "allow_write": False, "sync_enabled": False}
+    Config.save({**Config.load(), "local_admin_username": "olga", key: {"alice": {"accounts": [theirs]}}})
+    rows = [{"username": "alice", "user_scope_id": SCOPE, "active": True, "role": "user"}]
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: rows)
+
+    def exchange(*_a, **_k):
+        rows[0] = {**rows[0], "username": "Alice" if name_stands else "bob", "user_scope_id": SCOPE[:-1] + "2"}
+        return {"account_id": "a@example.com", "allow_write": True}
+    gone = []
+    monkeypatch.setattr(module, "exchange_code_for_tokens", exchange)
+    monkeypatch.setattr(module, f"delete_{which}_credentials", lambda *a, **k: gone.append(k["user_scope_id"]))
+    with pytest.raises(HTTPException):
+        _call(module)
+    assert gone == [SCOPE]
+    assert Config.get(key)["alice"]["accounts"] == ([theirs] if name_stands else [])
+
+
 def test_every_callback_route_asks():
     """A fifth provider's callback needs its case above. MUTATION: add such a route - red."""
     from pathlib import Path

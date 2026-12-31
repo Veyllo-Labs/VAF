@@ -259,6 +259,7 @@ async def oauth_callback(
 
         gc = _get_github_config(username)
         accounts = list(gc.get("accounts") or [])
+        before = next((dict(a) for a in accounts if a.get("account_id") == account_id), None)
         found = False
         for acc in accounts:
             if acc.get("account_id") == account_id:
@@ -281,7 +282,7 @@ async def oauth_callback(
 
         def forget() -> None:
             without_account(_get_github_config(username), account_id,
-                            lambda c: _save_github_config(c, username))
+                            lambda c: _save_github_config(c, username), name=username, before=before)
             delete_github_credentials(account_id, username=cred_username, user_scope_id=cred_scope)
         await undo_if_account_gone(state_scope, forget)
         return _redirect_success(account_id, redirect_base)

@@ -258,6 +258,7 @@ async def oauth_callback(
         # Add account to config
         cc = _get_cloud_config(username)
         accounts: List[Dict[str, Any]] = list(cc.get("accounts") or [])
+        before = next((dict(a) for a in accounts if a.get("account_id") == account_id), None)
 
         # Update existing or add new
         found = False
@@ -289,7 +290,7 @@ async def oauth_callback(
 
         def forget() -> None:
             without_account(_get_cloud_config(username), account_id,
-                            lambda c: _save_cloud_config(c, username))
+                            lambda c: _save_cloud_config(c, username), name=username, before=before)
             delete_cloud_credentials(account_id, provider, username=cred_username,
                                      user_scope_id=state_scope)
         await undo_if_account_gone(state_scope, forget)

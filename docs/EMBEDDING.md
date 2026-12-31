@@ -4315,6 +4315,9 @@ vaf.resume_account_ends()                        # once, when your application s
   of the connections listed there. A step that fails is in `left` and does not raise.
   An account that still stands does (`AccountEndError`), and then nothing was changed: it is not
   revoked either.
+- **`leave()`** on what `begin_account_end` returned: call it instead of `withdraw()` when you
+  cannot tell whether your account row is gone. The record stays, and `resume_account_ends`
+  decides when your directory answers again.
 - **`resume_account_ends()`** finishes what a crash or a failed step left, and withdraws a record
   whose account still stands once the process that began it is gone. While that process runs, the
   account row may still go, so the record stays and counts as unfinished. It returns how many are still unfinished. It needs the directory

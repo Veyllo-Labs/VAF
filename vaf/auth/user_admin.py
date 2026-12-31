@@ -416,6 +416,7 @@ async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]
             # The next start asks the store again and withdraws or finishes the record.
             logger.warning("Whether an account still stands could not be checked: %s",
                            describe_error(e))
+        end.leave()
         raise
     from vaf.auth.permissions import invalidate_permissions_cache
     from vaf.core import revocation

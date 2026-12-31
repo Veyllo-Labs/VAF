@@ -1020,15 +1020,16 @@ def test_a_turn_count_that_cannot_be_removed_stops_nothing(world, monkeypatch):
 def test_a_chat_the_machine_owner_was_given(world):
     """Every start of the server writes the machine owner into the chats without an owner. One with
     the ended account's name in it and in its id is still that account's; one sign alone is not
-    enough. MUTATION: leave everything the machine owner has - red; go by one of the two names -
-    red; put it into the machine owner's archive - red."""
+    enough, and a standing account whose name begins the same way changes nothing. MUTATION: leave everything the machine owner has - red; go by one of the two names -
+    red; put it into the machine owner's archive - red; go by the beginning of a standing
+    account's id - red."""
     from vaf.core.config import get_local_admin_scope_id
     from vaf.core.session import SessionManager, default_sessions_dir
     base, owner = default_sessions_dir(), str(get_local_admin_scope_id())
     alice = world.add("alice")
     world.add("alice_b")
     for sid, name in (("whatsapp_alice_2", "alice"), ("whatsapp_alice_3", "olga"),
-                      ("telegram_77", "alice"), ("whatsapp_alice_b_1", "alice")):
+                      ("telegram_77", "alice"), ("whatsapp_alice_b_1", "alice_b")):
         _save_chat(sid, "", name, sid)
     assert SessionManager(str(base)).claim_unscoped(owner) == 4
     world.delete("alice")
@@ -1036,6 +1037,36 @@ def test_a_chat_the_machine_owner_was_given(world):
         "whatsapp_alice_3", "telegram_77", "whatsapp_alice_b_1"}
     assert [p.relative_to(base).parts for p in (base / "archive").rglob("*.json")] == [
         ("archive", alice, "no-owner", "whatsapp_alice_2.json")]
+    ended = world.scope("alice_b")
+    world.add("alice")
+    world.delete("alice_b")
+    assert (base / "archive" / ended / "no-owner" / "whatsapp_alice_b_1.json").exists()
+
+
+def test_a_chat_is_not_moved_while_it_is_rewritten(world):
+    """A repair at the start reads a chat and writes it back; a move in between would leave it at
+    both places. MUTATION: do not take the lock of the rewrites - red."""
+    import threading
+    from vaf.core.session import CHAT_REWRITE_LOCK, default_sessions_dir
+    path = default_sessions_dir() / "whatsapp_alice_1.json"
+    alice = world.add("alice")
+    _save_chat(path.stem, alice, "alice", "hers")
+    end = account_end.begin_account_end(alice, "alice")
+    world.drop_row("alice")
+    standing, moving, done = [("bob", world.scope("bob"))], [], []
+    real = account_end._set_chats_aside
+    account_end._set_chats_aside = lambda *a: moving.append(1) or real(*a)
+    try:
+        with CHAT_REWRITE_LOCK:
+            thread = threading.Thread(target=lambda: done.append(end.finish(standing)))
+            thread.start()
+            assert timing.wait_until(lambda: moving)
+            timing.settle(0.3)
+            assert path.exists() and not done
+        thread.join(20)
+    finally:
+        account_end._set_chats_aside = real
+    assert done and not path.exists()
 
 
 @pytest.mark.parametrize("ended", ["deleted", "gone without a record"])
@@ -1473,14 +1504,19 @@ def test_a_new_account_and_its_name_are_one_step(world, monkeypatch):
     names again under it - red."""
     import threading
     waited, results = [], {}
+    # The store of these tests is one connection, which two threads must not use at once: the
+    # other side gets a list that is replaced when the commit is through.
+    rows = _directory(world.h.engine)
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: list(rows))
 
     def other():
         try:
-            account_end.free_the_name("al.ice", [(r["username"], r["user_scope_id"])
-                                                 for r in _directory(world.h.engine)])
+            account_end.free_the_name("al.ice", [(r["username"], r["user_scope_id"]) for r in rows])
             results["al.ice"] = "free"
         except account_end.NameTaken:
             results["al.ice"] = "taken"
+        except BaseException as e:                                        # noqa: BLE001
+            results["al.ice"] = repr(e)
     real = AsyncSessionShim.commit
 
     async def commit(self):
@@ -1489,6 +1525,7 @@ def test_a_new_account_and_its_name_are_one_step(world, monkeypatch):
         await asyncio.to_thread(thread.join, 0.5)
         waited.append(thread.is_alive())
         await real(self)
+        rows[:] = _directory(world.h.engine)
         threads.append(thread)
     threads = []
     monkeypatch.setattr(AsyncSessionShim, "commit", commit)
@@ -1581,6 +1618,25 @@ def test_a_row_that_cannot_be_deleted_withdraws_the_record(world, monkeypatch):
         world.delete("alice")
     assert world.row("alice") is not None and (world.app_users / "alice" / "soul.md").exists()
     assert account_end.ended_accounts() == []
+
+
+def test_a_failed_deletion_nobody_can_check_is_decided_later(world, monkeypatch):
+    """The commit fails and so does the look at the accounts. The deletion is over, so the next look
+    withdraws its record, in the same process too. MUTATION: keep it as running - red."""
+    from fastapi import HTTPException
+    world.add("alice")
+    _put(world.app_users, "alice", "hers")
+
+    async def refuse(*_a):
+        raise RuntimeError("the store is gone")
+    with monkeypatch.context() as m:
+        m.setattr(AsyncSessionShim, "commit", refuse)
+        m.setattr(AsyncSessionShim, "rollback", refuse, raising=False)
+        with pytest.raises(HTTPException):
+            world.delete("alice")
+    assert [e["state"] for e in account_end.ended_accounts()] == ["ending"]
+    assert account_end.resume_account_ends() == 0 and account_end.ended_accounts() == []
+    assert (world.app_users / "alice" / "soul.md").exists()
 
 
 def test_a_config_that_cannot_be_read_stops_the_deletion(world):

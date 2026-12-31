@@ -893,8 +893,7 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str,
             # The server gives a chat without an owner to the machine owner
             # (`SessionManager.claim_unscoped`). The name inside and the name in the id still
             # say whose it was.
-            claimed = (_same_scope(owner, standing[0].scope) and its_name and its_id
-                       and not key.startswith(others))
+            claimed = _same_scope(owner, standing[0].scope) and its_name and its_id
             return "" if claimed else None
         if _same_scope(owner, scope) or its_name:
             return owner
@@ -978,6 +977,11 @@ class AccountEnd:
         with names_held():
             entries = _load()
             _save([e for e in entries if e["id"] != self.id])
+        _begun.discard(self.id)
+
+    def leave(self) -> None:
+        """Whether the account row is gone cannot be told now. The record stays, and the next
+        `resume_account_ends` finishes or withdraws it, also in this process."""
         _begun.discard(self.id)
 
     def finish(self, accounts: Optional[Iterable[Tuple[str, str]]] = None) -> Dict[str, Any]:

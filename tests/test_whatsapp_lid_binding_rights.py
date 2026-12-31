@@ -377,12 +377,21 @@ BOB_ENTRY = {"phone_number": "+491700000088", "user_scope_id": BOB_SCOPE, "vaf_u
 def test_a_non_admin_removes_only_their_own_entry_for_a_shared_number(cfg):
     """P4. MUTATION: the old first-match check restored (the admin's entry goes too)."""
     cfg["whatsapp_config"]["whitelist"] = [ALICE_ENTRY, ADMIN_ENTRY, BOB_ENTRY]
-    assert _remove(ALICE, ADMIN_PHONE)["whitelist_count"] == 2
+    assert _remove(ALICE, ADMIN_PHONE)["whitelist_count"] == 0
     assert cfg["whatsapp_config"]["whitelist"] == [ADMIN_ENTRY, BOB_ENTRY]
-    with pytest.raises(HTTPException) as err:
-        _remove(ALICE, BOB_ENTRY["phone_number"])
-    assert err.value.status_code == 403
-    assert cfg["whatsapp_config"]["whitelist"] == [ADMIN_ENTRY, BOB_ENTRY]
+
+
+def test_a_non_admin_cannot_ask_whether_a_number_is_registered(cfg):
+    """The same answer for another account's number and for one nobody registered, and nothing is
+    written or recorded. MUTATION: a 403 for a number only others carry, or the count of the whole
+    list instead of the caller's own - red."""
+    cfg["whatsapp_config"]["whitelist"] = [ADMIN_ENTRY, BOB_ENTRY]
+    assert _remove(ALICE, BOB_ENTRY["phone_number"]) == _remove(ALICE, "+491700000077")
+    cfg["whatsapp_config"]["whitelist"] = [ADMIN_ENTRY]
+    others = _remove(ALICE, BOB_ENTRY["phone_number"])
+    cfg["whatsapp_config"]["whitelist"] = [ADMIN_ENTRY, BOB_ENTRY]
+    assert _remove(ALICE, BOB_ENTRY["phone_number"]) == others
+    assert cfg["whatsapp_config"]["whitelist"] == [ADMIN_ENTRY, BOB_ENTRY] and cfg.events == []
 
 
 def test_an_admin_removes_every_entry_with_the_number(cfg):

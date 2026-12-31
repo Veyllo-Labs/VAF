@@ -383,9 +383,9 @@ def refile_whatsapp_owner_numbers() -> List[Dict[str, str]]:
 
     Named boundaries:
     - A deleted account whose name was later given to a new account: an entry an admin
-      registered for the old one moves to the new one; the entry carries no date to tell them
-      apart. The bridge's reply check already admitted that number for the new account by
-      name. The `channel_paired` event names it, and an admin removes it.
+      registered for the old one, still filed under the admin's scope, moves to the new one;
+      the entry carries no date to tell them apart. The `channel_paired` event names it, and
+      an admin removes it.
     - Not moved: an entry under a non-admin's scope with another account's name (a hand edit
       of unknown intent), an entry under the scope of an account that is no longer an admin,
       an entry under the ambiguous name "admin", one whose name matches two accounts only by
@@ -394,9 +394,8 @@ def refile_whatsapp_owner_numbers() -> List[Dict[str, str]]:
       the WebSocket settings save in `web_server.py`) reads the config outside the lock and
       writes back the whitelist it read, so a move made in between returns to its old place
       while the log says "moved"; the next bridge start moves it again and logs it again. No
-      number is lost or filed anywhere new. `whatsapp_bridge._drop_self_number_from_whitelist`
-      writes without the lock too. Both are every out-of-request writer's race, not this
-      pass's, and are not closed here.
+      number is lost or filed anywhere new. It is that save's race, not this pass's, and is
+      not closed here.
     """
     try:
         return _refile_whatsapp_owner_numbers()

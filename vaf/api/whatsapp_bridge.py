@@ -1859,22 +1859,19 @@ def _drop_self_number_from_whitelist(username: str, user_scope_id: str, self_pho
     number (the wizard did it automatically). That entry can never be right now: the linked
     account is the agent, and a message from it is dropped. Remove it once, say so."""
     try:
-        cfg = Config.load()
-        wc = cfg.get("whatsapp_config") or {}
-        if not isinstance(wc, dict):
-            return
-        whitelist = list(wc.get("whitelist") or [])
+        from vaf.core.channel_pairing import _whatsapp_whitelist
         self_digits = _phone_digits_canonical(self_phone)
-        keep = [
-            e for e in whitelist
-            if not (isinstance(e, dict) and _phone_digits_canonical(str(e.get("phone_number") or "")) == self_digits)
-        ]
-        if len(keep) == len(whitelist):
-            return
-        wc = dict(wc)
-        wc["whitelist"] = keep
-        cfg["whatsapp_config"] = wc
-        Config.save(cfg)
+        with Config._locked():  # from load to save, so no other write in between is lost
+            cfg = Config.load()
+            wc, whitelist = _whatsapp_whitelist(cfg)
+            keep = [
+                e for e in whitelist
+                if not (isinstance(e, dict) and _phone_digits_canonical(str(e.get("phone_number") or "")) == self_digits)
+            ]
+            if len(keep) == len(whitelist):
+                return
+            cfg["whatsapp_config"] = {**wc, "whitelist": keep}
+            Config.save(cfg)
         logger.warning("WhatsApp: removed the agent's own number %s from the whitelist for %s", self_phone, username)
         try:
             from vaf.core.log_helper import log_whatsapp_inbound

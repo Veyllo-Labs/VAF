@@ -1497,42 +1497,38 @@ def _begin_link_flow(username: str, user_scope_id: Any) -> str:
 
 @router.post("/whitelist/remove")
 async def remove_whitelist_entry(request: Request, body: WhitelistAddRequest):
-    """Remove a whitelist entry by phone number. Non-admins can only remove their own entry."""
+    """Remove the owner entries that carry this number: every one for an admin, the caller's own
+    for everybody else. For a number the caller did not register the answer is the same whether
+    another account registered it or nobody did, so nobody learns here which numbers are
+    registered; `whitelist_count` counts the entries the caller may see."""
     phone = (body.phone_number or "").strip()
     if not phone:
         raise HTTPException(status_code=400, detail="phone_number required")
     is_admin = caller_is_admin(request)
     user_info = get_current_vaf_user(request)
     user_scope_id = user_info.get("user_scope_id")
-    config = Config.load()
-    wc = config.get("whatsapp_config") or {}
-    if not isinstance(wc, dict):
-        wc = {}
-    whitelist = list(wc.get("whitelist") or [])
 
-    def _carries(e) -> bool:
-        return isinstance(e, dict) and str(e.get("phone_number", "")).strip() == phone
-
-    if is_admin:
-        removes = _carries
-    else:
+    def removes(e) -> bool:
         # A non-admin removes their OWN entries for the number and nothing else. Two accounts
         # may register the same number; the check used to authorise by the first entry that
         # carried it and then remove every one, so an account removed the admin's owner entry.
-        def removes(e) -> bool:
-            return _carries(e) and str(e.get("user_scope_id")) == str(user_scope_id)
+        return (isinstance(e, dict) and str(e.get("phone_number", "")).strip() == phone
+                and (is_admin or str(e.get("user_scope_id")) == str(user_scope_id)))
 
-        if any(_carries(e) for e in whitelist) and not any(removes(e) for e in whitelist):
-            raise HTTPException(status_code=403, detail="You can only remove your own whitelist entry.")
-    before = len(whitelist)
-    whitelist = [e for e in whitelist if not removes(e)]
-    wc["whitelist"] = whitelist
-    config["whatsapp_config"] = wc
-    Config.save(config)
-    if len(whitelist) < before:
+    from vaf.core.channel_pairing import _whatsapp_whitelist
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        wc, whitelist = _whatsapp_whitelist(config)
+        kept = [e for e in whitelist if not removes(e)]
+        removed = len(kept) < len(whitelist)
+        if removed:
+            config["whatsapp_config"] = {**wc, "whitelist": kept}
+            Config.save(config)
+    if removed:
         log_security_event("channel_unpaired", channel="whatsapp", username=str(user_info.get("username") or ""),
                            path=phone, detail=f"owner {phone}")
-    return {"status": "removed", "message": "Whitelist entry removed.", "whitelist_count": len(whitelist)}
+    return {"status": "removed", "message": "Whitelist entry removed.",
+            "whitelist_count": len(_visible_whitelist(request, user_scope_id))}
 
 
 @router.post("/whitelist/add")
@@ -1647,26 +1643,27 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
     else:
         who = get_current_vaf_user(request)
         scope = who["user_scope_id"]
-    config = Config.load()
-    wc = config.get("whatsapp_config") or {}
-    wc = dict(wc) if isinstance(wc, dict) else {}
-    if scope is None:
-        shared = wc.get("lid_to_e164") if isinstance(wc.get("lid_to_e164"), dict) else {}
-        previous = str(shared.get(lid_jid) or "").strip()
-        wc["lid_to_e164"] = bind_whatsapp_lid(shared, lid_jid, phone)
-    else:
-        by_scope = dict(wc.get("lid_to_e164_by_scope") or {}) if isinstance(wc.get("lid_to_e164_by_scope"), dict) else {}
-        own = dict(by_scope.get(scope) or {}) if isinstance(by_scope.get(scope), dict) else {}
-        if lid_jid not in own and len(own) >= LID_BINDINGS_PER_ACCOUNT:
-            raise HTTPException(
-                status_code=409,
-                detail=f"This account already has {LID_BINDINGS_PER_ACCOUNT} assigned chats. Ask an admin to assign this one.",
-            )
-        previous = str(own.get(lid_jid) or "").strip()
-        by_scope[scope] = bind_whatsapp_lid(own, lid_jid, phone)
-        wc["lid_to_e164_by_scope"] = by_scope
-    config["whatsapp_config"] = wc
-    Config.save(config)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        wc = config.get("whatsapp_config") or {}
+        wc = dict(wc) if isinstance(wc, dict) else {}
+        if scope is None:
+            shared = wc.get("lid_to_e164") if isinstance(wc.get("lid_to_e164"), dict) else {}
+            previous = str(shared.get(lid_jid) or "").strip()
+            wc["lid_to_e164"] = bind_whatsapp_lid(shared, lid_jid, phone)
+        else:
+            by_scope = dict(wc.get("lid_to_e164_by_scope") or {}) if isinstance(wc.get("lid_to_e164_by_scope"), dict) else {}
+            own = dict(by_scope.get(scope) or {}) if isinstance(by_scope.get(scope), dict) else {}
+            if lid_jid not in own and len(own) >= LID_BINDINGS_PER_ACCOUNT:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"This account already has {LID_BINDINGS_PER_ACCOUNT} assigned chats. Ask an admin to assign this one.",
+                )
+            previous = str(own.get(lid_jid) or "").strip()
+            by_scope[scope] = bind_whatsapp_lid(own, lid_jid, phone)
+            wc["lid_to_e164_by_scope"] = by_scope
+        config["whatsapp_config"] = wc
+        Config.save(config)
     # Binding a LID chat to an allowed number gives that chat the number's access; the
     # same binding written again changes nothing and records nothing. `path` is the LID, so
     # the log names who made each binding.

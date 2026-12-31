@@ -95,7 +95,8 @@ def house(world, monkeypatch, tmp_path):                                        
     for name, root in data_stores.roots().items():
         assert str(root).startswith(str(tmp_path)), f"{name} lies outside the scratch folder"
     monkeypatch.setattr(subagent_ipc, "_ipc_instance", None)
-    from vaf.core import browser_pool, environments, main_persistence
+    from vaf.core import browser_pool, environments, log_helper, main_persistence
+    log_helper.set_log_scope("")                # an earlier test can have left its account bound
     monkeypatch.setattr(main_persistence, "store_dir", lambda: world.vaf / "main")
     monkeypatch.setattr(environments, "_manager", environments.EnvironmentManager())
     monkeypatch.setattr(browser_pool, "_pool", browser_pool.BrowserPool(), raising=False)

@@ -1133,8 +1133,9 @@ def deliver_to_main_messenger(
     on the same channel ("report.pdf could not be sent: ..."), which is recorded like the
     message. A long Telegram text that breaks off after its first parts is told the same way, with
     the last words that arrived (`Delivery.text_cut`), and the history holds what arrived; when
-    that note does not go out either, it becomes a notification in the web UI. Only a document that may have arrived (`Delivery.file_unconfirmed`: uploaded, and no
-    answer came) is reported to the caller alone.
+    that note does not go out either, it becomes a notification in the web UI. Only a document
+    that may have arrived (`Delivery.file_unconfirmed`: uploaded, and no answer came) is reported
+    to the caller alone.
 
     ``text`` may be EMPTY when ``file_path`` names an existing file: the delivery is then
     attachment-only - the document goes out as the only message (filename caption) and its
@@ -1175,7 +1176,7 @@ def deliver_to_main_messenger(
 
 def _via_telegram(chat_id: str, with_file: bool) -> "tuple[Callable, Callable]":
     from vaf.core.telegram_reply import has_telegram_reply_callback, send_telegram_reply
-    from vaf.core.telegram_send import send_telegram_message
+    from vaf.core.telegram_send import TEXT_BEFORE_FILE_S, send_telegram_message
 
     def send_text(text: str) -> bool:
         if not with_file:
@@ -1184,7 +1185,7 @@ def _via_telegram(chat_id: str, with_file: bool) -> "tuple[Callable, Callable]":
         # no open file waits there, and its text cannot arrive after the document. A bridge
         # that is switched off (no callback) sends nothing, as for a text alone.
         return has_telegram_reply_callback() and send_telegram_message(
-            chat_id, text, raise_unclear=True)[0]
+            chat_id, text, raise_unclear=True, stop_after_s=TEXT_BEFORE_FILE_S)[0]
 
     def send_file(caption: str, file: OutgoingFile) -> str:
         if not has_telegram_reply_callback():
@@ -1353,11 +1354,11 @@ def _tell_text_cut(cut: PartlySent, tell: Callable, user_scope_id: Any) -> None:
     """The person reads up to where a text that broke off arrived: an unattended run has nobody
     else to tell them. In the web UI when the channel does not take the note either."""
     if cut.unclear:
-        note = (f'The message above may be incomplete after "{cut.until}". If something is '
-                "missing, ask me for it.")
+        note = (f'My long text may have arrived only up to "{cut.until}". Please check where it '
+                "ends and ask me for the rest.")
     else:
-        note = (f'The message above is incomplete. It arrived up to "{cut.until}". If the rest '
-                "does not follow, ask me for it.")
+        note = (f'My long text is incomplete. It arrived up to "{cut.until}". If the rest does not '
+                "follow, ask me for it.")
     if tell(note):
         return
     try:

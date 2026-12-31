@@ -29,6 +29,7 @@ from contextlib import nullcontext
 from typing import Any, Dict, Optional, Tuple
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile, PartlySent
 from vaf.core.whatsapp_send import chunk_whatsapp_text
@@ -128,12 +129,13 @@ def without_token(text: Any, bot_token: str) -> str:
     return out
 
 
-#: The most one text waits in all when Telegram asks for a pause, and the seconds after which no
-#: further part of it starts. The part that runs then may take two tries of 20 s and the pause;
-#: with the 105 s of the largest upload and a note taken at the first try (20 s) that is 220 s,
-#: inside the 240 s of a `send_to_user` call with a file (`SendToUserTool.budget_seconds`).
+#: The most one text waits in all when Telegram asks for a pause.
 _WAIT_LIMIT = 10.0
-_TEXT_LIMIT_S = 45.0
+#: The seconds after which no further part of a text starts that a file waits behind. The part
+#: that runs then may take two tries of 20 s and the pause; with two uploads of the largest file
+#: (105 s each, the second when its caption's markup is refused) and a note of 20 s about the text
+#: and about the file, a `send_to_user` call takes about 345 s (`SendToUserTool.budget_seconds`).
+TEXT_BEFORE_FILE_S = 45.0
 #: The seconds one sendMessage has to connect, and again for the answer.
 _PART_TIMEOUT = 10
 
@@ -157,16 +159,29 @@ def _post_part(url: str, chat_id: str, part: str):
     return resp
 
 
-def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
+def _may_have_arrived(error: Exception) -> bool:
+    """Whether a request that raised ``error`` may have reached Telegram: it was sent, and the
+    answer did not come or broke off. False when no connection was made."""
+    if isinstance(error, requests.exceptions.ChunkedEncodingError):
+        return True
+    if isinstance(error, (requests.ConnectTimeout, requests.exceptions.ProxyError)):
+        return False
+    reason = getattr(error.args[0] if error.args else None, "reason", None)
+    return (isinstance(error, (requests.ConnectionError, requests.ReadTimeout))
+            and not isinstance(reason, NewConnectionError))
+
+
+def post_text(bot_token: str, chat_id: str, text: str, *,
+              stop_after_s: Optional[float] = None) -> Tuple[bool, str]:
     """sendMessage, formatted when the text carries markup, and once more as plain text when
     Telegram cannot parse the markup. A text over TEXT_LIMIT goes out in parts, in order; the
     first part that fails ends it. A part Telegram puts off (429) is sent once more after the
     pause it names, when that is at most _WAIT_LIMIT, and no further part starts after
-    _TEXT_LIMIT_S. ``(True, "")`` on success, else
+    ``stop_after_s`` when that is given. ``(True, "")`` on success, else
     ``(False, reason)``: ``"<status> <body>"`` (the body cut at 200 characters) or the
     exception's text, with the bot token taken out of it. Raises `PartlySent` with that reason
     when parts before the failed one arrived; it is ``unclear`` when the failed one was sent and
-    no answer came in time.
+    its answer never came (`_may_have_arrived`).
     NAMED BOUNDARY: a first part without an answer is a plain failure, as every short text is.
     The caller then reports or repeats it, and a second copy is better than a lost message."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendMessage"
@@ -176,7 +191,7 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
     end, spare, unclear, started = 0, _WAIT_LIMIT, False, time.monotonic()
     try:
         for part in chunk_whatsapp_text(text, TEXT_LIMIT) or [""]:
-            if end and time.monotonic() - started > _TEXT_LIMIT_S:
+            if end and stop_after_s is not None and time.monotonic() - started > stop_after_s:
                 error = "it took too long"
                 break
             resp = _post_part(url, chat_id, part)
@@ -192,7 +207,7 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
         else:
             return True, ""
     except Exception as e:
-        error, unclear = without_token(e, bot_token), isinstance(e, requests.ReadTimeout)
+        error, unclear = without_token(e, bot_token), _may_have_arrived(e)
     if end:
         raise PartlySent(text[:end], error, unclear)
     return False, error
@@ -201,8 +216,8 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
 def _upload_timeout(size: int) -> Tuple[float, float]:
     """The seconds for a document of ``size`` bytes: to connect and upload it, and then for the
     answer (urllib3 uploads under the connect timeout). 30 s and one more per MiB, at most 75:
-    105 s together with the answer, inside the 120 s a tool call has by default. `_WAIT_LIMIT`
-    adds up the call that sends a text before it. At the 50 MB limit that asks for about
+    105 s together with the answer, inside the 120 s a tool call has by default.
+    `TEXT_BEFORE_FILE_S` adds up the call that sends a text before it. At the 50 MB limit that asks for about
     5.5 Mbit/s of upload."""
     return min(75.0, 30.0 + size / (1024 * 1024)), 30.0
 
@@ -352,6 +367,7 @@ def send_telegram_message(
     voice_lang: Optional[str] = None,
     file_path: "str | OutgoingFile | None" = None,
     raise_unclear: bool = False,
+    stop_after_s: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """
     Send a Telegram message directly via Bot API without relying on the in-process
@@ -365,6 +381,8 @@ def send_telegram_message(
     may have arrived, and a long text can break off after its first parts. Both answer
     ``(False, reason)``; with ``raise_unclear=True`` they raise `ArrivalUnknown` and
     `PartlySent` (`vaf.core.outgoing_file`) instead, for a caller that must not repeat them.
+    ``stop_after_s``: a long text starts no further part after that many seconds and counts as
+    broken off, for a caller with a deadline.
     """
     from vaf.core.channel_secrets import channel_secret
     from vaf.core.config import Config
@@ -399,7 +417,7 @@ def send_telegram_message(
                 return True, ""
             return False, "Telegram sendVoice failed"
 
-        ok, error = post_text(bot_token, chat_id, text)
+        ok, error = post_text(bot_token, chat_id, text, stop_after_s=stop_after_s)
         if ok:
             _log(f"DIRECT ok chat_id={chat_id}")
             return True, ""

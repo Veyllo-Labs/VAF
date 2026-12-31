@@ -70,13 +70,13 @@ class SendToUserTool(BaseTool):
     }
 
     def budget_seconds(self, args):
-        # A long text, a large file after it and a note about either: at most 220 s over
-        # Telegram (`telegram_send._WAIT_LIMIT`). An abandoned call keeps sending while its
-        # step counts as failed, and the result would go out a second time.
+        # A long text, a large file after it that is uploaded twice, and a note about each:
+        # about 345 s over Telegram (`telegram_send.TEXT_BEFORE_FILE_S`). An abandoned call
+        # keeps sending while its step counts as failed, and the result would go out again.
         if not str(args.get("file_path") or "").strip():
             return None
         from vaf.core.bounded_run import default_timeout_seconds
-        return max(default_timeout_seconds(), 240)
+        return max(default_timeout_seconds(), 360)
 
     def run(self, **kwargs) -> str:
         message = (kwargs.get("message") or "").strip()

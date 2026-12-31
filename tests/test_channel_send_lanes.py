@@ -62,7 +62,7 @@ def tg_posts(monkeypatch):
     outcome = {"text": (True, ""), "document": (True, ""), "voice": True}
     monkeypatch.setattr(telegram_send.requests, "post", _no_network)
     monkeypatch.setattr(telegram_send, "post_text",
-                        lambda token, chat, text: calls.append(("text", chat, text)) or outcome["text"])
+                        lambda token, chat, text, **_k: calls.append(("text", chat, text)) or outcome["text"])
     monkeypatch.setattr(telegram_send, "post_document",
                         lambda token, chat, caption, path: calls.append(("document", chat, caption, os.path.basename(str(path))))
                         or outcome["document"])

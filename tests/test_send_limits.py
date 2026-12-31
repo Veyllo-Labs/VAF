@@ -94,7 +94,7 @@ def test_the_main_messenger_sends_text_and_document_in_order(accounts, world, mo
     the text through the queue - red."""
     order = []
     monkeypatch.setattr(telegram_send, "post_text",
-                        lambda _t, _c, text: order.append(("text", text)) or (True, ""))
+                        lambda _t, _c, text, **_k: order.append(("text", text)) or (True, ""))
     monkeypatch.setattr(telegram_send, "post_document",
                         lambda _t, _c, _cap, file: order.append(("document", file.name)) or (True, ""))
     world.main("telegram")

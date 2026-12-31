@@ -299,6 +299,7 @@ def tool_knowledge(home):
 
     def train():
         rec = store.load("read_file", to_write=True) or store.new_record("read_file")
+        rec["uses"] += 1        # the time of a save alone is no change, see the frozen clock below
         store.save(rec)
     return store._path("read_file"), lambda: store.load("read_file")["status"], "confirmed", train
 
@@ -337,6 +338,9 @@ def test_a_store_that_stays_unreadable_is_not_written_over(home, monkeypatch, st
     """Refused for good, then changed: the file keeps what it held, whatever the lane answers.
     Readable again, the same change works. A process out of file handles says as little about
     the file as a refusal does. MUTATION: `except PermissionError` in one store - red."""
+    # Windows' clock moves in steps of about 15 ms, so both saves can carry the same time.
+    from vaf.whare_wananga import store as tool_records
+    monkeypatch.setattr(tool_records, "_now_iso", lambda: "2026-01-01T00:00:00+00:00")
     path, read, expected, change = store(home)
     before = path.read_bytes()
     monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))

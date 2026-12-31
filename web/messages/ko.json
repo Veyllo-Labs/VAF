@@ -1426,8 +1426,8 @@
     "whatsappAnswers": {
       "preparing": "WhatsApp을 준비하고 있어요. 처음에는 몇 분 걸릴 수 있어요.",
       "waiting": "WhatsApp에 연결하고 있어요…",
-      "logged_out": "로그아웃됨. 이 컴퓨터의 WhatsApp 로그인 정보가 지워졌어요.",
-      "login_rejected": "WhatsApp이 로그인을 거부했고 이 컴퓨터의 로그인 정보가 지워졌어요. 새 QR 코드를 받으세요. 그래도 안 되면 VPN을 끄거나 다른 네트워크를 쓰거나 24시간 뒤에 시도하세요.",
+      "logged_out": "WhatsApp이 이 컴퓨터를 로그아웃했어요.",
+      "login_rejected": "WhatsApp이 로그인을 거부했어요. 새 QR 코드를 받으세요. 그래도 안 되면 VPN을 끄거나 다른 네트워크를 쓰거나 24시간 뒤에 시도하세요.",
       "connection_closed": "WhatsApp이 연결을 닫았어요(코드 {status}). 다시 시도하세요. 그래도 안 되면 새 QR 코드를 받으세요.",
       "login_in_use": "WhatsApp이 이미 이 계정의 로그인으로 실행 중이에요. 새 코드를 스캔하기 전에 WhatsApp 창에서 ‘다시 연결’을 쓰거나 WhatsApp을 중지하세요.",
       "link_process_survived": "WhatsApp이 연결됐어요. 하지만 설정 프로세스가 아직 실행 중이에요. VAF를 다시 시작하거나 이 서버를 관리하는 사람에게 부탁하세요. 그런 다음 설정의 연결 화면에서 WhatsApp을 켜세요.",

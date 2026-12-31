@@ -1426,8 +1426,8 @@
     "whatsappAnswers": {
       "preparing": "WhatsApp wird vorbereitet. Beim ersten Mal kann das ein paar Minuten dauern.",
       "waiting": "Verbindung zu WhatsApp wird aufgebaut…",
-      "logged_out": "Abgemeldet. Die WhatsApp-Anmeldung auf diesem Rechner wurde gelöscht.",
-      "login_rejected": "WhatsApp hat die Anmeldung abgelehnt, und sie wurde auf diesem Rechner gelöscht. Hole einen neuen QR-Code. Klappt das nicht, versuche es ohne VPN, in einem anderen Netz oder in 24 Stunden.",
+      "logged_out": "WhatsApp hat diesen Rechner abgemeldet.",
+      "login_rejected": "WhatsApp hat die Anmeldung abgelehnt. Hole einen neuen QR-Code. Klappt das nicht, versuche es ohne VPN, in einem anderen Netz oder in 24 Stunden.",
       "connection_closed": "WhatsApp hat die Verbindung geschlossen (Code {status}). Versuche es noch einmal. Hilft das nicht, hole einen neuen QR-Code.",
       "login_in_use": "WhatsApp läuft bereits mit der Anmeldung dieses Kontos. Nutze „Neu verknüpfen“ im WhatsApp-Fenster oder stoppe WhatsApp, bevor du einen neuen Code scannst.",
       "link_process_survived": "Dein WhatsApp ist verknüpft. Der Einrichtungsvorgang läuft aber noch. Starte VAF neu oder bitte die Person darum, die diesen Server betreibt. Öffne danach in den Einstellungen die Verbindungen und schalte WhatsApp ein.",

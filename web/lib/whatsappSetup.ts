@@ -4,8 +4,8 @@
 /**
  * What the WhatsApp setup window offers for an answer that is not a QR code.
  *
- * "Reset" removes the WhatsApp login. Alone it is offered only where that login is gone
- * already. Where the login may still be good (a dropped connection) "Try again" comes first and
+ * "Reset" removes the WhatsApp login. Alone it is offered only where WhatsApp has ended that
+ * login. Where the login may still be good (a dropped connection) "Try again" comes first and
  * the reset is the second button, which names what it removes. After `link_process_survived` the
  * account IS linked, and a reset would take the fresh login away again.
  */
@@ -25,19 +25,22 @@ export interface SetupProblem {
     log: boolean;
 }
 
-// wa-bridge.js has removed the login already.
+// WhatsApp ended this login, so nothing is lost by the reset, which removes what is left of it.
 const LOGIN_GONE = ['logged_out', 'login_rejected'];
+// A refusal from in front of the routes that is no sign-in matter: another web origin, a device
+// outside the admitted networks. The server's sentence says which.
+const NOT_ADMITTED = 'not_admitted';
 // Nothing this window can do would change the answer.
-const CLOSE_ONLY = ['link_process_survived', 'account_ended', 'login_name_unusable', 'sign_in_again'];
+const CLOSE_ONLY = ['link_process_survived', 'account_ended', 'login_name_unusable', 'sign_in_again', NOT_ADMITTED];
 // A network that dropped, a crash or a damaged login: nobody here knows which.
 const CAUSE_UNKNOWN = ['connection_closed', 'bridge_error', 'link_process_ended', 'internal_error', 'failed'];
-const WITHOUT_LOG = ['link_process_survived', 'account_ended', 'login_in_use', 'flow_busy', 'sign_in_again'];
+const WITHOUT_LOG = ['link_process_survived', 'account_ended', 'login_in_use', 'flow_busy', 'sign_in_again', NOT_ADMITTED];
 
-/** The code of a refused call. The sign-in's own refusals (401, 403) come from in front of the
- *  routes and carry none: they are about the VAF sign-in, never about the WhatsApp login. */
+/** The code of a refused call. What refuses in front of the routes gives none: a 401 is the VAF
+ *  sign-in's, a 403 is about where the request came from, and neither about the WhatsApp login. */
 export function refusalCode(status: number, body: unknown): unknown {
     const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
-    return code ?? (status === 401 || status === 403 ? 'sign_in_again' : undefined);
+    return code ?? (status === 401 ? 'sign_in_again' : status === 403 ? NOT_ADMITTED : undefined);
 }
 
 /** `known`: the page has its own words for the code (or knows the cause, as for a network failure). */

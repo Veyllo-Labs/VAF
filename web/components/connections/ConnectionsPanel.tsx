@@ -505,6 +505,17 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
     const whatsappToggles = useRef(latestGate());
     // Whether the last status read found WhatsApp linked, so a link made since clears the line.
     const whatsappWasLinked = useRef<boolean | null>(null);
+    // Whether the line is about a start: only then does a running WhatsApp settle it. A refused
+    // switch-off or disconnect leaves it running, and the line is what says so.
+    const whatsappAskedToRun = useRef(true);
+    // The block as it is now, for a handler that waited for an answer: the one it started with
+    // would undo a setting changed meanwhile.
+    const whatsappConfig = useRef(config.whatsapp_config);
+    useEffect(() => { whatsappConfig.current = config.whatsapp_config; }, [config]);
+    const showWhatsappSwitch = (enabled: boolean) => {
+        const now = whatsappConfig.current || {};
+        if (now.enabled !== enabled) onConfigChange('whatsapp_config', { ...now, enabled });
+    };
     /** Cloud accounts from API (source of truth; config can be stale after OAuth) */
     const [cloudAccountsFromApi, setCloudAccountsFromApi] = useState<any[]>([]);
     /** Email accounts from API (source of truth; config only has legacy email_config, not email_config_by_user) */
@@ -626,9 +637,9 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
             const res = await fetch(api('api/whatsapp/status'), { credentials: 'include' });
             const status = await res.json();
             if (res.ok && typeof status?.enabled === 'boolean') whatsappEnabled = status.enabled;
-            // The red line under the card has done its job once WhatsApp runs, or once it was
+            // The red line about a start has done its job once WhatsApp runs, or once it was
             // linked since the last read (the line said to link it).
-            if (res.ok && whatsappToggles.current.isLatest(toggleSeen) && (status?.running === true
+            if (res.ok && whatsappAskedToRun.current && whatsappToggles.current.isLatest(toggleSeen) && (status?.running === true
                 || (status?.linked === true && whatsappWasLinked.current === false))) {
                 setWhatsappSwitchError(null);
             }
@@ -759,6 +770,7 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
             // the switch and then starts or stops this account's WhatsApp and nobody else's.
             const currentConfig = config.whatsapp_config || {};
             const token = whatsappToggles.current.begin();
+            whatsappAskedToRun.current = enabled;
             onConfigChange('whatsapp_config', { ...currentConfig, enabled });
             setWhatsappSwitchError(null);
             let refused: string | null = null;
@@ -778,14 +790,14 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
             }
             // A newer toggle was sent meanwhile: its answer decides what the card shows.
             if (!whatsappToggles.current.isLatest(token)) return;
-            if (answered !== null) onConfigChange('whatsapp_config', { ...currentConfig, enabled: answered });
+            if (answered !== null) showWhatsappSwitch(answered);
             const { whatsappEnabled } = await checkConnectionStatus();
             if (!whatsappToggles.current.isLatest(token)) return;
             // After a refusal the switch shows what is stored, whatever was asked; the line is
             // set after the status read, which clears an old line once WhatsApp runs.
             if (refused !== null) {
                 setWhatsappSwitchError(refused);
-                if (whatsappEnabled !== null) onConfigChange('whatsapp_config', { ...currentConfig, enabled: whatsappEnabled });
+                if (whatsappEnabled !== null) showWhatsappSwitch(whatsappEnabled);
             }
         }
     };
@@ -826,6 +838,7 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
         if (appId === 'whatsapp') {
             // In the toggle's order: a refusal shows only while no toggle was sent after it.
             const token = whatsappToggles.current.begin();
+            whatsappAskedToRun.current = false;
             setWhatsappSwitchError(null);
             let refused: string | null = null;
             try {
@@ -843,7 +856,7 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
                 setWhatsappSwitchError(refused);
                 // This token outran a toggle still under way, so its answer was dropped: the switch
                 // takes what is stored, as after a refused toggle.
-                if (whatsappEnabled !== null) onConfigChange('whatsapp_config', { ...(config.whatsapp_config || {}), enabled: whatsappEnabled });
+                if (whatsappEnabled !== null) showWhatsappSwitch(whatsappEnabled);
                 return;
             }
             onConfigChange('whatsapp_config', null);

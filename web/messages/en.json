@@ -1426,8 +1426,8 @@
     "whatsappAnswers": {
       "preparing": "Preparing WhatsApp. The first time this can take a few minutes.",
       "waiting": "Connecting to WhatsApp…",
-      "logged_out": "Logged out. The WhatsApp login on this machine was cleared.",
-      "login_rejected": "WhatsApp rejected the login, and it was removed on this machine. Get a new QR code. If that does not work, try without a VPN, on another network, or in 24 hours.",
+      "logged_out": "WhatsApp has logged this machine out.",
+      "login_rejected": "WhatsApp rejected the login. Get a new QR code. If that does not work, try without a VPN, on another network, or in 24 hours.",
       "connection_closed": "WhatsApp closed the connection (code {status}). Try again. If that does not help, get a new QR code.",
       "login_in_use": "WhatsApp is already running with this account's login. Use “Re-link” in the WhatsApp window or stop WhatsApp before you scan a new code.",
       "link_process_survived": "Your WhatsApp is linked. The setup process is still running, though. Restart VAF, or ask whoever runs this server to do it. Then open Connections in Settings and turn WhatsApp on.",

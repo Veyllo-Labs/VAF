@@ -99,8 +99,8 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
             if (!runs.current.isLatest(run)) return;
             if (!res.ok) {
                 const code = refusalCode(res.status, data);
-                if (knowsCode(ta, code)) {
-                    showProblem(codedText(ta, { ...data, code }, t('serverError', { status: res.status })), code, 'flow', true);
+                if (knowsCode(ta, code) || res.status === 403) {
+                    showProblem(codedText(ta, { ...data, code }, t('serverError', { status: res.status })), code, 'flow', knowsCode(ta, code));
                     return;
                 }
                 setError(res.status >= 500 ? t('backendUnreachable') : t('serverError', { status: res.status }));

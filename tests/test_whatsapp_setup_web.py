@@ -120,15 +120,18 @@ def test_the_setup_offers_what_helps_for_each_answer():
 
 
 def test_a_refused_sign_in_offers_no_reset():
-    """The sign-in layer's 401 and 403 carry no code. MUTATION: hand its answer on without
-    one - red (the reset is offered)."""
-    cases = [(401, {"detail": "Authentication required"}), (403, None), (400, {"code": "sign_in_again"}),
+    """What refuses in front of the routes gives no code: the sign-in's 401, and the 403 of the
+    origin check or of the admitted networks, for which signing in again is no cure. MUTATION: hand
+    the answer on without a code (the reset is offered), or read a 403 as the sign-in's - red."""
+    cases = [(401, {"detail": "Authentication required"}), (403, None), (403, {"detail": "Request from another web origin refused"}),
+             (400, {"code": "sign_in_again"}),
              (403, {"code": "no_access"}), (500, {"detail": "x"}), (409, {"code": "flow_busy"})]
     codes = _run_ts("whatsappSetup.ts", [["refusalCode", [status, body]] for status, body in cases])
-    assert codes == ["sign_in_again", "sign_in_again", "sign_in_again", "no_access", None, "flow_busy"]
+    assert codes == ["sign_in_again", "not_admitted", "not_admitted", "sign_in_again", "no_access", None, "flow_busy"]
     for stage in ("reset", "start", "flow"):
         got = _problem("sign_in_again", stage)
         assert (got["retry"], got["reset"], got["log"]) == (None, False, False), stage
+        assert _problem("not_admitted", stage, known=False) == got, stage
 
 
 def test_a_refused_reset_is_tried_again_from_the_reset():
@@ -193,9 +196,9 @@ def test_a_late_answer_changes_nothing_on_the_setups_screen():
 
 
 def test_a_refused_poll_is_shown_by_its_code():
-    """MUTATION: keep polling on a refusal the page has words for - red."""
+    """MUTATION: keep polling on a refusal the page has words for, or on a 403 without a code - red."""
     read = _between(_src(WIZARD), "if (!res.ok) {", "if (data.status === 'connected')")
-    known = _between(read, "if (knowsCode(ta, code)) {", "}\n                setError(")
+    known = _between(read, "if (knowsCode(ta, code) || res.status === 403) {", "}\n                setError(")
     assert "const code = refusalCode(res.status, data);" in read
     assert "showProblem(codedText(ta, { ...data, code }, " in known and known.rstrip().endswith("return;")
 
@@ -266,13 +269,57 @@ def test_disconnect_clears_the_card_only_after_the_reset():
     assert "if (!res.ok) refused = codedText(tWhatsApp, " in handler[:gate]
     stays = _between(handler, "if (refused !== null) {", "\n            }\n")
     # The switch takes the stored value: this token outran a toggle whose answer was then dropped.
-    order = [stays.index(x) for x in ("isLatest(token)) return;", "const { whatsappEnabled } = await checkConnectionStatus();",
-                                      "setWhatsappSwitchError(refused);",
-                                      "if (whatsappEnabled !== null) onConfigChange('whatsapp_config', "
-                                      "{ ...(config.whatsapp_config || {}), enabled: whatsappEnabled });")]
-    assert order == sorted(order) and stays.count("isLatest(token)) return;") == 2 and stays.rstrip().endswith("return;")
+    # Nothing is shown before the second look at the token: a newer toggle may have come meanwhile.
+    late = "if (!whatsappToggles.current.isLatest(token)) return;"
+    order = [stays.index(late), stays.index("const { whatsappEnabled } = await checkConnectionStatus();"), stays.rindex(late),
+             stays.index("setWhatsappSwitchError(refused);"),
+             stays.index("if (whatsappEnabled !== null) showWhatsappSwitch(whatsappEnabled);")]
+    assert order == sorted(set(order)) and stays.count(late) == 2 and stays.rstrip().endswith("return;")
     cleared = "onConfigChange('whatsapp_config', null);"
     assert handler.count(cleared) == 1 and gate < handler.index(cleared)
+
+
+def test_an_answer_that_came_late_undoes_no_newer_setting():
+    """Measured in the real settings window: a refused disconnect wrote back the block it started
+    with, so "Inbound" switched on meanwhile was off again and a save stored that. MUTATION: write
+    the handler's own copy of the block back - red."""
+    src = _src(PANEL)
+    assert "useEffect(() => { whatsappConfig.current = config.whatsapp_config; }, [config]);" in src
+    show = _between(src, "const showWhatsappSwitch", "\n    };\n")
+    assert "const now = whatsappConfig.current || {};" in show
+    assert "if (now.enabled !== enabled) onConfigChange('whatsapp_config', { ...now, enabled });" in show
+    handlers = _between(src, "const handleToggleConnection", "if (appId === 'email')")
+    writes = re.findall(r"onConfigChange\('whatsapp_config', [^;]*;", handlers)
+    # The click itself, before anything is waited for, and the block's end after a reset.
+    assert writes == ["onConfigChange('whatsapp_config', { ...currentConfig, enabled });", "onConfigChange('whatsapp_config', null);"]
+    assert handlers.count("showWhatsappSwitch(") == 3
+
+
+def test_a_refused_stop_stays_readable_while_whatsapp_runs():
+    """Measured in the real settings window: every status read that found WhatsApp running removed the
+    line, also the one that said why it could not be stopped or disconnected. MUTATION: drop
+    `whatsappAskedToRun` from the read, or set it to true in one of the two handlers - red."""
+    src = _src(PANEL)
+    read = _between(src, "const checkConnectionStatus", "setWhatsappSwitchError(null);")
+    assert "whatsappAskedToRun.current && whatsappToggles.current.isLatest(toggleSeen) && (status?.running === true" in read
+    toggle = _between(src, "const handleToggleConnection", "const handleDisconnect")
+    assert toggle.index("whatsappAskedToRun.current = enabled;") < toggle.index("fetch(api('api/whatsapp/switch')")
+    disconnect = _between(src, "const handleDisconnect", "if (appId === 'email')")
+    assert disconnect.index("whatsappAskedToRun.current = false;") < disconnect.index("fetch(api('api/whatsapp/qr/reset')")
+    assert src.count("whatsappAskedToRun.current =") == 2
+
+
+def test_no_sentence_claims_that_the_login_is_gone():
+    """wa-bridge.js gives `logged_out` and `login_rejected` also when it could not remove the files; the
+    reset behind the button removes them or says that it cannot. MUTATION: "it was removed" back - red."""
+    script = (WEB.parent / "vaf" / "whatsapp_node" / "wa-bridge.js").read_text(encoding="utf-8")
+    for code in ("logged_out", "login_rejected"):
+        before = script[:script.index(f'code: "{code}"')]
+        assert "} catch (_) {}" in before[before.rindex("fs.unlinkSync"):], code
+    claims = {"en": "removed|cleared", "de": "gelöscht|entfernt", "tr": "silindi", "zh": "清除", "ja": "消去", "ko": "지워", "th": "ถูกล้าง"}
+    for lang, words in claims.items():
+        for code in ("logged_out", "login_rejected"):
+            assert not re.search(words, _words(lang)[code]), (lang, code)
 
 
 def test_no_whatsapp_answer_is_shown_past_its_words():

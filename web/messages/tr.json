@@ -1426,8 +1426,8 @@
     "whatsappAnswers": {
       "preparing": "WhatsApp hazırlanıyor. İlk seferinde bu birkaç dakika sürebilir.",
       "waiting": "WhatsApp'a bağlanılıyor…",
-      "logged_out": "Oturum kapatıldı. Bu bilgisayardaki WhatsApp oturumu silindi.",
-      "login_rejected": "WhatsApp oturum açmayı reddetti ve bu bilgisayardaki oturum silindi. Yeni bir QR kodu al. Olmazsa VPN olmadan, başka bir ağda veya 24 saat sonra dene.",
+      "logged_out": "WhatsApp bu bilgisayardaki oturumu kapattı.",
+      "login_rejected": "WhatsApp oturum açmayı reddetti. Yeni bir QR kodu al. Olmazsa VPN olmadan, başka bir ağda veya 24 saat sonra dene.",
       "connection_closed": "WhatsApp bağlantıyı kapattı (kod {status}). Yeniden dene. İşe yaramazsa yeni bir QR kodu al.",
       "login_in_use": "WhatsApp zaten bu hesabın oturumuyla çalışıyor. Yeni bir kod taramadan önce WhatsApp penceresinde “Yeniden bağla” seçeneğini kullan veya WhatsApp'ı durdur.",
       "link_process_survived": "WhatsApp'ın bağlandı. Ancak kurulum işlemi hâlâ çalışıyor. VAF'ı yeniden başlat veya bunu bu sunucuyu yöneten kişiden iste. Ardından Ayarlar'da Bağlantılar'ı aç ve WhatsApp'ı etkinleştir.",

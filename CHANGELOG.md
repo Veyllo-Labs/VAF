@@ -83,7 +83,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Changed
 
 - VAF's WhatsApp notices and error messages in the web interface now appear in your language.
-  Technical details after "Reason:" stay in English.
+  Technical details in them stay in English.
 - The installer and `vaf update` install the exact package versions each VAF release was tested
   with, for Python and for the web interface, and check every file against its checksum. If one does
   not match, the installer stops and says so. An update downloads and checks its Python packages

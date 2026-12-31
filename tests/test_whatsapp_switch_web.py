@@ -188,7 +188,7 @@ def test_the_toggle_and_the_disconnect_act_on_the_callers_own_whatsapp():
     toggle = handler[handler.index("if (appId === 'whatsapp')"):]
     for needle in ("api('api/whatsapp/switch')", "method: 'PUT'", "JSON.stringify({ enabled })",
                    "if (!res.ok) refused = codedText(tWhatsApp, json, t('whatsappSwitchFailed'))", "setWhatsappSwitchError(refused)",
-                   "await checkConnectionStatus()", "enabled: whatsappEnabled"):
+                   "await checkConnectionStatus()", "showWhatsappSwitch(whatsappEnabled)"):
         assert needle in toggle, needle
     for gone in ("api/whatsapp/stop", "api/whatsapp/start", "api('api/config')", "'PATCH'"):
         assert gone not in toggle, gone
@@ -196,7 +196,7 @@ def test_the_toggle_and_the_disconnect_act_on_the_callers_own_whatsapp():
     # Only the newest toggle's answer is applied, and the line is set after the status read.
     assert "const token = whatsappToggles.current.begin();" in toggle.split("fetch(", 1)[0]
     gate = toggle.index("if (!whatsappToggles.current.isLatest(token)) return;")
-    assert gate < toggle.index("enabled: answered") and toggle.count("isLatest(token)) return;") == 2
+    assert gate < toggle.index("showWhatsappSwitch(answered)") and toggle.count("isLatest(token)) return;") == 2
     assert toggle.index("await checkConnectionStatus()") < toggle.index("setWhatsappSwitchError(refused)")
 
     disconnect = _between(src, "const handleDisconnect", "if (appId === 'email')")

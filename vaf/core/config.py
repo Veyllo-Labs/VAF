@@ -2682,7 +2682,7 @@ def present_lane_name(user_scope_id: Optional[Any], username: Optional[str]) -> 
 
 def get_local_admin_username() -> str:
     """Return the local admin username. Use for display and paths when no JWT."""
-    return (Config.get("local_admin_username") or "admin").strip()
+    return (Config.get("local_admin_username") or "").strip() or "admin"
 
 
 def resolve_caller_username(

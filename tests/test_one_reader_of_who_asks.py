@@ -290,6 +290,14 @@ def test_an_owner_without_a_usable_scope_setting_still_has_a_scope(machine):
         assert answer.status_code == 200
 
 
+def test_a_blank_owner_name_counts_as_none(machine):
+    """MUTATION: strip after the fallback in `get_local_admin_username` - red."""
+    from vaf.core.config import get_local_admin_username
+    for blank in (None, "", "  "):
+        machine.settings["local_admin_username"] = blank
+        assert get_local_admin_username() == "admin"
+
+
 @pytest.mark.parametrize("identity, asked_for", [
     ("none", "dana"),
     ({"user_id": "0a0b0c00-0000-4000-8000-000000000001"}, "0a0b0c00000040008000000000000001"),

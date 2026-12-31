@@ -458,6 +458,42 @@ def test_drawn_overlaps_keep_every_line_in_its_panel(monkeypatch):
         _check_overlap(rng, monkeypatch, f"seed={seed} draw={i}")
 
 
+def test_ended_runs_leave_the_chain_while_others_go_on(monkeypatch):
+    """Runs that always overlap, as on a busy server: whichever of the three on the chain ends,
+    it holds the running ones only, in their order, and a write still reaches the panels and
+    the real stream after far more runs than the interpreter's recursion limit. MUTATIONS:
+    `return` before the walk in `uninstall`; join the wrong stream - red."""
+    streams = _real_streams(monkeypatch)
+    running, panels = [], {}
+
+    def start(n):
+        panels[n] = []
+        running.append((n, MirroredStdout.install("stdout", panels[n].append)))
+
+    def chain():
+        found, stream = [], sys.stdout
+        while isinstance(stream, MirroredStdout):
+            found.append(stream)
+            stream = stream._stream
+        assert stream is streams[0]
+        return found[::-1]
+
+    for n in range(2):
+        start(n)
+    rounds = sys.getrecursionlimit() + 200
+    for n in range(2, rounds):
+        start(n)
+        running.pop(n % 3)[1].uninstall("stdout")       # the lowest, the middle, the top one
+        assert chain() == [mirror for _, mirror in running]
+    print("still here")
+    assert streams[0].text == "still here\n"
+    assert {n for n, lines in panels.items() if lines == ["still here"]} == {
+        n for n, _ in running}
+    for _, mirror in running:
+        mirror.uninstall("stdout")
+    assert sys.stdout is streams[0]
+
+
 def test_a_quiet_heavy_step_is_not_killed_as_stuck():
     """Turning the animation off removes the only thing that kept the 60 s silence watchdog
     fed during a long research step - those redraws WERE the heartbeat. Without a per-tool

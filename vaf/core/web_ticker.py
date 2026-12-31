@@ -248,12 +248,19 @@ class MirroredStdout:
     def uninstall(self, name: str) -> None:
         """Flush the tail and take this mirror off `sys.<name>`.
 
-        With another run's mirror on top this one stays below it as a plain pass-through: the
-        run on top still needs the way down to the real stream. The last one to end then puts
-        back the nearest stream below that is not such a leftover."""
+        With other runs' mirrors on top, the one right above is joined to the stream below, so
+        on a server where runs always overlap the chain holds the running ones only, in their
+        order. A mirror under a stream of another kind cannot be reached; it stays as a plain
+        pass-through, which the last mirror above it to end leaves out."""
         self.close_ticker()
         with _SWAP_LOCK:
-            if getattr(sys, name) is not self:
+            top = getattr(sys, name)
+            if top is not self:
+                while isinstance(top, MirroredStdout):
+                    if top._stream is self:
+                        top._stream = self._stream
+                        break
+                    top = top._stream
                 return
             below = self._stream
             while isinstance(below, MirroredStdout) and below._closed:

@@ -430,13 +430,13 @@ def chat_of_a(request, world, monkeypatch):
 
 def _dir_link(link, target):
     try:
-        link.symlink_to(target, target_is_directory=True)
+        link.symlink_to(target, target_is_directory=os.path.isdir(target))
     except (OSError, NotImplementedError):
         pytest.skip("no links on this host")
 
 
 def _all_below(folder):
-    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
 
 
 @pytest.mark.parametrize("named", ["", "site", "new/deeper/site"])

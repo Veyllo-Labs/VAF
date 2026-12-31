@@ -383,11 +383,11 @@ def _album(lab):
     top = lab.one / "album"
     (top / "deep" / "er").mkdir(parents=True)
     (top / "empty").mkdir()
-    for path, data, mode in ((top / "run.sh", b"#!/bin/sh\n", 0o755), (top / "deep" / "note", b"n", 0o640),
+    for path, data, mode in ((top / "plan.txt", b"plan\n", 0o755), (top / "deep" / "note", b"n", 0o640),
                              (top / "deep" / "er" / "big", os.urandom(3_000_000), 0o600)):
         path.write_bytes(data)
         path.chmod(mode)
-    _link(top / "to a file", "run.sh")
+    _link(top / "to a file", "plan.txt")
     _link(top / "to a folder", "deep")
     _link(top / "to nothing", "gone")
     _link(top / "out", lab.other)
@@ -480,7 +480,7 @@ def test_a_move_to_another_disk_keeps_everything(lab, monkeypatch, kind):
     links left out or followed."""
     src = _album(lab)
     if kind != "folder":
-        src = src / {"file": "run.sh", "link": "to a folder"}[kind]
+        src = src / {"file": "plan.txt", "link": "to a folder"}[kind]
     crossed = _another_disk(monkeypatch)
     holder = lab.one / "holder"
     holder.mkdir()

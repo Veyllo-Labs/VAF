@@ -1108,18 +1108,35 @@ def _get_users_to_run() -> List[Tuple[str, str, Path]]:
     and has the connection switched on. The linked account is that user's agent number, so
     no whitelist entry is needed to run it (a registered main-user number only decides
     whether the OWNER is reachable), and there is no fallback to another user's credentials:
-    two Baileys sockets on one credential set evict each other."""
-    from vaf.core.config import scope_id_for_username
+    two Baileys sockets on one credential set evict each other.
+
+    A folder is the account's when its name is the stored name, or when it is the stored name's
+    folder on this file system (Windows and macOS may keep an older spelling on disk); the entry
+    carries the stored name either way, once. Another folder whose name matches only by letter
+    case is a login of its own, a deleted account's for example, and is ignored: read as the
+    account's, it got a second process for the same account."""
+    from vaf.core.config import account_for_username
     result: List[Tuple[str, str, Path]] = []
-    for username in linked_usernames():
-        scope = scope_id_for_username(username)
-        if not scope:
-            logger.warning("WhatsApp: linked credentials for unknown account %r ignored", username)
+    for folder in linked_usernames():
+        account = account_for_username(folder)
+        if not account or not _is_folder_of(folder, account[1]):
+            logger.warning("WhatsApp: linked credentials for unknown account %r ignored", folder)
             continue
-        if not channel_enabled_for_scope("whatsapp", scope):
+        scope, username = str(account[0]), account[1]
+        if any(name == username for _, name, _ in result) or not channel_enabled_for_scope("whatsapp", scope):
             continue
-        result.append((str(scope), username, get_whatsapp_auth_dir(username)))
+        result.append((scope, username, get_whatsapp_auth_dir(username)))
     return result
+
+
+def _is_folder_of(folder: str, username: str) -> bool:
+    """Whether the login folder named `folder` is the one this account name opens."""
+    if folder == username:
+        return True
+    try:
+        return os.path.samefile(get_whatsapp_auth_dir(folder), get_whatsapp_auth_dir(username))
+    except OSError:
+        return False
 
 
 def _run_user_process(username: str, auth_dir: Path) -> Optional[subprocess.Popen]:

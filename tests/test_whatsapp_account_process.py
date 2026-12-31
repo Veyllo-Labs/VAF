@@ -199,7 +199,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "CONFIG_FILE", cfg)
     monkeypatch.setattr(Config, "APP_DIR", app)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
-    monkeypatch.setattr("vaf.core.config.scope_id_for_username", lambda name: SCOPES.get(str(name or "")))
+    monkeypatch.setattr("vaf.core.tool_dispatch._account_directory_resolver", lambda: [
+        {"username": name, "user_scope_id": scope, "active": True} for name, scope in SCOPES.items()])
     w = World(tmp_path)
     w.write({"local_admin_scope_id": ADMIN_SCOPE, "local_admin_username": "admin",
              "whatsapp_config": {"enabled": True, "chat_sync_interval_sec": 0}})
@@ -2070,3 +2071,32 @@ def test_spawn_gate_fuzz(world, monkeypatch):
             failures.append((draw, found))
     print(f"spawn gate fuzz: {draws} draws, seed {seed}, {crash['fired']} bridge-thread failures injected")
     assert failures == [], f"seed {seed}: {failures[:5]}"
+
+
+# -- One process for one account -----------------------------------------------------------------
+
+def test_two_spellings_of_a_folder_are_one_account(world):
+    """A second login folder whose name differs only by letter case (a deleted account's, for
+    example) is no login of this account: one entry, under the stored name, with its own folder.
+    MUTATION: look the folder's name up by `scope_id_for_username` -> two processes for one
+    account on a file system that tells the two apart -> red."""
+    world.link("alice")
+    world.link("ALICE")
+    world.own_switch(ALICE_SCOPE, True)
+    assert wa._get_users_to_run() == [
+        (ALICE_SCOPE, "alice", Config.APP_DIR / "users" / "alice" / "whatsapp")]
+
+
+def test_another_spelling_of_the_same_folder_runs_under_the_stored_name(world, monkeypatch):
+    """Windows and macOS list a folder in the spelling it was created with. Where the file system
+    tells the two apart, a directory link stands in for that. MUTATION: compare the names only,
+    without `samefile` -> the account's WhatsApp never starts -> red."""
+    world.link("ALICE")
+    users = Config.APP_DIR / "users"
+    if not (users / "alice").exists():
+        os.symlink(users / "ALICE", users / "alice", target_is_directory=True)
+    world.own_switch(ALICE_SCOPE, True)
+    monkeypatch.setattr(wa, "linked_usernames", lambda: ["ALICE"])
+    assert wa._get_users_to_run() == [(ALICE_SCOPE, "alice", users / "alice" / "whatsapp")]
+    monkeypatch.setattr(wa, "linked_usernames", lambda: ["ALICE", "alice"])
+    assert len(wa._get_users_to_run()) == 1

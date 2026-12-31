@@ -88,7 +88,7 @@ def test_users_to_run_are_the_linked_enabled_accounts_not_the_whitelist(isolated
     _creds("carol", "491700000003")
     Path(Config.APP_DIR / "users" / "bob").mkdir(parents=True)          # account without a link
     scopes = {"alice": "scope-alice", "carol": "scope-carol"}
-    monkeypatch.setattr("vaf.core.config.scope_id_for_username", lambda name: scopes.get(name))
+    monkeypatch.setattr("vaf.core.config.account_for_username", lambda name: (scopes[name], name) if name in scopes else None)
     monkeypatch.setattr(wa, "channel_enabled_for_scope", lambda channel, scope: scope != "scope-carol")
     isolated["whatsapp_config"]["whitelist"] = [{"phone_number": "+491700000099", "vaf_username": "bob"}]
 

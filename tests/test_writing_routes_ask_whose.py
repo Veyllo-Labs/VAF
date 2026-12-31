@@ -29,10 +29,8 @@ import wire_contract  # noqa: E402
 
 READS = {"GET", "HEAD", "OPTIONS"}
 ADMIN = {"require_admin", "_require_admin_caller"}
-ACCOUNT = {"request_account", "caller_is_admin", "is_admin_identity", "get_current_user",
-           "get_current_user_or_local_admin", "get_current_vaf_user", "session_access_allowed",
-           "get_current_user_scope", "get_current_username", "get_current_scope_id",
-           "_caller_account", "_current_user"}
+ACCOUNT = {"request_account", "caller_is_admin", "is_admin_identity", "session_access_allowed",
+           "get_current_user_scope", "_caller_account"}
 WS_ASKS = {"connection_is_admin", "is_admin_identity", "get_connection_user",
            "get_connection_username", "_caller_username", "_ws_session_owner_ok"}
 

@@ -73,7 +73,8 @@ def _bob(monkeypatch, tmp_path, *, exchange=False):
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     # A chat switch queues LOAD_SESSION for the runner; nothing runs it here.
     monkeypatch.setattr(tq_mod, "enqueue_system_command", lambda command, **k: None)
-    token = jwt.encode({"sub": "2", "user_scope_id": SCOPE, "username": "bob", "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "2", "user_scope_id": SCOPE, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
     with TestClient(shared_app(), client=("127.0.0.1", 40001)).websocket_connect(
             f"/ws?token={token}") as ws:

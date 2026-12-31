@@ -13,7 +13,8 @@ back in.
 """
 from datetime import datetime, timezone
 
-from vaf.api.auth_routes import COOKIE_NAME, _cookie_max_age_for, _set_auth_cookie
+from vaf.api.auth_routes import _cookie_max_age_for, _set_auth_cookie
+from vaf.auth.access_token import TOKEN_COOKIE
 from vaf.auth.crypto import create_access_token
 
 
@@ -70,7 +71,7 @@ def test_set_auth_cookie_writes_exp_aligned_max_age():
     _set_auth_cookie(_StubRequest(), response, token)
 
     set_cookie = response.headers.get("set-cookie", "")
-    assert COOKIE_NAME in set_cookie
+    assert TOKEN_COOKIE in set_cookie
     max_age = int(set_cookie.split("Max-Age=")[1].split(";")[0])
     assert 3600 - 30 <= max_age <= 3600 + 30
     # The exp actually governs: the cookie dies no later than the token.

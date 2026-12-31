@@ -22,6 +22,7 @@ from vaf.memory.graph import GraphManager
 from vaf.memory.cache import get_cache
 from vaf.memory.tag_links import TagLinkLimit, get_linked_tags, add_link, remove_link, list_links
 from vaf.memory.tag_link_sync import sync_memories_for_tag_link
+from vaf.auth.caller import UNLINKED_SIGN_IN, request_account, signed_in_identity
 from vaf.core.config import Config
 import json
 import logging
@@ -36,26 +37,22 @@ memory_router = APIRouter()
 # Helper dependency to get user scope
 async def get_current_user_scope(request: Request) -> Optional[UUID]:
     """
-    Get the user_scope_id from the request.
+    The scope of the account the request acts for (`caller.request_account`), as a UUID.
 
-    - If authenticated (via AuthMiddleware), returns user.user_scope_id.
-    - If no identity was established: in SERVER/multi-user mode returns None so the RAG layer fails
-      CLOSED (an unscoped request must never see another user's data); in genuine single-user/local
-      mode falls back to the local-admin scope so the desktop still sees its own memories.
+    One exception to that rule: a request without a sign-in answers None while Local Network is
+    on, so the RAG layer fails CLOSED (an unscoped request must never see an account's data).
+    With Local Network off it is the machine's owner, as on every other route.
+
+    A sign-in whose scope is no UUID gets 400: no memory can be filed under it.
     """
-    user = getattr(request.state, "user", None)
-    if user and user.get("user_scope_id"):
-        try:
-            return UUID(user["user_scope_id"])
-        except ValueError:
-            pass
-    # No authenticated identity.
+    signed_in = signed_in_identity(request) is not None
+    if not signed_in and bool(Config.get("local_network_enabled", False)):
+        return None
     try:
-        from vaf.core.config import Config as _Config, get_local_admin_scope_id as _admin_scope
-        if bool(_Config.get("local_network_enabled", False)):
-            return None  # server mode: fail closed (RagPipeline.search returns nothing for None)
-        return UUID(_admin_scope())
-    except (ValueError, TypeError):
+        return UUID(request_account(request)["user_scope_id"])
+    except ValueError:
+        if signed_in:
+            raise HTTPException(status_code=400, detail=UNLINKED_SIGN_IN) from None
         return None
 
 

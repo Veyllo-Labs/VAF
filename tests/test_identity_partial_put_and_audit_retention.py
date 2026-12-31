@@ -123,7 +123,7 @@ def test_the_change_log_entry_records_who_and_what_really_happened():
     wipe read like an edit."""
     src = Path(__file__).resolve().parent.parent / "vaf" / "api" / "user_persona_routes.py"
     text = src.read_text(encoding="utf-8")
-    assert '"user": username' in text, "the change log still throws the caller away"
+    assert '"user": account["username"]' in text, "the change log still throws the caller away"
     assert "cleared" in text, "a wiped field must not be reported as 'updated'"
 
 

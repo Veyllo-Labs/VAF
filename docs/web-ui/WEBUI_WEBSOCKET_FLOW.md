@@ -150,7 +150,8 @@ in the same process, cut off when none has it. It sends no message a second time
 **Trust model.** Localhost (loopback: `127.0.0.1`, `::1`, `binding.is_localhost`, the same rule
 the HTTP localhost bypass uses) is trusted. In **network mode** (`local_network_enabled=true`) a
 non-localhost client must come from an admitted network, present a valid `access` JWT, and have
-passed 2FA (unless it is an admin on localhost).
+passed 2FA (an admin on localhost is the exception). With Local Network off a socket needs such a
+token too, without that exception. Every token names its account by `user_scope_id` and `username`.
 
 **Gating (first match wins):**
 
@@ -162,10 +163,12 @@ passed 2FA (unless it is an admin on localhost).
 | Network enabled + no token | reject - close `4001` |
 | Token EXPIRED, from **localhost** | accept - fall through to the local-admin floor below (see the note) |
 | Token expired (non-localhost) / token invalid (any origin) | reject - close `4001` |
-| 2FA required and not verified (and not admin+localhost) | reject - close `4003` |
+| Token from before the second factor, Network disabled | reject - close `4003` |
+| Token from before the second factor, Network enabled (and not admin+localhost) | reject - close `4003` |
 | Account deactivated, deleted or demoted, or the token's session ended (logout, password change, admin reset, deactivation; `vaf/auth/sessions.py`) | reject - close `4001` |
-| Token accepted, but it names no account (neither `user_scope_id` nor `sub`), from any origin | reject - close `4001` |
+| Token accepted, but it names no account (`user_scope_id` or `username` missing), from any origin | reject - close `4001` |
 | Auth-phase error (secret/import/other) for a **non-localhost** client | reject - close `4003` (fail-closed) |
+| Network enabled, and whether the account still stands cannot be asked, from any origin | reject - close `4003` (fail-closed) |
 | Auth success | `manager.connect` + `set_connection_user(user_scope_id, username, role)` |
 
 Every rejected NETWORK handshake (`_emit_sec_ws` in `vaf/harness/web_server.py`) also emits a
@@ -177,7 +180,7 @@ network-disabled mode do not emit.
 valid for 30 days (one from another device for `local_network_jwt_expiry_hours`, 720 hours
 by default, and it ends sooner after `local_network_session_idle_days` without use), and the
 desktop window keeps the token it was given. Rejecting it here while the HTTP routes floor the same caller to the local admin
-(`get_current_user_or_local_admin`) put the two lanes in disagreement, and the disagreement
+(`request_account` in `vaf/auth/caller.py`) put the two lanes in disagreement, and the disagreement
 was a deadlock: the socket was refused, the client's `/api/auth/me` re-check answered `200`,
 so it never routed to `/login` and retried forever - and with no client ever connected, the
 tray's idle check shut the whole Docker stack down (live incident 2026-08-26, twice within
@@ -185,7 +188,7 @@ twenty minutes). An expired token from the machine itself is that machine's own 
 login, so it now falls through with no user context and the localhost local-admin floor
 further down decides. That is the only way there: a socket without a token is refused before,
 from this machine too (measured: HTTP 403 at the handshake). A malformed or
-forged token (`InvalidTokenError`) stays a hard reject from every origin, and non-localhost
+forged token (whatever the decoder trips over) stays a hard reject from every origin, and non-localhost
 clients keep the strict behaviour: expiry means log in again.
 
 **Client reconnect (`web/app/page.tsx`).** The browser only opens `/ws` once `GET /api/auth/me` reports an

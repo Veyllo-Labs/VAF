@@ -41,8 +41,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from vaf.api.config_routes import get_current_user_or_local_admin
 from vaf.api.user_routes import require_admin
+from vaf.auth.caller import request_account
 from vaf.core.channel_ingress_policy import FRONT_OFFICE_CHANNELS, front_office_state, set_front_office
 from vaf.core.config import Config, is_admin_identity, is_local_admin_lane
 from vaf.core.front_office_profile import (
@@ -86,16 +86,14 @@ class KnowledgeUpload(BaseModel):
 def _caller(request: Request) -> Dict[str, Any]:
     """username, scope and whether this is the local admin, for the per-user parts of the
     state (the caller's own contact book, profile, knowledge and channel toggles)."""
-    user = get_current_user_or_local_admin(request)
-    scope = str(user.get("user_scope_id") or "").strip() or None
-    return {"username": user.get("username") or "admin", "user_scope_id": scope,
-            "is_admin": is_local_admin_lane(scope), "role": user.get("role")}
+    account = request_account(request)
+    return {**account, "is_admin": is_local_admin_lane(account["user_scope_id"])}
 
 
 def _scope_uuid(caller: Dict[str, Any]) -> Optional[UUID]:
     try:
-        return UUID(str(caller["user_scope_id"])) if caller.get("user_scope_id") else None
-    except (ValueError, TypeError):
+        return UUID(caller["user_scope_id"])
+    except ValueError:
         return None
 
 
@@ -176,8 +174,8 @@ async def _knowledge_rows(caller: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "batches_total": 0,
                 "error": None,
             }
-    scope_str = str(caller.get("user_scope_id") or "")
-    uid8 = (scope_str.replace("-", "")[:8]) or "admin"
+    scope_str = caller["user_scope_id"]
+    uid8 = scope_str.replace("-", "")[:8]
     try:
         for path in LearnLedger._dir().glob(f"{KNOWLEDGE_TAG_PREFIX}*__{uid8}.json"):
             tag = path.name[: -len(f"__{uid8}.json")]
@@ -404,7 +402,7 @@ async def remove_front_office_knowledge(doc_tag: str, request: Request) -> Dict[
     except Exception as exc:
         logger.warning("Front Office knowledge %s could not be deleted from memory: %s", tag, exc)
         raise HTTPException(status_code=503, detail="The memory store is not reachable") from exc
-    scope_str = str(caller.get("user_scope_id") or "")
+    scope_str = caller["user_scope_id"]
     ledger = LearnLedger.load(tag, scope_str)
     if ledger is not None:
         try:

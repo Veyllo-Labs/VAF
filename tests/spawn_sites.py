@@ -133,7 +133,8 @@ def _learn_button(text, patch, work):
     patch(crypto, "get_jwt_secret", lambda: "s" * 32)
     patch(learn_job, "find_completed_learn", _not_learned)
     patch(server, "_ws_session_owner_ok", lambda *a, **k: (True, chat))
-    token = jwt.encode({"sub": "alice", "user_scope_id": SCOPE, "username": "alice", "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "alice", "user_scope_id": SCOPE, "username": "alice", "role": "user"},
                        "s" * 32, algorithm="HS256")
     with TestClient(shared_app(), client=("127.0.0.1", 40002)).websocket_connect(f"/ws?token={token}") as ws:
         ws.send_text(json.dumps({"type": "learn_document_start", "sessionId": CHAT, "name": text}))

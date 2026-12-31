@@ -30,7 +30,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from vaf.api.config_routes import get_current_user_or_local_admin
+from vaf.auth.caller import request_account
 from vaf import describe_error
 
 router = APIRouter(prefix="/api/agent", tags=["agent-brain"])
@@ -41,7 +41,7 @@ _EMPTY: Dict[str, Any] = {"intent": "", "notes": [], "plan": [], "tasks": [], "a
 @router.get("/brain")
 def get_brain(
     session_id: Optional[str] = None,
-    user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    user: Dict[str, str] = Depends(request_account),
 ):
     """Working memory, intent and team state of ONE chat.
 
@@ -55,8 +55,8 @@ def get_brain(
     from vaf.core.config import is_admin_identity
     from vaf.core.session import get_manager, session_access_allowed
 
-    scope = user.get("user_scope_id")
-    is_admin = is_admin_identity(user.get("role"), scope)
+    scope = user["user_scope_id"]
+    is_admin = is_admin_identity(user["role"], scope)
     allowed, _loaded = session_access_allowed(
         get_manager(), session_id, user_scope_id=scope, is_admin=is_admin
     )

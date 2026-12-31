@@ -197,12 +197,52 @@ def test_a_session_of_this_machine_opens_no_socket_elsewhere(monkeypatch):
 @pytest.mark.parametrize("claims, opened_as", [
     ({"role": "user", "username": "x"}, None),
     ({"role": "admin", "username": "admin", "user_scope_id": "", "sub": ""}, None),
-    ({"role": "user", "username": "x", "sub": "7"}, ("7", "user")),
-    ({"role": "user", "username": "x", "sub": "7", "user_scope_id": "s"}, ("s", "user")),
-], ids=["no-account", "empty-account", "only-an-id", "with-a-scope"])
+    ({"role": "user", "username": "x", "sub": "7"}, None),
+    ({"role": "user", "sub": "7", "user_scope_id": "s"}, None),
+    ({"role": "user", "username": " ", "sub": "7", "user_scope_id": "s"}, None),
+    ({"role": "user", "username": "x", "sub": "7", "user_scope_id": "s"}, ("s", "x", "user")),
+], ids=["no-account", "empty-account", "only-an-id", "no-name", "blank-name", "with-both"])
 def test_a_token_that_names_no_account_is_not_this_machines_owner(monkeypatch, network, claims, opened_as):
-    """From this machine, with a token this server signed. MUTATION: let the desktop fallback take a
-    connection whose token named nobody - the first two rows are red."""
+    """From this machine, with a token this server signed: it has to say whose it is by scope and by
+    name, like a request (test_one_reader_of_who_asks.py). MUTATION: accept `sub` as the scope, or
+    ask for the scope alone in `names_account` - red."""
+    import jwt
+
+    import vaf.auth.crypto as crypto
+    import vaf.harness.web_server as ws
+    if network:
+        _enable_network(monkeypatch)
+
+    async def stands(*_a, **_k):
+        return True
+    refusals = []
+    monkeypatch.setattr(ws, "token_account_stands", stands)
+    monkeypatch.setattr(ws, "_emit_sec_ws", lambda detail, ip="": refusals.append(detail))
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    token = jwt.encode({"type": "access", "is_2fa_verified": True, **claims}, "s" * 32, algorithm="HS256")
+    connect = TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}")
+    if opened_as is None:
+        with pytest.raises(WebSocketDisconnect) as ei:
+            with connect:
+                pass
+        assert (ei.value.code, ei.value.reason) == (4001, "Invalid token")
+        assert refusals == ["token without an account"]
+        return
+    with connect as sock:
+        hello = sock.receive_json()
+    assert (hello["accountId"], hello["username"], hello["role"]) == opened_as
+
+
+@pytest.mark.parametrize("network", [False, True], ids=["this-machine-only", "network"])
+@pytest.mark.parametrize("claims, code", [
+    ({"type": "access", "is_2fa_verified": False, "role": "user"}, 4003),
+    ({"type": "access", "role": "user"}, 4003),
+    ({"type": "refresh", "is_2fa_verified": True, "role": "admin"}, 4001),
+    ({"is_2fa_verified": True, "role": "admin"}, 4001),
+], ids=["before-the-second-factor", "says-nothing-of-it", "a-refresh-token", "no-type"])
+def test_only_a_finished_sign_in_opens_the_socket(monkeypatch, network, claims, code):
+    """In both modes, with an account store that lets everything stand (it does while the database
+    is down). MUTATION: ask the type or the second factor in the network lane only - red."""
     import jwt
 
     import vaf.auth.crypto as crypto
@@ -214,28 +254,108 @@ def test_a_token_that_names_no_account_is_not_this_machines_owner(monkeypatch, n
         return True
     monkeypatch.setattr(ws, "token_account_stands", stands)
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"type": "access", "is_2fa_verified": True, **claims}, "s" * 32, algorithm="HS256")
-    connect = TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}")
-    if opened_as is None:
-        with pytest.raises(WebSocketDisconnect) as ei:
-            with connect:
-                pass
-        assert ei.value.code == 4001
-        return
-    with connect as sock:
-        hello = sock.receive_json()
-    assert (hello["accountId"], hello["role"]) == opened_as
+    calls = _spy_connect(monkeypatch)
+    token = jwt.encode({"sub": "7", "username": "x", "user_scope_id": "s", **claims}, "s" * 32,
+                       algorithm="HS256")
+    with pytest.raises(WebSocketDisconnect) as ei:
+        with TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}"):
+            pass
+    assert ei.value.code == code and calls == []
 
 
-def test_the_window_of_this_machine_stays_its_owner_after_its_token_ran_out(monkeypatch):
-    """MUTATION: refuse every localhost connection without a user context - red."""
+@pytest.mark.parametrize("network, opened", [(False, False), (True, True)],
+                         ids=["this-machine-only", "network"])
+def test_an_admin_of_this_machine_before_the_second_factor(monkeypatch, network, opened):
+    """The one exception: with Local Network on, an administrator's token on this machine.
+    MUTATION: grant it with Local Network off too, or take it away - red."""
     import jwt
 
     import vaf.auth.crypto as crypto
-    from vaf.core.config import get_local_admin_scope_id
+    import vaf.harness.web_server as ws
+    if network:
+        _enable_network(monkeypatch)
+
+    async def stands(*_a, **_k):
+        return True
+    monkeypatch.setattr(ws, "token_account_stands", stands)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    calls = _spy_connect(monkeypatch)
+    token = jwt.encode({"type": "access", "sub": "7", "username": "x", "user_scope_id": "s",
+                        "role": "admin"}, "s" * 32, algorithm="HS256")
+    try:
+        with TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}"):
+            pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    assert bool(calls) is opened
+
+
+def _undecodable() -> str:
+    """A token whose header is thousands of nested brackets: the decoder ends in a
+    RecursionError and not in one of its own errors."""
+    import base64
+    return base64.urlsafe_b64encode(b"[" * 20000 + b"]" * 20000).rstrip(b"=").decode() + ".e30.x"
+
+
+@pytest.mark.parametrize("client", [LAN, LOCALHOST], ids=["network-client", "this-machine"])
+def test_a_token_the_decoder_chokes_on_is_an_invalid_token(monkeypatch, client):
+    """It says nothing about this machine's sign-in module, so it is refused like any other bad
+    token, from this machine too, and the HTTP door reads it the same way.
+    MUTATION: catch only `jwt.InvalidTokenError` in `crypto.open_token` - red."""
+    import vaf.auth.crypto as crypto
+    from vaf.auth.access_token import access_claims
     _enable_network(monkeypatch)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    token = _undecodable()
+    assert access_claims(token) == (None, "invalid")
+    calls = _spy_connect(monkeypatch)
+    browser = TestClient(app, client=client)
+    with pytest.raises(WebSocketDisconnect) as ei:
+        with browser.websocket_connect(f"/ws?token={token}"):
+            pass
+    assert ei.value.code == 4001 and calls == []
+    if client is LAN:
+        answer = browser.get("/api/notifications", headers={"Authorization": f"Bearer {token}"})
+        assert answer.status_code == 401
+
+
+def test_an_account_that_cannot_be_asked_does_not_make_the_owner(monkeypatch):
+    """The owner's fallback of this machine is for a sign-in module that cannot be loaded. A good
+    token whose account check fails is closed. MUTATION: ask the standing inside the try of
+    `access_claims`, whose handler lets this machine through - red."""
+    import jwt
+
+    import vaf.auth.crypto as crypto
+    import vaf.harness.web_server as ws
+    _enable_network(monkeypatch)
+
+    async def fails(*_a, **_k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(ws, "token_account_stands", fails)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    calls = _spy_connect(monkeypatch)
+    token = jwt.encode({"type": "access", "is_2fa_verified": True, "sub": "7", "role": "user",
+                        "username": "x", "user_scope_id": "s"}, "s" * 32, algorithm="HS256")
+    with pytest.raises(WebSocketDisconnect) as ei:
+        with TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}"):
+            pass
+    assert ei.value.code == 4003 and calls == []
+
+
+def test_the_window_of_this_machine_stays_its_owner_after_its_token_ran_out(monkeypatch):
+    """MUTATION: refuse every localhost connection without a user context, or call the owner
+    "admin" whatever their name is - red."""
+    import jwt
+
+    import vaf.auth.crypto as crypto
+    from vaf.core.config import Config, get_local_admin_scope_id
+    _enable_network(monkeypatch)
+    read = Config.get
+    monkeypatch.setattr(Config, "get", staticmethod(
+        lambda key, default=None: "dana" if key == "local_admin_username" else read(key, default)))
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     token = jwt.encode({"type": "access", "sub": "7", "role": "user", "exp": 1}, "s" * 32, algorithm="HS256")
     with TestClient(app, client=LOCALHOST).websocket_connect(f"/ws?token={token}") as sock:
         hello = sock.receive_json()
-    assert (hello["accountId"], hello["role"]) == (str(get_local_admin_scope_id()), "admin")
+    assert (hello["accountId"], hello["username"], hello["role"]) == (
+        str(get_local_admin_scope_id()), "dana", "admin")

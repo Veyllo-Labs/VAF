@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException, Request
 
-from vaf.api.contact_routes import get_current_vaf_user
+from vaf.auth.caller import request_account
 from vaf import describe_error
 
 router = APIRouter(prefix="/api/sandbox", tags=["sandbox"])
@@ -23,12 +23,11 @@ router = APIRouter(prefix="/api/sandbox", tags=["sandbox"])
 
 def _caller(request: Request):
     """The caller and whether they are an admin, by VAF's one definition of admin (the
-    database role, or the configured owner scope - the tokenless desktop has no role)."""
+    account's role, or the configured owner scope)."""
     from vaf.core.config import is_admin_identity
-    user = get_current_vaf_user(request)
-    role = (getattr(request.state, "user", None) or {}).get("role")
+    user = request_account(request)
     try:
-        admin = bool(is_admin_identity(role, user["user_scope_id"]))
+        admin = bool(is_admin_identity(user["role"], user["user_scope_id"]))
     except Exception:
         admin = False
     return user, admin

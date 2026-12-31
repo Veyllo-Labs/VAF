@@ -53,10 +53,10 @@ def _patch(monkeypatch, *, role="admin", api_key="el-key", responses=None):
     vr._cache.clear()
     vr._locks.clear()  # locks are per event loop; TestClient gives each request a fresh one
     import vaf.api.user_routes as ur
-    # The caller as authenticated; the real require_admin decides from it.
+    # The caller's account; the real require_admin decides from it.
     monkeypatch.setattr(
-        ur, "_current_user",
-        lambda request: {"username": "u", "role": role, "user_scope_id": "s"},
+        ur, "request_account",
+        lambda request: {"user_id": "", "username": "u", "role": role, "user_scope_id": "s"},
     )
     monkeypatch.setattr(
         vr.Config, "get_api_key",

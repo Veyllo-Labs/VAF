@@ -34,78 +34,19 @@ from vaf.auth.models import LocalUser, UserRole
 from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
 from vaf.auth import account_seal, owner_password, user_admin
-from vaf.core.config import get_local_admin_scope_id, get_local_admin_username, is_admin_identity
+from vaf.auth.caller import UNLINKED_SIGN_IN, caller_is_admin, request_account  # noqa: F401
+from vaf.core.config import get_local_admin_scope_id, is_admin_identity
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
 
-def _current_user(request: Request) -> Dict[str, Any]:
-    """Current user from auth middleware or local admin (localhost)."""
-    user = getattr(request.state, "user", None)
-    if user and isinstance(user, dict):
-        return user
-    return {
-        "username": "admin",
-        "role": "admin",
-        "user_scope_id": str(get_local_admin_scope_id()),
-    }
-
-
-def caller_is_admin(request: Request) -> bool:
-    """Whether the caller has admin rights: `config.is_admin_identity` over the role and the
-    scope the request was authenticated with (the tokenless desktop is the local admin).
-
-    The one answer every route gives. The routes used to carry checks of their own (the
-    Telegram, WhatsApp and Discord routes, the supervisor, the voice catalog) and they
-    disagreed: a second admin account was an admin for Discord and for the config save, an
-    ordinary user for Telegram and WhatsApp (their checks knew only the local admin's
-    scope), and `require_admin` knew only the role. Read from the request as it was
-    authenticated, never from `config_routes.get_current_user_or_local_admin`, which fills a
-    missing scope with the local admin's and would make a scope-less account an admin here."""
-    user = _current_user(request)
-    return is_admin_identity(user.get("role"), user.get("user_scope_id"))
-
-
-# What a sign-in that names no account is told: it has to sign in again, nothing else helps.
-UNLINKED_SIGN_IN = "This sign-in is not linked to an account. Sign out and sign in again."
-
-
-def request_account(request: Request) -> Dict[str, str]:
-    """The account a request acts for, as {"user_scope_id", "username"}, read strictly.
-
-    The tokenless desktop, which carries no identity on the request (the same case
-    `caller_is_admin` reads as the local admin), is the local admin. An authenticated request
-    must carry BOTH its scope and its name: one without either is refused (400,
-    `UNLINKED_SIGN_IN`). A lenient reader fills a missing scope or name with the local admin's,
-    which is right for nobody: a write through it lands on the admin's entries, a send goes
-    out through the admin's process, a read shows the admin's chats. One rule for every
-    WhatsApp and every Telegram route that acts for an account; the WhatsApp module's
-    `get_current_vaf_user` delegates here, the Telegram one is gone, and the contact routes
-    still carry a lenient `get_current_vaf_user` of their own. This rule used to be two
-    copies that disagreed (one accepted a scope without a name and then read the caller as
-    the local admin).
-
-    The WhatsApp start, stop and restart read it for anybody who is not an admin, because
-    they act on that account's own process. Routes that read no account are not covered: the
-    Telegram and Discord bot switches and the Telegram verification. The WhatsApp chat
-    history asks the session gate with the authenticated scope instead
-    (`session_access_allowed`), which refuses a non-admin caller without one."""
-    user = getattr(request.state, "user", None)
-    if not user or not isinstance(user, dict):
-        return {"user_scope_id": str(get_local_admin_scope_id()), "username": get_local_admin_username()}
-    scope = str(user.get("user_scope_id") or "").strip()
-    name = str(user.get("username") or "").strip()
-    if not scope or not name:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=UNLINKED_SIGN_IN)
-    return {"user_scope_id": scope, "username": name}
-
-
 def require_admin(request: Request) -> Dict[str, Any]:
-    """Dependency: the caller must have admin rights (`caller_is_admin`)."""
-    user = _current_user(request)
-    if not is_admin_identity(user.get("role"), user.get("user_scope_id")):
+    """Dependency: the caller's account (`request_account`), which must have admin rights by the
+    rule of `caller_is_admin`."""
+    user = request_account(request)
+    if not is_admin_identity(user["role"], user["user_scope_id"]):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an admin can do this.",
@@ -140,7 +81,7 @@ def _refuse_unsealed(user, where: str) -> None:
 
 
 def caller_identity(caller: dict) -> tuple:
-    """The (id, scope) of whoever is making the request, from the auth middleware's dict.
+    """The (id, scope) of whoever is making the request, from `request_account`'s answer.
 
     The key is ``user_id``: the middleware maps the JWT ``sub`` claim onto that name
     (vaf/auth/middleware.py). Reading ``sub`` here yields None on every request and

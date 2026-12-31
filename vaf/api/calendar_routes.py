@@ -17,9 +17,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from vaf.auth.caller import request_account
 from vaf.core import calendar_sync
 from vaf.core.calendar_store import DEFAULT_REMINDER_MINUTES, CalendarStore
 from vaf.core.config import get_local_admin_scope_id
@@ -31,18 +32,6 @@ from vaf import describe_error
 logger = logging.getLogger("vaf.api.calendar")
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
-
-
-def _get_current_user(request: Request) -> Dict[str, Any]:
-    """Current user with username and user_scope_id (from auth or local admin)."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    return get_current_user_or_local_admin(request)
-
-
-def _identity(user: Dict[str, Any]):
-    username = (user.get("username") or "admin").strip() or "admin"
-    scope = str(user.get("user_scope_id") or "").strip() or get_local_admin_scope_id()
-    return username, scope
 
 
 def _calendar_accounts(username: str, scope: str) -> List[Dict[str, Any]]:
@@ -138,11 +127,11 @@ def _status_payload(username: str, scope: str) -> Dict[str, Any]:
 
 
 @router.get("/status")
-async def calendar_status(_user: Dict[str, Any] = Depends(_get_current_user)):
+async def calendar_status(_user: Dict[str, str] = Depends(request_account)):
     """The calendar of the current user: whether a Google or Microsoft account is connected
     (`google_available`/`microsoft_available`, as before), every calendar account with its
     sync state, the settings (push target, default reminder) and the sync cadence."""
-    username, scope = _identity(_user)
+    username, scope = _user["username"], _user["user_scope_id"]
     payload = _status_payload(username, scope)
     msg = (f"calendar status: user={username} scope={scope[:8]}.. accounts={len(payload['accounts'])} "
            f"gmail={payload['google_available']} ms={payload['microsoft_available']} calendar={payload['has_calendar']}")
@@ -161,11 +150,11 @@ async def calendar_events(
     time_max: Optional[str] = Query(None, description="End of range; a bare date means the end of that day"),
     contact_id: Optional[str] = Query(None, description="Only events linked to this contact"),
     include_cancelled: bool = Query(False),
-    _user: Dict[str, Any] = Depends(_get_current_user),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """The events of the current user's calendar in the range (default: the next 7 days),
     mirrored and internal alike, from the store; no provider call."""
-    username, scope = _identity(_user)
+    username, scope = _user["username"], _user["user_scope_id"]
     now_ts = datetime.now(timezone.utc).timestamp()
     start = _parse_when(time_min, username, what="time_min")
     end = _parse_when(time_max, username, what="time_max", end_of_day=True)
@@ -211,11 +200,11 @@ def _date_part(text: Optional[str]) -> Optional[str]:
 
 
 @router.post("/events")
-async def create_calendar_event(body: EventCreate, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def create_calendar_event(body: EventCreate, _user: Dict[str, str] = Depends(request_account)):
     """Create an event in the current user's calendar. Unless `internal_only`, it is mirrored
     into the named account, else the push target, else the first connected calendar account;
     without one it stays internal."""
-    username, scope = _identity(_user)
+    username, scope = _user["username"], _user["user_scope_id"]
     title = (body.title or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="title must not be empty")
@@ -251,9 +240,9 @@ async def create_calendar_event(body: EventCreate, _user: Dict[str, Any] = Depen
 
 
 @router.patch("/events/{event_id}")
-async def update_calendar_event(event_id: str, body: EventPatch, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def update_calendar_event(event_id: str, body: EventPatch, _user: Dict[str, str] = Depends(request_account)):
     """Change the given fields of one event of the current user's calendar."""
-    username, scope = _identity(_user)
+    username, scope = _user["username"], _user["user_scope_id"]
     store = CalendarStore(scope)
     cur = store.get_event(event_id)
     if not cur:
@@ -300,10 +289,10 @@ async def update_calendar_event(event_id: str, body: EventPatch, _user: Dict[str
 
 
 @router.delete("/events/{event_id}")
-async def delete_calendar_event(event_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def delete_calendar_event(event_id: str, _user: Dict[str, str] = Depends(request_account)):
     """Remove one event. A mirrored one is gone from the views at once and deleted at the
     provider by the next push (`pending_delete` until then)."""
-    _username, scope = _identity(_user)
+    scope = _user["user_scope_id"]
     store = CalendarStore(scope)
     ev = store.delete_event(event_id)
     if ev is None:
@@ -314,10 +303,10 @@ async def delete_calendar_event(event_id: str, _user: Dict[str, Any] = Depends(_
 
 
 @router.post("/sync")
-async def sync_now(account_id: Optional[str] = Query(None), _user: Dict[str, Any] = Depends(_get_current_user)):
+async def sync_now(account_id: Optional[str] = Query(None), _user: Dict[str, str] = Depends(request_account)):
     """Sync the current user's calendar accounts now (or the one named) and report per
     account. Runs in a worker thread, serialised per account against the supervisor."""
-    _username, scope = _identity(_user)
+    scope = _user["user_scope_id"]
     results = await asyncio.to_thread(calendar_sync.sync_scope_now, scope, (account_id or "").strip() or None)
     return {"results": results, "changed": sum(int(r.get("changed") or 0) for r in results)}
 
@@ -329,10 +318,10 @@ class SettingsBody(BaseModel):
 
 
 @router.put("/settings")
-async def update_settings(body: SettingsBody, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def update_settings(body: SettingsBody, _user: Dict[str, str] = Depends(request_account)):
     """The push target (which account new events go to), the default reminder, and the
     per-account sync switch. Answers with the full status."""
-    username, scope = _identity(_user)
+    username, scope = _user["username"], _user["user_scope_id"]
     store = CalendarStore(scope)
     known = {calendar_sync.account_id_of(a) for a in _calendar_accounts(username, scope)}
     if body.push_target is not None:
@@ -370,15 +359,14 @@ DEFAULT_CALENDAR_CHECK_PROMPT = """You are running the daily calendar check. You
 
 
 @router.post("/ensure-daily-check-automation")
-async def ensure_daily_check_automation(_user: Dict[str, Any] = Depends(_get_current_user)):
+async def ensure_daily_check_automation(_user: Dict[str, str] = Depends(request_account)):
     """
     If the current user has a calendar (a connected account, or events in the VAF calendar)
     and does not yet have the "Daily calendar check" automation, create it. This automation
     appears in the Automations UI and runs daily at 08:00 (user can change time).
     Idempotent: safe to call every time; only creates if missing.
     """
-    username, scope = _identity(_user)
-    user_scope_id = _user.get("user_scope_id")
+    username, scope = _user["username"], _user["user_scope_id"]
     has_account = bool(_calendar_accounts(username, scope))
     has_events = CalendarStore.exists(scope) and CalendarStore(scope).count_events() > 0
     if not has_account and not has_events:
@@ -387,12 +375,12 @@ async def ensure_daily_check_automation(_user: Dict[str, Any] = Depends(_get_cur
         from vaf.core.automation import AutomationAccess, AutomationManager, AutomationTask
         local_scope = get_local_admin_scope_id()
         # Local admin: store in root automations/ so CLI scheduler (get_manager()) sees it.
-        use_scope = None if (not user_scope_id or str(user_scope_id).strip() == str(local_scope).strip()) else user_scope_id
+        use_scope = None if scope == local_scope else scope
         mgr = AutomationManager(user_scope_id=use_scope) if use_scope else AutomationManager()
         # "Already there" means among the caller's OWN automations, asked without the role: the
         # check reads this account's calendar, so another account's task of the same name (an
         # admin's aggregated view included) is not this account's, and its id is not returned.
-        existing = [t for t in AutomationAccess(user_scope_id).list()
+        existing = [t for t in AutomationAccess(scope).list()
                     if (t.name or "").strip() == CALENDAR_DAILY_CHECK_NAME]
         if existing:
             return {"ok": True, "created": False, "task_id": existing[0].id}
@@ -402,10 +390,10 @@ async def ensure_daily_check_automation(_user: Dict[str, Any] = Depends(_get_cur
             frequency="daily",
             time="08:00",
             enabled=True,
-            user_scope_id=user_scope_id,  # Store scope on task so run_task sets agent context
+            user_scope_id=scope,  # Store scope on task so run_task sets agent context
         )
         task = mgr.create(task)
-        logger.info("Created daily calendar check automation for user scope %s", (user_scope_id or "local")[:8])
+        logger.info("Created daily calendar check automation for user scope %s", scope[:8])
         return {"ok": True, "created": True, "task_id": task.id}
     except Exception as e:
         logger.exception("Failed to ensure daily calendar check automation")

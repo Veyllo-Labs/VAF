@@ -16,55 +16,25 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 
-from vaf.api.user_routes import caller_is_admin, request_account, require_admin
-from vaf.core.config import (
-    Config,
-    get_local_admin_scope_id,
-    get_local_admin_username,
-)
+from vaf.api.user_routes import require_admin
+from vaf.auth.caller import caller_is_admin, request_account
+from vaf.core.config import Config
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["config"])
 
 
-def get_current_user_or_local_admin(request: Request) -> Dict[str, Any]:
-    """Return current user from request.state (set by auth middleware) or treat as local admin.
-    Includes user_scope_id for UUID-based data isolation."""
-    user = getattr(request.state, "user", None)
-    if user and isinstance(user, dict):
-        scope = user.get("user_scope_id")
-        return {
-            "username": user.get("username", "admin"),
-            "role": (user.get("role") or "user").lower(),
-            "user_scope_id": str(scope) if scope else get_local_admin_scope_id(),
-        }
-    return {
-        "username": get_local_admin_username(),
-        "role": "admin",
-        "user_scope_id": get_local_admin_scope_id(),
-    }
-
-
-def get_current_scope_id(request: Request) -> str:
-    """Return current user's user_scope_id (for data scoping). Use get_current_user_or_local_admin when you need username/role too."""
-    return get_current_user_or_local_admin(request).get("user_scope_id", get_local_admin_scope_id())
-
-
-def get_current_username(request: Request) -> str:
-    return get_current_user_or_local_admin(request).get("username", "admin")
-
-
 @router.get("/config")
 async def get_config(request: Request) -> Dict[str, Any]:
     """Return app config. Non-admins receive a scoped view (only their own connections)."""
-    user = get_current_user_or_local_admin(request)
+    user = request_account(request)
     full = Config.load()
     return Config.config_for_user(
         full,
-        user.get("user_scope_id"),
-        user.get("role", "user"),
-        username=user.get("username"),
+        user["user_scope_id"],
+        user["role"],
+        username=user["username"],
     )
 
 
@@ -85,7 +55,7 @@ async def get_context_effort(
     what the ladder WOULD be for a provider the user has selected but not saved
     yet - the alternative was a second copy of the ladder in the browser.
     """
-    get_current_user_or_local_admin(request)
+    request_account(request)
     from vaf.core.context import resolve_context_effort
 
     cfg = Config.load()
@@ -172,12 +142,12 @@ async def get_usage_me(request: Request, days: int = 30) -> Dict[str, Any]:
     """The caller's OWN line from the same ledger - no other user's numbers."""
     from vaf.core.cost import usage_totals
 
-    user = get_current_user_or_local_admin(request)
-    scope = str(user.get("user_scope_id") or "").strip()
+    user = request_account(request)
+    scope = user["user_scope_id"]
     full = usage_totals(days=days)
     from vaf.core.cost import _scope_key
 
-    mine = _scope_key(scope or None)
+    mine = _scope_key(scope)
     rows = [r for r in full.get("users", []) if r.get("scope") == mine]
 
     # MONEY IS ADMIN-ONLY, and it is stripped HERE rather than hidden in the UI:
@@ -225,8 +195,8 @@ async def list_archived_chats(request: Request) -> Dict[str, Any]:
     """
     from vaf.core.session import SessionManager
 
-    user = get_current_user_or_local_admin(request)
-    scope = user.get("user_scope_id")
+    user = request_account(request)
+    scope = user["user_scope_id"]
     return {"chats": SessionManager().list_archived(user_scope_id=scope)}
 
 
@@ -242,8 +212,8 @@ async def delete_archived_chat(chat_id: str, request: Request) -> Dict[str, Any]
     """
     from vaf.core.session import SessionManager
 
-    user = get_current_user_or_local_admin(request)
-    scope = user.get("user_scope_id")
+    user = request_account(request)
+    scope = user["user_scope_id"]
     mgr = SessionManager()
     if chat_id not in {c["id"] for c in mgr.list_archived(user_scope_id=scope)}:
         raise HTTPException(status_code=404, detail="Not found")
@@ -258,8 +228,8 @@ async def search_archive(request: Request, q: str = "") -> Dict[str, Any]:
     """Search every archived chat this account owns, not just an opened one."""
     from vaf.core.session import SessionManager
 
-    user = get_current_user_or_local_admin(request)
-    scope = user.get("user_scope_id")
+    user = request_account(request)
+    scope = user["user_scope_id"]
     return {"hits": SessionManager().search_archived(q, user_scope_id=scope)}
 
 
@@ -268,8 +238,8 @@ async def read_archived_chat(chat_id: str, request: Request) -> Dict[str, Any]:
     """One archived chat's messages, for the viewer."""
     from vaf.core.session import SessionManager
 
-    user = get_current_user_or_local_admin(request)
-    scope = user.get("user_scope_id")
+    user = request_account(request)
+    scope = user["user_scope_id"]
     mgr = SessionManager()
     if chat_id not in {c["id"] for c in mgr.list_archived(user_scope_id=scope)}:
         # Not "not found": the listing is already scoped, so anything missing
@@ -308,7 +278,7 @@ async def get_fx_rate(request: Request, base: str = "EUR", quote: str = "USD") -
     """
     from vaf.core.cost import fx_rate
 
-    get_current_user_or_local_admin(request)
+    request_account(request)
     return {"rate": fx_rate(base=base, quote=quote)}
 
 
@@ -317,7 +287,7 @@ async def get_usage_prices(request: Request) -> Dict[str, Any]:
     """Public list prices per provider, for the "what would this cost elsewhere" panel."""
     from vaf.core.cost import PRICES_AS_OF, price_catalog
 
-    get_current_user_or_local_admin(request)
+    request_account(request)
     # The date travels with the prices: a list price shown without one is a
     # claim about today that was only checked on some other day.
     return {"providers": price_catalog(), "as_of": PRICES_AS_OF}
@@ -497,8 +467,8 @@ async def patch_config(
                             detail=f"Settings not saved: {e}.") from e
     try:
         _, merged = await asyncio.to_thread(lambda: Config.apply_settings_save(
-            body, user_scope_id=_user.get("user_scope_id"), is_admin=is_admin,
-            username=_user.get("username"), checked=True))
+            body, user_scope_id=_user["user_scope_id"], is_admin=is_admin,
+            username=_user["username"], checked=True))
     except OSError as e:
         # config.json cannot be read or written now, or could not when these were loaded.
         from vaf import describe_error
@@ -509,8 +479,8 @@ async def patch_config(
     # holds - estate API keys, the KEK, other users' connection configs - and this
     # response goes to whoever sent the PATCH, admin or not. Returning it unfiltered was
     # a second copy of the leak the GET route had, one save away from every reader.
-    return Config.config_for_user(merged, _user.get("user_scope_id"), "admin" if is_admin else "user",
-                                  username=_user.get("username"))
+    return Config.config_for_user(merged, _user["user_scope_id"], "admin" if is_admin else "user",
+                                  username=_user["username"])
 
 
 @router.get("/config/api-keys")

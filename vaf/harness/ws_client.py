@@ -48,15 +48,12 @@ import time
 from typing import Any, Callable, Dict, Iterator, Optional
 from urllib.parse import urlsplit
 
+from vaf.auth.access_token import TOKEN_COOKIE
 from vaf.core.office_package import read_at_most
 from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
 
 __all__ = ["NO_GREETING", "OTHER_VERSION", "SIGNED_OUT", "ServiceRefused", "ServiceSocket",
            "check_greeting", "service_request", "service_ws_url"]
-
-# The cookie the server reads the token from (`VAF_TOKEN_COOKIE` in vaf/harness/web_server.py,
-# which this module may not import: that one needs fastapi).
-TOKEN_COOKIE = "vaf_token"
 
 # What the handler's refusals mean for this client (`websocket_endpoint`): before it accepts,
 # a close is an HTTP 403 at the handshake; after, the close code.

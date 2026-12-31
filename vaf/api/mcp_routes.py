@@ -23,7 +23,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from vaf.api.contact_routes import get_current_vaf_user
+from vaf.auth.caller import request_account
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def redirect_uri() -> str:
 @router.get("/sign-in")
 async def sign_in_list(request: Request) -> Dict[str, Any]:
     from vaf.core.mcp_oauth import sign_in_status
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     servers = await asyncio.to_thread(sign_in_status, user["user_scope_id"])
     return {"redirect_uri": redirect_uri(), "servers": servers}
 
@@ -50,7 +50,7 @@ async def sign_in_start(name: str, request: Request) -> Dict[str, Any]:
     from vaf.api.oauth_session_binding import require_oauth_actor_in_network_mode
     from vaf.core.mcp_oauth import McpSignInError, start_sign_in
     require_oauth_actor_in_network_mode(request)
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     try:
         return await asyncio.to_thread(start_sign_in, name, user_scope_id=user["user_scope_id"],
                                        username=user["username"], redirect_uri=redirect_uri())
@@ -63,7 +63,7 @@ async def sign_in_start(name: str, request: Request) -> Dict[str, Any]:
 @router.delete("/sign-in/{name}")
 async def sign_in_stop(name: str, request: Request) -> Dict[str, Any]:
     from vaf.core.mcp_oauth import sign_out
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     return await asyncio.to_thread(sign_out, name, user_scope_id=user["user_scope_id"])
 
 

@@ -315,7 +315,8 @@ def test_the_websocket_save_pairs_the_gate(config_file, monkeypatch):
     app = shared_app()
 
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
                         "username": "admin", "role": "admin"}, "s" * 32, algorithm="HS256")
 
     def saved(ws, wait=20):

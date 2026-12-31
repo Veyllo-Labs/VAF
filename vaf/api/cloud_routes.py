@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
+from vaf.auth.caller import request_account
 from vaf.core.config import Config
 from vaf.core.platform import Platform
 from vaf.network.binding import frontend_port
@@ -65,29 +66,6 @@ ALL_PROVIDERS = OAUTH_PROVIDERS + WEBDAV_PROVIDERS
 # ── Auth helper ───────────────────────────────────────────────────────────
 
 from vaf.cloud.base import create_cloud_provider
-
-
-def _get_current_username(request: Request) -> str:
-    """Current user from auth middleware, or local admin. Used to scope cloud data per user."""
-    from vaf.api.config_routes import get_current_username as get_username
-    return get_username(request)
-
-
-def _get_current_user(request: Request) -> Dict[str, Any]:
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    return get_current_user_or_local_admin(request)
-
-
-def _get_current_scope(request: Request) -> Optional[str]:
-    """The caller's scope, for addressing their cloud credentials.
-
-    A sibling of `_get_current_username` rather than a wider dependency on purpose: the
-    routes below already take the name, and the credential key needs the SCOPE - a name is
-    resolved per lane, a scope is not. Cloud credentials keyed on the name alone is exactly
-    what let a nameless lane reach the owner's connected accounts.
-    """
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    return get_current_user_or_local_admin(request).get("user_scope_id")
 
 
 # ── Config helpers ────────────────────────────────────────────────────────
@@ -176,9 +154,9 @@ async def list_providers():
 
 
 @router.get("/accounts")
-async def list_accounts(_username: str = Depends(_get_current_username)):
+async def list_accounts(_user: Dict[str, str] = Depends(request_account)):
     """Return list of connected cloud accounts for the current user (metadata only)."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     accounts = cc.get("accounts") or []
     return {"accounts": accounts}
 
@@ -188,7 +166,7 @@ async def oauth_start(
     request: Request,
     provider: str = "google_drive",
     redirect_base: Optional[str] = None,
-    _user: Dict[str, Any] = Depends(_get_current_user),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Start OAuth2 flow for a cloud storage provider. Returns authorization URL and state.
     redirect_base: frontend origin (e.g. http://localhost:8001) so post-OAuth redirect matches the host the user used."""
@@ -202,8 +180,6 @@ async def oauth_start(
             detail=f"OAuth is not configured for {provider}. An admin must set client ID and secret first.",
         )
 
-    _username = _user.get("username", "admin")
-    _user_scope_id = _user.get("user_scope_id")
     # Shared helper targets the actually-bound proxy port (8443 fallback); request.base_url is only a
     # defensive fallback (it is unreliable behind the proxy). The exchange reuses the redirect_uri
     # stored in the OAuth state, so authorize and callback stay consistent.
@@ -214,8 +190,8 @@ async def oauth_start(
             provider,
             redirect_uri,
             redirect_base=own_redirect_base(redirect_base, request),
-            username=_username,
-            user_scope_id=_user_scope_id,
+            username=_user["username"],
+            user_scope_id=_user["user_scope_id"],
         )
         return {"authorization_url": auth_url, "state": state, "redirect_uri": redirect_uri}
     except ValueError as exc:
@@ -248,7 +224,7 @@ async def oauth_callback(
         await asyncio.to_thread(enforce_callback_actor_binding, request, state_username, state_scope)
 
         # Use username from OAuth state for strict user isolation.
-        username = state_username or _get_current_username(request)
+        username = state_username or request_account(request)["username"]
         cred_username = _get_cred_username(username)
 
         data = exchange_code_for_tokens(provider, code, state, redirect_uri, username=cred_username,
@@ -307,8 +283,7 @@ async def oauth_callback(
 async def connect_webdav(
     request: Request,
     body: WebDavConnectRequest,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Connect a Nextcloud/WebDAV account with URL, username, and password."""
     url = (body.url or "").strip().rstrip("/")
@@ -329,13 +304,13 @@ async def connect_webdav(
     from vaf.network.egress import check_destination
     from vaf import EgressRefused
     try:
-        await asyncio.to_thread(check_destination, url, username=_username or "")
+        await asyncio.to_thread(check_destination, url, username=_user["username"])
     except EgressRefused as exc:
         if exc.address or not url.lower().startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail=describe_error(exc)) from None
 
     account_id = f"nextcloud_{uuid.uuid4().hex[:12]}"
-    cred_username = _get_cred_username(_username)
+    cred_username = _get_cred_username(_user["username"])
 
     # Store credentials securely
     set_cloud_webdav_credentials(
@@ -344,11 +319,11 @@ async def connect_webdav(
         webdav_username=webdav_user,
         password=password,
         username=cred_username,
-        user_scope_id=_scope,
+        user_scope_id=_user["user_scope_id"],
     )
 
     # Add to config
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     accounts: List[Dict[str, Any]] = list(cc.get("accounts") or [])
     accounts.append({
         "account_id": account_id,
@@ -356,12 +331,12 @@ async def connect_webdav(
         "display_name": f"Nextcloud ({webdav_user}@{url.split('//')[1].split('/')[0] if '//' in url else url})",
         "sync_enabled": True,
         "last_synced_at": None,
-        "user_scope_id": _scope,          # see the OAuth branch: the sync worker has no scope of its own
+        "user_scope_id": _user["user_scope_id"],          # see the OAuth branch: the sync worker has no scope of its own
     })
     cc["accounts"] = accounts
-    _save_cloud_config(cc, _username)
+    _save_cloud_config(cc, _user["username"])
 
-    logger.info("Nextcloud account connected: %s for user %s", account_id, _username)
+    logger.info("Nextcloud account connected: %s for user %s", account_id, _user["username"])
     return {
         "account_id": account_id,
         "provider": "nextcloud",
@@ -379,11 +354,10 @@ async def patch_account(
     request: Request,
     account_id: str,
     body: AccountPatchBody,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Update account metadata (e.g. label for private/work distinction)."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
@@ -391,7 +365,7 @@ async def patch_account(
     if body.label is not None:
         acc["label"] = body.label.strip() if body.label else None
 
-    _save_cloud_config(cc, _username)
+    _save_cloud_config(cc, _user["username"])
     return {"ok": True, "account_id": account_id, "label": acc.get("label")}
 
 
@@ -399,11 +373,10 @@ async def patch_account(
 async def disconnect_account(
     request: Request,
     account_id: str,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Disconnect a cloud account: remove config entry and delete stored credentials."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     accounts = cc.get("accounts") or []
     target = None
     remaining = []
@@ -417,18 +390,18 @@ async def disconnect_account(
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider = target.get("provider", "")
-    cred_username = _get_cred_username(_username)
+    cred_username = _get_cred_username(_user["username"])
 
     # Delete stored credentials
     try:
-        delete_cloud_credentials(account_id, provider, username=cred_username, user_scope_id=_scope)
+        delete_cloud_credentials(account_id, provider, username=cred_username, user_scope_id=_user["user_scope_id"])
     except Exception as exc:
         logger.warning("Failed to delete credentials for %s: %s", account_id, exc)
 
     cc["accounts"] = remaining
-    _save_cloud_config(cc, _username)
+    _save_cloud_config(cc, _user["username"])
 
-    logger.info("Cloud account disconnected: %s (%s) for user %s", account_id, provider, _username)
+    logger.info("Cloud account disconnected: %s (%s) for user %s", account_id, provider, _user["username"])
     return {"ok": True}
 
 
@@ -436,29 +409,28 @@ async def disconnect_account(
 async def trigger_sync(
     request: Request,
     account_id: str,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Trigger a manual bi-directional sync for a cloud account."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider_name = acc.get("provider", "")
-    cred_username = _get_cred_username(_username)
+    cred_username = _get_cred_username(_user["username"])
 
     try:
-        provider = create_cloud_provider(provider_name, _username, account_id, user_scope_id=_scope)
+        provider = create_cloud_provider(provider_name, _user["username"], account_id, user_scope_id=_user["user_scope_id"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     # Check credentials exist before attempting auth (uses same username as provider)
-    creds = get_cloud_credentials(account_id, provider_name, _username, user_scope_id=_scope)
+    creds = get_cloud_credentials(account_id, provider_name, _user["username"], user_scope_id=_user["user_scope_id"])
     if not creds or creds.get("type") != "oauth":
         logger.warning(
             "Cloud sync: no OAuth credentials for account_id=%s provider=%s user=%s",
-            account_id, provider_name, _username,
+            account_id, provider_name, _user["username"],
         )
         raise HTTPException(
             status_code=401,
@@ -482,8 +454,8 @@ async def trigger_sync(
         logger.error("Auth failed for cloud account %s: %s", account_id, exc)
         raise HTTPException(status_code=401, detail=f"Authentication error: {describe_error(exc)}")
 
-    manifest = SyncManifest(username=_username, provider=provider_name)
-    sync_dir = _local_sync_dir(_username, account_id)
+    manifest = SyncManifest(username=_user["username"], provider=provider_name)
+    sync_dir = _local_sync_dir(_user["username"], account_id)
     max_size, conflict_strategy = sync_settings()
 
     engine = SyncEngine(
@@ -511,7 +483,7 @@ async def trigger_sync(
 
     # Update last_synced_at
     acc["last_synced_at"] = time.time()
-    _save_cloud_config(cc, _username)
+    _save_cloud_config(cc, _user["username"])
 
     return {
         "ok": result.errors == 0,
@@ -529,17 +501,16 @@ async def trigger_sync(
 async def sync_status(
     request: Request,
     account_id: str,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Return sync status for a cloud account."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider_name = acc.get("provider", "")
-    manifest = SyncManifest(username=_username, provider=provider_name)
+    manifest = SyncManifest(username=_user["username"], provider=provider_name)
 
     all_files = manifest.get_all_files()
     conflicts = manifest.get_conflicts()
@@ -564,18 +535,17 @@ async def browse_cloud(
     request: Request,
     account_id: str,
     folder_id: str = "root",
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """List cloud contents at a folder (cloud-only, no local sync). Use folder_id=root for Drive root."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider_name = acc.get("provider", "")
-    cred_username = _get_cred_username(_username)
-    creds = get_cloud_credentials(account_id, provider_name, _username, user_scope_id=_scope)
+    cred_username = _get_cred_username(_user["username"])
+    creds = get_cloud_credentials(account_id, provider_name, _user["username"], user_scope_id=_user["user_scope_id"])
     if not creds or creds.get("type") != "oauth":
         raise HTTPException(
             status_code=401,
@@ -583,7 +553,7 @@ async def browse_cloud(
         )
 
     try:
-        provider = create_cloud_provider(provider_name, _username, account_id, user_scope_id=_scope)
+        provider = create_cloud_provider(provider_name, _user["username"], account_id, user_scope_id=_user["user_scope_id"])
         authed = await asyncio.to_thread(provider.authenticate)
         if not authed:
             raise HTTPException(status_code=401, detail="Authentication failed")
@@ -629,25 +599,24 @@ async def search_cloud(
     account_id: str,
     q: str = "",
     mime_type: Optional[str] = None,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Search entire cloud by filename. Use q= for query (e.g. report, Bewilligung, *.pdf)."""
     if not q or not q.strip():
         return {"account_id": account_id, "items": []}
 
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    creds = get_cloud_credentials(account_id, acc.get("provider", ""), _get_cred_username(_username),
-                                  user_scope_id=_scope)
+    creds = get_cloud_credentials(account_id, acc.get("provider", ""), _get_cred_username(_user["username"]),
+                                  user_scope_id=_user["user_scope_id"])
     if not creds or creds.get("type") != "oauth":
         raise HTTPException(status_code=401, detail="Credentials not found. Remove and reconnect the account.")
 
     try:
-        provider = create_cloud_provider(acc["provider"], _username, account_id, user_scope_id=_scope)
+        provider = create_cloud_provider(acc["provider"], _user["username"], account_id, user_scope_id=_user["user_scope_id"])
         authed = await asyncio.to_thread(provider.authenticate)
         if not authed:
             raise HTTPException(status_code=401, detail="Authentication failed")
@@ -686,17 +655,16 @@ async def search_cloud(
 async def list_synced_files(
     request: Request,
     account_id: str,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """List all synced files from the manifest for a cloud account."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider_name = acc.get("provider", "")
-    manifest = SyncManifest(username=_username, provider=provider_name)
+    manifest = SyncManifest(username=_user["username"], provider=provider_name)
     files = manifest.get_all_files()
 
     return {
@@ -721,17 +689,16 @@ async def list_synced_files(
 async def list_conflicts(
     request: Request,
     account_id: str,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """List files with unresolved conflicts for a cloud account."""
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider_name = acc.get("provider", "")
-    manifest = SyncManifest(username=_username, provider=provider_name)
+    manifest = SyncManifest(username=_user["username"], provider=provider_name)
     conflicts = manifest.get_conflicts()
 
     return {
@@ -757,21 +724,20 @@ async def resolve_conflict(
     account_id: str,
     file_id: str,
     body: ConflictResolveRequest,
-    _username: str = Depends(_get_current_username),
-    _scope: Optional[str] = Depends(_get_current_scope),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Resolve a file conflict. Action must be keep_local, keep_remote, or keep_both."""
     action = body.action.strip().lower()
     if action not in ("keep_local", "keep_remote", "keep_both"):
         raise HTTPException(status_code=400, detail="action must be keep_local, keep_remote, or keep_both")
 
-    cc = _get_cloud_config(_username)
+    cc = _get_cloud_config(_user["username"])
     acc = _find_account(cc, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
 
     provider_name = acc.get("provider", "")
-    manifest = SyncManifest(username=_username, provider=provider_name)
+    manifest = SyncManifest(username=_user["username"], provider=provider_name)
 
     entry = manifest.get_file(file_id)
     if not entry:
@@ -780,7 +746,7 @@ async def resolve_conflict(
         raise HTTPException(status_code=400, detail="File is not in conflict state")
 
     try:
-        provider = create_cloud_provider(provider_name, _username, account_id, user_scope_id=_scope)
+        provider = create_cloud_provider(provider_name, _user["username"], account_id, user_scope_id=_user["user_scope_id"])
         authed = await asyncio.to_thread(provider.authenticate)
         if not authed:
             raise HTTPException(status_code=401, detail="Authentication failed")
@@ -791,7 +757,7 @@ async def resolve_conflict(
 
     local_path = Path(entry["local_path"])
     remote_path = entry["remote_path"]
-    sync_dir = _local_sync_dir(_username, account_id)
+    sync_dir = _local_sync_dir(_user["username"], account_id)
 
     try:
         if action == "keep_local":

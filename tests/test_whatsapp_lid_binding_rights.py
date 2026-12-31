@@ -401,7 +401,7 @@ def test_an_admin_removes_every_entry_with_the_number(cfg):
 
 
 def test_a_non_admin_without_a_scope_changes_no_entry(cfg):
-    """`get_current_vaf_user` reads a scope-less account as the local admin; a write must not."""
+    """A write must not read a scope-less account as the local admin."""
     cfg["whatsapp_config"]["whitelist"] = [ADMIN_ENTRY]
     nobody = {"role": "user", "user_scope_id": "", "username": "dave"}
     for call in (lambda: _remove(nobody, ADMIN_PHONE),

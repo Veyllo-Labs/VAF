@@ -387,14 +387,14 @@ def test_the_manager_closes_only_the_sockets_of_one_token():
 
 
 def test_the_socket_handshake_remembers_its_token():
-    """The two token lanes of /ws record which token opened the socket; the local-admin
+    """/ws records which token opened the socket, for both token lanes at once; the local-admin
     fallback has none. MUTATION: drop the record - red."""
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     handshake = src[src.index("async def websocket_endpoint"):]
     handshake = handshake[:handshake.index("elif type == ")]
-    assert handshake.count('"token_hash": token_hash_for_db(token),') == 2
+    assert handshake.count('"token_hash": token_hash_for_db(token),') == 1
     assert 'manager.set_connection_token(websocket, user_context.get("token_hash") or "")' in handshake
 
 

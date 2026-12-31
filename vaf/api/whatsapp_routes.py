@@ -22,8 +22,8 @@ from pydantic import BaseModel, StrictBool
 
 from vaf.core.config import Config
 from vaf.core.security_events import log_security_event
-from vaf.api import user_routes
-from vaf.api.user_routes import caller_is_admin
+from vaf.auth import caller
+from vaf.auth.caller import caller_is_admin
 from vaf.api.whatsapp_answers import (
     Answer, CodedRoute, WhatsAppRefused, account_lines, answer, coded, node_answer, refused,
 )
@@ -107,22 +107,12 @@ def _normalize_chat_id(chat_id: str) -> str:
 
 
 def request_account(request: Request) -> Dict[str, str]:
-    """`user_routes.request_account`, whose refusal carries a code on these routes. The other
+    """`caller.request_account`, whose refusal carries a code on these routes. The other
     channels share that rule and answer it without one, so the code is added here."""
     try:
-        return user_routes.request_account(request)
+        return caller.request_account(request)
     except HTTPException as e:
         raise refused(e.status_code, answer("sign_in_again", str(e.detail))) from None
-
-
-def get_current_vaf_user(request: Request) -> Dict[str, str]:
-    """user_scope_id and username of the account the request acts for, strictly
-    (`user_routes.request_account`): the tokenless desktop is the local admin, and a signed-in
-    request without a scope or a name is refused. Every WhatsApp route that acts for an
-    account acts on that account's own linked number, auth folder or chats, so a lenient
-    reader that filled the gap with the local admin's identity would hand a stranger the
-    admin's (the QR reset would even delete the admin's login)."""
-    return request_account(request)
 
 
 class WhitelistAddRequest(BaseModel):
@@ -149,7 +139,7 @@ async def get_whatsapp_dashboard_debug(request: Request):
     to know: `bridge_running` is sent to an admin only."""
     from vaf.api.whatsapp_bridge import get_whatsapp_chats, has_process_for_user, is_bridge_running
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     raw_chats = get_whatsapp_chats(username, wait_timeout=3.0, user_scope_id=user_scope_id)
@@ -187,7 +177,7 @@ def _learns_from_chat(request: Request, chat_id: str) -> bool:
     so showing one there would promise learning that cannot happen."""
     if not whatsapp_inbound_to_agent():
         return False
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     cid_norm = _normalize_chat_id(chat_id) or chat_id
     for e in _visible_whitelist(request, user_info.get("user_scope_id")):
         phone = (e.get("phone_number") or "").strip()
@@ -249,7 +239,7 @@ async def get_whatsapp_dashboard(request: Request):
     from vaf.api.whatsapp_bridge import get_connection_status, get_whatsapp_chats, has_process_for_user
     from vaf.core.whatsapp_auth import login_name, whatsapp_auth_exists
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     whatsapp_config = Config.get("whatsapp_config") or {}
@@ -766,7 +756,7 @@ async def get_whatsapp_status(request: Request):
     from vaf.api.whatsapp_bridge import has_process_for_user
     from vaf.core.whatsapp_auth import get_linked_phone, login_name, whatsapp_auth_exists
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     whitelist = _visible_whitelist(request, user_scope_id)
@@ -1001,7 +991,7 @@ async def get_whatsapp_session_history(session_id: str, request: Request):
         # one the request was authenticated with; a missing chat is refused, there is no
         # history to show for it.
         from vaf.core.session import get_manager, session_access_allowed
-        scope = (getattr(request.state, "user", None) or {}).get("user_scope_id")
+        scope = request_account(request)["user_scope_id"]
         allowed, _ = session_access_allowed(get_manager(), session_id,
                                             user_scope_id=scope, is_admin=False)
         if not allowed:
@@ -1280,7 +1270,7 @@ async def get_whatsapp_chat_messages(request: Request, chat_id: str, limit: int 
     cid = (chat_id or "").strip()
     if not cid:
         raise refused(400, "chat_id required", "bad_request")
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     rows = get_chat_messages(username, cid, limit=min(max(int(limit or 200), 1), 200), user_scope_id=user_scope_id)
@@ -1322,7 +1312,7 @@ async def get_whatsapp_avatar(request: Request, chat_id: str):
     cid = (chat_id or "").strip()
     if not cid:
         raise refused(400, "chat_id required", "bad_request")
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
@@ -1352,7 +1342,7 @@ async def resync_whatsapp_contacts(request: Request):
     book through the ordinary events."""
     import asyncio
     from vaf.api.whatsapp_bridge import resync_contacts
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     _require_own_process(user_info)
     ok, error = await asyncio.to_thread(resync_contacts, user_info["username"], 60.0, user_info.get("user_scope_id"))
     if not ok:
@@ -1376,7 +1366,7 @@ async def load_older_whatsapp_messages(request: Request, body: OlderMessagesRequ
     cid = (body.chat_id or "").strip()
     if not cid:
         raise refused(400, "chat_id required", "bad_request")
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise refused(400, "chat_id is not a phone number or chat address", "bad_request")
@@ -1406,7 +1396,7 @@ async def get_qr_code(request: Request):
     waiting answer carry `code` and `params` (`whatsapp_answers`) next to the English text. The
     state is the calling account's own flow, read by its scope."""
     try:
-        user_info = get_current_vaf_user(request)
+        user_info = request_account(request)
         key = _scope_key(user_info.get("user_scope_id"))
 
         with _qr_lock:
@@ -1447,7 +1437,7 @@ async def reset_whatsapp_auth(request: Request):
     from vaf.api.whatsapp_bridge import PREVIOUS_NOT_ENDED, STOP_FAILED, login_in_use, stop_account
     from vaf.core.whatsapp_auth import get_whatsapp_auth_dir, is_one_folder_name, login_name, remove_login
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
 
@@ -1485,7 +1475,7 @@ async def start_qr_flow(request: Request):
     LOGIN_IN_USE too, for an interface that reads only the poll."""
     import asyncio
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     began = await asyncio.to_thread(_begin_link_flow, username, user_scope_id)
@@ -1537,7 +1527,7 @@ async def remove_whitelist_entry(request: Request, body: WhitelistAddRequest):
     if not phone:
         raise refused(400, "phone_number required", "bad_request")
     is_admin = caller_is_admin(request)
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     user_scope_id = user_info.get("user_scope_id")
 
     def removes(e) -> bool:
@@ -1579,7 +1569,7 @@ async def add_whitelist_entry(request: Request, body: WhitelistAddRequest):
     another account under the admin's own scope, and matched an existing entry by name too, so
     an ordinary account named "admin" could overwrite the admin's entry. Entries filed that
     way are moved when the bridge starts (`channel_pairing.refile_whatsapp_owner_numbers`)."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     phone = (body.phone_number or "").strip()
     if not phone:
         raise refused(400, "phone_number required", "bad_request")
@@ -1667,10 +1657,10 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
     if lid_jid.split("@", 1)[0] == phone[1:]:
         raise refused(400, answer("lid_is_the_number"))
     if caller_is_admin(request):
-        who = get_current_vaf_user(request)
+        who = request_account(request)
         scope = None
     else:
-        who = get_current_vaf_user(request)
+        who = request_account(request)
         scope = who["user_scope_id"]
     with Config._locked():  # from load to save, so no other write in between is lost
         config = Config.load()
@@ -1719,7 +1709,7 @@ async def sync_whatsapp_chats_route(request: Request):
     import asyncio
     from vaf.api.whatsapp_bridge import sync_whatsapp_chats
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     _require_own_process(user_info)
     chats = await asyncio.to_thread(sync_whatsapp_chats, username, 25.0,
@@ -1730,7 +1720,7 @@ async def sync_whatsapp_chats_route(request: Request):
 @router.get("/config")
 async def get_whatsapp_config(request: Request):
     """Get WhatsApp config (for UI)."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     user_scope_id = user_info.get("user_scope_id")
     return {
         "enabled": channel_enabled_for_scope("whatsapp", user_scope_id),
@@ -1793,7 +1783,7 @@ async def whatsapp_composer(request: Request, body: ComposerRequest):
     if not cid:
         raise refused(400, "chat_id required", "bad_request")
 
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     label = (body.chat_label or "").strip()[:200]
@@ -1868,7 +1858,7 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
         raise refused(400, "text required", "bad_request")
     if len(text) > MESSAGE_LIMIT:
         raise refused(413, answer("message_too_long", "message too long", limit=MESSAGE_LIMIT))
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise refused(400, "chat_id is not a phone number or chat address", "bad_request")

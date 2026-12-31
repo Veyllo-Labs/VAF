@@ -13,11 +13,12 @@ killable sub-agent execution (each heavy sub-agent runs in its own process and h
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
 
+from vaf.auth.caller import request_account
 from vaf.core.config import is_admin_identity
 from vaf import describe_error
 
@@ -32,15 +33,6 @@ def _age_seconds(iso_ts: Optional[str]) -> Optional[float]:
         return max(0.0, (datetime.now() - datetime.fromisoformat(iso_ts)).total_seconds())
     except Exception:
         return None
-
-
-def _caller(request: Request) -> Dict[str, Any]:
-    """Caller from auth middleware; tokenless localhost = the local admin."""
-    user = getattr(request.state, "user", None)
-    if user and isinstance(user, dict):
-        return user
-    from vaf.core.config import get_local_admin_scope_id
-    return {"username": "admin", "role": "admin", "user_scope_id": str(get_local_admin_scope_id())}
 
 
 def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
@@ -118,8 +110,8 @@ async def supervisor_status(request: Request, session: Optional[str] = Query(Non
         a foreign or unowned ?session yields an empty list, never 403 noise
         (the web tool bubble polls generically).
     """
-    user = _caller(request)
-    admin = is_admin_identity(user.get("role"), user.get("user_scope_id"))
+    user = request_account(request)
+    admin = is_admin_identity(user["role"], user["user_scope_id"])
     try:
         from vaf.core.subagent_ipc import get_ipc
         from vaf.core.config import Config
@@ -130,7 +122,7 @@ async def supervisor_status(request: Request, session: Optional[str] = Query(Non
         return {"units": [], "error": describe_error(exc)}
 
     if not admin:
-        owned = _owned_session_ids(user.get("user_scope_id"),
+        owned = _owned_session_ids(user["user_scope_id"],
                                    [getattr(t, "session_id", None) for t in tasks])
         tasks = [t for t in tasks if str(getattr(t, "session_id", "") or "") in owned]
 
@@ -171,14 +163,14 @@ def supervisor_cancel(body: CancelBody, request: Request):
     task_id = (body.task_id or "").strip()
     if not task_id:
         return {"ok": False, "error": "task_id required"}
-    user = _caller(request)
-    if not is_admin_identity(user.get("role"), user.get("user_scope_id")):
+    user = request_account(request)
+    if not is_admin_identity(user["role"], user["user_scope_id"]):
         try:
             from vaf.core.subagent_ipc import get_ipc as _get_ipc
             target = next((t for t in _get_ipc().get_active_tasks() if t.task_id == task_id), None)
         except Exception:
             target = None
-        owned = _owned_session_ids(user.get("user_scope_id"),
+        owned = _owned_session_ids(user["user_scope_id"],
                                    [getattr(target, "session_id", None)] if target else [])
         if target is None or str(getattr(target, "session_id", "") or "") not in owned:
             return {"ok": False, "error": "not permitted"}

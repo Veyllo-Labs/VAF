@@ -4,7 +4,7 @@
 """The Veyllo App routes: pairing for the caller's OWN account, the caller's devices, the
 relay switch for admins, and the direct WebSocket ``/api/app-link``.
 
-Identity comes from the authenticated caller (``request.state.user``; the tokenless desktop
+Identity comes from the authenticated caller (``caller.request_account``; the tokenless desktop
 is the machine owner). No pairing route takes an account id: a QR is only ever issued for the
 account whose own second factor opened the window. Every answer that carries a QR, a
 fingerprint or a pairing state is ``Cache-Control: no-store``.
@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from vaf.api.user_routes import caller_is_admin
+from vaf.auth.caller import caller_is_admin, request_account
 
 logger = logging.getLogger(__name__)
 
@@ -83,20 +83,6 @@ class RoomLine(BaseModel):
     client_id: str = ""
 
 
-def _caller(request: Request) -> Dict[str, Any]:
-    """The caller as authenticated. Only the tokenless desktop, which has no identity on the
-    request at all, is the machine owner; an authenticated caller without a scope is
-    refused, never filled in with the owner's scope."""
-    from vaf.api.user_routes import _current_user
-    user = dict(_current_user(request))
-    if not str(user.get("user_scope_id") or "").strip():
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="This sign-in carries no account, so it cannot use the "
-                                   "Veyllo App. Sign in again.")
-    user["user_scope_id"] = str(user["user_scope_id"]).strip()
-    return user
-
-
 def _no_store(content: Dict[str, Any], code: int = 200) -> JSONResponse:
     return JSONResponse(status_code=code, content=content, headers=_NO_STORE)
 
@@ -142,7 +128,7 @@ def _relay_status() -> Dict[str, Any]:
 async def app_link_status(request: Request):
     from vaf.core.app_link import devices, pairing, settings
     from vaf.core.messaging_connections import channel_enabled_for_scope
-    user = _caller(request)
+    user = request_account(request)
     scope = user["user_scope_id"]
     direct = pairing.direct_addresses()
     return _no_store({
@@ -178,8 +164,8 @@ async def open_pairing_window(body: CodeBody, request: Request):
 
 
 def _own(request: Request):
-    user = _caller(request)
-    return user["user_scope_id"], str(user.get("username") or "")
+    user = request_account(request)
+    return user["user_scope_id"], user["username"]
 
 
 @router.post("/api/app-link/pairings")
@@ -233,7 +219,7 @@ async def withdraw_pairing(request: Request):
 @router.get("/api/app-link/devices")
 async def list_devices(request: Request, all: int = 0):  # noqa: A002 - the query name
     from vaf.core.app_link import devices
-    user = _caller(request)
+    user = request_account(request)
     if all:
         if not caller_is_admin(request):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
@@ -246,14 +232,14 @@ async def list_devices(request: Request, all: int = 0):  # noqa: A002 - the quer
 async def remove_device(device_id: str, request: Request):
     """The device's own account or an admin removes it (also the way to cut off a lost phone)."""
     from vaf.core.app_link import devices
-    user = _caller(request)
+    user = request_account(request)
     row = devices.get(device_id)
     if row is None or (row.get("user_scope_id") != user["user_scope_id"] and not caller_is_admin(request)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="No such device of this account. List them with "
                                    "GET /api/app-link/devices or `vaf devices list`.")
     removed = await asyncio.to_thread(devices.remove_device, device_id,
-                                      by=str(user.get("username") or ""), reason="removed")
+                                      by=user["username"], reason="removed")
     return {"removed": bool(removed)}
 
 
@@ -296,7 +282,7 @@ async def write_into_room(body: RoomLine, request: Request):
 # ── the relay (admins) ───────────────────────────────────────────────────────
 
 def _admin(request: Request) -> Dict[str, Any]:
-    user = _caller(request)
+    user = request_account(request)
     if not caller_is_admin(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only an admin can change the Veyllo relay.")
@@ -316,7 +302,7 @@ async def switch_relay(body: RelaySwitch, request: Request):
     from vaf.core.app_link import relay
     user = _admin(request)
     await asyncio.to_thread(relay.set_relay_enabled, body.enabled,
-                            username=str(user.get("username") or ""))
+                            username=user["username"])
     return _no_store(_relay_status())
 
 
@@ -337,7 +323,7 @@ async def rotate_relay(request: Request):
     from vaf.core.app_link import relay
     user = _admin(request)
     connector = relay.connector()
-    if not await connector.rotate(username=str(user.get("username") or "")):
+    if not await connector.rotate(username=user["username"]):
         return _admin_failed(connector.last_error, "rotate_failed")
     return _no_store(_relay_status())
 
@@ -362,7 +348,7 @@ async def dissolve_relay(body: CodeBody, request: Request):
             refused.headers.update(_NO_STORE)
             return refused
     connector = relay.connector()
-    if not await connector.dissolve(username=str(user.get("username") or "")):
+    if not await connector.dissolve(username=user["username"]):
         return _admin_failed(connector.last_error, "dissolve_failed")
     return _no_store(_relay_status())
 

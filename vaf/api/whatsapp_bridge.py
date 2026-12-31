@@ -1243,7 +1243,7 @@ def _process_for(username: str, user_scope_id: Optional[str]
     lanes and the reply lane with the scope of their queue item (`config.messenger_lane_identity`
     gives a scopeless send the local admin's, or refuses it), the read and sync lanes (the
     chat list and its sync, history, avatars, names, LID mappings, the connection check) with
-    the signed-in account's scope (`user_routes.request_account` refuses a sign-in without
+    the signed-in account's scope (`caller.request_account` refuses a sign-in without
     one), the bridge's own chat-sync loop and the reconnect check with each process's
     registered scope.
 

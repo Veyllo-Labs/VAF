@@ -7,6 +7,10 @@ this HTTP middleware, so an `Upgrade: websocket` header on an HTTP request is on
 
 Hermetic: a tiny Starlette app + AuthMiddleware only (no need to import the full web_server graph; its
 middleware is attached at import time only when local_network_enabled)."""
+import contextlib
+
+import pytest
+from fastapi import FastAPI
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.responses import JSONResponse
@@ -62,7 +66,7 @@ def test_exempt_path_passes_without_token():
 
 def test_valid_access_token_allows(monkeypatch):
     import vaf.auth.crypto as crypto
-    monkeypatch.setattr(crypto, "decode_token",
+    monkeypatch.setattr(crypto, "open_token",
                         lambda tok: {"type": "access", "sub": "u1", "username": "alice",
                                      "role": "user", "user_scope_id": "s1",
                                      "is_2fa_verified": True})
@@ -73,7 +77,7 @@ def test_valid_access_token_allows(monkeypatch):
 
 def test_non_access_token_is_401(monkeypatch):
     import vaf.auth.crypto as crypto
-    monkeypatch.setattr(crypto, "decode_token", lambda tok: {"type": "refresh"})
+    monkeypatch.setattr(crypto, "open_token", lambda tok: {"type": "refresh"})
     c = TestClient(_app(), client=LAN)
     r = c.get("/api/supervisor/status", headers={"Authorization": "Bearer x"})
     assert r.status_code == 401
@@ -81,7 +85,7 @@ def test_non_access_token_is_401(monkeypatch):
 
 def _pre_2fa(monkeypatch, *, verified):
     import vaf.auth.crypto as crypto
-    monkeypatch.setattr(crypto, "decode_token",
+    monkeypatch.setattr(crypto, "open_token",
                         lambda tok: {"type": "access", "sub": "u1", "username": "alice",
                                      "role": "admin", "user_scope_id": "s1",
                                      "is_2fa_verified": verified})
@@ -166,19 +170,17 @@ def test_api_docs_need_a_sign_in(monkeypatch):
 
 
 def test_every_token_reader_asks_the_same_question():
-    """The WebSocket's network lane and the A2A room door read tokens without this middleware.
-    The localhost-only socket lane (local network off) is deliberately not asked: there a
-    tokenless localhost request is the machine owner anyway, so a second factor guards nothing.
-    MUTATION: inline the old check in either place - red."""
+    """Both lanes of the WebSocket and the A2A room door read tokens without this middleware.
+    MUTATION: inline a check of their own in either place - red."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     src = (root / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     handshake = src[src.index("async def websocket_endpoint"):]
     handshake = handshake[:handshake.index("elif type == ")]
-    assert handshake.count("if not second_factor_done(payload):") == 1
+    assert handshake.count("payload, reason = access_claims(token)") == 2
     main = (root / "vaf" / "main.py").read_text(encoding="utf-8")
     verifier = main.split("def _a2a_credential_verifier")[1].split("\n\n\n")[0]
-    assert "if not second_factor_done(payload):" in verifier
+    assert "payload, reason = access_claims(credential)" in verifier
 
 
 def test_the_middleware_asks_the_session(monkeypatch):
@@ -209,3 +211,51 @@ def test_the_middleware_asks_the_session(monkeypatch):
     _pre_2fa(monkeypatch, verified=False)
     r = lan.get("/api/supervisor/status", headers=bearer)
     assert r.status_code == 403 and r.json()["detail"] == "2FA verification required"
+
+
+# One request, one token, whoever reads it: (Authorization, cookie) -> what is taken.
+_ONE_TOKEN = [("bearer T", "C", "T"), ("Bearer T", "C", "T"), ("Bearer", "C", "C"), ("Bearer  ", "C", "C"),
+              ("Basic x", "C", "C"), ("T", None, None), (None, "C", "C"), (None, " ", None)]
+
+
+@pytest.mark.parametrize("header, cookie, taken", _ONE_TOKEN)
+def test_every_reader_takes_the_same_token(monkeypatch, header, cookie, taken):
+    """The door, the page's own account question, the sign-out and the first step of the second
+    factor. MUTATION: compare the scheme with `startswith("Bearer ")`, or let an empty bearer hide
+    the cookie - red."""
+    import vaf.api.auth_routes as auth_routes
+    import vaf.auth.access_token as access_token
+    import vaf.auth.middleware as middleware
+    took = {"door": [], "me": [], "logout": [], "second factor": []}
+    monkeypatch.setattr(access_token, "access_claims",
+                        lambda t: took["door"].append(t) or (None, "invalid"))
+    monkeypatch.setattr(middleware, "_emit_security_event", lambda *a, **k: None)
+
+    async def me(token):
+        took["me"].append(token)
+
+    async def ended(_db, token):
+        took["logout"].append(token)
+
+    async def step(token, _ip=None):
+        took["second factor"].append(token)
+    monkeypatch.setattr(auth_routes, "_me_user_from_token", me)
+    monkeypatch.setattr(auth_routes, "end_session", ended)
+    monkeypatch.setattr(auth_routes, "close_session_sockets", lambda _t: None)
+    monkeypatch.setattr(auth_routes, "_second_factor_step_token", step)
+    monkeypatch.setattr(auth_routes, "get_auth_db", contextlib.asynccontextmanager(_no_db))
+
+    headers = {k: v for k, v in (("Authorization", header),
+                                 ("Cookie", cookie and f"vaf_token={cookie}")) if v}
+    assert TestClient(_app(), client=LAN).get("/api/supervisor/status", headers=headers).status_code == 401
+    routes = FastAPI()
+    routes.include_router(auth_routes.router)
+    client = TestClient(routes, client=LAN)
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    assert client.post("/api/auth/logout", headers=headers).status_code == 200
+    assert client.post("/api/auth/setup-2fa", headers=headers).status_code == 401
+    assert {who: (seen or [None])[0] for who, seen in took.items()} == dict.fromkeys(took, taken)
+
+
+async def _no_db():
+    yield None

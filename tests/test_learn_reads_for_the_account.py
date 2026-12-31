@@ -479,7 +479,8 @@ def _press(server, monkeypatch, path, scope, role):
     monkeypatch.setattr("vaf.auth.crypto.get_jwt_secret", lambda: "s" * 32)
     monkeypatch.setattr(lj, "find_completed_learn", completed)
     monkeypatch.setattr("vaf.harness.web_server._ws_session_owner_ok", lambda *_a, **_k: (True, chat))
-    token = jwt.encode({"sub": "alice", "user_scope_id": scope, "username": "alice",
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "alice", "user_scope_id": scope, "username": "alice",
                         "role": role}, "s" * 32, algorithm="HS256")
     client = TestClient(server, client=("127.0.0.1", 40002))
     with client.websocket_connect(f"/ws?token={token}") as ws:

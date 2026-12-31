@@ -30,6 +30,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from vaf.api.user_routes import GrantRevokeRequest, require_admin
+from vaf.auth.caller import request_account, signed_in_identity
 from vaf.core.channels import CHAT_CHANNELS
 from vaf.core.security_events import read_security_events
 from vaf.core.service_health import inspect_containers
@@ -1077,17 +1078,15 @@ async def quarantined_skill_restore(skill_id: str, request: Request,
 async def my_grants(request: Request) -> Dict[str, Any]:
     """The caller's OWN standing grants, for any signed-in account: tools set to "always" or
     allowed for a chat, and trusted folders - each skips the confirmation dialog."""
-    from vaf.api.config_routes import get_current_scope_id
     from vaf import list_standing_grants
-    return await run_in_threadpool(list_standing_grants, get_current_scope_id(request))
+    return await run_in_threadpool(list_standing_grants, request_account(request)["user_scope_id"])
 
 
 @router.post("/grants/revoke")
 async def revoke_my_grants(request: Request, data: GrantRevokeRequest) -> Dict[str, Any]:
     """Take the caller's own standing grants back: the next call asks again."""
-    from vaf.api.config_routes import get_current_scope_id
     from vaf import revoke_standing_grants
-    scope = get_current_scope_id(request)
+    scope = request_account(request)["user_scope_id"]
     removed = await run_in_threadpool(lambda: revoke_standing_grants(
         scope, tools=data.tools, dirs=data.dirs, everything=data.everything))
     return {"removed": removed}
@@ -1280,7 +1279,7 @@ async def csp_report(request: Request):
         payload = json.loads(raw.decode("utf-8") or "null")
     except Exception:
         return Response(status_code=204)
-    caller = getattr(request.state, "user", None) or {}
+    caller = signed_in_identity(request) or {}
     reporter = _reporter(str(caller.get("username") or ""))
     for report in (payload if isinstance(payload, list) else [payload])[:20]:
         fields = _csp_fields(report)

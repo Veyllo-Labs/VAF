@@ -3651,7 +3651,7 @@ def _thinking_pass(
 ) -> None:
     """The body of `_run_thinking_for_user`, inside the pass's own context."""
     from vaf.core.last_interaction import get_last_interaction
-    from vaf.core.config import Config, get_local_admin_scope_id, get_local_admin_username
+    from vaf.core.config import Config, get_local_admin_scope_id
 
     # The local admin is normalized to None for idle-tracking, but their actual data (automation
     # notes/todos, RAG, sessions) lives under the real local_admin_scope_id — where the Web UI / main
@@ -3714,7 +3714,7 @@ def _thinking_pass(
                 get_whatsapp_chat_jid,
                 whatsapp_session_id,
             )
-            uname = getattr(agent, "_current_username", None) or get_local_admin_username()
+            uname = identity.username
             conn = get_messaging_connections(username=uname, user_scope_id=user_scope_id)
             main_messenger = (conn.get("main_messenger") or "").strip().lower()
 
@@ -3737,9 +3737,8 @@ def _thinking_pass(
                 try:
                     # keep_identity: the load assigns the session's stored identity,
                     # including None. A session with no username stored would null
-                    # ours, and the `or admin-name` fallbacks below then read the
-                    # OWNER's workspace into this tenant's prompt. The run's own
-                    # identity is authoritative.
+                    # ours; the run's own identity is authoritative, here and below
+                    # (`identity.username`).
                     agent.load_session_context(chat_session_id, keep_identity=True)
                     logger.info("Thinking agent loaded chat session: %s", chat_session_id)
                 except Exception as e:
@@ -3752,7 +3751,7 @@ def _thinking_pass(
         # and questions reach the user as plain text via the Web UI fallback.
         try:
             from vaf.core.messaging_connections import get_messaging_connections as _gmc
-            _guard_uname = getattr(agent, "_current_username", None) or get_local_admin_username()
+            _guard_uname = identity.username
             _guard_conn = _gmc(username=_guard_uname, user_scope_id=user_scope_id) or {}
             _guard_mm = (_guard_conn.get("main_messenger") or "").strip().lower()
         except Exception:
@@ -3869,7 +3868,7 @@ def _thinking_pass(
                     rag_query_parts = []
                     try:
                         from vaf.auth.user_workspace import get_user_workspace
-                        uname = getattr(agent, "_current_username", None) or "admin"
+                        uname = identity.username
                         ws = get_user_workspace(uname)
                         ui = ws.get_user_identity() or {}
                         name = (ui.get("name") or "").strip()

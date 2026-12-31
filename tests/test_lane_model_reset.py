@@ -216,7 +216,8 @@ def test_websocket_save_resets(stored, monkeypatch):
     monkeypatch.setattr(Config, "_repair_foreign_lane_models", classmethod(lambda cls, r: None))
     stored.write(_STALE)
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
                         "username": "admin", "role": "admin"}, "s" * 32, algorithm="HS256")
 
     box = {}

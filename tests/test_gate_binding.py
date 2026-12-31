@@ -149,7 +149,8 @@ def test_the_socket_drops_an_answer_without_its_question(store, monkeypatch):
 
     monkeypatch.setattr(permissions, "account_standing_async", _unknown)
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
                         "username": "admin", "role": "admin"}, "s" * 32, algorithm="HS256")
     gate_id = store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash"})
 

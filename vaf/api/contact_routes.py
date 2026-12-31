@@ -4,9 +4,9 @@
 """
 Contacts API: CRUD for central contact list with personal file (language, how to address, birthday, notes, whitelist).
 
-User isolation: Every endpoint uses get_current_vaf_user(request); list/get/create/update/delete
+User isolation: Every endpoint uses request_account(request); list/get/create/update/delete
 operate only on that user's contacts. User 1 cannot see or modify User 2's contacts.
-Auth: request.state.user (set by auth middleware in network mode) or local admin fallback.
+Auth: the account of the request (vaf/auth/caller.py), the same rule as every other route.
 """
 import logging
 from typing import Any, Dict, List, Literal, Optional
@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
+from vaf.auth.caller import request_account
 from vaf.core.security_events import log_security_event
 from vaf.core.contacts_store import (
     create_contact,
@@ -27,20 +27,6 @@ from vaf.core.contacts_store import (
 logger = logging.getLogger("vaf.api.contacts")
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
-
-
-def get_current_vaf_user(request: Request) -> Dict[str, str]:
-    """Return user_scope_id and username for the current request. Used for strict per-user contact isolation."""
-    user = getattr(request.state, "user", None)
-    if user and user.get("user_scope_id") and user.get("username"):
-        return {
-            "user_scope_id": str(user["user_scope_id"]),
-            "username": user.get("username", "admin"),
-        }
-    return {
-        "user_scope_id": get_local_admin_scope_id(),
-        "username": get_local_admin_username(),
-    }
 
 
 class ContactCreate(BaseModel):
@@ -135,18 +121,18 @@ def _with_reach(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 @router.get("")
 async def get_contacts_list(request: Request) -> List[Dict[str, Any]]:
     """List all contacts for the current user."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     return _with_reach(list_contacts(username, user_scope_id=user_scope_id))
 
 
 @router.get("/{contact_id}")
 async def get_contact(contact_id: str, request: Request) -> Dict[str, Any]:
     """Get one contact by id."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     contact = get_contact_by_id(contact_id, username, user_scope_id=user_scope_id)
     if not contact:
         raise HTTPException(status_code=404, detail="Contact not found")
@@ -156,11 +142,11 @@ async def get_contact(contact_id: str, request: Request) -> Dict[str, Any]:
 @router.post("")
 async def post_contact(request: Request, body: ContactCreate) -> Dict[str, Any]:
     """Create a contact."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     if not (body.name or "").strip():
         raise HTTPException(status_code=400, detail="name is required")
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     contact = create_contact(
         (body.name or "").strip(),
         username,
@@ -197,9 +183,9 @@ async def bulk_update_contacts(request: Request, body: BulkUpdate) -> Dict[str, 
     """Set a status and/or add and remove tags on several contacts at once. Ids outside the
     caller's book are ignored. Declared as POST so it never collides with PATCH /{contact_id}."""
     from vaf.core.contacts_store import _UNSET, update_contacts_bulk
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     status = body.status if "status" in body.model_fields_set else _UNSET
-    n = update_contacts_bulk(body.ids, user_info["username"], user_info.get("user_scope_id"),
+    n = update_contacts_bulk(body.ids, user_info["username"], user_info["user_scope_id"],
                              status=status, add_tags=body.add_tags, remove_tags=body.remove_tags)
     return {"updated": n}
 
@@ -208,17 +194,17 @@ async def bulk_update_contacts(request: Request, body: BulkUpdate) -> Dict[str, 
 async def bulk_delete_contacts(request: Request, body: BulkIds) -> Dict[str, int]:
     """Delete several contacts at once; ids outside the caller's book are ignored."""
     from vaf.core.contacts_store import delete_contacts
-    user_info = get_current_vaf_user(request)
-    return {"deleted": delete_contacts(body.ids, user_info["username"], user_info.get("user_scope_id"))}
+    user_info = request_account(request)
+    return {"deleted": delete_contacts(body.ids, user_info["username"], user_info["user_scope_id"])}
 
 
 @router.patch("/{contact_id}")
 async def patch_contact(contact_id: str, request: Request, body: ContactUpdate) -> Dict[str, Any]:
     """Update a contact (partial)."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
     updates = {k: v for k, v in body.model_dump(exclude_unset=True).items()}
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     if not updates:
         contact = get_contact_by_id(contact_id, username, user_scope_id=user_scope_id)
         if not contact:
@@ -286,23 +272,23 @@ def _parse_when(when: str, username: str) -> float:
 async def get_status_values(request: Request) -> Dict[str, Any]:
     """The suggestions for the status field: the defaults plus every status in use."""
     from vaf.core.contacts_store import contact_status_values
-    user_info = get_current_vaf_user(request)
-    return {"values": contact_status_values(user_info["username"], user_scope_id=user_info.get("user_scope_id"))}
+    user_info = request_account(request)
+    return {"values": contact_status_values(user_info["username"], user_scope_id=user_info["user_scope_id"])}
 
 
 @router.get("/tags/values")
 async def get_tag_values(request: Request) -> Dict[str, Any]:
     """Every tag in use, most frequent first (the suggestions behind the tag input)."""
     from vaf.core.contacts_store import contact_tag_values
-    user_info = get_current_vaf_user(request)
-    return {"values": contact_tag_values(user_info["username"], user_scope_id=user_info.get("user_scope_id"))}
+    user_info = request_account(request)
+    return {"values": contact_tag_values(user_info["username"], user_scope_id=user_info["user_scope_id"])}
 
 
 @router.post("/{contact_id}/notes")
 async def post_contact_note(contact_id: str, request: Request, body: NoteCreate) -> Dict[str, Any]:
     from vaf.core.contacts_store import add_contact_note
-    user_info = get_current_vaf_user(request)
-    note = add_contact_note(contact_id, body.text, user_info["username"], user_scope_id=user_info.get("user_scope_id"), source="user")
+    user_info = request_account(request)
+    note = add_contact_note(contact_id, body.text, user_info["username"], user_scope_id=user_info["user_scope_id"], source="user")
     if not note:
         raise HTTPException(status_code=404, detail="Contact not found or empty note")
     return note
@@ -311,8 +297,8 @@ async def post_contact_note(contact_id: str, request: Request, body: NoteCreate)
 @router.delete("/{contact_id}/notes/{note_id}")
 async def remove_contact_note(contact_id: str, note_id: str, request: Request) -> Dict[str, str]:
     from vaf.core.contacts_store import delete_contact_note
-    user_info = get_current_vaf_user(request)
-    if delete_contact_note(contact_id, note_id, user_info["username"], user_scope_id=user_info.get("user_scope_id")):
+    user_info = request_account(request)
+    if delete_contact_note(contact_id, note_id, user_info["username"], user_scope_id=user_info["user_scope_id"]):
         return {"status": "deleted"}
     raise HTTPException(status_code=404, detail="Note not found")
 
@@ -320,9 +306,9 @@ async def remove_contact_note(contact_id: str, note_id: str, request: Request) -
 @router.post("/{contact_id}/events")
 async def post_contact_event(contact_id: str, request: Request, body: EventCreate) -> Dict[str, Any]:
     from vaf.core.contacts_store import add_contact_event
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     when_ts = _parse_when(body.when, user_info["username"])
-    event = add_contact_event(contact_id, body.title, when_ts, user_info["username"], user_scope_id=user_info.get("user_scope_id"),
+    event = add_contact_event(contact_id, body.title, when_ts, user_info["username"], user_scope_id=user_info["user_scope_id"],
                               source="user", note=body.note, reminder_minutes=body.reminder_minutes, mirror=body.mirror)
     if not event:
         raise HTTPException(status_code=404, detail="Contact not found or empty title")
@@ -332,8 +318,8 @@ async def post_contact_event(contact_id: str, request: Request, body: EventCreat
 @router.delete("/{contact_id}/events/{event_id}")
 async def remove_contact_event(contact_id: str, event_id: str, request: Request) -> Dict[str, str]:
     from vaf.core.contacts_store import delete_contact_event
-    user_info = get_current_vaf_user(request)
-    if delete_contact_event(contact_id, event_id, user_info["username"], user_scope_id=user_info.get("user_scope_id")):
+    user_info = request_account(request)
+    if delete_contact_event(contact_id, event_id, user_info["username"], user_scope_id=user_info["user_scope_id"]):
         return {"status": "deleted"}
     raise HTTPException(status_code=404, detail="Event not found")
 
@@ -345,9 +331,9 @@ async def get_contact_overview(contact_id: str, request: Request) -> Dict[str, A
     plus the calendar events that mention this contact without being linked (best-effort)."""
     import asyncio
     from vaf.core.contacts_store import contact_calendar_events, contact_events, contact_summary
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     contact = get_contact_by_id(contact_id, username, user_scope_id=user_scope_id)
     if not contact:
         raise HTTPException(status_code=404, detail="Contact not found")
@@ -383,9 +369,9 @@ async def get_contact_timeline(contact_id: str, request: Request, limit: int = 5
     blocking the window."""
     import asyncio
     from vaf.core.contacts_store import contact_timeline
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     contact = get_contact_by_id(contact_id, username, user_scope_id=user_scope_id)
     if not contact:
         raise HTTPException(status_code=404, detail="Contact not found")
@@ -402,9 +388,9 @@ async def get_contact_timeline(contact_id: str, request: Request, limit: int = 5
 @router.delete("/{contact_id}")
 async def remove_contact(contact_id: str, request: Request) -> Dict[str, str]:
     """Delete a contact."""
-    user_info = get_current_vaf_user(request)
+    user_info = request_account(request)
     username = user_info["username"]
-    user_scope_id = user_info.get("user_scope_id")
+    user_scope_id = user_info["user_scope_id"]
     if delete_contact(contact_id, username, user_scope_id=user_scope_id):
         return {"status": "deleted", "message": "Contact deleted."}
     raise HTTPException(status_code=404, detail="Contact not found")

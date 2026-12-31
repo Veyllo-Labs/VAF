@@ -200,7 +200,8 @@ def _connect(scope, name):
     import jwt
     from starlette.testclient import TestClient
     from server_app import shared_app
-    token = jwt.encode({"sub": name, "user_scope_id": scope, "username": name, "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": name, "user_scope_id": scope, "username": name, "role": "user"},
                        "s" * 32, algorithm="HS256")
     with TestClient(shared_app(), client=("127.0.0.1", 40002)).websocket_connect(
             f"/ws?token={token}") as ws:

@@ -794,7 +794,8 @@ def test_a_refused_save_is_answered_on_both_lanes(home, monkeypatch):
     from vaf.api import config_routes
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     user = {"user_scope_id": SCOPE, "username": "alice", "role": "admin"}
-    token = jwt.encode({"sub": "7", **user}, "s" * 32, algorithm="HS256")
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", **user}, "s" * 32, algorithm="HS256")
     real, refuse = Config.save, [True]
 
     def save(config):

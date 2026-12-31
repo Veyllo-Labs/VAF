@@ -149,7 +149,7 @@ def test_end_others(app_link_home, monkeypatch):
         return 2
     monkeypatch.setattr(auth_routes, "end_account_sessions", _ended)
     monkeypatch.setattr(auth_routes, "close_account_sockets", lambda scope: None)
-    monkeypatch.setattr(auth_routes, "_presented_token", lambda request: None)
+    monkeypatch.setattr(auth_routes, "presented_token", lambda request: None)
     request = SimpleNamespace(state=SimpleNamespace(user={"user_scope_id": SCOPE_A}))
     out = asyncio.run(auth_routes.end_other_sessions(request))
     assert out == {"ended": 2}
@@ -276,7 +276,7 @@ def test_a_signed_in_caller_without_a_scope_gets_nothing(app_link_home, monkeypa
     for method, path in (("GET", "/api/app-link/status"), ("GET", "/api/app-link/devices?all=1"),
                          ("GET", "/api/app-link/pairings/current"), ("PUT", "/api/app-link/relay")):
         response = client.request(method, path, json={"enabled": False} if method == "PUT" else None)
-        assert response.status_code == 403, path
+        assert response.status_code == 400, path
     from vaf.core.app_link import settings
     assert settings()["relay_enabled"] is True
 

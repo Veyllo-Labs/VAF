@@ -18,7 +18,7 @@ THE RULE, three halves, each pinned here: the delivery resolves the name from th
 (`resolve_caller_username`); a scoped endpoint lookup matches the scope only; and a queued
 request carries its scope, which `_process_for` holds every process to, its own-name match
 included. Plus the routes: a signed-in request without a scope or a name is refused
-(`user_routes.request_account`) instead of being read as the local admin.
+(`caller.request_account`) instead of being read as the local admin.
 """
 import asyncio
 import json
@@ -300,7 +300,7 @@ def _req(user):
 ], ids=["no-scope", "no-name"])
 def test_a_sign_in_without_an_account_is_refused_not_read_as_the_admin(world, monkeypatch, user):
     """`/send` would go out through the admin's process, `/dashboard`, `/chat-messages` and
-    `/composer` would read the admin's chats. MUTATION: `whatsapp_routes.get_current_vaf_user` lenient
+    `/composer` would read the admin's chats. MUTATION: `caller.request_account` lenient
     again, or Telegram's pairing read through its lenient reader."""
     from vaf.api import telegram_routes, whatsapp_routes as routes
     from vaf.api.user_routes import UNLINKED_SIGN_IN
@@ -322,7 +322,7 @@ def test_a_sign_in_without_an_account_is_refused_not_read_as_the_admin(world, mo
 
 def test_the_desktop_without_a_sign_in_is_the_local_admin(world):
     from vaf.api.user_routes import request_account
-    assert request_account(SimpleNamespace(state=SimpleNamespace())) == {"user_scope_id": ADMIN_SCOPE,
-                                                                        "username": "admin"}
+    assert request_account(SimpleNamespace(state=SimpleNamespace())) == {
+        "user_id": "", "user_scope_id": ADMIN_SCOPE, "username": "admin", "role": "admin"}
     assert request_account(_req({"user_scope_id": ALICE_SCOPE, "username": "alice", "role": "user"})) == {
-        "user_scope_id": ALICE_SCOPE, "username": "alice"}
+        "user_id": "", "user_scope_id": ALICE_SCOPE, "username": "alice", "role": "user"}

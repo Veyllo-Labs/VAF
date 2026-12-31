@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request
 
+from vaf.auth.caller import signed_in_identity
 from vaf.core.config import Config
 
 logger = logging.getLogger("vaf.api.oauth_binding")
@@ -39,13 +40,13 @@ def require_oauth_actor_in_network_mode(request: Request) -> dict:
     """
     Require authenticated actor in network mode.
 
-    Returns request.state.user for callers that need it.
+    Returns the signed-in identity, {} without one.
     """
     network_on = bool(Config.get("local_network_enabled", False))
-    user = getattr(request.state, "user", None)
-    if network_on and not isinstance(user, dict):
+    user = signed_in_identity(request)
+    if network_on and user is None:
         raise HTTPException(status_code=401, detail="Login required before starting OAuth in network mode")
-    return user if isinstance(user, dict) else {}
+    return user or {}
 
 
 async def undo_if_account_gone(state_scope_id: Optional[str], forget: Callable[[], Any]) -> None:
@@ -105,9 +106,9 @@ def enforce_callback_actor_binding(
     query, so a callback calls this off the event loop.
 
     Loopback exception (desktop): when the OAuth provider redirects the user's SYSTEM browser to the
-    callback, that browser is a different context than the Qt desktop window and carries no vaf_token
+    callback, that browser is a different context than the Qt desktop window and carries no sign-in
     cookie (the cookie lives on http://127.0.0.1:8005, the callback is https://localhost:8443), so
-    request.state.user is unset and the strict check would 401. For a genuine loopback callback we
+    the request has no identity and the strict check would 401. For a genuine loopback callback we
     therefore trust the server-side OAuth state alone (128-bit, 0600 on disk, 10-min TTL, single-use,
     PKCE-bound, and already carrying the initiating user set at the authenticated /oauth/start). LAN
     callers are unaffected and still require a matching session actor.

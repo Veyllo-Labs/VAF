@@ -65,7 +65,8 @@ def test_a_streamed_chunk_actually_reaches_the_endpointer(monkeypatch, tmp_path)
     scope = "ab12cd34"
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "test-secret")
     token = _jwt.encode(
-        {"sub": "u1", "user_scope_id": scope, "username": "alice", "role": "admin",
+        {"type": "access", "is_2fa_verified": True,
+         "sub": "u1", "user_scope_id": scope, "username": "alice", "role": "admin",
          "session_id": None},
         "test-secret", algorithm="HS256")
     monkeypatch.setattr(ws, "_ws_client_ip", lambda w: "127.0.0.1")

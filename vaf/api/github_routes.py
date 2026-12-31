@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from vaf.core.config import Config
 from vaf.network.binding import frontend_port
 from vaf.network.oauth_redirect import own_redirect_base
-from vaf.api.config_routes import get_current_user_or_local_admin
+from vaf.auth.caller import request_account
 from vaf.github.oauth import (
     get_authorization_url,
     get_github_callback_redirect_uri,
@@ -62,11 +62,6 @@ class DeviceFlowPollBody(BaseModel):
 
 class PermissionUpdateBody(BaseModel):
     allow_write: bool
-
-
-def _get_current_username(request: Request) -> str:
-    from vaf.api.config_routes import get_current_username as get_username
-    return get_username(request)
 
 
 def _get_github_config(username: Optional[str] = None) -> Dict[str, Any]:
@@ -134,7 +129,7 @@ async def oauth_start(
     request: Request,
     redirect_base: Optional[str] = None,
     scope: Optional[str] = None,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """
     Start GitHub OAuth flow. Returns authorization URL and state.
@@ -154,8 +149,8 @@ async def oauth_start(
             redirect_uri,
             redirect_base=own_redirect_base(redirect_base, request),
             scope=scope_param,
-            username=_user.get("username"),
-            user_scope_id=_user.get("user_scope_id"),
+            username=_user["username"],
+            user_scope_id=_user["user_scope_id"],
         )
         return {"authorization_url": auth_url, "state": state, "redirect_uri": redirect_uri}
     except ValueError as exc:
@@ -165,7 +160,7 @@ async def oauth_start(
 @router.get("/device/start")
 async def start_device(
     scope: Optional[str] = None,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Start GitHub Device Flow. Returns device_code, user_code, verification_uri."""
     if not is_github_oauth_configured():
@@ -183,11 +178,11 @@ async def start_device(
 @router.post("/device/poll")
 async def poll_device(
     body: DeviceFlowPollBody,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Poll GitHub for access token using device_code."""
-    username = _user.get("username", "admin")
-    user_scope_id = _user.get("user_scope_id")
+    username = _user["username"]
+    user_scope_id = _user["user_scope_id"]
     local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
     cred_username = username if username.strip().lower() != local_admin else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
@@ -241,9 +236,9 @@ async def oauth_callback(
         # Prefer user from state (set at start) so we attribute to the right user after redirect
         state_username, state_scope = get_state_user(state)
         await asyncio.to_thread(enforce_callback_actor_binding, request, state_username, state_scope)
-        user = get_current_user_or_local_admin(request)
-        username = state_username or user.get("username", "admin")
-        user_scope_id = state_scope or user.get("user_scope_id")
+        user = request_account(request)
+        username = state_username or user["username"]
+        user_scope_id = state_scope or user["user_scope_id"]
         local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
         cred_username = username if username and username.strip().lower() != local_admin else None
         cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
@@ -297,9 +292,9 @@ async def oauth_callback(
 
 
 @router.get("/accounts")
-async def list_accounts(_user: Dict[str, Any] = Depends(get_current_user_or_local_admin)):
+async def list_accounts(_user: Dict[str, str] = Depends(request_account)):
     """Return list of connected GitHub accounts for the current user (metadata only, no tokens)."""
-    username = _user.get("username", "admin")
+    username = _user["username"]
     gc = _get_github_config(username)
     accounts = gc.get("accounts") or []
     # Return safe fields only
@@ -316,9 +311,9 @@ async def list_accounts(_user: Dict[str, Any] = Depends(get_current_user_or_loca
 
 
 @router.get("/status")
-async def github_status(_user: Dict[str, Any] = Depends(get_current_user_or_local_admin)):
+async def github_status(_user: Dict[str, str] = Depends(request_account)):
     """Return whether GitHub is connected and OAuth is configured (for UI)."""
-    username = _user.get("username", "admin")
+    username = _user["username"]
     gc = _get_github_config(username)
     accounts = gc.get("accounts") or []
     connected = len(accounts) > 0 and any(acc.get("enabled", True) for acc in accounts)
@@ -335,7 +330,7 @@ async def github_status(_user: Dict[str, Any] = Depends(get_current_user_or_loca
 @router.post("/connect-token")
 async def connect_with_token(
     body: ConnectTokenBody,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """
     Connect a GitHub account using a Personal Access Token (PAT).
@@ -349,8 +344,8 @@ async def connect_with_token(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    username = _user.get("username", "admin")
-    user_scope_id = _user.get("user_scope_id")
+    username = _user["username"]
+    user_scope_id = _user["user_scope_id"]
     local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
     cred_username = username if username.strip().lower() != local_admin else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None
@@ -392,11 +387,11 @@ async def connect_with_token(
 async def disconnect_account(
     request: Request,
     account_id: str,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Disconnect a GitHub account: remove from config and delete stored credentials."""
-    username = _user.get("username", "admin")
-    user_scope_id = _user.get("user_scope_id")
+    username = _user["username"]
+    user_scope_id = _user["user_scope_id"]
     gc = _get_github_config(username)
     accounts = gc.get("accounts") or []
     remaining = [a for a in accounts if a.get("account_id") != account_id]
@@ -420,10 +415,10 @@ async def disconnect_account(
 async def update_permissions(
     account_id: str,
     body: PermissionUpdateBody,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Toggle allow_write for a GitHub account."""
-    username = _user.get("username", "admin")
+    username = _user["username"]
     gc = _get_github_config(username)
     accounts = list(gc.get("accounts") or [])
     
@@ -445,10 +440,10 @@ async def update_permissions(
 @router.get("/activity")
 async def get_activity(
     limit: int = 50,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Return recent GitHub activity for the current user."""
-    username = _user.get("username", "admin")
+    username = _user["username"]
     activity = get_github_activity(username, limit=limit)
     return {"activity": activity}
 
@@ -457,11 +452,11 @@ async def get_activity(
 async def get_repos(
     account_id: str,
     per_page: int = 30,
-    _user: Dict[str, Any] = Depends(get_current_user_or_local_admin),
+    _user: Dict[str, str] = Depends(request_account),
 ):
     """Return repositories for a connected GitHub account. account_id must belong to the current user."""
-    username = _user.get("username", "admin")
-    user_scope_id = _user.get("user_scope_id")
+    username = _user["username"]
+    user_scope_id = _user["user_scope_id"]
     local_admin = (Config.get("local_admin_username") or "admin").strip().lower()
     cred_username = username if (username or "").strip().lower() != local_admin else None
     cred_scope = user_scope_id if user_scope_id and str(user_scope_id).strip() != str(Config.get("local_admin_scope_id", "")).strip() else None

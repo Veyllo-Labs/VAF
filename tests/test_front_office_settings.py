@@ -567,9 +567,9 @@ def test_the_listing_reads_the_callers_lane_and_a_missing_scope_reads_only_null_
     assert scope == UUID(SCOPE) and params["user_scope_id_1"] == UUID(SCOPE) and "IS NULL" not in where
 
     seen.clear()
-    assert asyncio.run(routes._knowledge_rows({"username": "admin", "user_scope_id": None, "is_admin": True})) == []
+    assert asyncio.run(routes._knowledge_rows({"username": "admin", "user_scope_id": "no-uuid", "is_admin": True})) == []
     (_, scope), (where, params) = seen
-    assert scope is None and "memories.user_scope_id IS NULL" in where, "a None scope must not read every scope's lane"
+    assert scope is None and "memories.user_scope_id IS NULL" in where, "a scope that is no UUID must not read every scope's lane"
     assert "front_office" in params.values() and "document_index" in params.values()
 
 

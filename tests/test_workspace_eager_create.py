@@ -14,7 +14,6 @@ import shutil
 
 import pytest
 
-import vaf.api.config_routes as config_routes
 import vaf.harness.web_server as ws
 from vaf.core.platform import Platform
 from vaf.core.session import SessionManager
@@ -28,9 +27,9 @@ def owned_session(monkeypatch):
     chat_dir = Platform.documents_dir() / "VAF_Projects" / "beef9999" / sess.id
 
     monkeypatch.setattr(
-        config_routes,
-        "get_current_user_or_local_admin",
-        lambda request: {"user_scope_id": "beef9999-0000-0000-0000-000000000000"},
+        ws,
+        "request_account",
+        lambda request: {"user_scope_id": "beef9999-0000-0000-0000-000000000000", "role": "user"},
     )
 
     yield sess, chat_dir
@@ -75,9 +74,9 @@ def test_create_true_never_creates_for_an_unowned_session(monkeypatch, owned_ses
     sess, chat_dir = owned_session
     # A different user than the session owner asks for it.
     monkeypatch.setattr(
-        config_routes,
-        "get_current_user_or_local_admin",
-        lambda request: {"user_scope_id": "someone-else-0000-0000-000000000000"},
+        ws,
+        "request_account",
+        lambda request: {"user_scope_id": "someone-else-0000-0000-000000000000", "role": "user"},
     )
 
     with pytest.raises(Exception):  # HTTPException(403) - ownership still enforced
@@ -111,8 +110,8 @@ def scopeless_session():
 def test_scopeless_session_is_denied_for_a_plain_user(monkeypatch, scopeless_session):
     sess, chat_dir = scopeless_session
     monkeypatch.setattr(
-        config_routes,
-        "get_current_user_or_local_admin",
+        ws,
+        "request_account",
         lambda request: {"user_scope_id": "abcd1234-0000-0000-0000-000000000000",
                          "role": "user"},
     )
@@ -128,8 +127,8 @@ def test_scopeless_session_stays_reachable_for_the_admin_role(monkeypatch, scope
     must not be locked out by the tightened policy."""
     sess, chat_dir = scopeless_session
     monkeypatch.setattr(
-        config_routes,
-        "get_current_user_or_local_admin",
+        ws,
+        "request_account",
         lambda request: {"user_scope_id": "abcd1234-0000-0000-0000-000000000000",
                          "role": "admin"},
     )

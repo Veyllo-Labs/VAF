@@ -8,8 +8,8 @@ the turn ends at it (`vaf/core/outbound_hold.py`); these are the verbs the card 
 this chat's drafts are, send one, drop one, change its words.
 
 Rules, the same ones the inbox routes follow:
-- The caller is `contact_routes.get_current_vaf_user`, and the identity for the store comes
-  from that dependency, NEVER from the request body: a draft belongs to whoever parked it.
+- The caller is `caller.request_account`, and the identity for the store comes from that
+  answer, NEVER from the request body: a draft belongs to whoever parked it.
 - Every store call runs under `asyncio.to_thread`; nothing here blocks the event loop.
 - The verbs themselves are `outbound_hold.send_draft` / `discard_draft` / `revise_draft`, the
   same functions `vaf outbox` calls, so the two surfaces cannot disagree about what a click
@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from vaf.api.contact_routes import get_current_vaf_user
+from vaf.auth.caller import request_account
 
 router = APIRouter(prefix="/api/outbox", tags=["outbox"])
 
@@ -46,7 +46,7 @@ async def list_outbox(request: Request, limit: int = 50, session_id: Optional[st
     decided ones included, which is what the card in the conversation shows, each under the
     turn that wrote it.
     """
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core import outbound_hold
     n = min(max(int(limit or 1), 1), _LIMIT_MAX)
     if settled and session_id:
@@ -62,16 +62,14 @@ async def list_outbox(request: Request, limit: int = 50, session_id: Optional[st
 async def send_entry(kind: str, entry_id: int, request: Request) -> Dict[str, Any]:
     """Send one waiting draft now. A failure leaves it waiting, with the reason. A send that
     left wakes the chat it came from, so the agent carries on where its turn stopped."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core import outbound_hold
-    # The role comes from the SESSION, not from the auth helper's two-key answer, which
-    # carries none: reading `user["role"]` there sent every approval as a plain user, and a
-    # tool that installs a file jail from the role would attach a second administrator's
-    # file under a jail their own chat turn never had.
-    role = str(((getattr(request.state, "user", None) or {}).get("role")) or "user")
+    # The account's own role: a send is made with the rights of the person who clicked, and a
+    # tool that installs a file jail from the role would attach a second administrator's file
+    # under a jail their own chat turn never had.
     result = await asyncio.to_thread(
         outbound_hold.send_draft, _kind(kind), int(entry_id), username=user["username"],
-        user_scope_id=user["user_scope_id"], user_role=role)
+        user_scope_id=user["user_scope_id"], user_role=user["role"])
     if kind == "mail" and not result.get("ok") and result.get("error") in ("not waiting", "no mail account"):
         raise HTTPException(status_code=404, detail="draft not found")
     return result
@@ -81,7 +79,7 @@ async def send_entry(kind: str, entry_id: int, request: Request) -> Dict[str, An
 async def discard_entry(kind: str, entry_id: int, request: Request) -> Dict[str, Any]:
     """Drop one waiting draft. Nothing was on the wire, so nothing is recalled, and the turn
     that stopped at it stays ended."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core import outbound_hold
     ok = await asyncio.to_thread(outbound_hold.discard_draft, _kind(kind), int(entry_id),
                                  username=user["username"], user_scope_id=user["user_scope_id"])
@@ -95,7 +93,7 @@ async def revise_entry(kind: str, entry_id: int, request: Request) -> Dict[str, 
     """Change a waiting draft's words: `{"body": ..., "subject": ...}` (subject for a mail
     only). The recipients are not editable here - a different recipient is a different
     message, and the agent writes that one."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     try:
         payload = await request.json()
     except Exception:

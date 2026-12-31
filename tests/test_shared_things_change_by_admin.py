@@ -99,7 +99,8 @@ def test_another_account_does_not_stop_the_machines_player(monkeypatch, who, sto
     monkeypatch.setattr(SpeechManager, "get_instance",
                         classmethod(lambda cls: SimpleNamespace(stop=lambda: calls.append(1))))
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "7", **who}, "s" * 32, algorithm="HS256")
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", **who}, "s" * 32, algorithm="HS256")
     with TestClient(shared_app(), client=("127.0.0.1", 40000)).websocket_connect(f"/ws?token={token}") as sock:
         sock.send_text(json.dumps({"type": "stop_speech"}))
         # A frame that is always answered: once its answer is here, the one before was handled.

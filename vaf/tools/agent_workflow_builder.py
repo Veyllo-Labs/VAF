@@ -886,11 +886,11 @@ class AgentWorkflowBuilderTool(BaseTool):
 
         # User isolation context (pass through from agent session)
         user_scope_id = None
-        username      = "admin"
+        username      = None     # the engine names it from the scope
         agent = self._agent
         if agent is not None:
             user_scope_id = getattr(agent, "_current_user_scope_id", None)
-            username      = getattr(agent, "_current_username", None) or "admin"
+            username      = getattr(agent, "_current_username", None)
 
         # ── WebUI wiring ─────────────────────────────────────────────────────
         # Resolve the active session ID from the agent.  Both attribute names

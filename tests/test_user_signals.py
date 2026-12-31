@@ -497,7 +497,7 @@ def test_every_site_converted():
 # it names, as source text: the account is the CALLER's, taken where the site has it.
 _ACCOUNTS = {
     "vaf/api/inbox_routes.py": ["announce_change inbox_changed | user['user_scope_id']"] * 2,
-    "vaf/api/mail_routes.py": ["announce_change inbox_changed | _scope_of(_user)",
+    "vaf/api/mail_routes.py": ["announce_change inbox_changed | _user['user_scope_id']",
                                "announce_change inbox_changed | scope",
                                "announce_change inbox_changed | scope"],
     "vaf/harness/web_server.py": [

@@ -338,12 +338,10 @@ from vaf.core.a2a.wire import set_credential_verifier as _set_credential_verifie
 
 
 def _a2a_credential_verifier(credential: str, client_ip=None):
-    from vaf.auth.crypto import decode_token, second_factor_done
-    payload = decode_token(credential)
-    if not payload or payload.get("type") != "access":
-        return None
-    # A token from before the second factor opens no room, as it opens no route.
-    if not second_factor_done(payload):
+    from vaf.auth.access_token import access_claims
+    # An unreadable signing secret raises here, which the room door reads as a refusal.
+    payload, reason = access_claims(credential)
+    if reason:
         return None
     # The account must still stand and the token's session must not have ended, as on HTTP
     # and the WebUI socket: this door checked neither, so a deactivated account's token or a

@@ -160,9 +160,9 @@ def _get(user: dict) -> dict:
 
 
 def _patch(body: dict, user: dict) -> dict:
-    from vaf.api.config_routes import get_current_user_or_local_admin, patch_config
+    from vaf.api.config_routes import patch_config, request_account
     request = _request(user)
-    return asyncio.run(patch_config(body, request, get_current_user_or_local_admin(request)))
+    return asyncio.run(patch_config(body, request, request_account(request)))
 
 
 def _view(cfg: dict, user: dict = ALICE) -> dict:

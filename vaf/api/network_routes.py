@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from vaf.api.user_routes import require_admin
+from vaf.auth.caller import signed_in_identity
 from vaf.core.config import Config
 
 logger = logging.getLogger(__name__)
@@ -329,7 +330,7 @@ class AuthorityRenewal(BaseModel):
 
 def _signed_in(request: Request) -> bool:
     """A request with an account (a token); a tokenless one comes from this machine."""
-    return isinstance(getattr(request.state, "user", None), dict)
+    return signed_in_identity(request) is not None
 
 
 async def _step_up(request: Request, user: dict, code: str) -> None:

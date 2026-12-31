@@ -51,7 +51,7 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True, *,
     Why this exists
     ---------------
     The CLI has no authentication: the local user is always the admin. Unlike the web
-    path, where ``vaf.api.config_routes.get_current_user_or_local_admin`` resolves a
+    path, where ``vaf.auth.caller.request_account`` resolves a
     ``user_scope_id`` from the request's verified token, the CLI calls
     ``Agent.chat_step()`` directly and never resolves one. Without
     binding it here the agent runs under scope ``None`` -> the ``"default"`` bucket,
@@ -63,7 +63,7 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True, *,
     What it does
     ------------
     Applies the same fallback a tokenless local request already gets on the web side
-    (``config_routes.py``, the branch with no ``request.state.user``): binds the agent to
+    (``vaf/auth/caller.request_account``, a request without a sign-in): binds the agent to
     ``get_local_admin_scope_id()`` / ``get_local_admin_username()``. This is
     re-applied on *every* agent (re)creation — initial start and config/session reloads —
     because ``Agent.__init__`` does not set a scope, so a reload would otherwise drop back

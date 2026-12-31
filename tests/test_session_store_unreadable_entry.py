@@ -269,7 +269,8 @@ def test_ws_connect_survives_a_dangling_entry(store, monkeypatch):
     _dangling(store)
     monkeypatch.setattr(web_server.session_mgr, "storage_dir", store)
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "1", "user_scope_id": admin, "username": "admin",
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "1", "user_scope_id": admin, "username": "admin",
                         "role": "admin"}, "s" * 32, algorithm="HS256")
 
     box = {"types": []}

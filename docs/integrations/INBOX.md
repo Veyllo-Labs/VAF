@@ -241,9 +241,9 @@ install asks for it, which is the measurement that earns the command.
 
 ## Routes
 
-`vaf/api/inbox_routes.py` serves the window and the footer badge as the caller
-`contact_routes.get_current_vaf_user` resolves it (the request's user, or the local admin
-outside network mode); every store read runs off the event loop, and no GET waits on a bridge.
+`vaf/api/inbox_routes.py` serves the window and the footer badge for the account
+`request_account` names (`vaf/auth/caller.py`: the one that signed in, or the owner of the
+machine without a sign-in); every store read runs off the event loop, and no GET waits on a bridge.
 
 | Route | Answer |
 |---|---|

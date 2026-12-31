@@ -227,7 +227,7 @@ def test_the_route_reads_the_credential_from_the_query_string():
     silently. The query string is the only carrier that survives it."""
     body = _route_source()
     assert "token: Optional[str] = Query(None)" in _full_route_signature()
-    assert "VAF_TOKEN_COOKIE" in body, "the same-origin desktop cookie is not read"
+    assert "token or cookie_token(websocket)" in body, "the same-origin desktop cookie is not read"
 
 
 def _full_route_signature() -> str:
@@ -329,16 +329,16 @@ def test_the_webui_handshake_demands_an_access_token_and_a_loopback_localhost():
         2FA allowance and, with any expired token, the local-admin floor.
 
     The socket now asks binding.is_localhost, the HTTP middleware's definition, and
-    refuses anything but an access token. MUTATION: put either back - red.
+    refuses anything but an access token (test_ws_auth_failclosed.py sends one).
+    MUTATION: put either back - red.
     """
     source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     handshake = source.split("async def websocket_endpoint")[1].split("\n@router.")[0]
 
-    assert 'payload = jwt.decode(token, secret, algorithms=["HS256"])' in handshake
-    network_lane = handshake[handshake.index("Local network is ENABLED"):]
-    type_check = 'if payload.get("type") != "access":'
-    assert type_check in network_lane, "the socket opens on a token that is not an access token"
-    assert network_lane.index(type_check) < network_lane.index("if not second_factor_done(payload):")
+    # What a token has to be is one function's answer (access_token.access_claims), asked first
+    # in both lanes.
+    assert handshake.count("payload, reason = access_claims(token)") == 2
+    assert "jwt.decode" not in handshake and "second_factor_done" not in handshake
     assert "172.16" not in handshake and "ip_network(" not in handshake
     assert [ln.strip() for ln in handshake.splitlines() if "is_localhost_client =" in ln] == [
         "is_localhost_client = is_localhost(client_ip)",
@@ -420,7 +420,7 @@ def test_a_verifier_that_asks_for_the_client_is_told_who_it_is(monkeypatch):
 
 
 def test_the_harness_registers_a_verifier_that_demands_an_access_token():
-    """MUTATION: register a verifier without the type check, or forget to register.
+    """MUTATION: register a verifier that decodes the token itself, or forget to register.
 
     The wiring is asserted at the source, next to the other resolver registrations,
     because a resolver that is never registered fails closed and would look like a
@@ -429,7 +429,7 @@ def test_the_harness_registers_a_verifier_that_demands_an_access_token():
     source = (ROOT / "vaf" / "main.py").read_text(encoding="utf-8")
     assert "_set_credential_verifier(_a2a_credential_verifier)" in source
     verifier = source.split("def _a2a_credential_verifier")[1].split("\n\n")[0]
-    assert 'payload.get("type") != "access"' in verifier
+    assert "payload, reason = access_claims(credential)" in verifier
     assert "return None" in verifier
 
 

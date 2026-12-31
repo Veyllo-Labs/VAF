@@ -686,7 +686,7 @@ def test_the_front_office_state_and_the_reply_mode_route(world, monkeypatch):
     from vaf.api import front_office_routes as routes
     monkeypatch.setattr(routes, "log_security_event", lambda kind, **f: world["events"].append((kind, f)))
     req = SimpleNamespace(headers={}, cookies={}, query_params={}, client=None)
-    monkeypatch.setattr(routes, "get_current_user_or_local_admin", lambda request: {"username": "alice", "user_scope_id": SCOPE})
+    monkeypatch.setattr(routes, "request_account", lambda request: {"username": "alice", "user_scope_id": SCOPE, "role": "user"})
     state = asyncio.run(routes.get_front_office(req))
     assert state["channels"]["email"] is True and state["email_reply_mode"] == "draft" and state["channels_connected"]["email"] is True
     out = asyncio.run(routes.put_front_office_mail(routes.FrontOfficeMailUpdate(reply_mode="send"), req, {"username": "alice", "role": "admin"}))

@@ -73,7 +73,8 @@ def test_an_opened_chats_estimate_names_the_chat(monkeypatch, tmp_path):
     from vaf.harness import web_server
     account = "ab12cd34-0000-4000-8000-00000000000b"
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "7", "user_scope_id": account, "username": "bob", "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", "user_scope_id": account, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
     chat = web_server.session_mgr.new(name="Empty", user_scope_id=account)
     web_server.session_mgr.save(chat)

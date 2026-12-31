@@ -267,7 +267,8 @@ def ws_world(tmp_path, monkeypatch):
     client = TestClient(shared_app(), client=("127.0.0.1", 40000))
 
     def connect(scope):
-        token = jwt.encode({"sub": scope, "user_scope_id": scope, "username": "u",
+        token = jwt.encode({"is_2fa_verified": True,
+                            "sub": scope, "user_scope_id": scope, "username": "u",
                             "role": "user", "type": "access"}, SECRET, algorithm="HS256")
         return client.websocket_connect(f"/ws?token={token}")
 

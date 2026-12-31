@@ -210,7 +210,7 @@ def test_a_webdav_account_on_this_machine_is_refused_when_it_is_saved(monkeypatc
     monkeypatch.setattr(cr, "_save_cloud_config", lambda cc, u: None)
     body = cr.WebDavConnectRequest(url=LOOPBACK, username="u", password="p")
     with pytest.raises(HTTPException) as e:
-        asyncio.run(cr.connect_webdav(request=None, body=body, _username="alice", _scope=None))
+        asyncio.run(cr.connect_webdav(request=None, body=body, _user={"username": "alice", "user_scope_id": "ab12cd34-0000-4000-8000-0000000000a1"}))
     assert e.value.status_code == 400 and REFUSAL in str(e.value.detail)
     assert stored == []
 
@@ -241,7 +241,7 @@ def test_the_webdav_check_leaves_the_event_loop_free(monkeypatch):
 
         t = asyncio.create_task(ticker())
         try:
-            await cr.connect_webdav(request=None, body=body, _username="alice", _scope=None)
+            await cr.connect_webdav(request=None, body=body, _user={"username": "alice", "user_scope_id": "ab12cd34-0000-4000-8000-0000000000a1"})
         except Exception:
             pass
         t.cancel()

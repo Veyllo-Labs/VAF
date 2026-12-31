@@ -153,6 +153,9 @@ async def json_exception_handler(request, exc):
     return JSONResponse(status_code=500, content={"ok": False, "error": text, "detail": text})
 
 
+# Which token a socket carries, and whose request a route answers.
+from vaf.auth.access_token import access_claims, cookie_token  # noqa: E402
+from vaf.auth.caller import request_account, signed_in_identity  # noqa: E402
 # The layers of MIDDLEWARE_STACK (below, after the security headers class).
 from vaf.auth.middleware import (  # noqa: E402
     ForeignOriginGuard,
@@ -4122,12 +4125,9 @@ def _resolve_room_workspace(room_id: str, request: Request, create: bool = False
     The answer is the folder's real path, as `_resolve_session_workspace`'s is.
     """
     try:
-        from vaf.api.config_routes import get_current_user_or_local_admin
         from vaf import Room
         from vaf.core.session import folder_where_it_lies, member_room_ids
-        user = get_current_user_or_local_admin(request) or {}
-        user_scope_id = user.get("user_scope_id")
-        if room_id not in member_room_ids(user_scope_id):
+        if room_id not in member_room_ids(request_account(request)["user_scope_id"]):
             return ""
         path = Room.open(room_id).workspace_dir(create=create)
         path = path and folder_where_it_lies(path)
@@ -4146,8 +4146,7 @@ def _requester_name(request) -> str:
     missing name must not cost the log its whole entry.
     """
     try:
-        from vaf.api.config_routes import get_current_user_or_local_admin
-        return str((get_current_user_or_local_admin(request) or {}).get("username") or "")
+        return request_account(request)["username"]
     except Exception:
         return ""
 
@@ -4246,13 +4245,11 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
         # workspace lane (browse, upload, delete) through this one resolver.
         return _resolve_room_workspace(session_id, request, create=create)
     try:
-        from vaf.api.config_routes import get_current_user_or_local_admin
         from vaf.core.session import session_access_allowed
-        _user = get_current_user_or_local_admin(request) or {}
-        user_scope_id = _user.get("user_scope_id")
-        role = str(_user.get("role") or "").lower()
+        account = request_account(request)
+        user_scope_id = account["user_scope_id"]
         if not session_access_allowed(session_mgr, session_id, user_scope_id=user_scope_id,
-                                      is_admin=is_admin_identity(role, user_scope_id),
+                                      is_admin=is_admin_identity(account["role"], user_scope_id),
                                       loaded=sess)[0]:
             raise HTTPException(status_code=403, detail="Session does not belong to this user")
     except HTTPException:
@@ -4285,9 +4282,9 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
             real = os.path.realpath(candidate)
             judged = candidate if is_remote_path(real) else real
             if not os.path.isdir(real) or project_dir_refusal(
-                    judged, user_scope_id=user_scope_id, user_role=role) is not None:
+                    judged, user_scope_id=user_scope_id, user_role=account["role"]) is not None:
                 return ""
-            if not account_reaches(real, user_scope_id=user_scope_id, user_role=role,
+            if not account_reaches(real, user_scope_id=user_scope_id, user_role=account["role"],
                                    mode="write"):
                 return ""
         except Exception:
@@ -4325,7 +4322,7 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
             _named = _gwd_create(session_id, planned=True) if write else None
             if _named is not None:
                 _real = os.path.realpath(_named)
-                if account_reaches(_real, user_scope_id=user_scope_id, user_role=role,
+                if account_reaches(_real, user_scope_id=user_scope_id, user_role=account["role"],
                                    mode="write"):
                     _written_where_it_lies(_named, _real)
             _created = chat_output_dir(session_id)
@@ -4598,12 +4595,9 @@ async def delete_session_workspace_entry(req: WorkspaceDeleteRequest, request: R
 async def speaker_recognition_test(request: Request):
     """Live recognition test (Settings > Voice): score a short recording
     against the requesting user's voice DB. Strictly read-only."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    from vaf.core.config import get_local_admin_scope_id
     from vaf.core import speaker_id as _sid
     import base64 as _b64t
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or get_local_admin_scope_id())
+    scope = request_account(request)["user_scope_id"]
     body = await request.json()
     try:
         wav = _b64t.b64decode(body.get("audio") or "")
@@ -4636,12 +4630,9 @@ async def speaker_recognition_feedback(request: Request):
     train the owner profile adaptively (add_owner_sample guardrails;
     speaker_id_adaptive_enabled) - the verdict comes from the authenticated
     owner session, never from the audio itself."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    from vaf.core.config import get_local_admin_scope_id
     from vaf.core import speaker_id as _sid
     import base64 as _b64f
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or get_local_admin_scope_id())
+    scope = request_account(request)["user_scope_id"]
     body = await request.json()
     verdict = body.get("verdict")
     if verdict not in ("correct", "wrong"):
@@ -4713,14 +4704,13 @@ def _own_workspace_path(request: Request, name: str = "", *, write: bool = False
     (`account_reaches`), so the root counts only where it really lies; with ``write`` for an
     administrator as well (`_written_where_it_lies`)."""
     from vaf.tools.filesystem import account_reaches
-    from vaf.api.config_routes import get_current_user_or_local_admin
     from vaf.core.session import get_user_projects_root
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or "")
+    account = request_account(request)
+    scope = account["user_scope_id"]
     root = get_user_projects_root(scope)
     path = Path(os.path.realpath(root / name)) if root else None
     if path is not None and not account_reaches(path, user_scope_id=scope,
-                                                user_role=user.get("role"), mode="write"):
+                                                user_role=account["role"], mode="write"):
         path = None
     if path is not None and write:
         _written_where_it_lies(root / name, path)
@@ -5145,13 +5135,11 @@ async def describe_image(request: Request):
     # session without an owner belongs to the local admin). Fail closed if unverifiable.
     if sess is not None:
         try:
-            from vaf.api.config_routes import get_current_user_or_local_admin
             from vaf.core.session import session_access_allowed
-            _uinfo = get_current_user_or_local_admin(request) or {}
-            _uscope = _uinfo.get("user_scope_id")
-            _urole = str(_uinfo.get("role") or "").lower()
+            _uinfo = request_account(request)
+            _uscope = _uinfo["user_scope_id"]
             if not session_access_allowed(sm, session_id, user_scope_id=_uscope,
-                                          is_admin=is_admin_identity(_urole, _uscope),
+                                          is_admin=is_admin_identity(_uinfo["role"], _uscope),
                                           loaded=sess)[0]:
                 raise HTTPException(status_code=403, detail="Session does not belong to this user")
         except HTTPException:
@@ -5178,12 +5166,11 @@ async def describe_image(request: Request):
                 break
     # 3. Generate once via the vision backend, then cache.
     if not desc:
+        _who = request_account(request)
         try:
             import asyncio as _asyncio
             import mimetypes as _mt
-            from vaf.api.config_routes import get_current_user_or_local_admin
             from vaf.core.vision_infer import describe_image_cached
-            _who = get_current_user_or_local_admin(request)
             _mime = _mt.guess_type(str(target))[0] or "image/png"
             # Offload the blocking vision call so the async event loop stays responsive.
             # describe_image_cached shares a process-wide cache with the chat-upload base
@@ -5215,7 +5202,7 @@ def _may_have_file(target: Path, request: Request, mode: str,
         return False
     if caller_is_admin(request):
         return True
-    user = getattr(request.state, "user", None) or {}
+    user = signed_in_identity(request) or {}
     scope = str(user.get("user_scope_id") or "")
     return bool(scope) and jail_allows(target, user_scope_id=scope, user_role=user.get("role"),
                                        mode=mode)
@@ -5325,8 +5312,7 @@ def _place_of_a_save(spelled: str, target: Path) -> Path:
 def _request_scope(request) -> Optional[str]:
     """The authenticated person's scope, the key a shared resource's queue is fair by; None
     for a request that carries none (the local admin's bucket)."""
-    user = getattr(getattr(request, "state", None), "user", None) or {}
-    return str(user.get("user_scope_id") or "") or None
+    return str((signed_in_identity(request) or {}).get("user_scope_id") or "") or None
 
 
 def _escape_html(s: str) -> str:
@@ -6353,13 +6339,10 @@ async def get_notifications_api(
 ):
     """Return recent notifications for the current user (thinking, automation, channel replies)."""
     try:
-        from vaf.api.config_routes import get_current_user_or_local_admin
         from vaf.core.user_notifications import get_notifications
     except ImportError as e:
         raise HTTPException(status_code=500, detail=f"Notifications not available: {e}")
-    user = get_current_user_or_local_admin(request)
-    user_scope_id = user.get("user_scope_id")
-    notifications = get_notifications(user_scope_id, limit=limit)
+    notifications = get_notifications(request_account(request)["user_scope_id"], limit=limit)
     return {"notifications": notifications}
 
 
@@ -6404,8 +6387,6 @@ async def get_workflow_details(wf_id: str):
     except Exception as e:
         return {"error": describe_error(e)}
 
-# Auth cookie name (must match auth_routes) so WebSocket can read JWT when frontend doesn't pass ?token=
-VAF_TOKEN_COOKIE = "vaf_token"
 
 
 
@@ -6501,6 +6482,18 @@ async def _workspace_root(session_id: str, request, create: bool = False,
 ROOM_WRITES_PER_MINUTE = 60
 _ROOM_WRITES = RateWindow(60)
 ROOM_WRITES_REFUSED = "Too many room messages in a minute. Wait a moment and write again."
+
+
+# What /ws answers a token it does not take: (close code, reason, the event's words), by the
+# reason of `access_token.access_claims`, plus `ended` for an account or session that no longer
+# stands.
+WS_TOKEN_REFUSALS = {
+    "invalid": (4001, "Invalid token", "invalid token"),
+    "expired": (4001, "Token expired", "expired token"),
+    "no_account": (4001, "Invalid token", "token without an account"),
+    "second_factor": (4003, "2FA verification required", "second factor not given"),
+    "ended": (4001, "Account access changed", "revoked account"),
+}
 
 
 def _emit_sec_ws(detail: str, ip: str = "") -> None:
@@ -6683,7 +6676,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
     """
     WebSocket endpoint with optional token authentication.
     
-    Token from: the HttpOnly cookie (vaf_token), which is all the web UI sends, or the query
+    Token from: the HttpOnly sign-in cookie, which is all the web UI sends, or the query
     param (?token=<jwt>) a program uses with its token for programs; ensures user_scope_id
     is set for RAG/memory so "No memories found" does not happen for logged-in users.
     
@@ -6691,8 +6684,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
     When local_network_enabled=False, only localhost is allowed.
     """
     # Use cookie if frontend didn't pass token in URL (e.g. after login from same host)
-    if not token and hasattr(websocket, "cookies") and websocket.cookies:
-        token = websocket.cookies.get(VAF_TOKEN_COOKIE)
+    token = token or cookie_token(websocket)
     # The real client through the shared resolver (`connection_client_ip`): X-Forwarded-For only
     # when the peer is the integrated proxy on loopback, else the direct peer.
     client_ip = _ws_client_ip(websocket)
@@ -6717,7 +6709,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
     # --- CONNECTION TRACKING (Before Auth) ---
     # Register connection immediately to show on map, even if auth fails later
     connection_id = f"ws_{id(websocket)}"
-    user_context = None # Will be populated if auth succeeds
+    user_context = None  # who the connection is, built once below when the token holds
+    payload = None       # the claims of a token that holds
     
     try:
         from vaf.network.connection_tracker import (
@@ -6765,28 +6758,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             await websocket.close(code=4001, reason="Authentication required")
             return
         try:
-            from vaf.auth.crypto import get_jwt_secret, token_hash_for_db
-            import jwt
-            secret = get_jwt_secret()
-            payload = jwt.decode(token, secret, algorithms=["HS256"])
             # The account must still stand here too, like in the network lane below: this lane
             # requires the token, so a deactivated or demoted account's token would otherwise
-            # keep the identity and the role it was issued with. A standing check that fails
-            # lands in the except below and closes - never in the local-admin fallback.
-            if not await token_account_stands(payload, token, client_ip=client_ip):
-                log("API", f"WebSocket (localhost) rejected: account no longer stands for {payload.get('username')}")
-                _emit_sec_ws("revoked account", ip=client_ip)
-                await websocket.close(code=4001, reason="Account access changed")
-                return
-            user_context = {
-                "user_id": payload.get("sub"),
-                "user_scope_id": payload.get("user_scope_id"),
-                "username": payload.get("username"),
-                "role": payload.get("role"),
-                "session_id": payload.get("session_id"),
-                "token_hash": token_hash_for_db(token),
-            }
-            log("API", f"WebSocket (localhost) authenticated: {user_context.get('username')} (scope: {user_context.get('user_scope_id')})")
+            # keep the identity and the role it was issued with. Whatever fails here closes -
+            # never the local-admin fallback.
+            payload, reason = access_claims(token)
+            if not reason and not await token_account_stands(payload, token, client_ip=client_ip):
+                reason = "ended"
         except Exception as e:
             log("API", f"WebSocket rejected: Invalid localhost token ({e})")
             await websocket.close(code=4001, reason="Invalid token")
@@ -6795,108 +6773,89 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         # Local network is ENABLED - authenticate network users. Who may connect at all was
         # decided before this handler ran: AdmissionGuard (NetworkModeLayers) refuses a client
         # outside the admitted networks at the handshake, on every socket route.
-        try:
-            from vaf.auth.crypto import get_jwt_secret, second_factor_done, token_hash_for_db
-            import jwt
-
-            # Require token authentication for all network-mode clients (including localhost).
-            if not token:
-                log("API", f"WebSocket rejected: No token from {client_ip}")
-                _emit_sec_ws("no token", ip=client_ip)
-                # Keep tracked as Guest/Unauth for map visibility?
-                # Yes, but maybe mark as 'Auth Required'
-                try: 
-                    tracker = get_tracker()
-                    tracker.register_connection(
-                        connection_id=connection_id,
-                        connection_type=ConnectionType.WEBSOCKET,
-                        ip=client_ip,
-                        device_type=device_type,
-                        username="Unauthenticated Device",
-                        metadata={"status": "auth_required"}
-                    )
-                except: pass
-                
-                await websocket.close(code=4001, reason="Authentication required")
-                return
+        # Require token authentication for all network-mode clients (including localhost).
+        if not token:
+            log("API", f"WebSocket rejected: No token from {client_ip}")
+            _emit_sec_ws("no token", ip=client_ip)
+            # Keep tracked as Guest/Unauth for map visibility?
+            # Yes, but maybe mark as 'Auth Required'
+            try: 
+                tracker = get_tracker()
+                tracker.register_connection(
+                    connection_id=connection_id,
+                    connection_type=ConnectionType.WEBSOCKET,
+                    ip=client_ip,
+                    device_type=device_type,
+                    username="Unauthenticated Device",
+                    metadata={"status": "auth_required"}
+                )
+            except: pass
             
-            if token:
-                try:
-                    secret = get_jwt_secret()
-                    payload = jwt.decode(token, secret, algorithms=["HS256"])
-                    # Only an ACCESS token: a refresh token carries no scope and no role, and
-                    # the connection it opened was unscoped (read as global by the session
-                    # list and the memory search).
-                    if payload.get("type") != "access":
-                        raise jwt.InvalidTokenError("not an access token")
+            await websocket.close(code=4001, reason="Authentication required")
+            return
 
-                    # Check 2FA status (the rule every token reader shares)
-                    if not second_factor_done(payload):
-                        if not is_localhost_client or payload.get("role") != "admin":
-                            log("API", f"WebSocket rejected: 2FA not verified for {payload.get('username')}")
-                            await websocket.close(code=4003, reason="2FA verification required")
-                            return
-                    
-                    # The account must still stand: deactivated, deleted or demoted since
-                    # the token was issued is refused, like the HTTP lane (middleware).
-                    if not await token_account_stands(payload, token, client_ip=client_ip):
-                        log("API", f"WebSocket rejected: account no longer stands for {payload.get('username')}")
-                        _emit_sec_ws("revoked account", ip=client_ip)
-                        await websocket.close(code=4001, reason="Account access changed")
-                        return
-
-                    user_context = {
-                        "user_id": payload.get("sub"),
-                        "user_scope_id": payload.get("user_scope_id"),
-                        "username": payload.get("username"),
-                        "role": payload.get("role"),
-                        "session_id": payload.get("session_id"),
-                        "token_hash": token_hash_for_db(token),
-                    }
-                    log("API", f"WebSocket authenticated: {user_context.get('username')}")
-                    
-                except jwt.ExpiredSignatureError:
-                    if is_localhost_client:
-                        # The desktop window keeps its last token past its
-                        # expiry, and a hard reject here locks the desktop out
-                        # of its own machine in an endless retry loop: the WS
-                        # lane refuses while the HTTP routes floor localhost to
-                        # the local admin (get_current_user_or_local_admin), so
-                        # the frontend's /api/auth/me re-check answers 200 and
-                        # never routes to /login (live incident: minutes of
-                        # rejected reconnects until the tray idle-stopped the
-                        # stack). An EXPIRED token is this machine's own former
-                        # login; fall through with no user context and let the
-                        # localhost local-admin floor below decide - the exact
-                        # policy the HTTP lane already applies. A garbage token
-                        # (InvalidTokenError) stays a hard reject, and network
-                        # clients keep the strict behaviour either way.
-                        log("API", "WebSocket: expired token from localhost -> desktop local-admin floor")
-                        user_context = None
-                    else:
-                        log("API", f"WebSocket rejected: Expired token from {client_ip}")
-                        _emit_sec_ws("expired token", ip=client_ip)
-                        await websocket.close(code=4001, reason="Token expired")
-                        return
-                except jwt.InvalidTokenError:
-                    log("API", f"WebSocket rejected: Invalid token from {client_ip}")
-                    _emit_sec_ws("invalid token", ip=client_ip)
-                    await websocket.close(code=4001, reason="Invalid token")
-                    return
-        except ImportError:
-            # Auth modules unavailable in network mode: fail CLOSED for any non-localhost
-            # client (we cannot verify the token). Localhost stays trusted (desktop flow).
-            if not is_localhost_client:
-                log("API", f"WebSocket rejected: auth modules unavailable, cannot verify {client_ip}")
-                await websocket.close(code=4003, reason="Authentication error")
-                return
+        try:
+            payload, reason = access_claims(token)
         except Exception as e:
+            # The sign-in module or the signing secret cannot be loaded, so nothing is known
+            # about the token. Fail CLOSED for a client of the network: it must not end in an
+            # unscoped connection. This machine stays trusted (the desktop must not lock itself
+            # out over its own fault); a token that cannot be DECODED never gets here, it is
+            # `invalid` like every other bad one.
             log("API", f"WebSocket auth error: {e}")
-            # Fail CLOSED: any auth-phase error for a non-localhost client must NOT fall
-            # through to an unscoped (None scope == global/admin) connection. Localhost stays trusted.
             if not is_localhost_client:
                 await websocket.close(code=4003, reason="Authentication error")
                 return
+            payload, reason = None, ""
+        if reason == "expired" and is_localhost_client:
+            # The desktop window keeps its last token past its expiry, and a hard reject here
+            # locks the desktop out of its own machine in an endless retry loop: the WS lane
+            # refuses while the HTTP routes read a request from this machine as its owner
+            # (caller.request_account), so the frontend's /api/auth/me re-check answers 200 and
+            # never routes to /login (live incident: minutes of rejected reconnects until the
+            # tray idle-stopped the stack). An EXPIRED token is this machine's own former login;
+            # fall through with no user context and let the local-admin floor below decide - the
+            # exact policy the HTTP lane already applies. A garbage token stays a hard reject,
+            # and network clients keep the strict behaviour either way.
+            log("API", "WebSocket: expired token from localhost -> desktop local-admin floor")
+            reason = ""
+        if reason == "second_factor" and is_localhost_client and payload.get("role") == "admin":
+            reason = ""
+        if payload is not None and not reason:
+            # The account must still stand: deactivated, deleted or demoted since the token was
+            # issued is refused, like the HTTP lane (middleware).
+            try:
+                if not await token_account_stands(payload, token, client_ip=client_ip):
+                    reason = "ended"
+            except Exception as e:
+                log("API", f"WebSocket rejected: the account could not be asked ({e})")
+                await websocket.close(code=4003, reason="Authentication error")
+                return
+
+    if reason:
+        code, text, event = WS_TOKEN_REFUSALS[reason]
+        log("API", f"WebSocket rejected: {event} from {client_ip} ({(payload or {}).get('username')})")
+        # With Local Network off, an old or a damaged token of this machine is no incident.
+        if reason in ("no_account", "ended") or (
+                local_network_enabled and reason in ("invalid", "expired")):
+            _emit_sec_ws(event, ip=client_ip)
+        if reason == "no_account":
+            try:
+                get_tracker().unregister_connection(connection_id)
+            except Exception:
+                pass
+        await websocket.close(code=code, reason=text)
+        return
+    if payload is not None:
+        from vaf.auth.crypto import token_hash_for_db
+        user_context = {
+            "user_id": payload.get("sub"),
+            "user_scope_id": payload["user_scope_id"],
+            "username": payload["username"],
+            "role": payload.get("role"),
+            "token_hash": token_hash_for_db(token),
+        }
+        log("API", f"WebSocket authenticated: {user_context['username']} (scope: {user_context['user_scope_id']})")
 
     # Defense-in-depth: a non-localhost connection must NEVER be unscoped — a None scope
     # is treated as global/admin by session.list() and rag search, so this is the final
@@ -6911,29 +6870,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         await websocket.close(code=4003, reason="Authentication error")
         return
 
-    # A token that was accepted and names no account is nobody: without this, one from this
-    # machine would become the local admin below, whatever role it was signed with.
-    if user_context is not None and not (user_context.get("user_scope_id") or user_context.get("user_id")):
-        log("API", f"WebSocket rejected: the token names no account ({client_ip})")
-        _emit_sec_ws("token without an account", ip=client_ip)
-        try:
-            get_tracker().unregister_connection(connection_id)
-        except Exception:
-            pass
-        await websocket.close(code=4001, reason="Invalid token")
-        return
-
     # Desktop fallback: a LOCALHOST connection without a user context (an expired token of this
-    # machine's own window, or an auth-module hiccup) IS the local admin - the same policy the
-    # HTTP routes use (get_current_user_or_local_admin). Without this the desktop gets locked out of its OWN admin-owned sessions ("chat ... not owned by None").
+    # machine's own window, or an auth-module hiccup) IS the local admin, by scope and by name -
+    # the same policy the HTTP routes use (caller.request_account). Without this the desktop gets
+    # locked out of its OWN admin-owned sessions ("chat ... not owned by None").
     if is_localhost_client and user_context is None:
         try:
-            from vaf.core.config import get_local_admin_scope_id
+            from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
             _admin = str(get_local_admin_scope_id())
             user_context = {
                 "user_id": _admin,
                 "user_scope_id": _admin,
-                "username": "admin",
+                "username": get_local_admin_username(),
                 "role": "admin",
             }
             log("API", "WebSocket localhost without user context -> defaulting to local admin (desktop)")
@@ -6946,8 +6894,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         # from this machine). A page that reconnects compares it with the account of its first
         # connect and reloads when it differs, so nothing of one account's chats stays on
         # screen for another (web/lib/socketAccount.ts).
-        _account_id = ((user_context.get("user_scope_id") or user_context.get("user_id"))
-                       if user_context else None)
+        _account_id = (user_context or {}).get("user_scope_id")
         await manager.connect(websocket, hello={
             "type": "auth_state",
             "authenticated": bool(user_context),
@@ -6960,11 +6907,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             # Which optional fields of `chat` this connection may use (_chat_fields).
             "chatFields": ["atFiles", *(["workFolder"] if is_localhost_client else [])],
         })
-        # Store user_scope_id for RAG/task metadata (memory_save, memory search). Fallback to user_id if no scope in token.
-        if user_context and (user_context.get("user_scope_id") or user_context.get("user_id")):
+        # Store user_scope_id for RAG/task metadata (memory_save, memory search).
+        if user_context:
             manager.set_connection_user(
                 websocket,
-                user_context.get("user_scope_id") or user_context.get("user_id"),
+                user_context["user_scope_id"],
                 username=user_context.get("username"),
                 role=user_context.get("role"),
             )
@@ -7000,8 +6947,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         # Count Web UI open as activity so thinking mode does not start immediately (idle timer starts after connect)
         try:
             from vaf.core.last_interaction import update_last_interaction
-            scope_id = (user_context.get("user_scope_id") or user_context.get("user_id")) if user_context else None
-            update_last_interaction(user_scope_id=scope_id, source="web", preview="")
+            update_last_interaction(user_scope_id=(user_context or {}).get("user_scope_id"), source="web", preview="")
         except Exception:
             pass
         
@@ -8522,8 +8468,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # on the connection identity, never on client-sent ids.
                     try:
                         from vaf.core import speaker_confirm as _scr
-                        from vaf.core.config import get_local_admin_scope_id as _glas
-                        _scope_r = str(manager.get_connection_user(websocket) or _glas())
+                        _scope_r = str(manager.get_connection_user(websocket))
                         _answer = cmd.get("answer")
                         _name_r = (cmd.get("name") or "").strip() or None
                         if _answer not in ("yes", "no"):
@@ -9427,7 +9372,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _ct_name       = (data.get("name") or "").strip()
                             _ct_code       = data.get("code", "")
                             _ct_shared     = data.get("shared_with", ["*"])
-                            _ct_username   = manager.get_connection_username(websocket) or "admin"
+                            _ct_username   = manager.get_connection_username(websocket)
 
                             # Basic name validation: snake_case identifiers only
                             import re as _re
@@ -9485,7 +9430,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         else:
                             _ut_name     = (data.get("name") or "").strip()
                             _ut_code     = data.get("code", "")
-                            _ut_username = manager.get_connection_username(websocket) or "admin"
+                            _ut_username = manager.get_connection_username(websocket)
 
                             # update_tool_source validates BaseTool presence before overwriting
                             _ctr.update_tool_source(_ut_name, _ut_code, _ut_username)
@@ -10117,7 +10062,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     _shared = _existing.get("shared_with", ["*"])
                                 _skr.register_skill(
                                     _sk_id,
-                                    created_by=(manager.get_connection_username(websocket) or "admin"),
+                                    created_by=manager.get_connection_username(websocket),
                                     shared_with=_shared,
                                     scan=_scan,
                                 )
@@ -10193,7 +10138,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             try:
                                 _sid = _skr.import_skill_zip(
                                     _tmpzip,
-                                    created_by=(manager.get_connection_username(websocket) or "admin"),
+                                    created_by=manager.get_connection_username(websocket),
                                     shared_with=cmd.get("shared_with") or ["*"],
                                     override=bool(cmd.get("override")),
                                 )
@@ -10918,9 +10863,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         try:
                             from vaf.core import speaker_id as _sid
                             if suffix == ".wav" and _sid.is_enabled() and text.strip():
-                                from vaf.core.config import get_local_admin_scope_id
-                                _scope = str(manager.get_connection_user(websocket)
-                                             or get_local_admin_scope_id())
+                                _scope = str(manager.get_connection_user(websocket))
                                 if _sid.load_profile(_scope) is not None:
                                     _wav_bytes = open(temp_path, "rb").read()
                                     loop = asyncio.get_running_loop()
@@ -10947,7 +10890,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 # on a plain unsure (one pending per scope, cooldown inside).
                                 try:
                                     from vaf.core import speaker_confirm as _sc
-                                    _uname = manager.get_connection_username(websocket) or "admin"
+                                    _uname = manager.get_connection_username(websocket)
                                     await loop.run_in_executor(
                                         None, lambda: _sc.maybe_request_confirmation(
                                             _scope, _uname, _wav_bytes, _speaker,
@@ -11067,8 +11010,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # tool_dispatch). Auth, Config, TTS, TaskQueue and tray
                     # concerns are the handler's own half and stay direct.
                     from vaf.core import voice_turn as _vt
-                    from vaf.core.config import get_local_admin_scope_id
-                    _scope = str(manager.get_connection_user(websocket) or get_local_admin_scope_id())
+                    _scope = str(manager.get_connection_user(websocket))
                     _conn_key = id(websocket)
 
                     if type == "voice_call_start":
@@ -11617,9 +11559,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                               "speaker_enroll_speak", "voice_call_speak",
                               "speaker_profile_get", "speaker_profile_delete"):
                     from vaf.core import speaker_id as _sid
-                    from vaf.core.config import get_local_admin_scope_id
-                    _scope = manager.get_connection_user(websocket) or get_local_admin_scope_id()
-                    _scope = str(_scope)
+                    _scope = str(manager.get_connection_user(websocket))
 
                     if type == "speaker_enroll_start":
                         info = _sid.enroll_start(_scope, ui_lang=cmd.get("ui_lang", "en"))
@@ -12378,9 +12318,7 @@ async def a2a_room_endpoint(websocket: WebSocket, room_id: str,
     from vaf.core.a2a.wire import HandshakeRefused, admit, open_room
 
     client_ip = _ws_client_ip(websocket)
-    credential = token
-    if not credential and getattr(websocket, "cookies", None):
-        credential = websocket.cookies.get(VAF_TOKEN_COOKIE)
+    credential = token or cookie_token(websocket)
 
     # ACCEPTED BEFORE THE HANDSHAKE IS JUDGED, and the order is the whole point.
     # A socket that was never accepted cannot carry an application close code: the

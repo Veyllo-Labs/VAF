@@ -163,32 +163,33 @@ Network clients must authenticate via JWT tokens. The `AuthMiddleware` enforces 
 - **2FA Enforcement**: every network sign-in needs the second factor, and there is no switch. A token minted before the second factor was given (the `temp_token` `/login` returns for a correct password, `is_2fa_verified: false`) opens only `/api/auth/setup-2fa` and `/api/auth/verify-2fa`; every other route answers 403 "2FA verification required" to a network client. Every account is created needing a second factor and `/login` asks for it by the account's own state, so an account without one is led through the QR step at its next sign-in. The `local_network_require_2fa` key that used to sit here switched nothing any more (a token from before the second factor has no session, so the session check refused it either way); it is gone, a value left in an older `config.json` is ignored, and so is the `vaf doctor` warning that read it. The rule is one function, `vaf.auth.crypto.second_factor_done`, asked by the middleware, the WebSocket's network lane (which still admits a localhost admin) and the A2A room door. The check used to read a `requires_2fa_setup` claim no token carries, so a password alone opened the API. The WebSocket opens only on an ACCESS token (a refresh token carries no scope and opened an unscoped socket), and "localhost" there means loopback, `binding.is_localhost`, as on HTTP: it used to include the whole private /12 block Docker's bridges use, an RFC1918 range LANs use too, which reached the localhost-admin allowances.
 - **The browser keeps no readable token**: the web UI's only credential is the HttpOnly `vaf_token` cookie, which no script in the page can read. It used to copy the token into the page's local storage and into the WebSocket address, where any script running in the page could read it and use it from anywhere for its whole life. No sign-in answer carries the session's token in JSON any more (bootstrap, `/login`, `/verify-2fa`); the step token between the password and the code stays in the page's memory for that step only and opens nothing but the two 2FA routes. The web UI dials `/ws` with no token in the address: the handshake sends the cookie, which reaches the backend's port on this machine as well (cookies are kept per host, not per port). One call in a module every page loads (`web/components/HostnameNormalizer.tsx`) removes the copy an older VAF left in local storage. A program uses a token of its own as `Authorization: Bearer <token>`.
 - **WebSocket token in the URL, redacted from logs**: a WebSocket handshake cannot carry an `Authorization` header, so a program passes its JWT in the query string (`/ws?token=<jwt>`); the web UI sends the cookie instead. uvicorn's access log would otherwise print that live token in full (terminal and `tray_debug`); a redaction filter (`RedactTokenFilter` / `redacted_uvicorn_log_config` in `vaf/core/log_helper.py`) masks it only if EVERY uvicorn the process starts passes it: the uvicorn loggers are process-wide, and a Config built with uvicorn's defaults re-runs `dictConfig` and strips the filter from all servers, depending on which starts last (the HTTPS proxy did, and the desktop's live token was measured in `tray_debug.log`). The tray's main port and internal 8005 channel and the HTTPS proxy all pass it, pinned by `tests/test_ws_frame_size_pin.py`. The filter masks it to `token=***` (and the same for `access_token` / `api_key` / `password`). The URL still authenticates; only the log line is masked.
-- **User Context Propagation**: On successful authentication, the middleware populates `request.state` with both individual attributes and a consolidated `user` dict for downstream route handlers (see below).
+- **User Context Propagation**: On successful authentication, the middleware puts the identity on the request as `request.state.user` (see below).
 
-#### `request.state` Population
+#### Which token, and whose request
 
-After validating the JWT, `AuthMiddleware` attaches the authenticated user's identity to the request in two forms:
+One module reads the token of a request, `vaf/auth/access_token.py`, for this middleware, for `/api/auth/me` and the logout, for the two 2FA steps and for the page gate. The scheme's name counts in any spelling (`Bearer`, `bearer`), a header that carries no Bearer token does not hide the cookie, and a token without a scheme is no token:
 
-**Individual attributes** (legacy, used by some internal utilities):
-- `request.state.user_id` - Subject claim (`sub`) from the JWT
-- `request.state.username` - Authenticated username
-- `request.state.role` - User role (`admin`, `user`, `guest`)
-- `request.state.user_scope_id` - UUID used for data isolation (see [USER_ISOLATION.md](../security/USER_ISOLATION.md))
+| Request | Token taken |
+|---|---|
+| `Authorization: bearer T`, cookie `C` | `T` (`/api/auth/me` tries `C` after it, a logout ends both) |
+| `Authorization: Bearer` with nothing after it, cookie `C` | `C` |
+| `Authorization: Basic x`, cookie `C` | `C` |
+| `Authorization: T` without a scheme | none |
 
-**Consolidated dict** (used by all API route handlers):
+What lets somebody in is asked there too (`access_claims`): signed by this VAF, an access token, naming its account by `user_scope_id` and `username`, and minted after the second factor. A token that names no account is refused with 400, from this machine as well, and the cookie that carried it is deleted.
+
+`AuthMiddleware` then puts the identity on the request:
+
 ```python
 request.state.user = {
     "user_id": "<sub>",
     "username": "<username>",
     "role": "<role>",
-    "user_scope_id": "<uuid>",
+    "user_scope_id": "<uuid>",     # see USER_ISOLATION.md
 }
 ```
 
-All API route files (`config_routes`, `email_routes`, `cloud_routes`, `whatsapp_routes`, `telegram_routes`, `contact_routes`, `user_persona_routes`, `memory/routes`) read `request.state.user` as a dict to extract the current user's identity. When `request.state.user` is not set, the fallback is **mode-dependent**:
-
-- **Single-user / local mode**: routes fall back to the local-admin defaults (no network exposure, so the local user owns everything).
-- **LAN server mode**: an unauthenticated request is **denied** for memory reads - it resolves to an empty scope and sees **no** memories (fail-closed). The local-admin floor is applied only in genuine single-user/local mode, never to an anonymous network client. The memory scope resolver (`get_current_user_scope` in `vaf/memory/routes.py`) is server-aware and chooses the fallback based on the running mode.
+Routes do not read it themselves. They ask `vaf/auth/caller.py`: `request_account(request)` for the account the request acts for, `caller_is_admin(request)` for admin rights. Without a sign-in the answer is the owner of the machine, by their configured name and scope: only this machine gets that far, the layers above refuse every other device. The memory routes keep one exception (`get_current_user_scope` in `vaf/memory/routes.py`): with Local Network on, a request without a sign-in gets no scope and sees **no** memories. How the scope isolates data: [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 
 ### OAuth Session Binding (Network Mode)
 
@@ -950,7 +951,7 @@ Integrated HTTPS proxy (0.0.0.0:8443 or 443)  [door limits; streaming relay over
 Uvicorn + FastAPI (127.0.0.1:8005)
     +-- SecurityHeaders, ForeignOriginGuard, NetworkModeLayers (AdmissionGuard, AuthMiddleware, RateLimitMiddleware), OwnOriginCORSMiddleware
     v
-Route Handler (reads request.state.user for identity & scoping), or for a path outside
+Route Handler (asks vaf/auth/caller.py for identity & scoping), or for a path outside
 BACKEND_PATHS the web interface (vaf/harness/ui_bundle.py: page gate, nonce, gzip)
 ```
 

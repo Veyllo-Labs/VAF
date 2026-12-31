@@ -272,7 +272,7 @@ def flow(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "_qr_procs", {})
     monkeypatch.setattr(routes, "_qr_flows", {})
     monkeypatch.setattr(bridge, "_terminate", lambda proc: proc.terminate() or True)
-    monkeypatch.setattr(routes, "get_current_vaf_user",
+    monkeypatch.setattr(routes, "request_account",
                         lambda request: {"username": "alice", "user_scope_id": ALICE_SCOPE})
 
     def run(values=(_VALUE,)):
@@ -327,7 +327,7 @@ def test_every_answer_is_no_store(flow, monkeypatch, state):
     if state == "raises":
         def refuse(request):
             raise RuntimeError("no session")
-        monkeypatch.setattr(routes, "get_current_vaf_user", refuse)
+        monkeypatch.setattr(routes, "request_account", refuse)
     else:
         routes._qr_state[ALICE_SCOPE] = {
             "connected": {"connected": True, "phone": "+49123456789", "ts": 1},

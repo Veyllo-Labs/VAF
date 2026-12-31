@@ -279,10 +279,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     Localhost clients are allowed without a token (backward-compatible with
     single-user desktop mode).  Network clients must present a valid JWT
-    either as a Bearer token or a ``vaf_token`` cookie.
+    either as a Bearer token or the sign-in cookie (``access_token.presented_token``).
     """
-
-    COOKIE_NAME = "vaf_token"
 
     async def dispatch(self, request: Request, call_next: Callable):
         # Skip auth for exempt paths (login, the web interface's pages). The path from the
@@ -309,26 +307,33 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # callback (relayed hop is 127.0.0.1). A LAN client without a valid token now gets 401.
         client_ip = connection_client_ip(request)
 
-        token = _extract_token(request)
+        from vaf.auth.access_token import access_claims, presented_token
+        token = presented_token(request)
 
         # Honor a presented JWT regardless of the peer IP. The integrated HTTPS proxy forwards LAN
         # clients to the backend over loopback (the backend binds 127.0.0.1), so a "localhost" peer
         # may actually be a remote user. Previously a localhost peer returned here BEFORE the token
         # was read, so an authenticated LAN user's token was ignored and downstream fell back to the
         # local admin scope — that is the cross-user data leak (one user seeing another's RAG/sessions).
-        # Now: a valid token always establishes the real identity. request.state.user is left unset for
+        # Now: a valid token always establishes the real identity. no identity is set for
         # a tokenless localhost request, so internal loopback IPC and the single-user desktop keep
         # working without a token (those non-user-data paths do not rely on an identity).
         if token:
-            payload = None
             try:
-                from vaf.auth.crypto import decode_token
-                payload = decode_token(token)
+                payload, reason = access_claims(token)
             except Exception as e:
                 logger.warning("Auth middleware token decode error for %s: %s", client_ip, e)
-                payload = None
+                payload, reason = None, "invalid"
 
-            if payload and payload.get("type") == "access":
+            if reason == "no_account":
+                # Refused from this machine too: falling through to the tokenless path below
+                # would make a token that belongs to nobody the machine's owner.
+                from vaf.auth.caller import UNLINKED_SIGN_IN
+                _emit_security_event("token_rejected", ip=client_ip, path=request.url.path,
+                                     detail="token without an account")
+                return _refuse_token(request, token, 400, UNLINKED_SIGN_IN)
+
+            if reason == "second_factor" and not is_localhost(client_ip):
                 # A token from before the second factor (the login's temp_token) is for the
                 # 2FA endpoints only, which are exempt above and check it themselves. This
                 # used to read a `requires_2fa_setup` claim no token carries, so a password
@@ -336,31 +341,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # path like a stale cookie does: what that path allows needs no token at all.
                 # Asked BEFORE the standing below, as in the socket lane: such a token has no
                 # session yet, and it must keep its 403 rather than read as ended.
-                from vaf.auth.crypto import second_factor_done
-                if not second_factor_done(payload):
-                    if not is_localhost(client_ip):
-                        _emit_security_event("token_rejected", ip=client_ip, path=request.url.path,
-                                             username=str(payload.get("username") or ""),
-                                             detail="second factor not given")
-                        return JSONResponse(
-                            status_code=403,
-                            content={"detail": "2FA verification required"},
-                        )
-                    payload = None
+                _emit_security_event("token_rejected", ip=client_ip, path=request.url.path,
+                                     username=str(payload.get("username") or ""),
+                                     detail="second factor not given")
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "2FA verification required"},
+                )
 
-            if (payload and payload.get("type") == "access"
-                    and not await token_account_stands(payload, token, client_ip=client_ip)):
-                payload = None
-
-            if payload and payload.get("type") == "access":
-
-                # Attach user info to request state for downstream handlers
-                request.state.user_id = payload.get("sub")
-                request.state.username = payload.get("username")
-                request.state.role = payload.get("role")
-                request.state.user_scope_id = payload.get("user_scope_id")
-
-                # Consolidated dict for API route handlers (they read request.state.user)
+            if not reason and await token_account_stands(payload, token, client_ip=client_ip):
+                # The one identity of the request. Routes read it through vaf/auth/caller.py.
                 request.state.user = {
                     "user_id": payload.get("sub"),
                     "username": payload.get("username"),
@@ -374,19 +364,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # tokenless localhost path below rather than getting a hard 401.
             if not is_localhost(client_ip):
                 _emit_security_event("token_rejected", ip=client_ip, path=request.url.path)
-                refused = JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid or expired token"},
-                )
-                # A refused COOKIE is deleted in the same answer: the browser cannot delete the
-                # HttpOnly cookie itself, and a cookie whose session had ended (a password
-                # change elsewhere, a reset, a logout on another device) would stay behind on
-                # every later request. The page gate (vaf/harness/ui_bundle.py) asks the same
-                # questions as this layer and deletes it too. A Bearer token of its own leaves
-                # the cookie alone.
-                if token == request.cookies.get(self.COOKIE_NAME):
-                    refused.delete_cookie(self.COOKIE_NAME, path="/")
-                return refused
+                return _refuse_token(request, token, 401, "Invalid or expired token")
 
         # No valid identity established.
         if is_localhost(client_ip):
@@ -409,10 +387,16 @@ def _emit_security_event(kind: str, **fields) -> None:
         pass
 
 
-def _extract_token(request: Request) -> str | None:
-    """Extract JWT from Authorization header or cookie."""
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        return auth_header[7:].strip()
+def _refuse_token(request: Request, token: str, status_code: int, detail: str) -> JSONResponse:
+    """The answer to a presented token that opens nothing.
 
-    return request.cookies.get(AuthMiddleware.COOKIE_NAME)
+    A refused COOKIE is deleted in the same answer: the browser cannot delete the HttpOnly
+    cookie itself, and a cookie whose session had ended (a password change elsewhere, a reset, a
+    logout on another device) would stay behind on every later request. The page gate
+    (vaf/harness/ui_bundle.py) asks the same questions as the door and deletes it too. A Bearer
+    token of its own leaves the cookie alone."""
+    from vaf.auth.access_token import TOKEN_COOKIE, cookie_token
+    refused = JSONResponse(status_code=status_code, content={"detail": detail})
+    if token == cookie_token(request):
+        refused.delete_cookie(TOKEN_COOKIE, path="/")
+    return refused

@@ -4,7 +4,7 @@
 """Mail engine v2 REST API (/api/mail/*). Design: EMAIL_CLIENT.md.
 
 Rules:
-- Every endpoint resolves the caller via _get_current_user and builds a
+- Every endpoint resolves the caller via request_account and builds a
   MailService for that scope only (fail-closed; the local admin's identity
   fallback resolves to the admin's REAL scope UUID, never to "no scope").
 - Attachments are served with Content-Disposition: attachment and nosniff;
@@ -19,9 +19,9 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 
-from vaf.api.config_routes import get_current_user_or_local_admin as _get_current_user
+from vaf.auth.caller import request_account
 from vaf.core import composer_lane
-from vaf.core.config import Config, get_local_admin_scope_id
+from vaf.core.config import Config
 
 logger = logging.getLogger("vaf.api.mail_routes")
 
@@ -32,20 +32,13 @@ router = APIRouter(prefix="/api/mail", tags=["mail-v2"])
 _INFLIGHT_SEND_TASKS: set = set()
 
 
-def _scope_of(user: Dict[str, Any]) -> str:
-    scope = (user.get("user_scope_id") or "").strip() or get_local_admin_scope_id()
-    if not scope:
-        raise HTTPException(status_code=403, detail="no user scope")
-    return scope
-
-
 def _service(user: Dict[str, Any]):
     from vaf.mail.service import MailService
-    return MailService(_scope_of(user))
+    return MailService(user["user_scope_id"])
 
 
 @router.get("/status")
-async def status(_user: Dict[str, Any] = Depends(_get_current_user)) -> Dict[str, Any]:
+async def status(_user: Dict[str, str] = Depends(request_account)) -> Dict[str, Any]:
     """Status for the UI: per-scope counts and the account list (cheap).
 
     The account list is the UNION of the engine store and the configured mail
@@ -88,7 +81,7 @@ def _union_config_accounts(synced: list, user: Dict[str, Any]) -> list:
 @router.get("/threads")
 async def list_threads(account_id: Optional[str] = None, folder: Optional[str] = None,
                        limit: int = 50, offset: int = 0,
-                       _user: Dict[str, Any] = Depends(_get_current_user)):
+                       _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
 
     def _run():
@@ -106,12 +99,12 @@ def _with_inbox_state(threads: list, user: Dict[str, Any]) -> list:
     from vaf.core.channel_message_store import chat_marks
     from vaf.core.inbox import mail_thread_state
     from vaf.mail.service import MailService
-    marks = chat_marks(user.get("username") or "", _scope_of(user), channel="mail")
+    marks = chat_marks(user["username"], user["user_scope_id"], channel="mail")
     drafts: Dict[int, Dict[str, Any]] = {}
     reply_failed: set = set()
     # Two reads, two guards: a failure of one projection must not take the other with it.
     try:
-        svc = MailService(_scope_of(user))
+        svc = MailService(user["user_scope_id"])
     except Exception:
         svc = None
     try:
@@ -137,7 +130,7 @@ def _with_inbox_state(threads: list, user: Dict[str, Any]) -> list:
 
 
 @router.get("/threads/{thread_id}")
-async def thread_detail(thread_id: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def thread_detail(thread_id: int, _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
     msgs = await asyncio.to_thread(svc.thread_messages, thread_id)
     if not msgs:
@@ -149,7 +142,7 @@ async def thread_detail(thread_id: int, _user: Dict[str, Any] = Depends(_get_cur
 async def list_messages(account_id: Optional[str] = None, folder: Optional[str] = None,
                         category: Optional[str] = None, limit: int = 50, offset: int = 0,
                         unread_only: bool = False,
-                        _user: Dict[str, Any] = Depends(_get_current_user)):
+                        _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
     items = await asyncio.to_thread(
         svc.list_messages, account_id=account_id, folder=folder, category=category,
@@ -159,7 +152,7 @@ async def list_messages(account_id: Optional[str] = None, folder: Optional[str] 
 
 @router.get("/messages/{message_pk}/body")
 async def message_body(message_pk: int, allow_remote: bool = False,
-                       _user: Dict[str, Any] = Depends(_get_current_user)):
+                       _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
     body = await asyncio.to_thread(svc.get_body, message_pk, allow_remote)
     if body is None:
@@ -169,7 +162,7 @@ async def message_body(message_pk: int, allow_remote: bool = False,
 
 @router.get("/messages/{message_pk}/parts/{part_ref}")
 async def message_part(message_pk: int, part_ref: str,
-                       _user: Dict[str, Any] = Depends(_get_current_user)):
+                       _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
     att = await asyncio.to_thread(svc.get_attachment, message_pk, part_ref)
     if att is None:
@@ -192,32 +185,32 @@ async def message_part(message_pk: int, part_ref: str,
 
 @router.get("/search")
 async def search(q: str, account_id: Optional[str] = None, limit: int = 50,
-                 _user: Dict[str, Any] = Depends(_get_current_user)):
+                 _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
     items = await asyncio.to_thread(svc.search, q, account_id=account_id, limit=limit)
     return {"messages": svc.annotate_visibility(items)}
 
 
 @router.get("/folders")
-async def folders(account_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def folders(account_id: str, _user: Dict[str, str] = Depends(request_account)):
     svc = _service(_user)
     return {"folders": await asyncio.to_thread(svc.folders, account_id)}
 
 
 @router.post("/sync/{account_id}")
 async def sync_account(account_id: str, folder: Optional[str] = None,
-                       _user: Dict[str, Any] = Depends(_get_current_user)):
+                       _user: Dict[str, str] = Depends(request_account)):
     """One on-demand engine sync for the caller's account (whole account by
     tier, or a single folder when given). Runs fully in a worker thread."""
-    scope = _scope_of(_user)
-    username = _user.get("username")
+    scope = _user["user_scope_id"]
+    username = _user["username"]
 
     def _run() -> Dict[str, Any]:
         from vaf.core.email_accounts import get_email_config as _get_email_config
         from vaf.mail.imap_client import MailAuthError, _safe_logout, build_imap_client
         from vaf.mail.service import MailService
         from vaf.mail.sync import ImapSyncEngine
-        ec = _get_email_config(username or "admin", user_scope_id=scope)
+        ec = _get_email_config(username, user_scope_id=scope)
         acc = next((a for a in (ec.get("accounts") or [])
                     if (a.get("account_id") or a.get("email") or "").lower()
                     == (account_id or "").lower()), None)
@@ -225,7 +218,7 @@ async def sync_account(account_id: str, folder: Optional[str] = None,
             raise HTTPException(status_code=404, detail="Account not found")
         svc = MailService(scope)
         from vaf.tools.mail_utils import cred_username_from_kwargs
-        cred_username = cred_username_from_kwargs({"username": username or ""})
+        cred_username = cred_username_from_kwargs({"username": username})
         try:
             client = build_imap_client(acc, cred_username, scope)
         except MailAuthError as e:
@@ -264,9 +257,9 @@ def _account_ctx(user: Dict[str, Any], account_id: str):
     """(scope, cred_username, account_cfg) for the caller's own account only."""
     from vaf.core.email_accounts import get_email_config as _get_email_config
     from vaf.tools.mail_utils import cred_username_from_kwargs
-    scope = _scope_of(user)
-    username = user.get("username") or ""
-    ec = _get_email_config(username or "admin", user_scope_id=scope)
+    scope = user["user_scope_id"]
+    username = user["username"]
+    ec = _get_email_config(username, user_scope_id=scope)
     acc = next((a for a in (ec.get("accounts") or [])
                 if (a.get("account_id") or a.get("email") or "").lower()
                 == (account_id or "").lower()), None)
@@ -275,10 +268,10 @@ def _account_ctx(user: Dict[str, Any], account_id: str):
 
 @router.patch("/messages/{message_pk}/flags")
 async def patch_flags(message_pk: int, body: Dict[str, Any] = Body(...),
-                      _user: Dict[str, Any] = Depends(_get_current_user)):
+                      _user: Dict[str, str] = Depends(request_account)):
     """Local-first flag change: {read?: bool, starred?: bool}. The server
     write replays via the op queue when mail_engine_write_enabled is on."""
-    scope = _scope_of(_user)
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -302,8 +295,8 @@ async def patch_flags(message_pk: int, body: Dict[str, Any] = Body(...),
 
 @router.post("/messages/{message_pk}/archive")
 async def archive_message(message_pk: int,
-                          _user: Dict[str, Any] = Depends(_get_current_user)):
-    scope = _scope_of(_user)
+                          _user: Dict[str, str] = Depends(request_account)):
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -317,9 +310,9 @@ async def archive_message(message_pk: int,
 
 @router.post("/messages/{message_pk}/trash")
 async def trash_message(message_pk: int,
-                        _user: Dict[str, Any] = Depends(_get_current_user)):
+                        _user: Dict[str, str] = Depends(request_account)):
     """Trash-only delete semantics: MOVE to the trash folder, never EXPUNGE."""
-    scope = _scope_of(_user)
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -333,14 +326,14 @@ async def trash_message(message_pk: int,
 
 @router.patch("/messages/{message_pk}/category")
 async def set_message_category(message_pk: int, body: Dict[str, Any] = Body(...),
-                               _user: Dict[str, Any] = Depends(_get_current_user)):
+                               _user: Dict[str, str] = Depends(request_account)):
     """Gmail-style category relabel: {category: str}. Deliberately
     this ALSO learns a sender rule for the message's From address and backfills every
     stored mail from that sender. All of it is a LOCAL classification (nothing is
     written to the mail server), so it needs only the v2 flag, not
     mail_engine_write_enabled. Returns {ok, category, updated}."""
-    scope = _scope_of(_user)
-    username = _user.get("username")
+    scope = _user["user_scope_id"]
+    username = _user["username"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -354,11 +347,11 @@ async def set_message_category(message_pk: int, body: Dict[str, Any] = Body(...)
 
 
 @router.post("/messages/apply-sender-rules")
-async def apply_sender_rules(_user: Dict[str, Any] = Depends(_get_current_user)):
+async def apply_sender_rules(_user: Dict[str, str] = Depends(request_account)):
     """Re-apply the sender->category rules to every stored message (backfill).
     Local classification only; gated by the v2 flag. Returns {ok, updated}."""
-    scope = _scope_of(_user)
-    username = _user.get("username")
+    scope = _user["user_scope_id"]
+    username = _user["username"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -369,8 +362,8 @@ async def apply_sender_rules(_user: Dict[str, Any] = Depends(_get_current_user))
 
 @router.get("/messages/{message_pk}/reply-prefill")
 async def reply_prefill(message_pk: int, reply_all: bool = False, forward: bool = False,
-                        _user: Dict[str, Any] = Depends(_get_current_user)):
-    scope = _scope_of(_user)
+                        _user: Dict[str, str] = Depends(request_account)):
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -385,7 +378,7 @@ async def reply_prefill(message_pk: int, reply_all: bool = False, forward: bool 
 
 @router.post("/send")
 async def send_message(body: Dict[str, Any] = Body(...),
-                       _user: Dict[str, Any] = Depends(_get_current_user)):
+                       _user: Dict[str, str] = Depends(request_account)):
     """Queue an outgoing mail with an undo window (client-delay model). The
     outbox op survives restarts; delivery runs through the v1 transport with
     its provider-correct auth and Bcc semantics."""
@@ -445,9 +438,9 @@ async def send_message(body: Dict[str, Any] = Body(...),
 
 
 @router.delete("/send/{op_id}")
-async def cancel_send(op_id: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def cancel_send(op_id: int, _user: Dict[str, str] = Depends(request_account)):
     """Undo: withdraw a queued send while its undo window is open."""
-    scope = _scope_of(_user)
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -460,9 +453,9 @@ async def cancel_send(op_id: int, _user: Dict[str, Any] = Depends(_get_current_u
 
 
 @router.get("/ops")
-async def list_ops(_user: Dict[str, Any] = Depends(_get_current_user)):
+async def list_ops(_user: Dict[str, str] = Depends(request_account)):
     """Pending/failed ops of the caller's store (outbox + write replay state)."""
-    scope = _scope_of(_user)
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -478,13 +471,13 @@ async def list_ops(_user: Dict[str, Any] = Depends(_get_current_user)):
 
 
 @router.post("/ops/{op_id}/retry")
-async def retry_op(op_id: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def retry_op(op_id: int, _user: Dict[str, str] = Depends(request_account)):
     """Re-arm a parked (failed) op so the outbox tries it again.
 
     Without this a parked send is a dead end: the banner reports it forever and
     nothing in the app can clear it, even after the cause was fixed (a
     re-connected account, a corrected credential)."""
-    scope = _scope_of(_user)
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -497,10 +490,10 @@ async def retry_op(op_id: int, _user: Dict[str, Any] = Depends(_get_current_user
 
 
 @router.delete("/ops/{op_id}")
-async def discard_op(op_id: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def discard_op(op_id: int, _user: Dict[str, str] = Depends(request_account)):
     """Drop a parked op the user does not want retried (the message stays in the
     store; only the queued delivery attempt is abandoned)."""
-    scope = _scope_of(_user)
+    scope = _user["user_scope_id"]
 
     def _run():
         from vaf.mail.service import MailService
@@ -513,7 +506,7 @@ async def discard_op(op_id: int, _user: Dict[str, Any] = Depends(_get_current_us
 
 
 @router.get("/image-proxy")
-async def image_proxy(url: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def image_proxy(url: str, _user: Dict[str, str] = Depends(request_account)):
     """Remote-image proxy for explicit opt-in loading. SSRF-guarded, image-only,
     size-capped, no redirects followed.
 
@@ -622,7 +615,7 @@ async def image_proxy(url: str, _user: Dict[str, Any] = Depends(_get_current_use
     if kind == "blocked":
         from vaf.core.security_events import log_security_event
         log_security_event("mail_image_proxy_blocked",
-                           username=_user.get("username") or "",
+                           username=_user["username"],
                            detail=f"host refused: {hostname}")
         raise HTTPException(status_code=403, detail="host refused")
     if kind != "ok":
@@ -641,13 +634,13 @@ async def image_proxy(url: str, _user: Dict[str, Any] = Depends(_get_current_use
 
 def _acct_identity(user: Dict[str, Any]):
     from vaf.tools.mail_utils import cred_username_from_kwargs
-    return (user.get("username") or "admin",
-            cred_username_from_kwargs({"username": user.get("username")}),
-            user.get("user_scope_id"))
+    return (user["username"],
+            cred_username_from_kwargs({"username": user["username"]}),
+            user["user_scope_id"])
 
 
 @router.get("/accounts")
-async def accounts(_user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts(_user: Dict[str, str] = Depends(request_account)):
     """Connected mail accounts (calendar-only leftovers hidden via mail_enabled)."""
     from vaf.core.email_accounts import list_mail_accounts
     username, _cred, scope = _acct_identity(_user)
@@ -698,7 +691,7 @@ def _login_failure(email: str, err: str, hint: Optional[str]) -> Dict[str, Any]:
 
 
 @router.post("/accounts/test")
-async def accounts_test(body: Dict[str, Any] = Body(...), _user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts_test(body: Dict[str, Any] = Body(...), _user: Dict[str, str] = Depends(request_account)):
     """Try an IMAP login; nothing is saved."""
     from vaf.core.email_accounts import test_imap_login
     email = (body.get("email") or "").strip()
@@ -711,7 +704,7 @@ async def accounts_test(body: Dict[str, Any] = Body(...), _user: Dict[str, Any] 
 
 
 @router.post("/accounts")
-async def accounts_add(body: Dict[str, Any] = Body(...), _user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts_add(body: Dict[str, Any] = Body(...), _user: Dict[str, str] = Depends(request_account)):
     """Add an IMAP account: verify the login, store the password, add the config
     entry with host/port defaulted from the provider presets."""
     from vaf.core.credential_store import set_email_imap_password
@@ -752,7 +745,7 @@ async def accounts_add(body: Dict[str, Any] = Body(...), _user: Dict[str, Any] =
 
 
 @router.post("/accounts/{account_id}/verify")
-async def accounts_verify(account_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts_verify(account_id: str, _user: Dict[str, str] = Depends(request_account)):
     """Re-check the connection for a saved account (IMAP password / OAuth token)."""
     from vaf.core.email_accounts import get_account, test_imap_login
     username, cred_username, scope = _acct_identity(_user)
@@ -775,7 +768,7 @@ async def accounts_verify(account_id: str, _user: Dict[str, Any] = Depends(_get_
 
 
 @router.patch("/accounts/{account_id}")
-async def accounts_patch(account_id: str, body: Dict[str, Any] = Body(...), _user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts_patch(account_id: str, body: Dict[str, Any] = Body(...), _user: Dict[str, str] = Depends(request_account)):
     """Edit a per-account label or auto-sync toggle."""
     from vaf.core.email_accounts import get_account, patch_account
     from vaf.mail.verification import AUTH_PROFILES
@@ -815,7 +808,7 @@ async def accounts_patch(account_id: str, body: Dict[str, Any] = Body(...), _use
 
 
 @router.post("/accounts/{account_id}/learn-auth")
-async def accounts_learn_auth(account_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts_learn_auth(account_id: str, _user: Dict[str, str] = Depends(request_account)):
     """Learn the provider's Authentication-Results id from the account's own inbox (the
     majority topmost authserv-id, or the Microsoft id-less form), save it on the account
     and recompute every stored verdict under it. Answers what was learned and how many
@@ -832,7 +825,7 @@ async def accounts_learn_auth(account_id: str, _user: Dict[str, Any] = Depends(_
 
 
 @router.get("/drafts")
-async def list_drafts(thread_id: Optional[int] = None, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def list_drafts(thread_id: Optional[int] = None, _user: Dict[str, str] = Depends(request_account)):
     """The agent's held answers awaiting the caller's approval (FRONT_OFFICE.md, "Mail"),
     newest first, narrowed to one thread when asked."""
     svc = _service(_user)
@@ -841,7 +834,7 @@ async def list_drafts(thread_id: Optional[int] = None, _user: Dict[str, Any] = D
 
 
 @router.post("/drafts/{op_id}/send")
-async def send_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def send_draft(op_id: int, _user: Dict[str, str] = Depends(request_account)):
     """Approve a held answer: it becomes a queued send and leaves right away (the
     supervisor sweep is the restart-safe fallback), and the inbox stops waiting. The release
     itself is `release_held_draft`, the one function the chat card and `vaf outbox send` call
@@ -857,7 +850,7 @@ async def send_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current_us
     if acc is None:
         raise HTTPException(status_code=404, detail="Account not found")
     from vaf.mail.service import release_held_draft
-    outcome = await asyncio.to_thread(release_held_draft, scope, str(_user.get("username") or ""),
+    outcome = await asyncio.to_thread(release_held_draft, scope, _user["username"],
                                       int(op_id), svc)
     if outcome.get("error") == "not waiting":
         raise HTTPException(status_code=409, detail="the draft is no longer held")
@@ -868,8 +861,8 @@ async def send_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current_us
         try:
             from vaf.core.outbound_hold import wake_after_send
             await asyncio.to_thread(wake_after_send, "mail", int(op_id),
-                                    username=str(_user.get("username") or ""), user_scope_id=scope,
-                                    user_role=str(_user.get("role") or "user"))
+                                    username=_user["username"], user_scope_id=scope,
+                                    user_role=_user["role"])
         except Exception:
             pass
     try:
@@ -882,21 +875,21 @@ async def send_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current_us
 
 
 @router.delete("/drafts/{op_id}")
-async def discard_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def discard_draft(op_id: int, _user: Dict[str, str] = Depends(request_account)):
     """Discard a held answer; the mail it answered keeps waiting for the caller."""
     svc = _service(_user)
     if not await asyncio.to_thread(svc.discard_draft, int(op_id)):
         raise HTTPException(status_code=404, detail="no held draft with that id")
     try:
         from vaf import announce_change
-        announce_change(_scope_of(_user), "inbox_changed")
+        announce_change(_user["user_scope_id"], "inbox_changed")
     except Exception:
         pass
     return {"ok": True}
 
 
 @router.get("/messages/{message_pk}/verdict")
-async def message_verdict(message_pk: int, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def message_verdict(message_pk: int, _user: Dict[str, str] = Depends(request_account)):
     """The full stored verdict of one message: the machine kind, the provider's
     authentication results, the alignment, the identity flags and the reasons, plus the
     header snapshot it was computed from."""
@@ -908,7 +901,7 @@ async def message_verdict(message_pk: int, _user: Dict[str, Any] = Depends(_get_
 
 
 @router.delete("/accounts/{account_id}")
-async def accounts_delete(account_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def accounts_delete(account_id: str, _user: Dict[str, str] = Depends(request_account)):
     """Calendar-safe delete via the shared email_accounts orchestrator (a
     gmail/microsoft account keeps its shared OAuth token + entry for Calendar)."""
     from vaf.core.email_accounts import delete_mail_account
@@ -935,7 +928,7 @@ def _composer_settings() -> Dict[str, Any]:
 def _composer_knowledge(user: Dict[str, Any], instruction: str, subject: str = "") -> str:
     """The user's own notes for this draft; with nothing typed, the subject of the
     mail being answered is the query (see composer_lane.knowledge for why)."""
-    return composer_lane.knowledge(user.get("user_scope_id"), instruction, subject,
+    return composer_lane.knowledge(user["user_scope_id"], instruction, subject,
                                    caller="mail_composer")
 
 
@@ -976,7 +969,7 @@ def _composer_stream(messages, max_tokens: int, temperature: float):
 
 @router.post("/composer")
 async def composer_draft(body: Dict[str, Any] = Body(...),
-                         _user: Dict[str, Any] = Depends(_get_current_user)):
+                         _user: Dict[str, str] = Depends(request_account)):
     """Draft a reply from a thread, or rewrite the user's own text.
 
     Streams plain text as SSE into the compose textarea. It NEVER sends: the

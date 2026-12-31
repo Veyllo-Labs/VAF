@@ -32,7 +32,7 @@ class _FakeWS:
 def _run(ws, monkeypatch, **fields):
     monkeypatch.setattr(upr, "get_user_workspace", lambda u: ws)
     data = upr.UserIdentityUpdate(**fields)
-    return asyncio.run(upr.update_user_identity(data, username="TESTUSER"))
+    return asyncio.run(upr.update_user_identity(data, account={"username": "TESTUSER"}))
 
 
 def test_put_persists_quiet_hours(monkeypatch):

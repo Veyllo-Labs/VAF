@@ -17,7 +17,6 @@ import shutil
 
 import pytest
 
-import vaf.api.config_routes as config_routes
 import vaf.harness.web_server as ws
 import vaf.tools.filesystem as fs
 from vaf.core.headless_runner import _chat_project_paths
@@ -50,7 +49,7 @@ def world(tmp_path, monkeypatch):
 
 
 def _as(monkeypatch, scope, role):
-    monkeypatch.setattr(config_routes, "get_current_user_or_local_admin",
+    monkeypatch.setattr(ws, "request_account",
                         lambda request: {"user_scope_id": scope, "role": role})
 
 

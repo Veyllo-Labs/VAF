@@ -120,10 +120,10 @@ def test_the_archive_routes_scope_on_the_caller_not_a_parameter():
 
     for fn in (config_routes.list_archived_chats, config_routes.read_archived_chat):
         src = inspect.getsource(fn)
-        assert "get_current_user_or_local_admin(request)" in src, (
+        assert "request_account(request)" in src, (
             "the scope must come from the authenticated caller"
         )
-        assert 'user.get("user_scope_id")' in src
+        assert 'user["user_scope_id"]' in src
     # Reading re-checks membership of the caller's OWN listing before touching a
     # file, so a guessed id cannot reach another account's archive.
     read_src = inspect.getsource(config_routes.read_archived_chat)
@@ -311,6 +311,6 @@ def test_the_delete_route_answers_404_for_absent_and_for_foreign():
     from vaf.api import config_routes
 
     src = inspect.getsource(config_routes.delete_archived_chat)
-    assert "get_current_user_or_local_admin(request)" in src, "scope must come from the caller"
+    assert "request_account(request)" in src, "scope must come from the caller"
     assert "list_archived(user_scope_id=scope)" in src, "membership is checked before deleting"
     assert src.count("404") >= 2, "absent and foreign must be indistinguishable"

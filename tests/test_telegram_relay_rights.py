@@ -17,7 +17,7 @@ Measured on the code before this change, with synthetic accounts on one shared b
 Now a relay contact is proven: by a one-time code the person sends to the bot
 (`POST /relay-pair`), or by an admin's add by id; one writer
 (`channel_pairing.pair_telegram_relay`); the history route asks the one session ownership
-rule; every Telegram route reads the caller strictly (`user_routes.request_account`).
+rule; every Telegram route reads the caller strictly (`caller.request_account`).
 
 FUZZ: `test_relay_writes_match_the_model` runs `VAF_F425_FUZZ_DRAWS` draws (300 by default)
 of random operation sequences against a reference model of the rules.

@@ -46,7 +46,8 @@ def lane(monkeypatch, tmp_path):
 def _client(user_scope=SCOPE):
     app = FastAPI()
     app.include_router(cr.router)
-    app.dependency_overrides[cr._get_current_user] = lambda: {"username": "alice", "user_scope_id": user_scope}
+    app.dependency_overrides[cr.request_account] = lambda: {
+        "user_id": "", "username": "alice", "user_scope_id": user_scope, "role": "user"}
     return TestClient(app)
 
 

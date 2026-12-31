@@ -5,8 +5,8 @@
 `vaf/core/inbox.py` builds. Design: docs/integrations/INBOX.md.
 
 Rules:
-- The caller is `contact_routes.get_current_vaf_user` (request.state.user, or the local admin
-  outside network mode): the identity the contacts and the channel dashboards use.
+- The caller is `caller.request_account`: the identity the contacts and the channel
+  dashboards use.
 - Every store read runs under asyncio.to_thread; nothing here blocks the event loop.
 - A GET never waits on a bridge. The per-channel status is what this process knows about
   itself (the linked WhatsApp account, a running bridge, the mail accounts and their last
@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from vaf.api.contact_routes import get_current_vaf_user
+from vaf.auth.caller import request_account
 from vaf.core.channel_secrets import has_channel_secret
 
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
@@ -96,7 +96,7 @@ async def list_inbox(request: Request, channel: Optional[str] = None, view: str 
     waits, unread, agent), the `groups`, `done` and `bulk` toggles (bulk mail is hidden unless
     asked), `q`, `limit`; and the per-channel status the rail shows. Rows, counts and channels
     are `inbox.list_conversations`' own."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     channels = _channels(channel)
     from vaf.core.inbox import list_conversations
     result = await asyncio.to_thread(
@@ -112,7 +112,7 @@ async def inbox_summary(request: Request, groups: bool = True, done: bool = Fals
     """The whole inbox's counts, whatever one channel the list is narrowed to: the footer
     badge reads `waits` and `unread`, the inbox window's rail reads every count (per view
     and per channel) under the same group, done and bulk toggles as its list."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core.inbox import list_conversations
     counts = (await asyncio.to_thread(list_conversations, user["username"], user["user_scope_id"], limit=1,
                                       include_groups=groups, include_done=done, include_bulk=bulk))["counts"]
@@ -123,7 +123,7 @@ async def inbox_summary(request: Request, groups: bool = True, done: bool = Fals
 async def inbox_history(request: Request, channel: str, id: str, limit: int = 200) -> Dict[str, Any]:
     """One conversation, oldest first, in the channel windows' pane shape (role, content,
     timestamp, content_type, sender)."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core.inbox import conversation_history
     try:
         messages = await asyncio.to_thread(conversation_history, user["username"], user["user_scope_id"],
@@ -146,7 +146,7 @@ async def inbox_marks_all(request: Request, body: Dict[str, Any] = Body(default=
     themselves (throttled per scope), the room lane announces `rooms_changed` when a cursor
     moved, and the route announces `inbox_changed` once more at the end for the mail lane,
     whose flag is no store writer."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core.inbox import CHANNELS, mark_all_seen
     raw = body.get("channels", "all") if isinstance(body, dict) else "all"
     if raw is None or (isinstance(raw, str) and raw.strip().lower() in ("", "all")):
@@ -186,7 +186,7 @@ async def inbox_marks(request: Request, body: Dict[str, Any] = Body(...)) -> Dic
     invitation moves nothing: it is read by answering it; a room that is not theirs answers
     400 for seen and done alike). A Discord mark from anybody but the local admin is refused
     too, as the Discord rows are."""
-    user = get_current_vaf_user(request)
+    user = request_account(request)
     from vaf.core.inbox import mark_conversation
     channel = str(body.get("channel") or "").strip().lower()
     chat_id = str(body.get("id") or "")

@@ -69,7 +69,6 @@ def test_a_password_account_still_reaches_the_smtp_path(monkeypatch):
 
 def test_ops_endpoint_exposes_the_reason_a_send_was_parked(monkeypatch, tmp_path):
     """The client can only warn about a parked send if the API says one exists."""
-    monkeypatch.setattr(mr, "_scope_of", lambda u: _SCOPE)
     store = MailStore(_SCOPE, base_dir=tmp_path)
     apk = store.upsert_account("a@x", "gmail", "a@x")
     store.enqueue_op(apk, "send", {"subject": "hello there"})
@@ -96,7 +95,6 @@ def test_a_parked_send_can_be_retried_and_discarded(monkeypatch, tmp_path):
     be retried or dismissed is a banner the user can never clear - which is what
     the first live test hit (the parked op predated the XOAUTH2 fix, so a retry
     would now succeed)."""
-    monkeypatch.setattr(mr, "_scope_of", lambda u: _SCOPE)
     store = MailStore(_SCOPE, base_dir=tmp_path)
     apk = store.upsert_account("a@x", "gmail", "a@x")
 

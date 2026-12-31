@@ -133,7 +133,8 @@ def _ws(monkeypatch, *, role, scope, frames, seen=None, probe=None):
 
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     monkeypatch.setattr(web_server, "token_account_stands", stands)
-    claims = {"sub": "7", "user_scope_id": scope, "username": "alice"}
+    claims = {"type": "access", "is_2fa_verified": True, "sub": "7", "user_scope_id": scope,
+              "username": "alice"}
     if role is not None:
         claims["role"] = role
     token = jwt.encode(claims, "s" * 32, algorithm="HS256")

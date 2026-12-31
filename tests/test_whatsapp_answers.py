@@ -158,7 +158,7 @@ def test_a_refusal_of_the_window_has_its_code(api, monkeypatch, who, prepare, me
 @pytest.mark.parametrize("method, path", [
     ("post", "qr/reset"), ("post", "qr/start"), ("post", "start"), ("put", "switch"), ("get", "status")])
 def test_a_sign_in_without_an_account_has_its_code(api, method, path):
-    """MUTATION: drop the wrapper around `user_routes.request_account` - red."""
+    """MUTATION: drop the wrapper around `caller.request_account` - red."""
     from vaf.api.user_routes import UNLINKED_SIGN_IN
     res = _client({"username": "alice", "role": "user"}).request(
         method, f"/api/whatsapp/{path}", **({"json": {"enabled": True}} if method == "put" else {}))

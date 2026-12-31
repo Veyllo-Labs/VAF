@@ -106,10 +106,11 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
+from vaf.auth.access_token import TOKEN_COOKIE, access_claims, cookie_token
+
 logger = logging.getLogger(__name__)
 
 CONFIG_KEY = "web_ui_dir"
-COOKIE_NAME = "vaf_token"
 
 # The page set, added to every answer on a path of the web interface by
 # _SecurityHeadersMiddleware (vaf/harness/web_server.py), in place of the backend's API set.
@@ -931,19 +932,16 @@ def _etag_matches(header: str, etag: str) -> bool:
 
 
 async def _session_valid(request) -> tuple:
-    """(valid, a cookie was presented) for the request's ``vaf_token`` cookie."""
-    token = (request.cookies.get(COOKIE_NAME) or "").strip()
+    """(valid, a cookie was presented) for the request's sign-in cookie."""
+    token = cookie_token(request)
     if not token:
         return False, False
-    from vaf.auth.crypto import decode_token, second_factor_done
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access" or not second_factor_done(payload):
-        return False, True
     from vaf.auth.middleware import token_account_stands
     from vaf.network.binding import connection_client_ip
     try:
-        stands = await token_account_stands(payload, token,
-                                            client_ip=connection_client_ip(request))
+        claims, reason = access_claims(token)
+        stands = not reason and await token_account_stands(
+            claims, token, client_ip=connection_client_ip(request))
     except Exception:
         logger.warning("The page gate could not ask whether a session stands", exc_info=True)
         stands = False
@@ -955,7 +953,7 @@ def _redirect(location: str, *, clear_cookie: bool = False):
     response = Response(status_code=307, headers={"Location": location,
                                                   "Cache-Control": "no-store"})
     if clear_cookie:
-        response.delete_cookie(COOKIE_NAME, path="/")
+        response.delete_cookie(TOKEN_COOKIE, path="/")
     return response
 
 
@@ -1211,7 +1209,7 @@ async def serve(request):
         body = b""
     response = Response(body, status_code=status, headers=headers)
     if clear_cookie:
-        response.delete_cookie(COOKIE_NAME, path="/")
+        response.delete_cookie(TOKEN_COOKIE, path="/")
     return response
 
 

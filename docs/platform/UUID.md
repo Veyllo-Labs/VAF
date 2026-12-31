@@ -150,10 +150,11 @@ request.state.user = {
 **Flow order:** the token is extracted **before** the IP check, so an authenticated client is identified regardless of whether its peer IP looks like loopback. 2FA enforcement lives **inside** the valid access-token branch, with no switch: when the token was minted before the second factor (`is_2fa_verified` is not true, see `vaf.auth.crypto.second_factor_done`), a network client is rejected with `403 "2FA verification required"` before any identity is attached, and a localhost client falls through to the tokenless path. A token that is present but invalid/expired rejects a network client with `401`, but a localhost client falls through to the tokenless localhost path instead of being hard-locked (a stale desktop cookie does not lock the local user out).
 
 **Rules:**
-- All downstream code reads `request.state.user` - never re-parses the JWT.
+- Routes ask `vaf/auth/caller.py` (`request_account`, `caller_is_admin`) whose request it is. None reads `request.state.user` or parses the JWT itself; the token has one reader too, `vaf/auth/access_token.py`.
+- A token that does not name its account by `user_scope_id` and `username` is refused with `400`, from this machine too.
 - A presented valid access JWT is honored regardless of the peer IP. The integrated HTTPS proxy forwards LAN clients to the loopback-bound backend, so a "localhost" peer may actually be a remote user - a valid token therefore always sets `request.state.user` to the real identity, including for a LAN user proxied over loopback. Only a **tokenless** localhost request leaves `request.state.user` unset (internal loopback IPC and the single-user desktop, which carry no user-data identity).
-- When `request.state.user` is unset, routes resolve the floor per mode: in genuine single-user / local mode they fall back to `local_admin_scope_id`; in server mode user-scoped reads (RAG, sessions) fail closed (`None`, no admin fallback) rather than leaking another user's data.
-- Never trust `username` from the request body or query params for scoping. Always use `request.state.user`.
+- When `request.state.user` is unset, the request came from this machine and `request_account` answers its owner (`local_admin_scope_id` and `local_admin_username`). The memory routes keep one exception: in server mode they fail closed (`None`, no admin fallback) rather than leaking another user's data.
+- Never trust `username` from the request body or query params for scoping. Always use `request_account`.
 
 ### Layer 3: WebSocket & Task Queue
 
@@ -375,7 +376,7 @@ All functions that previously accepted only `username` now also accept `user_sco
 - `vaf/core/credential_store.py` - `_credential_key()`, get/set/delete functions
 - `vaf/core/email_accounts.py` - account-config SSOT: `get_email_config()`, `get_account()`, `list_mail_accounts()` (re-exported by `email_transport.py`, which is now only a compatibility shim)
 - `vaf/mail/store.py` - one SQLite store per scope (`scopes/<uuid>/mail.db`); `vaf/mail/service.py` raises without a scope
-- `vaf/api/email_routes.py` - All endpoints extract `user_scope_id` from `_get_current_user()`
+- `vaf/api/email_routes.py` - All endpoints take `user_scope_id` from `request_account`
 - `vaf/api/contact_routes.py` - All CRUD endpoints pass `user_scope_id`
 - `vaf/core/oauth_pkce.py` - `get_valid_access_token()` passes scope to credential operations
 
@@ -490,12 +491,12 @@ When building a new feature that handles user data:
 | Email Config | `vaf/tools/mail_utils.py` | `email_config_by_scope[scope]` → `email_config_by_user` → `email_config` |
 | Email accounts (SSOT) | `vaf/core/email_accounts.py` | `get_email_config(username, user_scope_id)` with scope-first lookup |
 | Email Sync Store | `vaf/core/email_sync_store.py` | `scopes/{scope_id}/email_sync.db` |
-| Email Routes | `vaf/api/email_routes.py` | `_get_current_user()` returns `user_scope_id`, all endpoints pass it |
+| Email Routes | `vaf/api/email_routes.py` | `Depends(request_account)`, all endpoints pass its `user_scope_id` |
 | WhatsApp Store | `vaf/core/channel_message_store.py` | `scopes/{scope_id}/channel_messages.db` |
 | Contact Store | `vaf/core/contacts_store.py` | `scopes/{scope_id}/contacts.json`, all CRUD + lookup functions |
 | Credential Store | `vaf/core/credential_store.py` | `email:{provider}:{scope_id}:{account_id}` |
 | Browser Sessions | `vaf/tools/browser_agent.py` | `browser_sessions/<scope>/<session>.json` (resolved arg → `VAF_USER_SCOPE_ID` → local-admin) |
-| Config Routes | `vaf/api/config_routes.py` | `get_current_scope_id()`, `user_scope_id` in user dict |
+| Config Routes | `vaf/api/config_routes.py` | `request_account`, `user_scope_id` in user dict |
 | Contact Routes | `vaf/api/contact_routes.py` | All CRUD endpoints pass `user_scope_id` |
 | OAuth PKCE | `vaf/core/oauth_pkce.py` | `get_valid_access_token(user_scope_id=...)` for token refresh |
 | All Mail Tools | `vaf/tools/inbox.py` (mail lane), `send_mail.py`, etc. | `cred_scope_from_kwargs()` / `store_scope_from_kwargs()` |
@@ -520,7 +521,7 @@ When building a new feature that handles user data:
 | `vaf/core/credential_store.py` | `_credential_key(…, user_scope_id)` | Scope-only |
 | `vaf/core/email_accounts.py` | `get_email_config(username, user_scope_id)` | Scope-only |
 | `vaf/api/email_routes.py` | `_store_and_cred_from_user()` returns both | Scope-only |
-| `vaf/api/config_routes.py` | `get_current_scope_id()` added | Already scope-aware |
+| `vaf/api/config_routes.py` | `request_account` | Already scope-aware |
 
 ---
 

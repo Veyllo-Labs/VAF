@@ -45,8 +45,9 @@ def _get_jwt_secret() -> str:
     )
 
 
-# Public alias used by web_server.py WebSocket handler
-get_jwt_secret = _get_jwt_secret
+def get_jwt_secret() -> str:
+    """The signing secret minting and reading a token both ask for."""
+    return _get_jwt_secret()
 
 
 def _get_totp_key() -> bytes:
@@ -168,7 +169,7 @@ def create_access_token(
         payload[THIS_MACHINE_CLAIM] = True
     return jwt.encode(
         payload,
-        _get_jwt_secret(),
+        get_jwt_secret(),
         algorithm="HS256",
     )
 
@@ -178,8 +179,8 @@ def second_factor_done(payload: dict[str, Any]) -> bool:
 
     `/login` answers a correct password with a full access token minted BEFORE the
     second factor (`is_2fa_verified: False`, the `temp_token`); only `/setup-2fa` and
-    `/verify-2fa` may take it, and they check it themselves. Every other reader of a
-    token asks here, so a password alone never opens the API.
+    `/verify-2fa` may take it, and they check it themselves. Every other reader asks
+    `access_token.access_claims`, which asks here, so a password alone never opens the API.
 
     There is no switch. Every account is created needing a second factor
     (vaf/auth/user_admin.py) and `/login` asks for it by the account's own state, so a
@@ -190,14 +191,28 @@ def second_factor_done(payload: dict[str, Any]) -> bool:
     return payload.get("is_2fa_verified") is True
 
 
-def decode_token(token: str) -> Optional[dict[str, Any]]:
-    """Decode and validate JWT; returns payload or None."""
+def open_token(token: str) -> dict[str, Any]:
+    """The claims of a token signed here. The one place a JWT is decoded.
+
+    Raises `jwt.ExpiredSignatureError` for one that is over and `jwt.InvalidTokenError` for
+    everything else that is wrong with it. The decoder raises other errors too, and a token can
+    provoke them (a header of thousands of nested brackets ends in a RecursionError): they say
+    the same about the token, so they carry the same name here. An unreadable signing secret
+    raises its own error, before the token is looked at."""
+    secret = get_jwt_secret()
     try:
-        return jwt.decode(
-            token,
-            _get_jwt_secret(),
-            algorithms=["HS256"],
-        )
+        return jwt.decode(token, secret, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        raise
+    except Exception as e:
+        raise jwt.InvalidTokenError(f"undecodable token ({type(e).__name__})") from e
+
+
+def decode_token(token: str) -> Optional[dict[str, Any]]:
+    """The claims of a token, None on any error. For reading one claim of a token; whether it
+    lets somebody in is `access_token.access_claims`' question."""
+    try:
+        return open_token(token)
     except Exception:
         return None
 

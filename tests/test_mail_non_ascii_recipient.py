@@ -133,7 +133,7 @@ def test_the_compose_route_answers_400(monkeypatch, tmp_path):
     monkeypatch.setattr(routes, "_account_ctx", lambda user, account_id: (SCOPE, "bob", dict(ACCOUNT)))
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[routes._get_current_user] = lambda: {
+    app.dependency_overrides[routes.request_account] = lambda: {
         "username": "bob", "user_scope_id": SCOPE, "role": "user"}
     client = TestClient(app, raise_server_exceptions=False)
     res = client.post("/api/mail/send", json={"account_id": "bob@example.com", "to": INVALID,

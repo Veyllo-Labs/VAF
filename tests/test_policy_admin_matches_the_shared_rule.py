@@ -138,7 +138,7 @@ _ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE = {
     ("vaf/api/auth_routes.py", 'user.role != "admin"'):
         "the localhost 2FA exemption: an authentication exemption decides on the stored role "
         "alone and is never widened by a scope match",
-    ("vaf/harness/web_server.py", 'payload.get("role") != "admin"'):
+    ("vaf/harness/web_server.py", 'payload.get("role") == "admin"'):
         "the same localhost 2FA exemption on the WebSocket",
     ("vaf/tools/automation.py", '(user_role or "").strip().lower() == "admin"'):
         "the role half on its own: the local-admin scope is answered by the branch before it, "

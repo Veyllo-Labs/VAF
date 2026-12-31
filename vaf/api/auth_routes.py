@@ -40,6 +40,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vaf.auth.models import LocalUser, UserSession
 from vaf.auth.database import get_auth_db
 from vaf.auth import account_seal, owner_password
+from vaf.auth.access_token import (
+    TOKEN_COOKIE,
+    access_claims,
+    bearer_token,
+    cookie_token,
+    presented_token,
+)
+from vaf.auth.caller import signed_in_identity
 from vaf.harness.ws_protocol import PROTOCOL_VERSION
 from vaf.auth.sessions import end_account_sessions, end_session, open_session, signed_in_from
 from vaf.auth.crypto import (
@@ -59,8 +67,6 @@ from vaf import describe_error
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
-
-COOKIE_NAME = "vaf_token"
 
 # The life of the token /login answers a correct password with before the second factor.
 TEMP_TOKEN_HOURS = 0.25
@@ -168,7 +174,7 @@ def _set_auth_cookie(request: Request, response: Response, token: str) -> None:
     is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
 
     response.set_cookie(
-        key=COOKIE_NAME,
+        key=TOKEN_COOKIE,
         value=token,
         httponly=True,
         max_age=_cookie_max_age_for(token),
@@ -556,16 +562,14 @@ async def setup_2fa(request: Request):
     """
     Generate TOTP secret and QR code for 2FA setup. Requires Bearer token.
     """
-    auth = request.headers.get("Authorization") or request.cookies.get(COOKIE_NAME)
-    if not auth:
+    token = presented_token(request)
+    if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    token = auth.replace("Bearer ", "").strip() if isinstance(auth, str) else auth
     payload = await _second_factor_step_token(token, _client_ip(request))
     if payload is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
     user_id = payload.get("sub")
-    username = payload.get("username", "user")
     async with get_auth_db() as db:
         result = await db.execute(
             select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id), LocalUser.is_active == True)
@@ -586,7 +590,7 @@ async def setup_2fa(request: Request):
             )
 
         secret = generate_totp_secret()
-        uri = get_totp_uri(secret, username, issuer="VAF")
+        uri = get_totp_uri(secret, user.username, issuer="VAF")
         ciphertext, nonce = encrypt_totp_secret(secret)
         user.totp_secret = ciphertext
         user.totp_nonce = nonce
@@ -715,7 +719,7 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> s
         except Exception as e:
             logger.warning("Whether the address is known could not be asked; no alert: %s", e)
     await open_session(db, user, access, ip=ip, user_agent=user_agent)
-    previous = (request.cookies.get(COOKIE_NAME) or "").strip()
+    previous = cookie_token(request)
     if previous and previous != access:
         try:
             await end_session(db, previous)
@@ -880,38 +884,17 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
     return {"user": _user_answer(user)}
 
 
-def _authorization_bearer(request: Request) -> str:
-    """Return Bearer token from Authorization header, or empty string."""
-    auth = (request.headers.get("Authorization") or "").strip()
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    return ""
-
-
-def _access_token_candidates(request: Request) -> list[str]:
-    """Ordered JWT candidates for /me: a program's Bearer token before the browser's HttpOnly
-    cookie, so a stale cookie in the same client cannot shadow a valid Authorization token."""
-    bearer = _authorization_bearer(request)
-    cookie_tok = (request.cookies.get(COOKIE_NAME) or "").strip()
-    out: list[str] = []
-    seen: set[str] = set()
-    for t in (bearer, cookie_tok):
-        if not t or t in seen:
-            continue
-        seen.add(t)
-        out.append(t)
-    return out
+def _presented_tokens(request: Request) -> list[str]:
+    """Every token of the request, a program's Bearer token before the browser's cookie, so a
+    stale cookie in the same client cannot shadow a valid one. `/me` tries them in this order and
+    a logout ends them all."""
+    return [t for t in dict.fromkeys((bearer_token(request), cookie_token(request))) if t]
 
 
 async def _me_user_from_token(token: str) -> dict | None:
     """Resolve current user for one access JWT, or None to try the next candidate."""
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access":
-        return None
-    # A token from before the second factor opens only the 2FA steps, here as on every other
-    # route (the one rule, `second_factor_done`; it has no session row either).
-    from vaf.auth.crypto import second_factor_done
-    if not second_factor_done(payload):
+    payload, reason = access_claims(token)
+    if reason:
         return None
     user_id_str = payload.get("sub")
     if not user_id_str:
@@ -976,17 +959,12 @@ async def _me_user_from_token(token: str) -> dict | None:
             await _asyncio.sleep(_DB_RETRY_DELAY)
 
     # All retries exhausted — fall back to JWT-only (DB temporarily unavailable)
-    username_jwt = payload.get("username", "")
-    role_jwt = payload.get("role", "user")
-    scope_jwt = payload.get("user_scope_id", "")
-    if not username_jwt:
-        return None
-    logger.warning("DB unavailable after %d retries for /me — falling back to JWT-only auth for user %s", _DB_RETRIES, username_jwt)
+    logger.warning("DB unavailable after %d retries for /me - falling back to JWT-only auth for user %s", _DB_RETRIES, payload["username"])
     return {
         "id": str(user_id),
-        "username": username_jwt,
-        "role": role_jwt,
-        "user_scope_id": scope_jwt,
+        "username": payload["username"],
+        "role": payload.get("role", "user"),
+        "user_scope_id": payload["user_scope_id"],
     }
 
 
@@ -994,21 +972,21 @@ async def _me_user_from_token(token: str) -> dict | None:
 async def me(request: Request, response: Response):
     """Get current user from JWT (Bearer preferred, then cookie). Validates user and session exist in DB."""
     try:
-        for token in _access_token_candidates(request):
+        for token in _presented_tokens(request):
             user_dict = await _me_user_from_token(token)
             if user_dict:
                 return user_dict
         # Return JSONResponse directly so Set-Cookie (clear) is preserved.
         # HTTPException creates a new response object and drops headers set on `response`.
         resp = JSONResponse(status_code=401, content={"detail": "Not authenticated"})
-        resp.delete_cookie(key=COOKIE_NAME, path="/")
+        resp.delete_cookie(key=TOKEN_COOKIE, path="/")
         return resp
     except HTTPException:
         raise
     except Exception as e:
         logger.exception("Unexpected error in /me: %s", e)
         resp = JSONResponse(status_code=401, content={"detail": "Auth session error"})
-        resp.delete_cookie(key=COOKIE_NAME, path="/")
+        resp.delete_cookie(key=TOKEN_COOKIE, path="/")
         return resp
 
 
@@ -1020,7 +998,7 @@ async def logout(request: Request, response: Response):
     200 for its whole life (measured), so a token copied from a shared or stolen device
     outlived every sign-out. A tokenless caller only loses the cookie, as before. The sockets
     opened with those tokens close too: a socket is checked only at its handshake."""
-    tokens = _access_token_candidates(request)
+    tokens = _presented_tokens(request)
     if tokens:
         try:
             async with get_auth_db() as db:
@@ -1030,7 +1008,7 @@ async def logout(request: Request, response: Response):
             logger.warning("Logout could not end the session: %s", e)
         for token in tokens:
             close_session_sockets(token)
-    response.delete_cookie(key=COOKIE_NAME, path="/")
+    response.delete_cookie(key=TOKEN_COOKIE, path="/")
     return {"ok": True}
 
 
@@ -1039,7 +1017,7 @@ async def _caller_account(db, request: Request):
     tokenless desktop the machine owner's account (by its configured name). None when there
     is no such active account. One resolution for the password change, the session list and
     tokens for programs."""
-    caller = getattr(request.state, "user", None) or {}
+    caller = signed_in_identity(request) or {}
     if caller.get("user_id"):
         try:
             wanted = uuid_module.UUID(str(caller["user_id"]))
@@ -1050,11 +1028,6 @@ async def _caller_account(db, request: Request):
     return (await db.execute(select(LocalUser).where(
         func.lower(LocalUser.username) == get_local_admin_username().lower(),
         LocalUser.is_active == True))).scalar_one_or_none()  # noqa: E712
-
-
-def _presented_token(request: Request) -> Optional[str]:
-    from vaf.auth.middleware import _extract_token
-    return _extract_token(request)
 
 
 _NO_ACCOUNT = "No account to show the sessions of"
@@ -1070,7 +1043,7 @@ async def own_sessions(request: Request):
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NO_ACCOUNT)
         listed = await sessions.list_account_sessions(db, user.id,
-                                                       current_token=_presented_token(request))
+                                                       current_token=presented_token(request))
     return {"sessions": listed, "idle_days": sessions.idle_days()}
 
 
@@ -1094,7 +1067,7 @@ async def end_own_session(session_id: str, request: Request):
             UserSession.is_active == True))).first()  # noqa: E712
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such session")
-        current = _presented_token(request)
+        current = presented_token(request)
         if current and row[0] == token_hash_for_db(current):
             return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={
                 "detail": "This is the session you are using; sign out instead.", "code": "current"})
@@ -1114,7 +1087,7 @@ async def end_other_sessions(request: Request):
         user = await _caller_account(db, request)
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NO_ACCOUNT)
-        ended = await end_account_sessions(db, user.id, keep_token=_presented_token(request))
+        ended = await end_account_sessions(db, user.id, keep_token=presented_token(request))
         scope = str(user.user_scope_id or "")
     close_account_sockets(scope)
     # The account's Veyllo App devices are other devices too: they pair again.
@@ -1233,8 +1206,7 @@ async def change_password(body: ChangePasswordRequest, request: Request):
             # Every other session of the account ends: a password changed because it leaked
             # must throw the intruder out (measured before: the old token still answered 200).
             # The session that made the change stays; its own sockets reconnect with it.
-            from vaf.auth.middleware import _extract_token
-            ended = await end_account_sessions(db, user.id, keep_token=_extract_token(request))
+            ended = await end_account_sessions(db, user.id, keep_token=presented_token(request))
     except HTTPException:
         raise
     except Exception as e:

@@ -64,7 +64,8 @@ def _ws_view(monkeypatch, user: dict) -> dict:
     import vaf.auth.crypto as crypto
     from server_app import shared_app
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "7", "user_scope_id": user["user_scope_id"], "username": user["username"],
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", "user_scope_id": user["user_scope_id"], "username": user["username"],
                         "role": user["role"]}, "s" * 32, algorithm="HS256")
     box = {}
     with TestClient(shared_app(), client=("127.0.0.1", 40000)).websocket_connect(f"/ws?token={token}") as ws:

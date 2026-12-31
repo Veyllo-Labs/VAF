@@ -137,7 +137,8 @@ def voice_env(monkeypatch, tmp_path):
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "test-secret")
     import jwt as _jwt
     env["token"] = _jwt.encode(
-        {"sub": "u1", "user_scope_id": SCOPE, "username": "tenant", "role": "admin",
+        {"type": "access", "is_2fa_verified": True,
+         "sub": "u1", "user_scope_id": SCOPE, "username": "tenant", "role": "admin",
          "session_id": None},
         "test-secret", algorithm="HS256")
     monkeypatch.setattr(ws, "_ws_client_ip", lambda w: "127.0.0.1")

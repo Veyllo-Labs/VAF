@@ -108,7 +108,8 @@ def _ws_save(monkeypatch, user: dict, body: dict) -> dict:
     app = shared_app()
 
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "7", "user_scope_id": user["user_scope_id"],
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", "user_scope_id": user["user_scope_id"],
                         "username": user["username"], "role": user["role"]},
                        "s" * 32, algorithm="HS256")
     box = {}

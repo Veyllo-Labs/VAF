@@ -33,7 +33,8 @@ def _ws(monkeypatch, frames):
 
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     monkeypatch.setattr(web_server, "token_account_stands", stands)
-    token = jwt.encode({"sub": "1", "user_scope_id": "ab12cd34-0000-4000-8000-0000000000aa",
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "1", "user_scope_id": "ab12cd34-0000-4000-8000-0000000000aa",
                         "username": "alice", "role": "admin"}, "s" * 32, algorithm="HS256")
     box = {"replies": []}
     with TestClient(shared_app(), client=("127.0.0.1", 40003)).websocket_connect(

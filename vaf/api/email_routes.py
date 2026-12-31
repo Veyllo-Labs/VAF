@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 import requests
 
+from vaf.auth.caller import request_account
 from vaf.core.config import Config
 from vaf.core.email_accounts import (
     IMAP_SMTP_DEFAULTS,
@@ -58,29 +59,13 @@ def _guard_mail_host(host: str) -> None:
 router = APIRouter(prefix="/api/email", tags=["email"])
 
 
-def _get_current_username(request: Request) -> str:
-    """Current user from auth middleware, or local admin. Used to scope email data per user."""
-    from vaf.api.config_routes import get_current_username as get_username
-    return get_username(request)
-
-
-def _get_current_user(request: Request) -> Dict[str, Any]:
-    """Current user with username, role, and user_scope_id (for UUID-based scoping)."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    return get_current_user_or_local_admin(request)
-
-
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 
 
 def _store_and_cred_from_user(user: Dict[str, Any]) -> tuple[str, Optional[str]]:
     """Return (store_username, cred_username) for store/credential scope. Uses user_scope_id for local-admin check when available (Phase 6)."""
-    username = (user.get("username") or "admin").strip()
-    scope = user.get("user_scope_id")
-    local_scope = get_local_admin_scope_id()
-    if scope and str(scope).strip() == local_scope:
-        return "", None
-    if not username:
+    username = user["username"]
+    if user["user_scope_id"] == get_local_admin_scope_id():
         return "", None
     local_admin = get_local_admin_username().lower()
     if username.lower() == local_admin:
@@ -175,7 +160,7 @@ def _frontend_base_url() -> str:
 
 
 @router.get("/oauth/start")
-async def oauth_start(request: Request, provider: str = "gmail", _user: Dict[str, Any] = Depends(_get_current_user)):
+async def oauth_start(request: Request, provider: str = "gmail", _user: Dict[str, str] = Depends(request_account)):
     """
     Start OAuth2 PKCE flow. Returns authorization_url and state.
     Frontend opens authorization_url in browser; callback will run on this server.
@@ -193,8 +178,8 @@ async def oauth_start(request: Request, provider: str = "gmail", _user: Dict[str
     require_oauth_actor_in_network_mode(request)
     base_url = _oauth_callback_base_url()
     redirect_uri = f"{base_url}/api/email/oauth/callback"
-    _username = _user.get("username")
-    _user_scope_id = _user.get("user_scope_id")
+    _username = _user["username"]
+    _user_scope_id = _user["user_scope_id"]
     # ?account=<email> preselects the mailbox on the consent screen, so upgrading
     # one of several accounts cannot silently re-consent whichever one the browser
     # happens to be signed in as.
@@ -302,17 +287,17 @@ async def oauth_status():
 
 
 @router.get("/accounts")
-async def list_accounts(_user: Dict[str, Any] = Depends(_get_current_user)):
+async def list_accounts(_user: Dict[str, str] = Depends(request_account)):
     """Return list of configured email accounts for the current user (metadata only, no credentials)."""
-    _username = _user.get("username", "admin")
-    _user_scope_id = _user.get("user_scope_id")
+    _username = _user["username"]
+    _user_scope_id = _user["user_scope_id"]
     ec = _get_email_config(_username, user_scope_id=_user_scope_id)
     accounts = ec.get("accounts") or []
     return {"accounts": accounts}
 
 
 @router.post("/accounts/test")
-async def test_imap_connection(request: Request, body: TestImapRequest, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def test_imap_connection(request: Request, body: TestImapRequest, _user: Dict[str, str] = Depends(request_account)):
     """
     Test IMAP login with the given credentials. Nothing is saved.
     Use before adding an account to verify email/password (and 2FA app password for Gmail).
@@ -343,14 +328,14 @@ async def test_imap_connection(request: Request, body: TestImapRequest, _user: D
 
 
 @router.post("/accounts")
-async def add_account(request: Request, body: AddImapAccountRequest, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def add_account(request: Request, body: AddImapAccountRequest, _user: Dict[str, str] = Depends(request_account)):
     """
     Add an IMAP/SMTP account (other provider). Password is stored in keyring/encrypted file only.
     Server host/port can be omitted; defaults are used for known domains (Gmail, Outlook, Yahoo, etc.).
     Scoped to current user in multi-user (network) mode.
     """
-    _username = _user.get("username", "admin")
-    _user_scope_id = _user.get("user_scope_id")
+    _username = _user["username"]
+    _user_scope_id = _user["user_scope_id"]
     email = (body.email or "").strip().lower()
     if not email or "@" not in email:
         raise HTTPException(status_code=400, detail="Valid email required")
@@ -438,14 +423,14 @@ def _verify_oauth_microsoft(account_id: str, username: Optional[str] = None, use
 
 
 @router.post("/accounts/{account_id}/verify")
-async def verify_account(request: Request, account_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def verify_account(request: Request, account_id: str, _user: Dict[str, str] = Depends(request_account)):
     """
     Re-test connection for an existing account.
     IMAP: NOOP login. OAuth (gmail/microsoft): light API call. Updates last_verified_at on success.
     Scoped to current user in multi-user mode.
     """
-    _username = _user.get("username", "admin")
-    _user_scope_id = _user.get("user_scope_id")
+    _username = _user["username"]
+    _user_scope_id = _user["user_scope_id"]
     _, cred_username = _store_and_cred_from_user(_user)
     ec = _get_email_config(_username, user_scope_id=_user_scope_id)
     accounts = ec.get("accounts") or []
@@ -499,10 +484,10 @@ class PatchAccountBody(BaseModel):
 
 
 @router.patch("/accounts/{account_id}")
-async def patch_account(request: Request, account_id: str, body: PatchAccountBody, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def patch_account(request: Request, account_id: str, body: PatchAccountBody, _user: Dict[str, str] = Depends(request_account)):
     """Update account settings (e.g. auto_sync_enabled, label). Scoped to current user."""
-    _username = _user.get("username", "admin")
-    _user_scope_id = _user.get("user_scope_id")
+    _username = _user["username"]
+    _user_scope_id = _user["user_scope_id"]
     ec = _get_email_config(_username, user_scope_id=_user_scope_id)
     accounts = ec.get("accounts") or []
     aid_lower = (account_id or "").strip().lower()
@@ -519,14 +504,14 @@ async def patch_account(request: Request, account_id: str, body: PatchAccountBod
 
 
 @router.delete("/accounts/{account_id}")
-async def remove_account(request: Request, account_id: str, _user: Dict[str, Any] = Depends(_get_current_user)):
+async def remove_account(request: Request, account_id: str, _user: Dict[str, str] = Depends(request_account)):
     """Calendar-safe account delete via the shared email_accounts cascade: drops the
     v2 store rows + the mail-only credential lanes; a gmail/microsoft account keeps
     its shared OAuth token AND config entry (flagged mail_enabled=False) so Calendar
     stays connected, a mail-only account is fully removed. Scoped to current user."""
     from vaf.core.email_accounts import delete_mail_account
-    _username = _user.get("username", "admin")
-    _user_scope_id = _user.get("user_scope_id")
+    _username = _user["username"]
+    _user_scope_id = _user["user_scope_id"]
     _, cred_username = _store_and_cred_from_user(_user)
     res = await asyncio.to_thread(
         lambda: delete_mail_account(account_id, username=_username,

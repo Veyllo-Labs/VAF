@@ -60,9 +60,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   answers success. Save them as an administrator. `tts_auto_speak` and the account's own switches under Connections are
   saved for that account. An administrator's `tts_auto_speak` is also only their own: it no longer
   changes the value of the other accounts.
-- **`PATCH /api/config` answers 400 for a sign-in that names no account, and `/ws` closes with
-  4001.** Affected: a script of your own that signs its requests itself without `user_scope_id` or
-  `username`, for `/ws` without `user_scope_id` and `sub`. Sign in through VAF.
+- **A sign-in that names no account is refused everywhere.** Affected: a script of your own that
+  signs its tokens itself without `user_scope_id` or `username`. The routes under `/api` answer 400
+  and `/ws` closes with 4001. Sign in through VAF, or make a token for programs in Settings.
+  `POST /api/auth/setup-2fa` takes the token of a header only as `Authorization: Bearer <token>`.
 - **`tts_auto_speak` in `config_update` and `save_config` is the asking account's own value.** Affected:
   an interface of your own that reads or saves it as one value for the whole installation. Show it as the
   choice of whoever is signed in.
@@ -120,6 +121,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - VAF knows the real context size of GPT-5.6. If you set `context_compress_tokens` to 0, chats can
   now grow much longer before they are shortened, and OpenAI charges double for input above 272,000
   tokens.
+- `Authorization: bearer` works in any spelling of the word.
 - VAF's WhatsApp notices and error messages in the web interface now appear in your language.
   Technical details in them stay in English.
 - The installer and `vaf update` install the exact package versions each VAF release was tested
@@ -198,6 +200,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The security log names the owner of the machine by their own name, also when they work without
+  signing in. It used to say admin.
 - **"Nothing" means nothing in the user manager.** A selection with nothing ticked now allows
   nothing, and Read-only allows no workflows. Accounts saved before the update keep what they have:
   the editor shows when no limit is set, and saving the selection again applies the new meaning.

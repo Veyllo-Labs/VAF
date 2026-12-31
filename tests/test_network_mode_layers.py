@@ -162,7 +162,7 @@ def test_a_client_outside_the_admitted_networks_meets_no_sign_in_check(network, 
     red."""
     import vaf.auth.crypto as crypto
     decoded = []
-    monkeypatch.setattr(crypto, "decode_token", lambda token: decoded.append(token) or None)
+    monkeypatch.setattr(crypto, "open_token", lambda token: decoded.append(token) or None)
     network["on"] = True
     app = _small_app()
     r = _relayed(app, PUBLIC).get("/api/users")

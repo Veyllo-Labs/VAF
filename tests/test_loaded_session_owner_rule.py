@@ -336,8 +336,8 @@ def workspace(tmp_path, monkeypatch):
 
 
 def _as(monkeypatch, scope, role):
-    import vaf.api.config_routes as config_routes
-    monkeypatch.setattr(config_routes, "get_current_user_or_local_admin",
+    import vaf.harness.web_server as server
+    monkeypatch.setattr(server, "request_account",
                         lambda request: {"user_scope_id": scope, "role": role})
 
 

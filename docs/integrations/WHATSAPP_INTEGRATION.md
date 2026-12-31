@@ -342,7 +342,7 @@ does not depend on whether another account's WhatsApp runs.
 #### Who starts and stops what
 
 `POST /api/whatsapp/start`, `/stop` and `/restart` (`vaf/api/whatsapp_routes.py`) act on the
-whole bridge for an admin (`user_routes.caller_is_admin`, the tokenless desktop included) and on
+whole bridge for an admin (`caller_is_admin` in `vaf/auth/caller.py`, the tokenless desktop included) and on
 the caller's own process for anybody else:
 
 - **An admin**: Stop ends every account's process, Restart restarts all of them, and Start
@@ -356,7 +356,7 @@ the caller's own process for anybody else:
   own reason until its next start, found by the account under either spelling of its name
   (`start_refusal(username, user_scope_id)`).
 - **Anybody else**: Start, Stop and Restart act on their own account's process only, as their
-  sign-in names it (`user_routes.request_account`; no body or query parameter is read).
+  sign-in names it (`request_account` in `vaf/auth/caller.py`; no body or query parameter is read).
   `start_account` starts it into the running bridge, or brings the bridge up with this process
   alone; it refuses (400) an account that is not linked, whose own switch is off, or whose
   sign-in scope is not the account's own.

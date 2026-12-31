@@ -132,7 +132,8 @@ def test_the_next_message_keeps_the_model_that_was_chosen(world, server, monkeyp
 
 def _patch_route(name=NEW):
     from vaf.api.config_routes import patch_config
-    user = {"username": "admin", "user_scope_id": None, "role": "admin"}
+    from vaf.core.config import get_local_admin_scope_id
+    user = {"username": "admin", "user_scope_id": str(get_local_admin_scope_id()), "role": "admin"}
     asyncio.run(patch_config({"model": name}, SimpleNamespace(
         state=SimpleNamespace(user=user), headers={}, cookies={},
         client=SimpleNamespace(host="127.0.0.1")), user))

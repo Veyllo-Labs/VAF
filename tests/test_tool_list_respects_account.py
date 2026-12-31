@@ -342,7 +342,8 @@ def test_a_connection_cancelled_while_its_list_is_built_is_forgotten(monkeypatch
         return []
     monkeypatch.setattr(web_server, "_tools_list_for", build)
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "7", "user_scope_id": _BOB, "username": "bob", "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", "user_scope_id": _BOB, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
     before = list(web_server.manager.active_connections)
     tracked = len(get_tracker().get_active_connections())
@@ -394,7 +395,8 @@ def test_a_connection_that_ends_during_the_handshake_is_forgotten(monkeypatch, a
     manager = web_server.manager
     monkeypatch.setattr(manager, "_server_loop", None)
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
-    token = jwt.encode({"sub": "7", "user_scope_id": _BOB, "username": "bob", "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": "7", "user_scope_id": _BOB, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
     joined = []
     before = (list(manager.active_connections), dict(manager.connection_users),

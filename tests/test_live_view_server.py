@@ -201,7 +201,8 @@ def world(monkeypatch, tmp_path):
 def _connect(server, scope, name):
     import jwt
     from starlette.testclient import TestClient
-    token = jwt.encode({"sub": name, "user_scope_id": scope, "username": name, "role": "user"},
+    token = jwt.encode({"type": "access", "is_2fa_verified": True,
+                        "sub": name, "user_scope_id": scope, "username": name, "role": "user"},
                        "s" * 32, algorithm="HS256")
     with TestClient(shared_app(), client=("127.0.0.1", 40002)).websocket_connect(
             f"/ws?token={token}") as ws:
@@ -778,7 +779,8 @@ def test_the_browser_lease_reply_keeps_its_bytes_and_its_receiver(world, recorde
     import jwt
 
     def token(scope, name):
-        return jwt.encode({"sub": name, "user_scope_id": scope, "username": name,
+        return jwt.encode({"type": "access", "is_2fa_verified": True,
+                           "sub": name, "user_scope_id": scope, "username": name,
                            "role": "user"}, "s" * 32, algorithm="HS256")
     client = TestClient(shared_app(), client=("127.0.0.1", 40002))
     with client.websocket_connect(f"/ws?token={token(BOB, 'bob')}") as bob, \

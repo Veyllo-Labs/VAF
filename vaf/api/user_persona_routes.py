@@ -15,11 +15,12 @@ Endpoints:
 import logging
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Literal
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from vaf.auth.user_workspace import get_user_workspace
 from vaf.auth.database import get_auth_db
-from vaf.core.config import Config, get_local_admin_username
+from vaf.auth.caller import request_account
+from vaf.core.config import Config
 from vaf import describe_error
 
 logger = logging.getLogger(__name__)
@@ -68,17 +69,10 @@ class UserIdentityEntryDelete(BaseModel):
     field: Literal["preferences", "dos", "donts"]
     index: int
 
-def get_current_username(request: Request) -> str:
-    user = getattr(request.state, "user", None)
-    if not user:
-        # Local: same username as WebSocket so user_identity.json and Settings UI match
-        return get_local_admin_username()
-    return user.get("username", "admin")
-
 @router.get("/persona")
-async def get_persona(username: str = Depends(get_current_username)):
+async def get_persona(account: Dict[str, str] = Depends(request_account)):
     try:
-        ws = get_user_workspace(username)
+        ws = get_user_workspace(account["username"])
         return {
             "identity": ws.get_identity(),
             "user_identity": ws.get_user_identity(),
@@ -88,23 +82,23 @@ async def get_persona(username: str = Depends(get_current_username)):
         raise HTTPException(status_code=500, detail=describe_error(e))
 
 @router.put("/identity")
-async def update_identity(data: IdentityUpdate, username: str = Depends(get_current_username)):
-    ws = get_user_workspace(username)
+async def update_identity(data: IdentityUpdate, account: Dict[str, str] = Depends(request_account)):
+    ws = get_user_workspace(account["username"])
     current = ws.get_identity()
     updated = {**current, **data.dict(exclude_none=True)}
     ws.save_identity(updated)
     return updated
 
 @router.put("/soul")
-async def update_soul(data: ContentUpdate, username: str = Depends(get_current_username)):
-    ws = get_user_workspace(username)
+async def update_soul(data: ContentUpdate, account: Dict[str, str] = Depends(request_account)):
+    ws = get_user_workspace(account["username"])
     ws.save_soul(data.content)
     return {"status": "success"}
 
 @router.put("/user-identity")
-async def update_user_identity(data: UserIdentityUpdate, username: str = Depends(get_current_username)):
+async def update_user_identity(data: UserIdentityUpdate, account: Dict[str, str] = Depends(request_account)):
     """Update user_identity.json with new values. Adds entry to change_log."""
-    ws = get_user_workspace(username)
+    ws = get_user_workspace(account["username"])
     current = ws.get_user_identity()
 
     # Track what changed for the changelog
@@ -205,16 +199,16 @@ async def update_user_identity(data: UserIdentityUpdate, username: str = Depends
             "at": datetime.now().astimezone().isoformat(),
             "action": f"Manual edit: {' and '.join(_parts)}",
             "source": "settings_ui",
-            "user": username,
+            "user": account["username"],
         })
 
     ws.save_user_identity(current)
     return {"status": "success", "user_identity": current}
 
 @router.post("/user-identity/entry")
-async def update_user_identity_entry(data: UserIdentityEntryUpdate, username: str = Depends(get_current_username)):
+async def update_user_identity_entry(data: UserIdentityEntryUpdate, account: Dict[str, str] = Depends(request_account)):
     """Update or delete a specific entry in a list field (preferences, dos, donts)."""
-    ws = get_user_workspace(username)
+    ws = get_user_workspace(account["username"])
     current = ws.get_user_identity()
 
     field = data.field
@@ -259,9 +253,9 @@ async def update_user_identity_entry(data: UserIdentityEntryUpdate, username: st
     return {"status": "success", "user_identity": current}
 
 @router.delete("/user-identity/entry")
-async def delete_user_identity_entry(data: UserIdentityEntryDelete, username: str = Depends(get_current_username)):
+async def delete_user_identity_entry(data: UserIdentityEntryDelete, account: Dict[str, str] = Depends(request_account)):
     """Delete a specific entry from a list field (preferences, dos, donts)."""
-    ws = get_user_workspace(username)
+    ws = get_user_workspace(account["username"])
     current = ws.get_user_identity()
 
     field = data.field

@@ -580,7 +580,6 @@ def test_the_list_of_workspaces_counts_nothing_that_leads_out(tmp_path, monkeypa
     """MUTATION: count with os.scandir, or keep a linked chat folder - red."""
     import asyncio
     from types import SimpleNamespace
-    import vaf.api.config_routes as config_routes
     import vaf.core.session as session_mod
     ws = _ws_module()
     outside, root = tmp_path / "outside", tmp_path / "root"
@@ -589,8 +588,8 @@ def test_the_list_of_workspaces_counts_nothing_that_leads_out(tmp_path, monkeypa
     (root / "chat1" / "a.txt").write_text("x")
     os.symlink(outside / "chat", root / "chat1" / "out")
     os.symlink(outside / "chat", root / "chat2")
-    monkeypatch.setattr(config_routes, "get_current_user_or_local_admin",
-                        lambda _request: {"user_scope_id": "s"})
+    monkeypatch.setattr(ws, "request_account",
+                        lambda _request: {"user_scope_id": "s", "role": "user"})
     monkeypatch.setattr(session_mod, "get_user_projects_root", lambda _scope: root)
     monkeypatch.setattr(ws.session_mgr, "list", lambda **_kw: [])
     rows = asyncio.run(ws.list_my_workspaces(SimpleNamespace(client=None)))["workspaces"]

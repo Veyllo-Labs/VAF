@@ -40,7 +40,6 @@ def test_accounts_delete_uses_calendar_safe_cascade(monkeypatch):
 def test_set_category_route_relabels_learns_and_backfills(monkeypatch):
     # P5.3/P5.4: relabel is a local classification (no write flag); learns
     # a sender rule + backfills (updated count passthrough); 404 on a missing pk.
-    monkeypatch.setattr(mr, "_scope_of", lambda u: "s")
 
     class _Svc:
         def __init__(self, scope):
@@ -87,7 +86,6 @@ def test_status_accounts_union_survives_a_config_read_failure(monkeypatch):
 
 def test_apply_sender_rules_route_returns_updated_count(monkeypatch):
     # P5.4: standalone backfill endpoint, local classification.
-    monkeypatch.setattr(mr, "_scope_of", lambda u: "s")
 
     class _Svc:
         def __init__(self, scope):

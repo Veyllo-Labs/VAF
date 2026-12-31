@@ -16,7 +16,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException, Request
 
-from vaf.api.contact_routes import get_current_vaf_user
+from vaf.auth.caller import request_account
 
 router = APIRouter(prefix="/api/ssh", tags=["ssh"])
 
@@ -26,10 +26,9 @@ def _caller(request: Request) -> Dict[str, Any]:
     call it on a thread (`asyncio.to_thread`), never on the event loop."""
     from vaf import account_allows_tool
     from vaf.tools.ssh import SshTool
-    user = get_current_vaf_user(request)
-    role = (getattr(request.state, "user", None) or {}).get("role")
+    user = request_account(request)
     try:
-        allowed = account_allows_tool("ssh", user["user_scope_id"], role, tool=SshTool)
+        allowed = account_allows_tool("ssh", user["user_scope_id"], user["role"], tool=SshTool)
     except Exception as e:
         # Not a yes, and not a "no" either: 403 would tell an account that may use it otherwise.
         raise HTTPException(

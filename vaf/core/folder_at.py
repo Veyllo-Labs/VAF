@@ -9,6 +9,9 @@ has none of that on Windows, where the same calls are made here through ``NtCrea
 ``NtSetInformationFile`` with ``RootDirectory``. A descriptor from here is an ordinary one on
 both: `os.fstat`, `os.dup`, `os.fdopen` and `os.close` work on it.
 
+A name is one entry of the folder: an empty one, "." and "..", and one with a separator or a
+NUL are ``EINVAL`` on every system. So is "." or ".." where no folder is asked for.
+
 - `open_folder_path(path, follow=True)`: a folder by its path, where such work begins.
 - `open_at(fd, name, flags, perm, folder)`: a file, or with ``folder`` a folder. A link as the
   name is ``ELOOP`` and never followed. "." opens the same folder again, ".." the one above it
@@ -25,11 +28,18 @@ On Windows:
   and folders. Those are opened once more in the ordinary way, so their content is there, and
   taken only when that is the same file.
 - Everything is opened with all three kinds of sharing, so no other program is held up.
-- NT takes a name literally where the rest of Windows drops a trailing dot or space, opens a
-  device or splits a stream name off at ":". A name of that kind is refused when it would be
-  created: Explorer could not delete the entry.
-- ``perm`` has no effect, ``O_TRUNC`` is refused (`os.ftruncate` after the checks does it), and a
-  read-only file cannot be removed or replaced, as with `os.unlink` and `os.replace`.
+- A ":" is refused in every name: what follows it is a stream, or a second name of the same
+  entry (``a::$DATA``). Streams, ``Zone.Identifier`` among them, are not reached from here.
+- NT takes a name literally where the rest of Windows drops a trailing dot or space or opens a
+  device. A name of that kind is refused when it would be created: Explorer could not delete
+  the entry.
+- An entry also answers to its short name (``LONGFI~1``), for making and replacing too. What a
+  caller judges is the opened file, not the name it asked for.
+- ``perm`` has no effect, and a read-only file cannot be removed or replaced, as with
+  `os.unlink` and `os.replace`.
+- NAMED BOUNDARY: the second opening of a file with a tag that is no link goes by its name and
+  follows what is there by then. Another file is refused, but it was opened, on a server
+  possibly.
 - On a network drive the path is put together again on its way to the server, so there these
   calls promise what a call by path promises.
 
@@ -90,6 +100,7 @@ _ERROR_FILE_NOT_FOUND = 2
 _ERROR_NO_MORE_FILES = 18
 
 _NAME_UNITS_MAX = 255
+_PATH_UNITS_MAX = 259                           # MAX_PATH without the end mark
 _LISTING_BYTES = 64 * 1024
 
 # What a refusal is as an ``OSError``: NTSTATUS to errno and Win32 code. Whatever is not here
@@ -226,20 +237,30 @@ def _status_error(status: int, name) -> OSError:
     return _win32_error(_ntdll().RtlNtStatusToDosError(status), name)
 
 
+def _entry_name(name: str) -> str:
+    """``name`` when it is one entry of a folder on this system, and not a way out of it."""
+    if name in ("", ".", "..") or any(
+            ch in name for ch in ("\\/:\0" if _WINDOWS else "/\0")):
+        raise _refusal(errno.EINVAL, name)
+    return name
+
+
+def _changed_by_win32(name: str) -> bool:
+    """Whether a path with this part means another entry, or a device, to everything on Windows
+    but NT itself and a path that begins with ``\\\\?\\``."""
+    from vaf.core.path_jail import _WINDOWS_DEVICES
+    return name[-1:] in (".", " ") or (
+        name.split(".", 1)[0].rstrip(" ").casefold() in _WINDOWS_DEVICES)
+
+
 def _name_bytes(name: str, *, creating: bool = False) -> bytes:
     """``name`` as the kernel takes it, or an ``OSError`` for what is not one entry's name."""
-    if name in ("", ".", "..") or any(ch in name for ch in "\\/\0"):
-        raise _refusal(errno.EINVAL, name)
-    raw = name.encode("utf-16-le", "surrogatepass")
-    entry = name.split(":", 1)[0].encode("utf-16-le", "surrogatepass")
-    # A UNICODE_STRING counts its bytes in 16 bits, and a longer name would come out as another.
-    if len(entry) > 2 * _NAME_UNITS_MAX or len(raw) > 0xFFFE:
+    raw = _entry_name(name).encode("utf-16-le", "surrogatepass")
+    # A UNICODE_STRING counts its bytes in 16 bits: a name beyond them would come out as another.
+    if len(raw) > 2 * _NAME_UNITS_MAX:
         raise _refusal(errno.ENAMETOOLONG, name)
-    if creating:
-        from vaf.core.path_jail import _WINDOWS_DEVICES
-        if (name[-1] in ". " or ":" in name
-                or name.split(".", 1)[0].rstrip(" ").casefold() in _WINDOWS_DEVICES):
-            raise _refusal(errno.EINVAL, name)
+    if creating and _changed_by_win32(name):
+        raise _refusal(errno.EINVAL, name)
     return raw
 
 
@@ -317,10 +338,23 @@ def _without_links(opened: int, again, flags: int, name) -> int:
     return content
 
 
+def _to_the_entry(path: str) -> str:
+    """``path`` without what follows its last name: "link/" and "link/." are what a link leads
+    to, not the link."""
+    drive, rest = os.path.splitdrive(path)
+    ends = "\\/" if _WINDOWS else "/"
+    while rest[-1:] and (rest[-1] in ends or (rest[-1] == "." and rest[-2:-1] in tuple(ends))):
+        if len(rest) == 1:                      # the root itself
+            break
+        rest = rest[:-1]
+    return drive + rest
+
+
 def open_folder_path(path, follow: bool = True) -> int:
     """The folder at ``path``, open. Without ``follow`` a link as its last part is ``ELOOP``
-    (``ENOTDIR`` on some systems); an entry that is no folder is ``ENOTDIR``."""
-    path = os.fspath(path)
+    (``ENOTDIR`` on some systems), also when a separator follows it; an entry that is no folder
+    is ``ENOTDIR``."""
+    path = os.fspath(path) if follow else _to_the_entry(os.fspath(path))
     if not _WINDOWS:
         return os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
                        | (0 if follow else os.O_NOFOLLOW))
@@ -342,16 +376,21 @@ def open_folder_path(path, follow: bool = True) -> int:
 def open_at(fd: int, name: str, flags: int = os.O_RDONLY, perm: int = 0o666,
             folder: bool = False) -> int:
     """The entry ``name`` of the folder ``fd``, open; with ``folder`` it must be one. ``flags``
-    are those of `os.open`; ``O_CREAT`` makes a missing file with ``perm``."""
+    are those of `os.open`; ``O_CREAT`` makes a missing file with ``perm``, never a folder
+    (`mkdir_at`). ``O_TRUNC`` is a ``ValueError``: `os.ftruncate` does it, after the checks."""
+    if flags & os.O_TRUNC:
+        raise ValueError("open_at does not truncate; os.ftruncate does, after the checks")
+    if folder and flags & os.O_CREAT:
+        raise _refusal(errno.EINVAL, name)
+    if not (folder and name in (".", "..")):
+        _entry_name(name)
     if not _WINDOWS:
         return os.open(name, flags | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
                        | (os.O_DIRECTORY if folder else 0), perm, dir_fd=fd)
-    if flags & os.O_TRUNC:
-        raise ValueError("open_at does not truncate; os.ftruncate does, after the checks")
-    if name == ".." and folder:
-        return open_folder_path(os.path.dirname(final_path(fd)), follow=False)
+    if name == "..":
+        return open_folder_path(os.path.dirname(_kernel_path(fd)), follow=False)
     creating = bool(flags & os.O_CREAT)
-    raw = b"" if name == "." and folder else _name_bytes(name, creating=creating)
+    raw = b"" if name == "." else _name_bytes(name, creating=creating)
     writing = flags & (os.O_WRONLY | os.O_RDWR)
     access = (_FILE_GENERIC_WRITE if writing else 0) | (
         0 if writing == os.O_WRONLY else _FILE_GENERIC_READ)
@@ -372,7 +411,7 @@ def open_at(fd: int, name: str, flags: int = os.O_RDONLY, perm: int = 0o666,
 def mkdir_at(fd: int, name: str, perm: int = 0o777) -> None:
     """Make the folder ``name`` in ``fd``; whatever is there already is a ``FileExistsError``."""
     if not _WINDOWS:
-        os.mkdir(name, perm, dir_fd=fd)
+        os.mkdir(_entry_name(name), perm, dir_fd=fd)
         return
     _kernel32().CloseHandle(_nt_open(
         fd, name, _name_bytes(name, creating=True), _FILE_LIST_DIRECTORY,
@@ -382,7 +421,7 @@ def mkdir_at(fd: int, name: str, perm: int = 0o777) -> None:
 def stat_at(fd: int, name: str) -> os.stat_result:
     """What the entry ``name`` of ``fd`` is; a link (on Windows a junction too) is ``S_IFLNK``."""
     if not _WINDOWS:
-        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return os.stat(_entry_name(name), dir_fd=fd, follow_symlinks=False)
     entry = _descriptor(_nt_open(fd, name, _name_bytes(name), 0, _FILE_OPEN_REPARSE_POINT))
     try:
         info, (_attributes, tag) = os.fstat(entry), _kind(entry, name)
@@ -425,8 +464,8 @@ class _Entry:
 
 def _records(raw) -> List[Tuple[str, int, int]]:
     """Name, attributes and reparse tag of each record of a directory listing. A chain that
-    does not go forward inside ``raw`` is an ``OSError``: the file system made it, and that can
-    be a network server's."""
+    does not go forward inside ``raw``, or a name no entry can have, is an ``OSError``: the file
+    system made it, and that can be a network server's."""
     entry, found, at = FILE_ID_BOTH_DIR_INFO, [], 0
     first = entry.FileName.offset
     while True:
@@ -438,6 +477,8 @@ def _records(raw) -> List[Tuple[str, int, int]]:
         if length % 2 or at + end > len(raw) or 0 < following < end:
             raise _refusal(errno.EIO, None)
         name = bytes(raw[at + first:at + end]).decode("utf-16-le", "surrogatepass")
+        if name not in (".", "..") and (not name or any(ch in name for ch in "\\/:\0")):
+            raise _refusal(errno.EIO, None)
         found.append((name, attributes,
                       tag if attributes & _FILE_ATTRIBUTE_REPARSE_POINT else 0))
         if not following:
@@ -474,10 +515,12 @@ def _set_information(handle: int, asked: int, info, size: Optional[int] = None) 
 
 
 def replace_at(fd: int, name: str, to_fd: int, to_name: str) -> None:
-    """Rename ``name`` in ``fd`` to ``to_name`` in ``to_fd``, replacing a file or a link there.
-    Another file system is ``EXDEV``. A link is renamed, never followed."""
+    """Rename ``name`` in ``fd`` to ``to_name`` in ``to_fd``, replacing a file or a link to a file
+    there. Another file system is ``EXDEV``. A link is renamed, never followed. On Windows a
+    link to a folder counts as a folder at the target, a junction above all: it stays, and the
+    answer is a ``PermissionError``."""
     if not _WINDOWS:
-        os.replace(name, to_name, src_dir_fd=fd, dst_dir_fd=to_fd)
+        os.replace(_entry_name(name), _entry_name(to_name), src_dir_fd=fd, dst_dir_fd=to_fd)
         return
     target = _name_bytes(to_name, creating=True)
     start = FILE_RENAME_INFORMATION.FileName.offset
@@ -524,7 +567,7 @@ def unlink_at(fd: int, name: str) -> None:
     """Remove the file or link ``name`` of ``fd``, never what a link leads to. A folder is an
     ``OSError``; on Windows a junction is a link."""
     if not _WINDOWS:
-        os.unlink(name, dir_fd=fd)
+        os.unlink(_entry_name(name), dir_fd=fd)
     else:
         _delete(fd, name, folder=False)
 
@@ -532,17 +575,13 @@ def unlink_at(fd: int, name: str) -> None:
 def rmdir_at(fd: int, name: str) -> None:
     """Remove the empty folder ``name`` of ``fd``; a link is ``ENOTDIR``."""
     if not _WINDOWS:
-        os.rmdir(name, dir_fd=fd)
+        os.rmdir(_entry_name(name), dir_fd=fd)
     else:
         _delete(fd, name, folder=True)
 
 
-def final_path(fd: int) -> str:
-    """The path of an open file or folder as Windows names it now: no link on the way, no short
-    name, in the usual spelling (``C:\\...``, ``\\\\server\\share\\...``). An ``OSError`` where
-    Windows has none, for a volume without a drive letter for example."""
-    if not _WINDOWS:
-        raise NotImplementedError("final_path is the Windows half of path_jail._fd_path")
+def _kernel_path(fd: int) -> str:
+    """The path of an open file or folder with ``\\\\?\\`` in front, taken literally by Windows."""
     handle, units = _crt().get_osfhandle(fd), 1024
     while True:
         buffer = ctypes.create_string_buffer(2 * units)
@@ -550,9 +589,31 @@ def final_path(fd: int) -> str:
         if not needed:
             raise _win32_error(_last_error(), None)
         if needed < units:                      # otherwise the size it needs, with the end mark
-            break
+            return buffer.raw[:2 * needed].decode("utf-16-le", "surrogatepass")
         units = needed + 1
-    path = buffer.raw[:2 * needed].decode("utf-16-le", "surrogatepass")
+
+
+def _usual_spelling(path: str) -> str:
+    """A kernel path as it is usually written, or unchanged where that would name another entry
+    or a device, or be longer than Windows takes without the prefix."""
     if path.startswith("\\\\?\\UNC\\"):
-        return "\\\\" + path[8:]
-    return path[4:] if path.startswith("\\\\?\\") else path
+        usual = "\\\\" + path[8:]
+    elif path.startswith("\\\\?\\"):
+        usual = path[4:]
+    else:
+        return path
+    if (len(usual.encode("utf-16-le", "surrogatepass")) > 2 * _PATH_UNITS_MAX
+            or any(_changed_by_win32(part) for part in usual.split("\\") if part)):
+        return path
+    return usual
+
+
+def final_path(fd: int) -> str:
+    """The path of an open file or folder as Windows names it now, no link on the way and no
+    short name: in the usual spelling (``C:\\...``, ``\\\\server\\share\\...``), or with ``\\\\?\\``
+    in front where only that names the same file (a part that ends in a dot or a space, a
+    device's name, over 259 characters). An ``OSError`` where Windows has none, for a volume
+    without a drive letter for example."""
+    if not _WINDOWS:
+        raise NotImplementedError("final_path is the Windows half of path_jail._fd_path")
+    return _usual_spelling(_kernel_path(fd))

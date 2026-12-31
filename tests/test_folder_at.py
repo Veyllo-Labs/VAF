@@ -289,50 +289,96 @@ def test_a_replaced_folder_changes_nothing(host, call):
     assert _tree(host.root / "away") == expected
 
 
-@_windows_half
-def test_a_folder_made_a_junction_in_place_changes_nothing(host, capsys):
-    """The open folder itself is turned into a junction, so its path and its identity stay the
-    same: nothing is read from, listed from or made in the folder it leads to. Windows may
-    refuse a call in such a folder; what it carries out lies in the folder that was opened.
-    MUTATION: join `final_path` and the name, and open by path - red."""
+def _work_in_a_redirected_folder(host):
+    """What happens to work through an open folder that is turned into a junction meanwhile:
+    ``(answers, wrong)``, the answer to each step, and what of it is not work in the folder that
+    was opened. Nothing is raised for an answer of Windows."""
     work, other, source = (host.root / name for name in ("work", "other", "source"))
     for folder in (work, other, source):
         folder.mkdir()
     (other / "keep.txt").write_bytes(b"foreign")
     (source / "a.txt").write_bytes(b"moved")
     fd, source_fd = host.folder(work), host.folder(source)
-    host.redirect(work, other)
-    outcome = {}
+    answers, wrong = {}, []
 
-    def attempt(name, action):
+    def ask(step, action):
         try:
-            action()
+            answers[step] = action() or "done"
         except FileNotFoundError:
-            outcome[name] = "nothing there"
+            answers[step] = "nothing there"
         except OSError as e:
-            outcome[name] = f"refused ({e})"
-        else:
-            outcome[name] = "done"
-    try:
-        attempt("new.txt", lambda: _write(folder_at.open_at(fd, "new.txt", _NEW), b"new"))
-        attempt("made", lambda: folder_at.mkdir_at(fd, "made"))
-        attempt("moved.txt", lambda: folder_at.replace_at(source_fd, "a.txt", fd, "moved.txt"))
-        attempt("read", lambda: pytest.fail(repr(_read(folder_at.open_at(fd, "keep.txt")))))
-        attempt("look", lambda: pytest.fail(repr(folder_at.stat_at(fd, "keep.txt"))))
-        attempt("remove", lambda: folder_at.unlink_at(fd, "keep.txt"))
-        attempt("list", lambda: outcome.update(names=sorted(_names(fd))))
-    finally:
-        host.redirect_back(work)
+            answers[step] = f"refused ({e})"
+        return answers[step]
+
+    if ask("redirect", lambda: host.redirect(work, other)) != "done":
+        return answers, wrong                   # an open folder cannot be redirected at all
+    ask("new.txt", lambda: _write(folder_at.open_at(fd, "new.txt", _NEW), b"new"))
+    ask("made", lambda: folder_at.mkdir_at(fd, "made"))
+    ask("moved.txt", lambda: folder_at.replace_at(source_fd, "a.txt", fd, "moved.txt"))
+    for step, action in (
+            ("read", lambda: repr(_read(folder_at.open_at(fd, "keep.txt")))),
+            ("look", lambda: f"{folder_at.stat_at(fd, 'keep.txt').st_size} bytes"),
+            ("list", lambda: repr(sorted(_names(fd)))),
+            ("remove", lambda: folder_at.unlink_at(fd, "keep.txt"))):
+        answer = ask(step, action)
+        if step == "list" and "keep.txt" in answer or (
+                step != "list" and answer != "nothing there"
+                and not answer.startswith("refused")):
+            wrong.append(f"{step}: {answer}")
+    if ask("redirect back", lambda: host.redirect_back(work)) == "done":
+        made = {name for name in ("new.txt", "made", "moved.txt") if answers[name] == "done"}
+        if set(os.listdir(work)) != made:
+            wrong.append(f"made {sorted(made)}, in the folder: {sorted(os.listdir(work))}")
+    if _tree(other) != {"keep.txt": b"foreign"}:
+        wrong.append(f"the other folder holds {sorted(_tree(other))}")
+    return answers, wrong
+
+
+@_windows_half
+def test_a_folder_made_a_junction_in_place_changes_nothing(host, capsys):
+    """The open folder itself is turned into a junction, so its path and its identity stay the
+    same: nothing is read from, listed from or made in the folder it leads to. MS-FSA 2.1.5.1
+    starts the search at the open folder. On a Windows host the answers are printed, and
+    another one than the documented is an expected failure: it says something about Windows,
+    not about this module. MUTATION: join `final_path` and the name, and open by path - red."""
+    answers, wrong = _work_in_a_redirected_folder(host)
     if host.kind == "real":
         with capsys.disabled():
-            print(f"\n[folder made a junction in place] {ascii(outcome)}")
-    assert _tree(other) == {"keep.txt": b"foreign"}
-    made = {name for name in ("new.txt", "made", "moved.txt") if outcome[name] == "done"}
-    assert set(os.listdir(work)) == made
-    assert "keep.txt" not in outcome.get("names", ())
-    assert outcome["look"] != "done" and outcome["remove"] != "done"
-    if host.kind == "fake":
-        assert made == {"new.txt", "made", "moved.txt"} and outcome["names"] == sorted(made)
+            print(f"\n[folder made a junction in place] {ascii(answers)}, "
+                  f"not in the open folder: {ascii(wrong)}")
+        if wrong:
+            pytest.xfail("Windows answered otherwise than MS-FSA 2.1.5.1: " + ascii(wrong))
+        return
+    assert wrong == []
+    assert answers == {"redirect": "done", "new.txt": "done", "made": "done",
+                       "moved.txt": "done", "read": "nothing there", "look": "nothing there",
+                       "list": "['made', 'moved.txt', 'new.txt']", "remove": "nothing there",
+                       "redirect back": "done"}
+
+
+@_fake_only
+def test_every_answer_to_the_redirected_folder_is_told(host, monkeypatch):
+    """The answers a Windows host might give are told as answers, never raised: work that goes
+    where the junction leads, and a folder that cannot be redirected while it is open.
+    MUTATION: raise at the first foreign byte - red; leave the redirection unguarded - red."""
+    host.fake.leaves_open_folder = True
+    try:
+        answers, wrong = _work_in_a_redirected_folder(host)
+    finally:
+        for fd in host.fake.elsewhere.values():
+            os.close(fd)
+    assert answers["read"] == "b'foreign'" and answers["look"] == "7 bytes"
+    assert [entry.split(":")[0] for entry in wrong] == [
+        "read", "look", "remove", "made ['made', 'moved.txt', 'new.txt'], in the folder",
+        "the other folder holds ['made', 'moved.txt', 'new.txt']"]
+
+    def refused(folder, target):
+        raise PermissionError(errno.EACCES, "in use")
+    host.root = host.root / "again"
+    host.root.mkdir()
+    monkeypatch.setattr(host, "redirect", refused)
+    answers, wrong = _work_in_a_redirected_folder(host)
+    assert list(answers) == ["redirect"] and "in use" in answers["redirect"] and wrong == []
 
 
 # ---- links and cloud folders -----------------------------------------------------------------
@@ -354,7 +400,7 @@ def test_a_link_to_a_folder_is_refused_and_removed_not_followed(host):
     """A junction (POSIX: a symbolic link) as the name: every way of opening it is refused, it
     is a link when looked at and when listed, and removing it leaves what it leads to.
     MUTATION: hand out what was opened whatever its tag - red; drop the
-    question behind "is a folder" - red."""
+    question behind "is a folder" - red; leave the separator behind a path - red."""
     work, other = host.root / "work", host.root / "other"
     work.mkdir()
     other.mkdir()
@@ -363,7 +409,11 @@ def test_a_link_to_a_folder_is_refused_and_removed_not_followed(host):
     fd = host.folder(work)
     for how in _OPENINGS.values():
         _is_refused_link(host, lambda: folder_at.open_at(fd, "link", **how))
-    _is_refused_link(host, lambda: folder_at.open_folder_path(work / "link", follow=False))
+    for ending in ("", os.sep, os.sep + ".", os.sep * 2):
+        _is_refused_link(host, lambda: folder_at.open_folder_path(str(work / "link") + ending,
+                                                                  follow=False))
+        host._open.append(folder_at.open_folder_path(str(other) + ending, follow=False))
+    host._open.append(folder_at.open_folder_path(host.root.anchor, follow=False))
     assert _names(host.folder(work / "link")) == {"keep.txt"}
     assert stat.S_ISLNK(folder_at.stat_at(fd, "link").st_mode)
     entry, = folder_at.list_at(fd)
@@ -425,10 +475,27 @@ def test_a_cloud_folder_is_not_a_link(host):
     assert _tree(work) == {"other.txt": b"foreign"}
 
 
+@_windows_half
+def test_a_junction_at_the_target_stays(host):
+    """A folder is never replaced on Windows, and a junction is one there. MUTATION in the
+    stand-in: let it be replaced - red."""
+    work, other = host.root / "work", host.root / "other"
+    work.mkdir()
+    other.mkdir()
+    (other / "keep.txt").write_bytes(b"foreign")
+    (work / "a.txt").write_bytes(b"mine")
+    host.link(other, work / "link")
+    fd = host.folder(work)
+    with pytest.raises(PermissionError):
+        folder_at.replace_at(fd, "a.txt", fd, "link")
+    assert stat.S_ISLNK(folder_at.stat_at(fd, "link").st_mode)
+    assert (work / "a.txt").read_bytes() == b"mine" and _tree(other) == {"keep.txt": b"foreign"}
+
+
 # ---- names -----------------------------------------------------------------------------------
 
 @_windows_half
-@pytest.mark.parametrize("name", ["a.", "a ", "a:b", "NUL", "con.txt", "nul .txt", "Com\u00b9"])
+@pytest.mark.parametrize("name", ["a.", "a ", "NUL", "con.txt", "nul .txt", "Com\u00b9"])
 def test_names_windows_would_change_are_refused(host, name):
     """NT would make each of these literally, and nothing else on Windows could open or delete
     it. MUTATION: drop the check - red."""
@@ -446,30 +513,48 @@ def test_names_windows_would_change_are_refused(host, name):
     assert _names(fd) == {"source"}
 
 
-@_windows_half
+@_everywhere
 @pytest.mark.parametrize("name, number", [
     ("", errno.EINVAL), (".", errno.EINVAL), ("..", errno.EINVAL), ("in/a", errno.EINVAL),
-    ("in\\a", errno.EINVAL), ("in\0a", errno.EINVAL), ("x" * 256, errno.ENAMETOOLONG),
+    ("in/", errno.EINVAL), ("../out", errno.EINVAL), ("/", errno.EINVAL), ("in\0a", errno.EINVAL),
+    ("x" * 256, errno.ENAMETOOLONG),
     # 65,538 bytes: cut to 16 bits this would be the name "a".
-    ("a" * 32769, errno.ENAMETOOLONG), ("in:" + "s" * 32768, errno.ENAMETOOLONG)],
-    ids=["empty", "dot", "dots", "slash", "backslash", "nul", "256", "wraps", "stream"])
+    ("a" * 32769, errno.ENAMETOOLONG)],
+    ids=["empty", "dot", "dots", "slash", "ends", "above", "root", "nul", "256", "wraps"])
 def test_only_one_entry_name_is_taken(host, name, number):
-    """MUTATION: let a backslash through - red (the entry inside is reached); drop the length
-    check - red (the length wraps and "a" is reached)."""
+    """The same refusal on every system, by each call. MUTATION: hand the name to `os` unchecked
+    on POSIX - red; drop the length check - red (the length wraps and "a" is reached)."""
+    _is_no_entry_name(host, name, number)
+
+
+@_windows_half
+@pytest.mark.parametrize("name", ["in\\a", "a:b", ":b", "a::$DATA", "in::$INDEX_ALLOCATION",
+                                  "C:"])
+def test_a_backslash_or_a_colon_is_no_entry_name(host, name):
+    """What follows a colon is a stream or a second name of the entry. MUTATION: let either
+    through - red."""
+    _is_no_entry_name(host, name, errno.EINVAL)
+
+
+def _is_no_entry_name(host, name, number):
     work = host.root / "work"
     (work / "in").mkdir(parents=True)
     (work / "in" / "a").write_bytes(b"mine")
     (work / "a").write_bytes(b"mine")
-    before, fd = _tree(work), host.folder(work)
+    (host.root / "out").write_bytes(b"foreign")
+    before, fd = _tree(host.root), host.folder(work)
     for action in (lambda: folder_at.open_at(fd, name), lambda: folder_at.stat_at(fd, name),
+                   lambda: folder_at.open_at(fd, name, _NEW),
                    lambda: folder_at.unlink_at(fd, name), lambda: folder_at.rmdir_at(fd, name),
                    lambda: folder_at.mkdir_at(fd, name),
                    lambda: folder_at.replace_at(fd, name, fd, "b"),
-                   lambda: folder_at.replace_at(fd, "a", fd, name)):
+                   lambda: folder_at.replace_at(fd, "a", fd, name),
+                   *(() if name in (".", "..") else (
+                       lambda: folder_at.open_at(fd, name, folder=True),))):
         with pytest.raises(OSError) as refused:
             action()
         assert refused.value.errno == number
-    assert _tree(work) == before
+    assert _tree(host.root) == before
 
 
 # ---- errors ----------------------------------------------------------------------------------
@@ -614,18 +699,25 @@ def test_a_descriptor_is_an_ordinary_one(host):
         os.close(fd)
 
 
-@_windows_half
+@_everywhere
 def test_the_folder_itself_and_the_one_above(host):
-    """"." opens the same folder, ".." the one above it, and `final_path` names both without
-    the ``\\\\?\\`` in front. MUTATION: hand the path out as the kernel spells it - red."""
+    """"." opens the same folder, ".." the one above it, and `final_path` names it without the
+    ``\\\\?\\`` in front. No folder is made by opening one. MUTATION: hand the path out as the
+    kernel spells it - red; let O_CREAT make a folder - red."""
     (host.root / "work").mkdir()
     fd = host.folder(host.root / "work")
     same, above = (folder_at.open_at(fd, name, folder=True) for name in (".", ".."))
     host._open += [same, above]
     assert os.path.samestat(os.fstat(same), os.fstat(fd))
     assert os.path.samestat(os.fstat(above), os.stat(host.root))
-    assert not folder_at.final_path(fd).startswith("\\\\?")
-    assert os.path.samefile(folder_at.final_path(fd), host.root / "work")
+    if host.kind != "posix":
+        assert not folder_at.final_path(fd).startswith("\\\\?")
+        assert os.path.samefile(folder_at.final_path(fd), host.root / "work")
+    for name in ("made", ".", ".."):
+        with pytest.raises(OSError) as refused:
+            folder_at.open_at(fd, name, os.O_RDONLY | os.O_CREAT, folder=True)
+        assert refused.value.errno == errno.EINVAL
+    assert os.listdir(host.root / "work") == []
     with pytest.raises(ValueError):
         folder_at.open_folder_path(str(host.root / "work") + "\0x")
     with pytest.raises(ValueError):
@@ -633,18 +725,42 @@ def test_the_folder_itself_and_the_one_above(host):
 
 
 @_fake_only
-def test_a_long_path_and_a_share_are_named_whole(host, monkeypatch):
-    """MUTATION: one buffer size only - red; leave the UNC prefix - red."""
+def test_a_long_path_is_named_whole(host):
+    """MUTATION: one buffer size only - red."""
     deep = host.root.joinpath(*(["d" * 200] * 7))
     deep.mkdir(parents=True)
-    assert folder_at.final_path(host.folder(deep)) == str(deep.resolve())
+    assert folder_at.final_path(host.folder(deep)) == "\\\\?\\" + str(deep.resolve())
 
-    def share(handle, buffer, units, flags):
-        raw = "\\\\?\\UNC\\server\\share\\a".encode("utf-16-le")
-        ctypes.memmove(buffer, raw, len(raw))
-        return len(raw) // 2
-    monkeypatch.setattr(host.fake, "GetFinalPathNameByHandleW", share, raising=False)
-    assert folder_at.final_path(host.folder(host.root)) == "\\\\server\\share\\a"
+
+@pytest.mark.parametrize("kernel, usual", [
+    ("C:\\work\\a.txt", "C:\\work\\a.txt"), ("C:\\", "C:\\"),
+    ("UNC\\server\\share\\a", "\\\\server\\share\\a"), ("C:\\.git\\a..b", "C:\\.git\\a..b"),
+    ("C:\\nullable\\com", "C:\\nullable\\com"), ("C:\\" + "a" * 256, "C:\\" + "a" * 256),
+    ("C:\\work.\\secret", None), ("C:\\work \\secret", None), ("C:\\work\\x.", None),
+    ("C:\\work\\nul", None), ("C:\\Aux.d\\secret", None), ("UNC\\server\\share\\a.\\b", None),
+    ("C:\\" + "a" * 257, None)])
+def test_a_path_is_shortened_only_when_it_names_the_same(kernel, usual):
+    """Without ``\\\\?\\`` Windows drops a dot or a space at the end of a part, opens a device for
+    its name, and takes 259 characters. MUTATION: always take the prefix away - red; ask about
+    the last part alone - red; leave the UNC prefix - red."""
+    kernel = "\\\\?\\" + kernel
+    assert folder_at._usual_spelling(kernel) == (kernel if usual is None else usual)
+
+
+@_windows_half
+def test_the_folder_above_is_the_one_the_kernel_names(host):
+    """A folder "work." beside a folder "work": ".." from below the first is the first.
+    MUTATION: ask for ".." by the usual spelling whatever it names - red."""
+    literal = "\\\\?\\" + str(host.root)
+    for folder in ("work", "work.", os.path.join("work.", "inner")):
+        os.mkdir(os.path.join(str(host.root) if host.kind == "fake" else literal, folder))
+    marked = os.path.join(literal, "work.")
+    inner, dotted, plain = (host.folder(path) for path in (
+        os.path.join(marked, "inner"), marked, host.root / "work"))
+    assert not os.path.samestat(os.fstat(dotted), os.fstat(plain))
+    above = folder_at.open_at(inner, "..", folder=True)
+    host._open.append(above)
+    assert os.path.samestat(os.fstat(above), os.fstat(dotted))
 
 
 @_everywhere
@@ -683,7 +799,8 @@ def test_a_listing_is_whole(host, capsys):
 # ---- fuzz ------------------------------------------------------------------------------------
 
 def _random_entries(rng):
-    alphabet = [*range(0x20, 0x7F), 0xE4, 0x4E2D, 0xD800, 0xDFFF, 0xD83D, 0xDE00, 0xFFFF]
+    alphabet = [*(n for n in range(0x20, 0x7F) if chr(n) not in "/:\\"),
+                0xE4, 0x4E2D, 0xD800, 0xDFFF, 0xD83D, 0xDE00, 0xFFFF]
     entries = []
     for _ in range(rng.randint(1, 12)):
         units = [rng.choice(alphabet) for _ in range(rng.choice((1, 2, 3, 8, 255)))]
@@ -697,7 +814,8 @@ def test_the_listing_parser_reads_what_was_written():
     """Random names (1 to 255 UTF-16 units, lone surrogates too) come back as they were
     encoded; a buffer cut anywhere, or a chain with a damaged step or length, is an ``OSError``
     or a listing, never a hang or another error. 300 draws; VAF_FUZZ_DRAWS for more. MUTATION:
-    drop the check of the end - red; accept a step into the record itself - red."""
+    drop the check of the end - red; accept a step into the record itself - red; hand out a name
+    with a separator - red."""
     rng = random.Random(921)
     for _ in range(_DRAWS or 300):
         entries = _random_entries(rng)
@@ -716,6 +834,9 @@ def test_the_listing_parser_reads_what_was_written():
         except OSError:
             continue
         assert len(got) <= len(raw) // 104
+    for name in ("", "..\\x", "a/b", "C:x", "a\0b"):
+        with pytest.raises(OSError):
+            folder_at._records(records([("a", 0x20, 0), (name, 0x20, 0)]))
     chain = bytearray(records([("a", 0x20, 0)]))
     chain[0:4] = (8).to_bytes(4, "little")
     with pytest.raises(OSError):

@@ -12,7 +12,12 @@ of more than one part.
 A handle is a number above 32 bits over a Linux descriptor, so closing the descriptor closes
 the handle, as with Windows' C runtime. A reparse point is a note on a folder's or file's
 identity (`mark`), so a folder can become a junction while it is open; a symbolic link is one
-of its own. ``answers`` forces the status of a call: ``(function, information class): status``."""
+of its own. ``answers`` forces the status of a call: ``(function, information class): status``.
+``leaves_open_folder`` makes work relative to a folder that became a junction go where the
+junction leads, the answer Windows is documented not to give.
+
+A path without ``\\\\?\\`` in front loses the dots and spaces at the end of each part, as in
+Win32."""
 import ctypes
 import errno
 import os
@@ -40,6 +45,8 @@ class NtFiles:
         self.opened = {}            # descriptor: (identity, rights, folder's descriptor, name)
         self.listed = {}            # descriptor: records still to hand out
         self.answers = {}
+        self.leaves_open_folder = False
+        self.elsewhere = {}         # target path: descriptor, for `leaves_open_folder`
         self.calls = []
         self._error, self._raised = 0, None
         self.listing_bytes = None   # what one listing call fills at most
@@ -99,6 +106,18 @@ class NtFiles:
         os.fstat(handle - _BASE)
         return handle - _BASE
 
+    def _root(self, handle):
+        """The folder a call is relative to."""
+        fd = self._fd(handle)
+        info = os.fstat(fd)
+        assert stat.S_ISDIR(info.st_mode)
+        marked = self._marked(info)
+        if not (self.leaves_open_folder and marked and marked[1]):
+            return fd
+        if marked[1] not in self.elsewhere:
+            self.elsewhere[marked[1]] = os.open(marked[1], os.O_RDONLY)
+        return self.elsewhere[marked[1]]
+
     # -- reparse points --------------------------------------------------------------------
 
     def mark(self, path, tag, target=None):
@@ -155,8 +174,11 @@ class NtFiles:
     def CreateFileW(self, path, rights, share, security, disposition, flags, template):
         assert (share, security, disposition, template) == (0x7, None, 3, None)
         assert flags & ~0x00200000 == 0x02000000 and rights & 0x100080 == 0x100080
-        here = "/"
-        parts = [part for part in os.path.abspath(path).split("/") if part]
+        here, literal = "/", path.startswith("\\\\?\\")
+        parts = [part for part in os.path.abspath(path[4:] if literal else path).split("/")
+                 if part]
+        if not literal:
+            parts = [part.rstrip(". ") for part in parts]
         try:
             for part in parts[:-1]:             # a junction on the way leads elsewhere
                 here = os.path.join(here, part)
@@ -184,8 +206,7 @@ class NtFiles:
         name = ctypes.string_at(spelled.Buffer, spelled.Length).decode("utf-16-le",
                                                                       "surrogatepass")
         assert "\\" not in name and "/" not in name
-        root = self._fd(wanted.RootDirectory)
-        assert stat.S_ISDIR(os.fstat(root).st_mode)
+        root = self._root(wanted.RootDirectory)
         follow = not options & 0x200000
         assert not follow or disposition == 1, "a link must not decide where a file is made"
         forced = self.answers.get(("NtCreateFile", None))
@@ -293,7 +314,7 @@ class NtFiles:
 
     def _rename(self, parent, name, buffer, size):
         raw = ctypes.string_at(buffer, size)
-        root = self._fd(int.from_bytes(raw[8:16], "little"))
+        root = self._root(int.from_bytes(raw[8:16], "little"))
         length = int.from_bytes(raw[16:20], "little")
         assert raw[0] == 1 and size >= 24 + length
         to_name = raw[20:20 + length].decode("utf-16-le", "surrogatepass")
@@ -304,7 +325,8 @@ class NtFiles:
             pass
         else:
             mine = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            if stat.S_ISDIR(there.st_mode) and not os.path.samestat(there, mine):
+            if (stat.S_ISDIR(there.st_mode) or self._leads_to_folder(root, to_name)
+                    ) and not os.path.samestat(there, mine):
                 raise PermissionError(errno.EACCES, to_name)    # a folder is never replaced
         os.replace(name, to_name, src_dir_fd=parent, dst_dir_fd=root)
 

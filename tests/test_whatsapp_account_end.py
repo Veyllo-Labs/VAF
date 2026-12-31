@@ -697,3 +697,8 @@ def test_a_new_account_of_the_same_name_has_no_owner_number(world, monkeypatch):
     assert wa._get_allowed_phones_for_user("alice", new)[0] == []
     assert routes._owner_number_for(entries, "alice", new) is None
     assert mc.get_whatsapp_chat_jid(new, "alice") is None
+    _login("alice")
+    world.state["connection_enabled_by_scope"] = {scope: {"whatsapp": True} for scope in (old, new)}
+    available = [mc.get_messaging_connections(username="alice", user_scope_id=scope)["available"]
+                 for scope in (old, new)]
+    assert ["whatsapp" in names for names in available] == [True, False]

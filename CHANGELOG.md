@@ -32,6 +32,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   there and changes nothing). Save the chat first: what was said since the last save is not in the
   stored chat. Then call `restore_context`, or `load_session_context(session_id, force=True)`. The
   files in `~/.vaf/context_archive` are still written and stay where they are.
+- **`POST /api/whatsapp/whitelist/remove` no longer answers 403 for a number another account
+  registered.** Affected: an interface or script of your own that reads the 403, or
+  `whitelist_count` as the number of all entries. For an ordinary account the answer is now `removed`
+  for every number, and the count covers the entries it may see. Read `GET /api/whatsapp/config` to
+  see which numbers are left.
 
 ### Added
 
@@ -140,10 +145,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Fixed
 
 - WhatsApp: notes, reminders and results for you go only to the number you registered as yours.
-  Without a registered number they appear in the web UI. If you read them in the linked phone's own
-  chat, register the number you chat from once, under Settings, Connections, WhatsApp.
-- When WhatsApp is stopped, not connected or does not confirm a message, a reminder or result for you
-  appears in the web UI instead of being lost. If WhatsApp delivers it late, you see it twice.
+  Without a registered number you get a notification in the web UI. If you read them in the linked
+  phone's own chat, register the number you chat from once, under Settings, Connections, WhatsApp.
+- When WhatsApp is stopped, not connected or does not confirm a message, you get a notification in the
+  web UI for a reminder or result. If WhatsApp delivers it late, you see it twice.
+- A WhatsApp message that VAF reported as not sent is never sent later, for example when WhatsApp
+  starts again.
+- A reminder waiting for WhatsApp no longer holds up the reminders of other accounts.
 - A WhatsApp number registered for an account counts for that account alone. If the agent no longer
   knows your number, register it again under Settings, Connections, WhatsApp.
 - The WhatsApp settings open, and WhatsApp keeps working, when the list of registered numbers in the

@@ -7,11 +7,10 @@ Each of them loads the whole configuration, changes its part and saves the whole
 by somebody else between that load and that save was written back to its old value. Each now holds
 `Config._locked()` from the load to the save, the way `channel_pairing` does.
 
-A real configuration file in a scratch folder; the second writer is a thread, held by events.
+A real configuration file in a scratch folder.
 """
 import asyncio
 import json
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -67,34 +66,42 @@ def _drop_self():
     (_assign, lambda wc: wc["lid_to_e164_by_scope"] == {ALI: {LID: PHONE}}),
     (_drop_self, lambda wc: wc["whitelist"] == []),
 ], ids=["whitelist-remove", "lid-assign", "drop-self-number"])
-def test_a_setting_saved_meanwhile_survives(config_file, monkeypatch, write, done):
-    """After each load of the writer another thread saves a setting of its own. With the lock it
-    has to wait; without it the writer's save puts the old value back. MUTATION: drop
+def test_the_writer_holds_the_lock_from_the_load_to_the_save(config_file, monkeypatch, write, done):
+    """The configuration it saves was loaded inside the same hold of the lock, so nobody else
+    can have saved in between. Read off the lock itself, not off a race. MUTATION: drop
     `with Config._locked()` from one of the three writers -> its row goes red."""
-    load = Config.load.__func__
-    writer, others = threading.current_thread(), []
+    from contextlib import contextmanager
+    locked, load, save = Config._locked.__func__, Config.load.__func__, Config.save.__func__
+    hold = {"depth": 0, "number": 0}
+    loaded, saved = {}, []
 
-    def other_save(key, saved):
-        with Config._locked():
-            cfg = Config.load()
-            cfg[key] = True
-            Config.save(cfg)
-        saved.set()
+    def now():
+        return hold["number"] if hold["depth"] else None
 
-    def load_then_let_the_other_in(cls):
+    @contextmanager
+    def counted(cls):
+        with locked(cls):
+            assert cls._filelock.is_locked
+            hold["depth"] += 1
+            hold["number"] += hold["depth"] == 1
+            try:
+                yield
+            finally:
+                hold["depth"] -= 1
+
+    def spy_load(cls):
         cfg = load(cls)
-        if threading.current_thread() is writer:
-            saved, key = threading.Event(), f"probe_{len(others)}"
-            others.append(threading.Thread(target=other_save, args=(key, saved), daemon=True))
-            others[-1].start()
-            saved.wait(0.5)   # over at once without the lock; with it, the other one is waiting
+        loaded[id(cfg)] = (cfg, now())
         return cfg
 
-    monkeypatch.setattr(Config, "load", classmethod(load_then_let_the_other_in))
+    def spy_save(cls, cfg, *a, **k):
+        saved.append((now(), loaded[id(cfg)][1]))
+        return save(cls, cfg, *a, **k)
+
+    monkeypatch.setattr(Config, "_locked", classmethod(counted))
+    monkeypatch.setattr(Config, "load", classmethod(spy_load))
+    monkeypatch.setattr(Config, "save", classmethod(spy_save))
     write()
-    for other in others:
-        other.join(15)
-        assert not other.is_alive()
-    stored = json.loads(config_file.read_text(encoding="utf-8"))
-    assert done(stored["whatsapp_config"]), stored["whatsapp_config"]
-    assert others and [i for i in range(len(others)) if not stored.get(f"probe_{i}")] == [], "a save was lost"
+    [(at_save, at_load)] = saved
+    assert at_save is not None and at_save == at_load
+    assert done(json.loads(config_file.read_text(encoding="utf-8"))["whatsapp_config"])

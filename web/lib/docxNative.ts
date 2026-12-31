@@ -384,13 +384,14 @@ export function replaceRunsText(runs: NativeDocxRun[], text: string): NativeDocx
     const now = Array.from(part.added);
     let from = part.from;
     let to = part.to;
-    while (was.length && now.length && was[0] === now[0]) { from += was.shift()!.length; now.shift(); }
-    while (was.length && now.length && was[was.length - 1] === now[now.length - 1]) {
-      to -= was.pop()!.length;
-      now.pop();
+    let same = 0;
+    while (same < was.length && was[same] === now[same]) { from += was[same].length; same += 1; }
+    let end = now.length;
+    for (let last = was.length; last > same && end > same && was[last - 1] === now[end - 1]; last -= 1, end -= 1) {
+      to -= was[last - 1].length;
     }
     keep(from);
-    if (now.length > 0) out[at(to > from ? from : Math.max(0, from - 1))] += now.join('');
+    if (end > same) out[at(to > from ? from : Math.max(0, from - 1))] += now.slice(same, end).join('');
     done = to;
   }
   keep(old.length);

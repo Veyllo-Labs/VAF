@@ -262,6 +262,15 @@ def test_a_large_rewrite_is_bounded():
     assert out[0] is True and out[1] < 5000
 
 
+def test_one_unbroken_word_is_compared_in_a_moment():
+    """MEASURED: 31 seconds for a word of 200,000 characters. MUTATION: take the letters that
+    stay out of the front of the list one by one - red."""
+    out = _run(_LIB, "(() => { const t = Date.now(); const long = 'ab'.repeat(100000);"
+                     "const runs = m.replaceRunsText([{ text: long }, { text: 'c' }], long + 'Xc');"
+                     "return [runs[0].text === long + 'X' && runs[1].text === 'c', Date.now() - t]; })()")
+    assert out[0] is True and out[1] < 5000
+
+
 def test_a_heading_or_header_is_edited_whole(tmp_path):
     """The box holds the text of every run, and a commit gives it back to them; the toolbar
     formats a header as it does the text. MUTATIONS: show the first run only - red; keep one run

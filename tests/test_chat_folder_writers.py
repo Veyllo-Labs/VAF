@@ -859,6 +859,82 @@ def test_a_folder_that_cannot_be_made_leaves_none_of_the_others(chat):
     assert not list(chat.folder.iterdir())
 
 
+def test_only_the_folders_that_were_made_are_removed_again(chat):
+    """The new folders are renamed while the file is written, and somebody makes empty ones of the
+    same names. MUTATION, one each - red: no comparison of a level with the one that was made, with
+    folder handles and without."""
+    chat.folder.mkdir()
+    new = chat.folder / "new"
+    with pytest.raises(ValueError):
+        with path_jail.replacing_below(str(new / "deeper"), "f.txt", create=True) as f:
+            f.write(b"x")
+            f.close() if os.name == "nt" else None
+            new.rename(chat.folder / "moved")
+            (new / "deeper").mkdir(parents=True)
+            raise ValueError("broken off")
+    assert (new / "deeper").is_dir()
+
+
+def _write_the_file(path, role, _transfer):
+    from vaf.tools.filesystem import WriteFileTool
+    return WriteFileTool().run(path=str(path), content="new", user_scope_id=ALICE, user_role=role)
+
+
+def _move_there(path, role, _transfer):
+    from vaf.tools.filesystem import MoveFileTool
+    src = path.parents[2] / "ab12cd34" / "chat1" / "src.txt"
+    src.write_bytes(b"new")
+    return MoveFileTool().run(src=str(src), dst=str(path), user_scope_id=ALICE, user_role=role)
+
+
+def _move_away(path, role, _transfer):
+    from vaf.tools.filesystem import MoveFileTool
+    dst = path.parents[2] / "ab12cd34" / "chat1" / "away"
+    return MoveFileTool().run(src=str(path), dst=str(dst), user_scope_id=ALICE, user_role=role)
+
+
+PLACES = {**DOWNLOADS, "write_file": _write_the_file, "move_file to it": _move_there,
+          "move_file from it": _move_away}
+
+
+@pytest.mark.parametrize("whose", ["foreign", "own", "administrator"])
+@pytest.mark.parametrize("lane", PLACES)
+def test_a_link_belongs_to_the_folder_it_lies_in(files, lane, whose):
+    """A link that leads into the caller's own data is not the caller's when it lies in another
+    account's folder: it stays. In the caller's own folder it is replaced, or moved, itself; an
+    administrator does that anywhere. MUTATION, one each - red: the link's folder not asked about in
+    `place_allowed`; the link refused wherever it lies."""
+    link = (files.folder if whose == "own" else files.other) / "way.txt"
+    _link(link, files.folder / "t.txt")
+    said = PLACES[lane](link, "admin" if whose == "administrator" else "user", _transfer())
+    assert (files.folder / "t.txt").read_bytes() == b"old", said
+    if whose == "foreign":
+        assert link.is_symlink() and "outside your own data" in said, said
+    elif lane == "move_file from it":
+        assert not os.path.lexists(link) and (files.folder / "away").is_symlink(), said
+    else:
+        assert not link.is_symlink() and link.read_bytes() == b"new", said
+
+
+@pytest.mark.parametrize("linked", ["VAF_Projects", "a folder of one's own"])
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_a_download_arrives_in_a_folder_reached_through_a_link(files, lane, linked):
+    """MUTATION: the path as given handed on in place of the judged one, one each in
+    `transfer_local_path` and `download_file` - red."""
+    if linked == "VAF_Projects":
+        projects, disk, role = files.folder.parents[1], files.docs.parent / "disk", "user"
+        projects.rename(disk)
+        _link(projects, disk)
+        place, there = files.folder / "n.txt", disk / "ab12cd34" / "chat1" / "n.txt"
+    else:
+        disk, role = files.docs.parent / "disk", "admin"
+        disk.mkdir()
+        _link(files.docs.parent / "Downloads", disk)
+        place, there = files.docs.parent / "Downloads" / "n.txt", disk / "n.txt"
+    said = DOWNLOADS[lane](place, role, _transfer())
+    assert _downloaded(said) and there.read_bytes() == b"new", said
+
+
 class _Behind(dict):
     """What lies behind the link, and the swap itself for a caller that picks the moment."""
 

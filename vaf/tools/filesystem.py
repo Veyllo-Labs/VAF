@@ -6,9 +6,9 @@ import io
 import os
 import tempfile
 from vaf.core.outgoing_file import OutgoingFile
-from vaf.core.path_jail import (FolderMoved, JudgedWalk, PathEscape, WriteRefused, _protected_below,
-                                _within, describe_error, folder_error, is_overlong_path,
-                                links_without_end, move_below, place_for_write, replace_below)
+from vaf.core.path_jail import (FolderMoved, JudgedWalk, PathEscape, WriteRefused, _is_linked_folder,
+                                _protected_below, _temporary_name, _within, describe_error,
+                                folder_error, is_overlong_path, links_without_end, move_below, place_for_write, replace_below)
 from vaf.core.work_folder import in_work_folder
 from vaf.core.workspace_guard import WEB_UI_FOLDER, WEB_UI_WAY_OUT
 from vaf.tools.base import BaseTool
@@ -901,7 +901,9 @@ def place_allowed(path) -> Tuple[str, str, str]:
     ``("", "", refusal)``. The folder and its missing levels are named without a link
     (`place_for_write`) and that text is judged by the same rule as the path itself, so what
     keeps to ``folder`` afterwards (`path_jail.replacing_below`, `path_jail.move_below`) works in
-    the folder this answered for. Nothing is made. ``OSError`` for a folder that cannot be opened.
+    the folder this answered for. A link at the name is judged by where it leads and by the folder
+    it lies in: that is the folder that loses it. Nothing is made. ``OSError`` for a folder that
+    cannot be opened.
 
     ``path`` is an answer of `is_safe_path`, which refuses a share or an endless path from its
     text; this one asks the disk first.
@@ -912,8 +914,13 @@ def place_allowed(path) -> Tuple[str, str, str]:
         folder, name = place_for_write(path)
     except WriteRefused as e:
         return "", "", f"{e}."
-    place = os.path.join(folder, name)
+    place, link = os.path.join(folder, name), _is_linked_folder(os.path.join(folder, name))
     ok, answer = is_safe_path(place)
+    if link and ok:
+        # As a new file beside it would be, so the link's own target says nothing here.
+        beside = os.path.join(folder, _temporary_name())
+        ok, refusal = is_safe_path(beside)
+        answer = place if ok else refusal
     if ok and answer == place:
         return folder, name, ""
     return "", "", "Invalid path" if ok else answer

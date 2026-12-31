@@ -714,6 +714,59 @@ def test_a_file_that_changes_after_its_copy_stays(lab, monkeypatch):
     assert src.read_bytes() == b"v2 longer" and (lab.two / "b.txt").read_bytes() == b"mine"
 
 
+@pytest.mark.parametrize("kind", ["file", "in a folder", "folder"])
+def test_what_was_not_read_is_not_removed(lab, monkeypatch, kind):
+    """Another entry has the name only while it is copied, and the original is back afterwards: it
+    stays. MUTATION, one each - red: what was copied noted from the name; no comparison with the
+    entry that was to be moved."""
+    if not path_jail._DIR_FD:
+        pytest.skip("between a look and a copy by path lies the named boundary there")
+    _another_disk(monkeypatch)
+    top = lab.one / "album"
+    page = lab.one / "a.txt" if kind == "file" else _file(top / "deep" / "a.txt", b"mine")
+    entry = top / "deep" if kind == "folder" else page
+    other = _file(lab.one / "other" / "a.txt", b"another")
+    other = other.parent if kind == "folder" else other
+    aside, real, real_open = lab.one / "aside", path_jail._copy_file, os.open
+
+    def there():
+        entry.rename(aside)
+        other.rename(entry)
+
+    def back():
+        entry.rename(other)
+        aside.rename(entry)
+
+    def copy_file(*args):
+        there()
+        try:
+            return real(*args)
+        finally:
+            back()
+
+    def opened(path, *args, **kwargs):
+        if path != "deep" or other.parent != lab.one or not other.exists():
+            return real_open(path, *args, **kwargs)
+        there()
+        try:
+            return real_open(path, *args, **kwargs)
+        finally:
+            back()
+            monkeypatch.setattr(path_jail.os, "open", real_open)
+    if kind == "folder":
+        monkeypatch.setattr(path_jail.os, "open", opened)
+    else:
+        monkeypatch.setattr(path_jail, "_copy_file", copy_file)
+    said = _move(page if kind == "file" else top, lab.two / "there")
+    copy = lab.two / "there"
+    assert said.startswith("Error: ") and page.read_bytes() == b"mine", said
+    if kind == "file":
+        assert "changed while it was moved" in said and not os.path.lexists(copy), said
+    else:
+        assert f"{entry.name} is new or changed while it was moved, and stays" in said, said
+        assert (copy / "deep" / "a.txt").read_bytes() == b"another"
+
+
 @pytest.mark.parametrize("error", [errno.ENOSPC, errno.EIO, errno.EPERM, errno.EOPNOTSUPP],
                          ids=["full", "broken", "not allowed", "not supported"])
 @pytest.mark.parametrize("call", ["listxattr", "setxattr", "fchmod", "utime", "utime of a link"])

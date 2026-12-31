@@ -1412,7 +1412,10 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     (`remove_below`, ``copied``; size and time of change decide), and the error says so. The
     copy is not forced to the disk file by file, as in ``shutil.move``. A tree is copied down to
     about five hundred levels, two handles each, which the whole process shares meanwhile; a deeper
-    one is an error like any other. Windows (no folder handles): both folders are judged by `folder_below` right before every
+    one is an error like any other. On a mount whose file numbers change between two looks (some
+    FUSE mounts) the copy arrives, the original stays, and the error says so. A link is noted by its
+    name, right before its text is read.
+    Windows (no folder handles): both folders are judged by `folder_below` right before every
     attempt, which goes by path, so only what is swapped in between those two is not seen, and a
     tree for another drive is copied and removed by its path, with what somebody adds or changes in it
     meanwhile.
@@ -1450,6 +1453,8 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
                         if not os.access(".", os.W_OK | os.X_OK, dir_fd=src):
                             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
                         copied = _copy_entry(src, entry, dst, temporary)
+                        if (source.st_dev, source.st_ino) not in copied:
+                            raise PathEscape(f"{entry} changed while it was moved; try again")
                     _still_held(dst_folder, dst)
                     _put_entry(dst_folder, dst, temporary, dst_folder, dst, target)
                 except BaseException:
@@ -1474,7 +1479,8 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
 
 def _copy_entry(src: int, name: str, dst: int, to_name: str) -> dict:
     """Copy ``name`` in the folder handle ``src`` to ``to_name`` in ``dst``, with everything in it.
-    The answer is what was copied, `_version` by identity: what may be removed afterwards.
+    The answer is what was copied, `_version` by identity: what may be removed afterwards. A file
+    and a folder are noted from the handle they were read through, not from their name.
     Every level is reached through the handle of the one above it and no link is followed. A loop
     and not a recursion, so a deep tree is no `RecursionError`."""
     import stat as _stat
@@ -1493,7 +1499,6 @@ def _copy_entry(src: int, name: str, dst: int, to_name: str) -> dict:
                 continue
             inner, inner_to = names.pop()
             info = os.stat(inner, dir_fd=here, follow_symlinks=False)
-            copied[info.st_dev, info.st_ino] = _version(info)
             if _stat.S_ISLNK(info.st_mode):
                 os.symlink(os.readlink(inner, dir_fd=here), inner_to, dir_fd=there)
                 try:
@@ -1504,7 +1509,7 @@ def _copy_entry(src: int, name: str, dst: int, to_name: str) -> dict:
                 except OSError as e:
                     _only_unsupported(e)
             elif _stat.S_ISREG(info.st_mode):
-                _copy_file(here, inner, there, inner_to)
+                info = _copy_file(here, inner, there, inner_to)
             elif _stat.S_ISDIR(info.st_mode):
                 opened = os.open(inner, flags, dir_fd=here)
                 try:
@@ -1519,6 +1524,7 @@ def _copy_entry(src: int, name: str, dst: int, to_name: str) -> dict:
                 levels.append((opened, copy, info, [(n, n) for n in below]))
             else:
                 raise PathEscape(f"{inner} is a pipe or a device and stays on its file system")
+            copied[info.st_dev, info.st_ino] = _version(info)
     finally:
         for here, there, info, _names in levels:
             if info is not None:
@@ -1527,7 +1533,8 @@ def _copy_entry(src: int, name: str, dst: int, to_name: str) -> dict:
     return copied
 
 
-def _copy_file(src: int, name: str, dst: int, to_name: str) -> None:
+def _copy_file(src: int, name: str, dst: int, to_name: str) -> os.stat_result:
+    """Copy one file; the answer is what the file that was read is."""
     import stat as _stat
     cloexec = getattr(os, "O_CLOEXEC", 0)
     # O_NONBLOCK: a pipe put in the file's place does not hold the call.
@@ -1542,6 +1549,7 @@ def _copy_file(src: int, name: str, dst: int, to_name: str) -> None:
             new.flush()
             _unchanged(name, before, os.fstat(fd))
             _copy_attributes(fd, new.fileno(), before)
+        return before
 
 
 def _unchanged(name: str, before: os.stat_result, now: os.stat_result) -> None:

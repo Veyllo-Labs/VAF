@@ -364,6 +364,14 @@ paths, and two of its stop tests failed on the Windows job alone. Build the file
 `_in_the_shells_words` in tests/test_ui_bundle.py). The scan reads `str(<tmp_path...>) + x`
 where x is not a text constant; a constant such as "/" or "/x.txt" is read where it is written,
 and Windows opens both. Named boundary: `tmp_path` by its name, and `+` only, not an f-string.
+
+## 29. The target of a link is compared with what the disk said before, not with the path it was made from.
+Windows stores the absolute target of a link with a prefix, and `os.readlink` gives it back:
+`\\\\?\\C:\\...\\a.txt` for a link made to `C:\\...\\a.txt`. Four rows of the `move_file` tests compared
+it with `str()` of the path and were red on the Windows job alone, with the right link in its
+place. Read the link before the step under test and compare the two answers. The scan reports a
+comparison of `readlink` with `str(...)`, `os.fspath(...)` or an f-string. Named boundary: an
+expectation that comes from a name, a table or a parameter is not followed.
 """
 import ast
 import builtins
@@ -3244,6 +3252,35 @@ def test_no_posix_path_is_glued_below_a_temporary_folder():
     assert hits == [], ("on Windows this text begins with a drive and has both separators; join "
                         "with tmp_path / rest, and ask a shell for its own spelling: "
                         + ", ".join(hits))
+
+
+# 29 -- a link's target compared with the path it was made from
+
+def _link_targets_compared_with_a_path(source: str) -> list:
+    def is_read(node):
+        return isinstance(node, ast.Call) and _call_name(node) == "readlink"
+
+    def is_path_text(node):
+        return isinstance(node, ast.JoinedStr) or (
+            isinstance(node, ast.Call) and _call_name(node) in ("str", "fspath")
+            and not any(is_read(n) for n in ast.walk(node)))
+    return [node.lineno for fn in _functions_run_on_windows(ast.parse(source))
+            for node in ast.walk(fn) if isinstance(node, ast.Compare)
+            and any(is_read(n) for side in (node.left, *node.comparators) for n in ast.walk(side))
+            and any(is_path_text(side) for side in (node.left, *node.comparators))]
+
+
+def test_no_link_target_is_compared_with_the_path_it_was_made_from():
+    """MUTATION: `os.readlink(path) == str(lab.two)` in tests/test_move_below.py - red."""
+    read = _link_targets_compared_with_a_path
+    assert read("def test_x():\n    assert os.readlink(a) == str(b)\n") == [2]
+    assert read("def test_x():\n    assert f'{b}/x' == a.readlink()\n") == [2]
+    assert read("def test_x():\n    assert os.readlink(a) == before\n") == []
+    assert read("def test_x():\n    assert os.readlink(a) == 'gone'\n") == []
+    hits = [f"{rel}:{no}" for rel, _, source in _test_trees(mention="readlink")
+            for no in _link_targets_compared_with_a_path(source)]
+    assert hits == [], ("Windows gives an absolute target back with \\\\?\\ in front; read the link "
+                        "before the step under test and compare with that: " + ", ".join(hits))
 
 
 # ---------------------------------------------------------------------------

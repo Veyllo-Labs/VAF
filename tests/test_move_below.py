@@ -136,19 +136,22 @@ def _with_a_slash(lab):
     return str(lab.one / "sub") + "/", str(lab.two) + "/", {"../two/sub/f.txt": b"x"}
 
 
+A_LINK = "the link that was moved"
+
+
 def _a_link(lab):
     _link(lab.one / "way", lab.one / "a.txt")
-    return lab.one / "way", lab.two / "way", {"../two/way": str(lab.one / "a.txt"), "a.txt": b"mine"}
+    return lab.one / "way", lab.two / "way", {"../two/way": A_LINK, "a.txt": b"mine"}
 
 
 def _a_link_to_nothing(lab):
     _link(lab.one / "way", "gone")
-    return lab.one / "way", lab.two, {"../two/way": "gone"}
+    return lab.one / "way", lab.two, {"../two/way": A_LINK}
 
 
 def _a_link_into_the_folder_it_leads_to(lab):
     _link(lab.one / "way", lab.two)
-    return lab.one / "way", lab.two, {"../two/way": str(lab.two)}
+    return lab.one / "way", lab.two, {"../two/way": A_LINK}
 
 
 def _onto_itself(lab):
@@ -174,11 +177,16 @@ def test_a_move_answers_as_before(lab, disks, case):
         pytest.skip("one entry is on one disk")
     src, dst, wanted = MOVES[case](lab)
     before, whole = os.lstat(src), len(_tree(lab.account))
+    # As the disk says it: Windows gives an absolute target back with `\\?\` in front.
+    target = os.readlink(src) if os.path.islink(src) else None
     said = _move(src, dst)
     assert said == f"Moved {os.path.normpath(src)} to {os.path.normpath(dst)}"
     for name, content in wanted.items():
         path = lab.one / name
-        assert (os.readlink(path) if isinstance(content, str) else path.read_bytes()) == content
+        if content is A_LINK:
+            assert os.readlink(path) == target
+        else:
+            assert path.read_bytes() == content
     if "itself" not in case:
         assert not os.path.lexists(src)
     made = {"a folder to a missing folder": 1, "into a missing folder": 2, "over a file": -1}
@@ -218,6 +226,12 @@ def _a_folder_over_a_file(lab):
     return lab.one / "sub", lab.one / "a.txt", ""
 
 
+def _a_folder_over_a_link(lab):
+    (lab.one / "sub").mkdir()
+    _link(lab.one / "way", "gone")
+    return lab.one / "sub", lab.one / "way", ""
+
+
 def _nothing_there(lab):
     return lab.one / "gone.txt", lab.two / "new" / "x.txt", ""
 
@@ -225,12 +239,6 @@ def _nothing_there(lab):
 def _below_a_file(lab):
     _file(lab.two / "b.txt")
     return lab.two / "b.txt", lab.one / "a.txt" / "x.txt", ""
-
-def _a_folder_over_a_link(lab):
-    (lab.one / "sub").mkdir()
-    _link(lab.one / "way", "gone")
-    return lab.one / "sub", lab.one / "way", ""
-
 
 
 REFUSED = {f.__name__.strip("_").replace("_", " "): f for f in (
@@ -263,6 +271,11 @@ def _notes(lab, monkeypatch, kind):
         monkeypatch.setattr(os.path, "isdir", lambda p: isdir(src if str(p) == str(dst) else p))
         monkeypatch.setattr(os.path, "samefile", lambda a, b: samefile(*(
             src if str(p) == str(dst) else p for p in (a, b))))
+        # pathlib compares paths without their case on Windows only.
+        from vaf.tools import filesystem
+        within = filesystem._within
+        monkeypatch.setattr(filesystem, "_within", lambda target, root: within(
+            PureWindowsPath(target), PureWindowsPath(root)))
     return src, dst
 
 

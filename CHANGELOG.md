@@ -114,8 +114,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **Prices and models are up to date (31 December 2026).** Google has switched off
   `gemini-2.5-flash` and `gemini-2.5-pro`. VAF now uses `gemini-3.5-flash-lite` instead of the first
   (same price) and `gemini-3.8-flash` instead of the second (input costs more, output less). If you
-  had chosen one of these, or another model its provider has switched off (for example `gpt-5-mini`,
-  `o3` or `claude-sonnet-4-5`), VAF changes your setting by itself.
+  had chosen one of these, or `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3` or
+  `claude-sonnet-4-5`, VAF changes your setting by itself.
   `gpt-5.6-sol` was listed too cheaply, so its costs were shown too low; from now on they are right.
 - VAF knows the real context size of GPT-5.6. If you set `context_compress_tokens` to 0, chats can
   now grow much longer before they are shortened, and OpenAI charges double for input above 272,000

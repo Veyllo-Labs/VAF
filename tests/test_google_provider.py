@@ -597,12 +597,14 @@ def test_a_whole_answer_numbers_its_calls_too(cfg):
 
 def test_a_call_after_an_empty_stream_runs_and_is_not_shown(new_agent):
     """The stream brought nothing, so the engine asks once more without streaming, and that
-    answer is a call. MUTATION: join the fallback's chunks as text again."""
+    answer is a call; its signature goes back with the next request. MUTATION: join the
+    fallback's chunks as text again; or collect them without `signed=True`."""
     server = _GoogleServer([{"text": ""}], TWO_CALLS, [{"text": "Both found."}])
     agent = new_agent(server)
     said = _ask(agent)
     assert agent.tools["web_search"].calls == ["cats", "dogs"]
     assert "Both found." in said and "tool_calls" not in said and "_google" not in said
+    assert _b64url(SIG_A) in json.dumps(server.requests[-1])
 
 
 @pytest.mark.parametrize("carrier", [0, 1])

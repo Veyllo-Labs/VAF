@@ -3613,6 +3613,7 @@
     "loss_image_data_missing": "图片",
     "loss_comments": "批注",
     "loss_tracked_changes": "修订记录",
+    "loss_first_or_even_headers": "首页或偶数页单独的页眉和页脚",
     "loss_unreadable": "无法读取的内容",
     "copySavedTitle": "已另存为副本",
     "copySavedBody": "直接保存 {file} 会丢失：{reasons}。因此 {file} 保持不变，你的更改在 {copy} 中，请在其中继续工作。",

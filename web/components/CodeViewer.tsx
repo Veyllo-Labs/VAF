@@ -135,6 +135,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   // What Monaco's own history can still take back; refreshed on every content change.
   const [history, setHistory] = useState({ canUndo: false, canRedo: false });
   const tc = useTranslations('common');
+  const tf = useTranslations('editorFile');
   const shortcuts = useEditShortcuts(tc('ctrlKey'));
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // The revision the text in the editor was loaded or saved at. A save names it, so a file
@@ -142,6 +143,8 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   // notices the change while there are unsaved edits, and the banner says so.
   const revisionRef = useRef<string | null>(null);
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
+  // Why the last save failed, said by the banner; the text stays in the editor.
+  const [saveError, setSaveError] = useState<string | null>(null);
   const language = detectLanguage(filePath);
   const isMarkdown = language === 'markdown';
   const fileName = filePath.split('/').pop() ?? filePath;
@@ -158,6 +161,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         setContent(text);
         revisionRef.current = revision;
         setConflict(null);
+        setSaveError(null);
         setLastFetched(new Date());
         setLoadError(null);
         onContentLoad?.(text);
@@ -184,6 +188,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
     // its save names none and is refused over a file that exists, never written over it.
     revisionRef.current = null;
     setConflict(null);
+    setSaveError(null);
     if (initialContent !== undefined) {
       // Content supplied directly (e.g. browser-attached file without server path)
       setContent(initialContent);
@@ -207,6 +212,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   const handleSave = useCallback(async (opts: { overwrite?: boolean; asCopy?: boolean } = {}) => {
     if (!filePath || (!isDirty && !opts.asCopy && !opts.overwrite)) return;
     setIsSaving(true);
+    setSaveError(null);
     try {
       const outcome = await saveEditorFile('/api/file/save', {
         path: filePath,
@@ -216,7 +222,8 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
       });
       if (!outcome.ok) {
         if (outcome.conflict) { setConflict(outcome.conflict); return; }
-        throw new Error(outcome.error || 'Save failed');
+        setSaveError(outcome.error || tf('saveFailedTitle'));
+        return;
       }
       setConflict(null);
       if (outcome.redirected) {
@@ -232,11 +239,11 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
       setIsDirty(stillDirty);
       if (!stillDirty) setSavedAt(new Date());
     } catch (err) {
-      alert(`Save failed: ${err}`);
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsSaving(false);
     }
-  }, [filePath, content, isDirty, conflict, onRetarget]);
+  }, [filePath, content, isDirty, conflict, onRetarget, tf]);
 
   // Ctrl+S to save, Esc to close
   useEffect(() => {
@@ -396,6 +403,8 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
       <EditorFileBanner
         info={null}
         conflict={conflict}
+        saveError={saveError}
+        onRetrySave={() => void handleSave()}
         onReload={() => { setIsDirty(false); setConflict(null); void fetchContent(); }}
         onSaveAsCopy={() => void handleSave({ asCopy: true })}
         onOverwrite={() => void handleSave({ overwrite: true })}

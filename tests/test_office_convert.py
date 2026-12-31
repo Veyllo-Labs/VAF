@@ -824,6 +824,15 @@ def test_the_loss_report_names_what_is_lost(put, files):
             open_powerpoint(io.BytesIO(files[name]))))
 
 
+def test_every_loss_has_words_in_the_editor():
+    """The banner shows a code it has no words for as the code itself. MUTATION: a code without
+    a catalogue key - red. That all languages have the key is the parity test's part."""
+    words = json.loads((Path(__file__).resolve().parents[1] / "web/messages/en.json").read_text(
+        encoding="utf-8"))["editorFile"]
+    codes = {code for kind in office_convert.LOSS_CODES.values() for code in kind}
+    assert {f"loss_{code}" for code in codes | {office_convert.UNREADABLE}} <= set(words)
+
+
 _CHANGE = 'w:id="1" w:author="Alice"'
 _RUN = "<w:r><w:t>words</w:t></w:r>"
 
@@ -848,6 +857,100 @@ def test_every_tracked_change_counts_as_lost(body, lost):
     fields, _ = office_convert._convert_local([_with_body("docx", body)], "word",
                                               _ask(None, True))
     assert fields["losses"] == lost
+
+
+_PLACES = ("header", "footer", "first_page_header", "first_page_footer", "even_page_header")
+_TRACKED_RUNS = {
+    "inserted": f"<w:ins {_CHANGE}>{_RUN}</w:ins>",
+    "deleted": f"<w:del {_CHANGE}><w:r><w:delText>words</w:delText></w:r></w:del>",
+    "moved_from": f"<w:moveFrom {_CHANGE}>{_RUN}</w:moveFrom>",
+    "moved_to": f"<w:moveTo {_CHANGE}>{_RUN}</w:moveTo>",
+}
+
+
+def _headed(place: str = "", runs: str = _RUN, *, first=False, even=False) -> bytes:
+    """A document whose ``place`` (a header or footer of its section) holds ``runs``."""
+    from docx.oxml import parse_xml
+    d = docx.Document()
+    d.add_paragraph("body")
+    section = d.sections[0]
+    section.different_first_page_header_footer = first
+    d.settings.odd_and_even_pages_header_footer = even
+    if place:
+        part = getattr(section, place)
+        part.is_linked_to_previous = False
+        part._element.append(parse_xml(f"<w:p {W_NS}>{runs}</w:p>"))
+    return saved(d)
+
+
+def _word_losses(data: bytes) -> list:
+    return office_convert._convert_local([data], "word", _ask(None, True))[0]["losses"]
+
+
+@pytest.mark.parametrize("place", _PLACES)
+@pytest.mark.parametrize("change", list(_TRACKED_RUNS))
+def test_a_tracked_change_in_a_header_or_footer_counts_as_lost(place, change):
+    """The model holds no text of one, there as little as in the body. MUTATIONS: ask the body
+    only - red; the headers only - red."""
+    assert "tracked_changes" in _word_losses(_headed(place, _TRACKED_RUNS[change]))
+    assert "tracked_changes" not in _word_losses(_headed(place))
+
+
+@pytest.mark.parametrize("place", ["header", "footer"])
+def test_an_ordinary_header_or_footer_is_kept_and_reported_as_nothing(place):
+    """MUTATION: report every header - red."""
+    from vaf.core.docx_export import render_native_docx
+    data = _headed(place)
+    assert _word_losses(data) == []
+    again = docx.Document(io.BytesIO(render_native_docx(
+        docx_import._native_model(docx.Document(io.BytesIO(data)), "", "x.docx"))))
+    assert "words" in [p.text for p in getattr(again.sections[0], place).paragraphs]
+
+
+@pytest.mark.parametrize("data, lost", [
+    (_headed("first_page_header", first=True), True),
+    (_headed("first_page_footer", first=True), True),
+    (_headed("even_page_header", even=True), True),
+    (_headed("even_page_footer", even=True), True),
+    (_headed("first_page_header"), True),
+    (_headed("even_page_header"), True),
+    (_headed("header", first=True), True),
+    (_headed("footer", even=True), True),
+    (_headed("first_page_header", "<w:r><w:drawing/></w:r>", first=True), True),
+    (_headed("first_page_header", '<w:r><w:tab/><w:t xml:space="preserve"> </w:t></w:r>', first=True),
+     False),
+    (_headed(first=True, even=True), False),
+], ids=["first_header", "first_footer", "even_header", "even_footer", "first_switched_off",
+        "even_switched_off", "cover_page_without_the_header", "even_pages_without_the_footer", "picture", "blank",
+        "nothing_anywhere"])
+def test_headers_of_their_own_on_first_or_even_pages_count_as_lost(data, lost):
+    """The model has one header and one footer per section: after a save such a page shows the
+    ordinary one, or nothing. MUTATIONS: leave out the even pages - red; leave out the page
+    whose own is empty - red; count an empty paragraph - red."""
+    assert _word_losses(data) == (["first_or_even_headers"] if lost else [])
+
+
+def test_a_later_section_continues_the_ordinary_header():
+    """Section two has no header of its own and leaves it out on its first page only. MUTATION:
+    forget the header of the section before - red."""
+    d = docx.Document()
+    d.sections[0].header.paragraphs[0].text = "words"
+    d.add_section().different_first_page_header_footer = True
+    assert _word_losses(saved(d)) == ["first_or_even_headers"]
+
+
+@pytest.mark.parametrize("data", [
+    _headed("header", _TRACKED_RUNS["inserted"]), _headed("first_page_header", first=True),
+], ids=["tracked", "first_page"])
+def test_a_save_that_would_drop_a_header_goes_to_a_copy(put, data):
+    """Through the editor's own load and save routes. MUTATION: drop the header check - red."""
+    from vaf.harness import web_server as ws
+    original = put("headed.docx", data)
+    loaded = asyncio.run(ws.get_file_as_docx_model(_request(TENANT), str(original)))
+    out = asyncio.run(ws.save_file_as_docx_native(ws.FileSaveDocxNativeRequest(
+        path=str(original), document=json.loads(loaded.body),
+        base_revision=loaded.headers["X-VAF-Revision"]), _request(TENANT)))
+    assert out["redirected"] is True and original.read_bytes() == data
 
 
 def test_a_loss_that_cannot_be_judged_still_shows_the_file(monkeypatch, files):

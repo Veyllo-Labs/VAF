@@ -474,6 +474,32 @@ def test_the_save_notice_gives_way_to_the_file_state_notices():
     assert load.index("setSaveError(null);") > load.index("setContent(text);")
 
 
+def test_a_failed_save_is_said_under_every_notice_that_comes_first():
+    """Those notices kept the failure silent, in every editor. MUTATION: leave one of the four
+    out of the condition, or the line out of the notice - red."""
+    banner = _src("web/components/EditorFileBanner.tsx")
+    assert ("const alsoUnsaved = saveError && (loadFailed || conflict || externalChange || "
+            "pendingFile) ? saveError : null;") in banner
+    drawn = banner[banner.index('<div role="status"'):]
+    line = drawn[drawn.index("{alsoUnsaved && ("):drawn.index("{actions.length > 0 && (")]
+    assert "{t('saveFailedTitle')}" in line and "{alsoUnsaved}" in line
+    for editor in ("DocumentEditor", "NativeDocxEditor", "SpreadsheetEditor", "CodeViewer"):
+        assert "saveError={saveError}" in _src(f"web/components/{editor}.tsx"), editor
+
+
+def test_the_code_viewer_says_a_failed_save_in_the_banner():
+    """It was an English alert box. MUTATION: the alert again - red; keep the reason after a
+    load, or while the next save runs - red."""
+    viewer = _src("web/components/CodeViewer.tsx")
+    assert "alert(" not in viewer
+    save = viewer[viewer.index("const handleSave = useCallback("):viewer.index("// Ctrl+S to save")]
+    assert save.index("setSaveError(null);") < save.index("await saveEditorFile(")
+    assert "setSaveError(outcome.error || tf('saveFailedTitle'));" in save
+    load = viewer[viewer.index("const fetchContent = useCallback("):viewer.index("// Initial load + live polling")]
+    assert load.index("setContent(text);") < load.index("setSaveError(null);") < load.index("} else if (revision")
+    assert "onRetrySave={() => void handleSave()}" in viewer
+
+
 def test_a_new_iframe_is_written_from_the_draft():
     """An error view that replaced the editor (a failed export, a failed reload) leaves a NEW
     iframe when the draft comes back. The sheet effect ran only when the content changed, so

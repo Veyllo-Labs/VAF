@@ -3613,6 +3613,7 @@
     "loss_image_data_missing": "画像",
     "loss_comments": "コメント",
     "loss_tracked_changes": "変更履歴",
+    "loss_first_or_even_headers": "先頭ページまたは偶数ページ専用のヘッダーとフッター",
     "loss_unreadable": "読み取れなかった内容",
     "copySavedTitle": "コピーとして保存しました",
     "copySavedBody": "{file}にそのまま保存すると、次の内容が失われるところでした：{reasons}。そのため{file}はそのままで、変更は{copy}に保存されています。作業はそちらで続けます。",

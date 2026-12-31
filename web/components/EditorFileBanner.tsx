@@ -12,7 +12,8 @@ import type { EditorFileInfo, SaveConflict } from '@/lib/editorFile';
  * that would lose content goes to a copy, the file changed on disk, the agent changed
  * it while the draft was open, the agent opened another file while this draft has unsaved
  * changes, it could not be loaded, or a save failed (the draft stays in the editor and the
- * notice offers to save again). Last, the grid editor's note that a save went to a copy
+ * notice offers to save again). A save that fails while one of the notices about the file
+ * stands is said below that notice, whose own choices, or Save, are the answer. Last, the grid editor's note that a save went to a copy
  * (`info.savedFrom`): the attached workbook stays as it was, or the in-place save would have
  * lost what the reasons name. Each states what happened and offers what the person can do;
  * the draft is never thrown away without a click.
@@ -65,6 +66,8 @@ export default function EditorFileBanner({
     const reasons = (info?.loss || []).map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
     const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
+    // A notice about the file itself comes first; a save that failed meanwhile is said below it.
+    const alsoUnsaved = saveError && (loadFailed || conflict || externalChange || pendingFile) ? saveError : null;
     let title = '';
     let body = '';
     const actions: Array<{ label: string; onClick: () => void; primary?: boolean }> = [];
@@ -131,6 +134,12 @@ export default function EditorFileBanner({
             <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold">{title}</p>
                 {body && <p className="text-[11px] leading-snug whitespace-pre-line">{body}</p>}
+                {alsoUnsaved && (
+                    <p className="mt-1 text-[11px] leading-snug break-words">
+                        <span className="block font-semibold">{t('saveFailedTitle')}</span>
+                        {alsoUnsaved}
+                    </p>
+                )}
                 {actions.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {actions.map(a => (

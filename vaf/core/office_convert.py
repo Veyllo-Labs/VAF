@@ -56,8 +56,8 @@ RESULT_LIMITS = {"text": 32 * 1024 * 1024, "html": 32 * 1024 * 1024,
                  "model": 350 * 1024 * 1024}
 # What saving from the editor can lose, by kind; ``unreadable`` stands alone and means the
 # file could not be judged, which counts as a loss.
-LOSS_CODES = {"word": ("comments", "image_data_missing", "tracked_changes",
-                       "unsupported_block"),
+LOSS_CODES = {"word": ("comments", "first_or_even_headers", "image_data_missing",
+                       "tracked_changes", "unsupported_block"),
               "powerpoint": ("layout", "non_text_shapes", "too_large")}
 UNREADABLE = "unreadable"
 # What the editor shows of a deck, and therefore all it can write back: the loss report counts
@@ -280,8 +280,9 @@ def _convert_word(held: list, request: dict, fields: dict, in_worker: bool) -> l
 
 
 # Text inserted, deleted, or moved from one place to another while changes were tracked.
-_TRACKED = tuple("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}" + name
-                 for name in ("ins", "del", "moveFrom", "moveTo"))
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+_TRACKED = tuple(_W + name for name in ("ins", "del", "moveFrom", "moveTo"))
 
 
 def _package_losses(source: io.BytesIO, doc) -> set:
@@ -292,9 +293,54 @@ def _package_losses(source: io.BytesIO, doc) -> set:
         if "word/comments.xml" in package.namelist():
             lost.add("comments")
     # Asked of the parsed document: which prefix the file gives the namespace does not matter.
-    if next(doc.part.element.iter(*_TRACKED), None) is not None:
+    # A header or footer no section uses counts too: the save then goes to a copy, the safe side.
+    from docx.parts.hdrftr import FooterPart, HeaderPart
+    texts = [doc.part.element] + [part.element for part in doc.part.package.iter_parts()
+                                  if isinstance(part, (HeaderPart, FooterPart))]
+    if any(next(element.iter(*_TRACKED), None) is not None for element in texts):
         lost.add("tracked_changes")
+    if _own_first_or_even_headers(doc):
+        lost.add("first_or_even_headers")
     return lost
+
+
+# What a run may hold and still show nothing. Text is asked for its characters.
+_BLANK_IN_RUN = frozenset(_W + name for name in ("rPr", "tab", "ptab", "br", "cr",
+                                                 "lastRenderedPageBreak"))
+
+
+def _shows_something(element) -> bool:
+    """Whether a header or footer holds more than empty paragraphs."""
+    if next(element.iter(_W + "tbl"), None) is not None:
+        return True
+    return any((child.text or "").strip() if child.tag == _W + "t"
+               else child.tag not in _BLANK_IN_RUN
+               for run in element.iter(_W + "r") for child in run)
+
+
+def _own_first_or_even_headers(doc) -> bool:
+    """Whether a page of this document has a header or footer that is not the ordinary one. The
+    editor's model holds one header and one footer per section, so its save drops those of the
+    first page and of even pages, and those pages then show the ordinary one: that is a loss
+    also where the page's own is empty (a cover page without the letterhead). Read from the
+    section properties themselves: asking python-docx for a header adds a missing one."""
+    parts = doc.part.related_parts
+    shows = functools.cache(lambda rel_id: rel_id in parts and _shows_something(parts[rel_id].element))
+    even_pages = doc.settings.odd_and_even_pages_header_footer
+    ordinary = {}  # per kind, by reference: a section without one of its own continues the last
+    for section in doc.sections:
+        own_first = section.different_first_page_header_footer
+        for kind in ("headerReference", "footerReference"):
+            for reference in section._sectPr.iterchildren(_W + kind):
+                rel_id = reference.get(_REL_ID)
+                if reference.get(_W + "type") in ("first", "even"):
+                    if shows(rel_id):
+                        return True
+                else:
+                    ordinary[kind] = rel_id
+            if (own_first or even_pages) and shows(ordinary.get(kind)):
+                return True
+    return False
 
 
 def _word_text(doc) -> list:

@@ -3613,6 +3613,7 @@
     "loss_image_data_missing": "Bilder",
     "loss_comments": "Kommentare",
     "loss_tracked_changes": "Änderungsverfolgung",
+    "loss_first_or_even_headers": "eigene Kopf- und Fußzeilen der ersten oder der geraden Seiten",
     "loss_unreadable": "Inhalte, die nicht gelesen werden konnten",
     "copySavedTitle": "Als Kopie gespeichert",
     "copySavedBody": "Beim Speichern direkt in {file} wäre verloren gegangen: {reasons}. Deshalb bleibt {file} unverändert, und deine Änderungen stehen in {copy}, wo du weiterarbeitest.",

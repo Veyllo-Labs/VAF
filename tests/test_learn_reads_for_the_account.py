@@ -472,7 +472,7 @@ def _press(server, monkeypatch, path, scope, role):
         looked_up.append((digest, str(user_scope_id)))
 
     chat = SimpleNamespace(runtime_state={"sidebar_documents": [
-        {"name": "book.txt", "path": str(path)}]})
+        {"id": "d" * 32, "name": "book.txt", "path": str(path)}]})
     monkeypatch.setattr("vaf.auth.permissions.account_standing_async", standing)
     monkeypatch.setattr("vaf.auth.crypto.get_jwt_secret", lambda: "s" * 32)
     monkeypatch.setattr(lj, "find_completed_learn", completed)
@@ -489,8 +489,9 @@ def _press(server, monkeypatch, path, scope, role):
                 return frame, looked_up
 
 
-STARTED = {"type": "learn_started", "sessionId": CHAT, "name": "book.txt", "taskId": "t1"}
-DENIED = {"type": "learn_denied", "sessionId": CHAT, "name": "book.txt",
+STARTED = {"type": "learn_started", "sessionId": CHAT, "id": "d" * 32, "name": "book.txt",
+           "taskId": "t1"}
+DENIED = {"type": "learn_denied", "sessionId": CHAT, "id": "d" * 32, "name": "book.txt",
           "reason": "no_persisted_file"}
 
 
@@ -526,13 +527,15 @@ def test_the_learn_button_starts_for_a_file_the_account_may_read(server, account
 
 
 def test_the_button_hands_the_child_the_connections_account(server, accounts, store, monkeypatch):
-    """MUTATION: leave an empty role out of the child's values in the handler - red."""
+    """And the document it learns. MUTATIONS: leave an empty role out of the child's values in the
+    handler - red; leave the document's id out of the job - red."""
     monkeypatch.setenv("VAF_USER_ROLE", "admin")
     attached = accounts[0] / CHAT / "attachments"
     attached.mkdir(parents=True)
     (attached / "book.txt").write_text(MINE, encoding="utf-8")
     assert _press(server, monkeypatch, attached / "book.txt", ALICE, None)[0] == STARTED
     assert store.spawned[0][1] == {"VAF_USER_SCOPE_ID": ALICE, "VAF_USER_ROLE": ""}
+    assert json.loads(store.spawned[0][0])["document_id"] == "d" * 32
 
 
 # -- a document uploaded in Settings ---------------------------------------------------------------

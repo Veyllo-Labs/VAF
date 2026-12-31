@@ -45,6 +45,7 @@ const env = {
   fetch: async (url, init) => {
     calls.push({url, body: JSON.parse(init.body)});
     const a = input.answers[calls.length - 1] || {status: 200, body: {ok: true}};
+    if (input.leaves) { env.closeWorkspaceModal(); state.target = input.leaves; state.busy = true; }
     if (a.down) throw new Error('unreachable');
     return {ok: a.status < 400, status: a.status, json: async () => {
       if (a.body === undefined) throw new Error('no json'); return a.body; }};
@@ -52,7 +53,10 @@ const env = {
   viewedWorkspaceSidRef: {current: 'green123456'}, currentSessionId: 'green123456',
   workspaceSubpathRef: {current: 'sub'}, workspaceInfo: {path: '/w'},
   isWorkspaceModalOpenRef: {current: !input.closed},
-  workspaceDeleteTarget: input.target || null,
+  workspaceDeleteTarget: input.target || null, workspaceDeleteRun: {current: 0},
+  ...Object.fromEntries(["setIsWorkspaceModalOpen", "setWorkspaceView", "setWorkspaceSearch",
+    "setWorkspaceSearchHits", "setWorkspaceSearching", "setShowWorkspaceLegend", "setWorkspaceNavHist",
+    "setWorkspaceMenu", "setWorkspaceNewFolder", "setWorkspaceDragOver"].map(n => [n, () => {}])),
   setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
   setDownloadToast: set('toast'), setWorkspaceUploading: set('busy'), setWorkspaceDeleting: set('busy'),
   refreshWorkspace: async () => { refreshes.push('folder'); },
@@ -78,14 +82,18 @@ def _handler(name):
     return re.match(r".*?(?=,\s*\[[^\]]*\]\);)", src[start:], re.S).group(0)
 
 
-def _run(name, args=(), answers=(), target=None, closed=False):
+def _run(name, args=(), answers=(), target=None, closed=False, leaves=None):
+    """`leaves`: while the request is out the window is closed, opened again, and the deletion of
+    this other entry is started in it."""
     if shutil.which("node") is None or not _TS.is_dir():
         pytest.skip("node or web/node_modules/typescript is not installed")
-    handlers = {n: _handler(n) for n in ("workspaceNoticeLines", "showWorkspaceRefusals", name)}
+    handlers = {n: _handler(n) for n in ("workspaceNoticeLines", "showWorkspaceRefusals",
+                                       "closeWorkspaceModal", name)}
     res = subprocess.run(
         ["node", "-e", _HARNESS, str(_TS), str(REFUSAL)], capture_output=True, encoding="utf-8",
         input=json.dumps({"handlers": handlers, "run": name, "args": list(args),
-                          "answers": list(answers), "target": target, "closed": closed}))
+                          "answers": list(answers), "target": target, "closed": closed,
+                          "leaves": leaves}))
     assert res.returncode == 0, res.stderr
     return json.loads(res.stdout)
 
@@ -161,6 +169,9 @@ _WHOLE = {"name": "Notes", "isDir": True, "kind": "workspace", "sessionId": "red
     (_refused("Invalid target", 400), "Invalid target"),
     ({"down": True}, "workspaceDeleteFailed"),
     (_OK, None),
+    # Gone already is what was asked for.
+    (_refused("Not found", 404), None),
+    ({"status": 404}, None),
 ])
 def test_a_refused_delete_keeps_the_dialog_open_with_the_reason(target, url, body, refresh,
                                                                 answer, reason):
@@ -168,6 +179,18 @@ def test_a_refused_delete_keeps_the_dialog_open_with_the_reason(target, url, bod
     assert out["calls"] == [{"url": url, "body": body}]
     assert out["target"] == ({**target, "error": reason} if reason else None)
     assert out["refreshes"] == [refresh] and out["busy"] is False
+
+
+@pytest.mark.parametrize("answer, notice", [
+    (_refused("Locked"), ["old.txt: Locked"]), (_OK, [])])
+def test_a_late_answer_changes_no_dialog_opened_since(answer, notice):
+    """The deletion waits, the window is closed and another workspace opened in it: its dialog
+    stays as it is, and a retry in it never deletes a file of the same name there. MUTATIONS: set
+    the target whatever became of the window - red; do not end the wait on closing - red."""
+    other = {"name": "other.txt", "isDir": False}
+    out = _run("deleteWorkspaceEntry", [], [answer], target=_ENTRY, leaves=other)
+    assert out["target"] == other and out["busy"] is True
+    assert out["notice"] == notice
 
 
 def test_the_window_draws_the_strip_and_the_reason():

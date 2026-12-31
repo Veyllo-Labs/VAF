@@ -15,7 +15,11 @@ saves cell edits (tests/test_xlsx_grid_save_route.py).
 import asyncio
 import hashlib
 import io
+import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -617,3 +621,89 @@ def test_the_highlight_spans_never_reach_the_document():
     assert src.count("editorBodyHtml(doc)") == 2
     inject = src[src.index("function injectHighlightsInBody("):]
     assert "unwrapHighlights(body);" in inject[:inject.index("\n}\n")]
+
+
+_VIEWER_SAVE = r"""
+const ts = require(process.argv[1]);
+const {save, effect, answer, meanwhile} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const compile = (src) => ts.transpileModule(src, {compilerOptions: {target: ts.ScriptTarget.ES2020}}).outputText;
+const page = {saveError: null, conflict: null, saving: false, dirty: true, retargeted: null};
+const set = (key) => (v) => { page[key] = v; };
+let cleanup = null;
+const env = {
+  filePath: '/w/a.md', content: 'text', isDirty: true, isSaving: false, conflict: null, isOpen: true,
+  initialContent: undefined, openedRef: {current: 0}, revisionRef: {current: 'rev-a'}, contentRef: {current: 'text'},
+  setSaveError: set('saveError'), setConflict: set('conflict'), setIsSaving: set('saving'),
+  setIsDirty: set('dirty'), setSavedAt: () => {}, setLoadError: () => {}, setContent: () => {},
+  setLastFetched: () => {}, onContentLoad: undefined, tf: (k) => k,
+  onRetarget: (path) => { page.retargeted = path; },
+  fetchContent: () => { env.revisionRef.current = 'rev-b'; },
+  saveEditorFile: async () => {
+    // Another file is opened, or the viewer closed, while the save is out.
+    if (meanwhile) { page.busyAtOpen = page.saving; cleanup(); if (meanwhile === 'open') open(); page.dirty = 'b'; }
+    if (answer.down) throw new Error('unreachable');
+    return answer;
+  },
+};
+const fn = (src) => new Function(...Object.keys(env), compile('const __f = ' + src + ';') + '\nreturn __f;')(...Object.values(env));
+const open = () => { cleanup = fn(effect)(); };
+open(); env.revisionRef.current = 'rev-a'; page.dirty = true;
+fn(save)().then(() => process.stdout.write(JSON.stringify({...page, revision: env.revisionRef.current})));
+"""
+
+
+def _viewer_save(answer, meanwhile=None):
+    typescript = ROOT / "web" / "node_modules" / "typescript"
+    if shutil.which("node") is None or not typescript.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    src = _src("web/components/CodeViewer.tsx")
+    save = src[src.index("const handleSave = useCallback(") + len("const handleSave = useCallback("):]
+    effect = src[src.index("// Initial load + live polling"):]
+    effect = effect[effect.index("useEffect(") + len("useEffect("):]
+    res = subprocess.run(
+        ["node", "-e", _VIEWER_SAVE, str(typescript)], capture_output=True, encoding="utf-8",
+        input=json.dumps({"save": save[:save.index("\n  }, [") + 4], "answer": answer, "meanwhile": meanwhile,
+                          "effect": effect[:effect.index("\n  }, [") + 4]}))
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+@pytest.mark.parametrize("answer, shown", [
+    ({"ok": False, "error": "disk full"}, {"saveError": "disk full"}),
+    ({"ok": False, "conflict": {"code": "conflict"}}, {"conflict": {"code": "conflict"}}),
+    ({"down": True}, {"saveError": "unreachable"}),
+    ({"ok": True, "revision": "rev-a2"}, {"revision": "rev-a2", "dirty": False}),
+    ({"ok": True, "redirected": True, "path": "/w/a (bearbeitet).md"},
+     {"retargeted": "/w/a (bearbeitet).md"}),
+])
+def test_the_code_viewer_takes_a_late_answer_only_for_its_file(answer, shown):
+    """The viewer stays mounted from one file to the next, and its host outlives it: a save that
+    is answered after another file was opened shows no failure there, gives it no revision, does
+    not call it saved and does not replace it. MUTATIONS: no check after the answer - red; none
+    when nothing answered - red; do not count what is opened - red."""
+    here = _viewer_save(answer)
+    assert here["saving"] is False and {k: here[k] for k in shown} == shown
+    for meanwhile in ("open", "close"):
+        late = _viewer_save(answer, meanwhile)
+        assert late["saveError"] is None and late["conflict"] is None
+        assert late["dirty"] == "b" and late["retargeted"] is None
+        assert late["revision"] == ("rev-b" if meanwhile == "open" else "rev-a")
+        # The Save button of the file opened since is not held by the other one's save.
+        assert late["saving"] is (meanwhile == "close")
+
+
+def test_what_the_document_editor_reports_is_for_its_file():
+    """The page's editor is mounted anew for each file, so a late failure is shown nowhere, but
+    its reports go to the page: a late success told another file "nothing unsaved", gave it the
+    revision, or put the saved copy in its place. MUTATIONS: hand one report on unchecked - red;
+    compare only the path, not the reload - red."""
+    page = _src("web/app/page.tsx")
+    editor = page[page.index("<DocumentEditor\n"):]
+    editor = editor[:editor.index("/>")]
+    reports = ("onContentChange", "onDocxModelChange", "onFileInfo", "onRetarget", "onDirtyChange",
+               "onExternalChangeHandled", "onSheetDraftChange")
+    for report in reports:
+        assert re.search(report + r"=\{\([^)]*\) => setOpenedDocument\(", editor), report
+    assert ("setDocumentEditorState(prev => (editedFile(prev) === editedFile(documentEditorState) "
+            "? update(prev) : prev))") in page
+    assert "`${state.filePath}\\n${state.loadNonce ?? 0}`" in page

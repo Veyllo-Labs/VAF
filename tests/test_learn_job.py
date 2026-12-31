@@ -394,9 +394,11 @@ def test_learn_state_frames_carry_safe_keys_only(pdf, rig, monkeypatch):
                         frames.append(state) or True)
     monkeypatch.setattr("vaf.core.progress.resolve_ui_session_id", lambda: "s1")
 
-    spec_json = _spec(pdf).to_json()
+    spec_json = _spec(pdf, document_id="d" * 32).to_json()
     result = lj.run_learn_job(spec_json)
     assert "Learned" in result
+    # Every frame names the attachment: its title is not the name the page knows it by.
+    assert {f["docId"] for f in frames} == {"d" * 32}
     assert frames, "the job published no learn_state frames"
     for f in frames:
         assert not (_FORBIDDEN_FRAME_KEYS & set(f.keys())), \
@@ -558,9 +560,9 @@ def test_frontend_wires_button_banner_and_cancel():
     assert "onLearnDocument" in viewer
     # The button and its click both gate on the index, so it is not clickable before
     # indexing is done.
-    assert ("disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}"
+    assert ("disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.id] === 'learning'}"
             in viewer), "the learn button is clickable before indexing is done"
-    assert ("if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') "
+    assert ("if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.id] !== 'learning') "
             "onLearnDocument(doc.name, doc.id);" in viewer), "the learn click no longer gates on the index"
     # The DURABLE flag, not the transient header status: that one auto-clears
     # after 4s and re-locked the button right after it unlocked (live run).

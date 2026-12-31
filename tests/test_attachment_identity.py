@@ -270,13 +270,15 @@ def test_a_second_cloud_file_of_the_same_name_opens_too(monkeypatch):
     from types import SimpleNamespace
 
     import vaf.tools.cloud_storage as cloud
+    names = {}
 
     class _Provider:
         def authenticate(self):
             return True
 
         def get_file_metadata(self, file_id):
-            return SimpleNamespace(name="plan.pdf", is_folder=False, mime_type="application/pdf")
+            return SimpleNamespace(name=names.get(file_id, "plan.pdf"), is_folder=False,
+                                   mime_type="application/pdf")
 
         def download_file(self, file_id, path):
             Path(path).write_bytes(file_id.encode())
@@ -299,6 +301,10 @@ def test_a_second_cloud_file_of_the_same_name_opens_too(monkeypatch):
     assert len({d["id"] for d in docs}) == 3
     del docs[0]["id"]
     assert "already open" in _show("f-9") and len(chat.runtime_state["sidebar_documents"]) == 3
+    # Another file's opening stores the id the old entry got: it is still known by its path.
+    names["f-10"] = "last.pdf"
+    assert "has been opened" in _show("f-10")
+    assert "already open" in _show("f-9") and len(chat.runtime_state["sidebar_documents"]) == 4
 
 
 def _learn(ws, server, monkeypatch, **more):
@@ -306,12 +312,12 @@ def _learn(ws, server, monkeypatch, **more):
     ws.send_text(json.dumps({"type": "learn_document_start", "sessionId": SID,
                              "name": "a.txt", **more}))
     frame = _until(ws, "learn_denied")[-1]
-    return frame["reason"]
+    return frame["reason"], frame["id"]
 
 
 def test_learning_takes_the_document_of_the_id(monkeypatch, tmp_path):
     """Two of one name: the second one, whose file is there, is the one that is learned.
-    MUTATION: look up by name only - red."""
+    MUTATIONS: look up by name only - red; no `id` in the answer - red."""
     with _bob(monkeypatch, tmp_path) as (ws, server):
         _reader(monkeypatch)
         _set(ws, _upload("a.txt", "one"), _upload("a.txt", "two"))
@@ -323,12 +329,14 @@ def test_learning_takes_the_document_of_the_id(monkeypatch, tmp_path):
                 return True
         monkeypatch.setattr("vaf.core.subagent_ipc.get_ipc", lambda: _Busy())
         # "already_learning" is asked only once the document's file was found.
-        assert _learn(ws, server, monkeypatch, id=second["id"]) == "already_learning"
-        assert _learn(ws, server, monkeypatch, id=first["id"]) == "no_persisted_file"
-        assert _learn(ws, server, monkeypatch, id="u" * 32) == "no_persisted_file"
-        assert _learn(ws, server, monkeypatch) == "no_persisted_file"
+        # The answer names the document, also to a client that asked by name.
+        assert _learn(ws, server, monkeypatch, id=second["id"]) == ("already_learning", second["id"])
+        assert _learn(ws, server, monkeypatch, id=first["id"]) == ("no_persisted_file", first["id"])
+        assert _learn(ws, server, monkeypatch, id="u" * 32) == ("no_persisted_file", "u" * 32)
+        assert _learn(ws, server, monkeypatch) == ("no_persisted_file", first["id"])
+        assert _learn(ws, server, monkeypatch, id=["x"]) == ("no_persisted_file", first["id"])
         Path(first["path"]).write_text("one")
-        assert _learn(ws, server, monkeypatch) == "already_learning"
+        assert _learn(ws, server, monkeypatch) == ("already_learning", first["id"])
 
 
 # ── OpenDocument: no reader of its own ───────────────────────────────────────
@@ -353,8 +361,9 @@ def test_without_a_converter_an_open_document_says_so(upload, monkeypatch, name)
     _Converter(monkeypatch, delay=0, status=503)
     monkeypatch.setattr(LibrarianTool, "_read_file", lambda *a, **k: "PK zip")
     entry, = upload["run"](name, _odt_bytes(), _ODT)
-    assert entry["content"] == (f"[ERROR] {name}: this OpenDocument file cannot be read while "
-                                "the document converter is not running.")
+    assert entry["content"] == (f"[ERROR] {name}: this OpenDocument file could not be "
+                                "read, the document converter gave no result. Open Update and "
+                                "Repair, or run vaf repair, then attach the file again.")
 
 
 # ── the rules themselves ─────────────────────────────────────────────────────

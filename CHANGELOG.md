@@ -122,7 +122,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   and the automatic cleanup leaves such a chat alone.
 - For interfaces built on VAF: a document in `set_sidebar_documents` may carry an `id`, and one the
   chat already has is kept without sending `data` again. The answers name each document's `id`, and
-  `learn_document_start` takes one. Existing interfaces keep working.
+  `learn_document_start` takes one. `learn_started` and `learn_denied` name it too, and `learn_state` has
+  it as `docId` (wire contract `3a608231fa24`). Existing interfaces keep working.
 
 ### Fixed
 
@@ -210,9 +211,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A save that failed is now said in every editor, also while another notice about the file is showing.
 - Attachments of a chat stay complete after the page is reloaded: adding a file no longer empties the
   earlier ones, and removing one no longer removes the others. Two files of the same name are no longer
-  mixed up.
+  mixed up, also when one of them is opened from the workspace, and learning one no longer marks both.
+  A document removed while the connection is down stays removed.
+- The learn button of a document shows when the learning is finished. Before, it kept turning until the
+  page was reloaded.
+- A save that is answered after another file was opened no longer shows its message there and no longer
+  changes that file.
 - The agent reads the text of an attached OpenDocument file (`.odt`, `.ods`, `.odp`) from its
-  converted form, and says so when the converter is not running.
+  converted form, and says so when it could not be converted.
 
 ### Security
 

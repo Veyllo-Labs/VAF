@@ -442,6 +442,7 @@
   "learn_state": [
    "batch",
    "batchesTotal",
+   "docId",
    "docName",
    "docTag",
    "phase"
@@ -1000,6 +1001,7 @@
   "learn_state": {
    "batch": "int",
    "batchesTotal": "int",
+   "docId": "str",
    "docName": "str",
    "docTag": "str",
    "phase": "str"

@@ -32,7 +32,10 @@ import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
 import { refusalText as apiRefusalText } from '@/lib/apiRefusal';
-import { documentsToSend, mergeDocuments, restoreDocuments, type AnsweredDocument } from '@/lib/sidebarDocuments';
+import {
+    answeredPanel, documentsToSend, mustSend, openedFileId, restoredPanel, withOpenedFile,
+    type AnsweredDocument, type DocumentPanel,
+} from '@/lib/sidebarDocuments';
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
@@ -4069,6 +4072,9 @@ function VAFDashboardContent() {
     // and with it why the last attempt was refused, so another target never shows that reason)
     const [workspaceDeleteTarget, setWorkspaceDeleteTarget] = useState<{ name: string; isDir: boolean; items?: number; kind?: 'workspace'; sessionId?: string; error?: string } | null>(null);
     const [workspaceDeleting, setWorkspaceDeleting] = useState(false);
+    // The deletion the open dialog waits for. Closing the window ends the wait, so a late answer
+    // changes no dialog that was opened since, perhaps in another workspace.
+    const workspaceDeleteRun = useRef(0);
     const deleteWorkspaceEntry = useCallback(async () => {
         if (!workspaceDeleteTarget) return;
         const target = { ...workspaceDeleteTarget, error: undefined };
@@ -4078,6 +4084,7 @@ function VAFDashboardContent() {
         if (!wsSid) { setWorkspaceDeleteTarget(null); return; }
         setWorkspaceDeleteTarget(target);
         setWorkspaceDeleting(true);
+        const run = ++workspaceDeleteRun.current;
         let reason: string | null = tMain('workspaceDeleteFailed');
         try {
             const res = await fetch(`${getApiBase()}${whole ? '/api/workspaces/delete' : '/api/session/workspace/delete'}`, {
@@ -4087,13 +4094,14 @@ function VAFDashboardContent() {
                     ? { sessionId: wsSid }
                     : { sessionId: wsSid, name: target.name, subpath: workspaceSubpathRef.current }),
             });
-            reason = apiRefusalText(res.ok, await res.json().catch(() => null), reason);
+            // 404: it is gone already, which is what was asked for.
+            reason = apiRefusalText(res.ok || res.status === 404, await res.json().catch(() => null), reason);
         } catch { /* no answer: the fallback above says so */ }
-        setWorkspaceDeleting(false);
-        // The dialog closes only on what really was deleted; a refusal stands in it.
-        if (!reason) setWorkspaceDeleteTarget(null);
-        else if (isWorkspaceModalOpenRef.current) setWorkspaceDeleteTarget({ ...target, error: reason });
-        else showWorkspaceRefusals([`${target.name}: ${reason}`]);
+        // The dialog closes only on what is gone; a refusal stands in it.
+        if (workspaceDeleteRun.current === run) {
+            setWorkspaceDeleting(false);
+            setWorkspaceDeleteTarget(reason ? { ...target, error: reason } : null);
+        } else if (reason) showWorkspaceRefusals([`${target.name}: ${reason}`]);
         // Also after a refusal: a folder may be gone in part, or have been gone already.
         await (whole ? refreshAllWorkspaces() : refreshWorkspace());
     }, [currentSessionId, workspaceDeleteTarget, refreshWorkspace, refreshAllWorkspaces, showWorkspaceRefusals, tMain]);
@@ -4114,6 +4122,8 @@ function VAFDashboardContent() {
         setWorkspaceNavHist([]);
         setWorkspaceMenu(null);
         setWorkspaceNewFolder(null);
+        workspaceDeleteRun.current++;
+        setWorkspaceDeleting(false);
         setWorkspaceDeleteTarget(null);
         setWorkspaceNotice([]);
         setWorkspaceDragOver(false);
@@ -4435,6 +4445,11 @@ function VAFDashboardContent() {
             return { ...prev, [currentSessionId]: next };
         });
     }, [currentSessionId, defaultEditorState]);
+    // What the open editor reports, for the file it was opened for: a save can answer when another
+    // file is open here, and its revision, its copy or "nothing unsaved" is not about that one.
+    const editedFile = (state: { filePath?: string; loadNonce?: number }) => `${state.filePath}\n${state.loadNonce ?? 0}`;
+    const setOpenedDocument = (update: (prev: SessionEditorDocumentState) => SessionEditorDocumentState) =>
+        setDocumentEditorState(prev => (editedFile(prev) === editedFile(documentEditorState) ? update(prev) : prev));
     const setDocumentEditorStateForSession = useCallback((sessionId: string, valueOrUpdater: SessionEditorDocumentState | ((prev: SessionEditorDocumentState) => SessionEditorDocumentState)) => {
         setSessionEditorState(prev => {
             const current = prev[sessionId] ?? defaultEditorState;
@@ -4454,7 +4469,7 @@ function VAFDashboardContent() {
     // Keeping a copy is the default: the common regret is a chat deleted for
     // tidiness that the agent later needed, not an archive that grew.
     const [archiveOnDelete, setArchiveOnDelete] = useState(true);
-    const [sessionViewerState, setSessionViewerState] = useState<Record<string, { isOpen: boolean; documents: DocumentViewerDoc[] }>>({});
+    const [sessionViewerState, setSessionViewerState] = useState<Record<string, DocumentPanel>>({});
     const defaultViewerState = useMemo(() => ({ isOpen: false as const, documents: [] as DocumentViewerDoc[] }), []);
 
     // Keeping a copy is the default every time the dialog opens, not only the
@@ -4498,7 +4513,7 @@ function VAFDashboardContent() {
     // Document Viewer, and surfaces the stop button so the user can cancel.
     const isIndexing = activeAttachmentIndexStatus === 'indexing';
     const setDocumentViewerState = useCallback((
-        valueOrUpdater: { isOpen: boolean; documents: DocumentViewerDoc[] } | ((prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => { isOpen: boolean; documents: DocumentViewerDoc[] })
+        valueOrUpdater: DocumentPanel | ((prev: DocumentPanel) => DocumentPanel)
     ) => {
         if (!currentSessionId) return;
         setSessionViewerState(prev => {
@@ -4507,13 +4522,25 @@ function VAFDashboardContent() {
             return { ...prev, [currentSessionId]: next };
         });
     }, [currentSessionId, defaultViewerState]);
-    const setDocumentViewerStateForSession = useCallback((sessionId: string, valueOrUpdater: { isOpen: boolean; documents: DocumentViewerDoc[] } | ((prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => { isOpen: boolean; documents: DocumentViewerDoc[] })) => {
+    const setDocumentViewerStateForSession = useCallback((sessionId: string, valueOrUpdater: DocumentPanel | ((prev: DocumentPanel) => DocumentPanel)) => {
         setSessionViewerState(prev => {
             const current = prev[sessionId] ?? defaultViewerState;
             const next = typeof valueOrUpdater === 'function' ? valueOrUpdater(current) : valueOrUpdater;
             return { ...prev, [sessionId]: next };
         });
     }, [defaultViewerState]);
+
+    /** Tells the server the documents of this chat. False when nothing could be sent. */
+    const sendSidebarDocuments = useCallback((documents: DocumentViewerDoc[]) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN || !currentSessionId) return false;
+        ws.send(JSON.stringify({
+            type: 'set_sidebar_documents',
+            sessionId: currentSessionId,
+            documents: documentsToSend(documents),
+        }));
+        sidebarDocsSyncedForSessionRef.current = currentSessionId;
+        return true;
+    }, [ws, currentSessionId]);
 
     // Code Viewer state (VS Code-like editor panel for .py/.js/.ts etc.). `dirty`: its text
     // holds unsaved changes (the viewer says so), which the agent opening a document never
@@ -4692,33 +4719,26 @@ function VAFDashboardContent() {
                 reader.onerror = reject;
                 reader.readAsDataURL(blob);
             });
+            const id = await openedFileId(full);
             let entry: DocumentViewerDoc;
             if (isBinaryDoc) {
-                entry = { id: crypto.randomUUID(), name, mimeType, data: dataUri };
+                entry = { id, name, mimeType, data: dataUri };
             } else if (isImage) {
-                entry = { id: crypto.randomUUID(), name, mimeType, content: dataUri, data: dataUri, ownText: true };
+                entry = { id, name, mimeType, content: dataUri, data: dataUri, ownText: true };
             } else {
-                entry = { id: crypto.randomUUID(), name, mimeType, content: await blob.text(), data: dataUri, ownText: true };
+                entry = { id, name, mimeType, content: await blob.text(), data: dataUri, ownText: true };
             }
             setDocumentViewerState(prev => {
-                const newList = [...prev.documents.filter(d => d.name !== name), entry];
+                const newList = withOpenedFile(prev.documents, entry);
                 // Sync to the backend so the agent sees the opened file's content
                 // (same path as attaching/drag-drop). Without this it only knows
                 // the filename and guesses at the path.
-                if (ws && currentSessionId) {
-                    ws.send(JSON.stringify({
-                        type: 'set_sidebar_documents',
-                        sessionId: currentSessionId,
-                        documents: documentsToSend(newList),
-                    }));
-                    sidebarDocsSyncedForSessionRef.current = currentSessionId;
-                }
-                return { ...prev, isOpen: true, documents: newList };
+                return { ...prev, isOpen: true, documents: newList, unsent: !sendSidebarDocuments(newList) };
             });
             setShowSubAgentPanel(true);
             closeWorkspaceModal();
         } catch { /* network/permission error - keep the workspace open */ }
-    }, [setDocumentViewerState, ws, currentSessionId, openImageInViewer, closeWorkspaceModal]);
+    }, [setDocumentViewerState, sendSidebarDocuments, openImageInViewer, closeWorkspaceModal]);
     // Click a workspace file -> open it in the right panel AND make it visible to
     // the agent (synced as a sidebar document, exactly like attaching a file).
     // Documents (PDF, Office, Markdown, HTML, images, text) open in the
@@ -5039,11 +5059,11 @@ function VAFDashboardContent() {
     // and the per-document button states. Keys are ints/strings by contract.
     // The fields are the ones the framework declares for `learn_state` (vaf/core/progress.py).
     type LearnViewState = DeclaredView<'learn_state', {
-        docName: string; docTag: string | undefined; batch: number; batchesTotal: number;
+        docId: string; docName: string; docTag: string | undefined; batch: number; batchesTotal: number;
         phase: 'learning' | 'done' | 'stopped' | 'capped' | 'failed' | 'refused' | string;
     }>;
     const [learnState, setLearnState] = useState<LearnViewState | null>(null);
-    // Per-document button state (keyed by name) + the running job's taskId for Cancel.
+    // Per-document button state (keyed by the document's `id`) + the running job's taskId for Cancel.
     const [learnDocStates, setLearnDocStates] = useState<Record<string, 'learning' | 'learned' | 'error' | undefined>>({});
     const learnTaskIdRef = useRef<string | null>(null);
     // The page-walk animation in the Document Viewer (2s per page, back to top
@@ -7186,11 +7206,7 @@ function VAFDashboardContent() {
                     const contents = (data.contents || []) as AnsweredDocument[];
                     const sid = data.sessionId || activeSessionId;
                     clearDocPreviewWait(sid);
-                    const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => ({
-                        ...prev,
-                        isOpen: contents.length > 0 || prev.isOpen,
-                        documents: mergeDocuments(prev.documents, contents, { stored: !data.error }),
-                    });
+                    const updater = (prev: DocumentPanel) => answeredPanel(prev, contents, { stored: !data.error });
                     if (sid) setDocumentViewerStateForSession(sid, updater);
                     else setDocumentViewerState(updater);
                     if (contents.length > 0) {
@@ -7206,10 +7222,7 @@ function VAFDashboardContent() {
                     const contents = (data.contents || []) as AnsweredDocument[];
                     const sid = data.sessionId || activeSessionId;
                     if (contents.length > 0) {
-                        const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => {
-                            if (prev.documents.length > 0) return prev; // already has docs, don't overwrite
-                            return { isOpen: true, documents: restoreDocuments(contents) };
-                        };
+                        const updater = (prev: DocumentPanel) => restoredPanel(prev, contents);
                         if (sid) setDocumentViewerStateForSession(sid, updater);
                         else setDocumentViewerState(updater);
                         setShowSubAgentPanel(true);
@@ -7423,18 +7436,20 @@ function VAFDashboardContent() {
                     // full numbers.
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
                     const _phase = String(data.phase ?? 'learning');
-                    const _docName = String(data.docName ?? '');
+                    // Empty when the learning was not started for an attachment.
+                    const _docId = String(data.docId ?? '');
                     setLearnState({
-                        docName: _docName,
+                        docId: _docId,
+                        docName: String(data.docName ?? ''),
                         docTag: data.docTag ? String(data.docTag) : undefined,
                         batch: typeof data.batch === 'number' ? data.batch : 0,
                         batchesTotal: typeof data.batchesTotal === 'number' ? data.batchesTotal : 0,
                         phase: _phase,
                     });
-                    if (_docName) {
+                    if (_docId) {
                         setLearnDocStates(prev => ({
                             ...prev,
-                            [_docName]: _phase === 'learning' ? 'learning'
+                            [_docId]: _phase === 'learning' ? 'learning'
                                 : _phase === 'done' ? 'learned'
                                 : _phase === 'failed' ? 'error' : undefined,
                         }));
@@ -7456,15 +7471,15 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'learn_started') {
                     learnTaskIdRef.current = String(data.taskId ?? '') || null;
-                    const _n = String(data.name ?? '');
-                    if (_n) setLearnDocStates(prev => ({ ...prev, [_n]: 'learning' }));
+                    const _id = String(data.id ?? '');
+                    if (_id) setLearnDocStates(prev => ({ ...prev, [_id]: 'learning' }));
                 }
                 else if (data.type === 'learn_denied') {
-                    const _n = String(data.name ?? '');
+                    const _id = String(data.id ?? '');
                     const reason = String(data.reason ?? '');
                     const already = reason === 'already_learned';
                     // Already learned is a SUCCESS state for the button, not an error.
-                    if (_n) setLearnDocStates(prev => ({ ...prev, [_n]: already ? 'learned' : undefined }));
+                    if (_id) setLearnDocStates(prev => ({ ...prev, [_id]: already ? 'learned' : undefined }));
                     const detail = String(data.message ?? '');
                     setMessages(prev => [...prev, {
                         role: 'system',
@@ -9468,24 +9483,19 @@ function VAFDashboardContent() {
             }));
             setDocumentViewerState(prev => {
                 const newList = [...prev.documents, ...newDocs];
-                if (ws && currentSessionId) {
+                const unsent = !sendSidebarDocuments(newList);
+                if (!unsent && currentSessionId) {
                     // Optimistic: extraction runs BEFORE the server's
                     // attachment_indexing event, and that window was silent -
                     // the user saw nothing between attaching and the banner.
                     // The real events overwrite this the moment they arrive.
                     setAttachmentIndexStatus(prev2 => ({ ...prev2, [currentSessionId]: 'indexing' }));
-                    ws.send(JSON.stringify({
-                        type: 'set_sidebar_documents',
-                        sessionId: currentSessionId,
-                        documents: documentsToSend(newList),
-                    }));
-                    sidebarDocsSyncedForSessionRef.current = currentSessionId;
                 }
-                return { ...prev, documents: newList, isOpen: true };
+                return { ...prev, documents: newList, isOpen: true, unsent };
             });
             setShowSubAgentPanel(true);
         }
-    }, [ws, currentSessionId, acceptedExtensions]);
+    }, [sendSidebarDocuments, currentSessionId, acceptedExtensions]);
 
     const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const newFiles = e.target.files ? Array.from(e.target.files) : [];
@@ -9520,7 +9530,7 @@ function VAFDashboardContent() {
 
 
     const handleDocumentViewerAddFiles = async (files: File[]) => {
-        if (!ws || !currentSessionId) return;
+        if (!currentSessionId) return;
         const base64List = await Promise.all(files.map(f => fileToBase64(f)));
         const newDocs = files.map((f, i) => ({
             id: crypto.randomUUID(),
@@ -9530,27 +9540,14 @@ function VAFDashboardContent() {
         }));
         setDocumentViewerState(prev => {
             const newList = [...prev.documents, ...newDocs];
-            ws.send(JSON.stringify({
-                type: 'set_sidebar_documents',
-                sessionId: currentSessionId,
-                documents: documentsToSend(newList),
-            }));
-            sidebarDocsSyncedForSessionRef.current = currentSessionId;
-            return { ...prev, documents: newList };
+            return { ...prev, documents: newList, unsent: !sendSidebarDocuments(newList) };
         });
     };
 
     const handleDocumentViewerRemove = (id: string) => {
         setDocumentViewerState(prev => {
             const newList = prev.documents.filter(d => d.id !== id);
-            if (ws && currentSessionId) {
-                ws.send(JSON.stringify({
-                    type: 'set_sidebar_documents',
-                    sessionId: currentSessionId,
-                    documents: documentsToSend(newList),
-                }));
-            }
-            return { ...prev, documents: newList };
+            return { ...prev, documents: newList, unsent: !sendSidebarDocuments(newList) };
         });
     };
 
@@ -9558,26 +9555,20 @@ function VAFDashboardContent() {
         // While the LLM is indexing the attached documents, closing would clear them
         // mid-flight; keep the viewer open until indexing finishes or the user hits stop.
         if (isIndexing) return;
-        if (ws && currentSessionId) {
-            ws.send(JSON.stringify({ type: 'set_sidebar_documents', sessionId: currentSessionId, documents: [] }));
-        }
+        const unsent = !sendSidebarDocuments([]);
         sidebarDocsSyncedForSessionRef.current = null;
-        setDocumentViewerState({ isOpen: false, documents: [] });
+        setDocumentViewerState({ isOpen: false, documents: [], unsent });
     };
 
-    // When we get a session after user already added docs (no session before), sync sidebar to backend
+    // A list the server does not have: documents added before there was a chat, and a change made
+    // while the connection was down. `status` because the socket is set while it still connects.
+    // A chat whose documents the server all has needs nothing: coming back to it sends no list.
     useEffect(() => {
-        if (!currentSessionId || !ws || sidebarDocsSyncedForSessionRef.current === currentSessionId) return;
-        if (ws.readyState !== WebSocket.OPEN) return; // avoid "Still in CONNECTING state" when adding attachment early
-        // A chat whose documents the server all has needs nothing: coming back to it sends no list.
-        if (documentViewerState.documents.every(d => d.saved)) return;
-        ws.send(JSON.stringify({
-            type: 'set_sidebar_documents',
-            sessionId: currentSessionId,
-            documents: documentsToSend(documentViewerState.documents),
-        }));
-        sidebarDocsSyncedForSessionRef.current = currentSessionId;
-    }, [currentSessionId, ws, documentViewerState.documents]);
+        if (status !== 'connected') return;
+        if (mustSend(documentViewerState, sidebarDocsSyncedForSessionRef.current === currentSessionId)) {
+            sendSidebarDocuments(documentViewerState.documents);
+        }
+    }, [currentSessionId, status, sendSidebarDocuments, documentViewerState]);
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         // Enter = send, Shift+Enter = new line
@@ -13048,7 +13039,7 @@ function VAFDashboardContent() {
                                                 name,
                                                 id,
                                             }));
-                                            setLearnDocStates(prev => ({ ...prev, [name]: 'learning' }));
+                                            setLearnDocStates(prev => ({ ...prev, [id]: 'learning' }));
                                         }
                                     }}
                                     learnStates={learnDocStates}
@@ -13063,13 +13054,13 @@ function VAFDashboardContent() {
                                     title={documentEditorState.title}
                                     initialContent={documentEditorState.content ?? ''}
                                     initialDocxModel={documentEditorState.docxModel ?? null}
-                                    onContentChange={(content) => setDocumentEditorState(prev => ({ ...prev, content }))}
-                                    onDocxModelChange={(docxModel) => setDocumentEditorState(prev => ({ ...prev, docxModel }))}
+                                    onContentChange={(content) => setOpenedDocument(prev => ({ ...prev, content }))}
+                                    onDocxModelChange={(docxModel) => setOpenedDocument(prev => ({ ...prev, docxModel }))}
                                     initialFileInfo={documentEditorState.fileInfo ?? null}
-                                    onFileInfo={(fileInfo) => setDocumentEditorState(prev => ({ ...prev, fileInfo }))}
+                                    onFileInfo={(fileInfo) => setOpenedDocument(prev => ({ ...prev, fileInfo }))}
                                     // A save went to the edit copy: the editor (and so the agent's
                                     // view of it) works on in the copy, with the draft as saved.
-                                    onRetarget={(path, fileInfo) => setDocumentEditorState(prev => ({
+                                    onRetarget={(path, fileInfo) => setOpenedDocument(prev => ({
                                         ...prev, filePath: path, title: path.split(/[\\/]/).pop() || prev.title,
                                         fileInfo, dirty: false, externalChange: false,
                                     }))}
@@ -13089,14 +13080,14 @@ function VAFDashboardContent() {
                                     }) : prev)}
                                     onKeepDraft={() => setDocumentEditorState(prev => ({ ...prev, pendingFile: null }))}
                                     initialDirty={!!documentEditorState.dirty}
-                                    onDirtyChange={(dirty) => setDocumentEditorState(prev => prev.dirty === dirty ? prev : ({ ...prev, dirty }))}
+                                    onDirtyChange={(dirty) => setOpenedDocument(prev => prev.dirty === dirty ? prev : ({ ...prev, dirty }))}
                                     externalChange={!!documentEditorState.externalChange}
-                                    onExternalChangeHandled={() => setDocumentEditorState(prev => prev.externalChange ? ({ ...prev, externalChange: false }) : prev)}
+                                    onExternalChangeHandled={() => setOpenedDocument(prev => prev.externalChange ? ({ ...prev, externalChange: false }) : prev)}
                                     onInsertSelection={(text, range) => setInsertedSelections(prev => [...prev, { text, ...range }])}
                                     insertedSelectionsCount={insertedSelections.length}
                                     insertedSelections={insertedSelections}
                                     initialSheetDraft={documentEditorState.sheetDraft ?? null}
-                                    onSheetDraftChange={(sheetDraft) => setDocumentEditorState(prev => ({ ...prev, sheetDraft }))}
+                                    onSheetDraftChange={(sheetDraft) => setOpenedDocument(prev => ({ ...prev, sheetDraft }))}
                                     onDownload={safeDownloadFile}
                                     sessionId={currentSessionId ?? undefined}
                                 />

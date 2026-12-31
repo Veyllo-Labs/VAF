@@ -419,7 +419,7 @@ def report(store, monkeypatch, tmp_path):
     sent = []
 
     async def _contents(docs, **kwargs):
-        return [{"name": "report.md", "content": "the report", "data": "aGk="}]
+        return [{"id": docs[0]["id"], "name": "report.md", "content": "the report", "data": "aGk="}]
 
     async def _to_session(session_id, message):
         sent.append((session_id, dict(message)))
@@ -459,7 +459,8 @@ def test_the_report_viewer_still_stores_into_an_existing_chat(store, report):
     store.save(s, sync_state=False)
     asyncio.run(report.server._open_report_in_viewer("yellow012345", report.path, "report.md"))
     stored = store.load("yellow012345", restore_state=False, repoint=False)
-    assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["report.md"]
+    doc, = stored.runtime_state["sidebar_documents"]
+    assert doc["name"] == "report.md" and doc["id"].startswith("src-")
     assert _owner(store, "yellow012345") == ALICE
 
 

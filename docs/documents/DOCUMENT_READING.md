@@ -622,15 +622,16 @@ pip install python-pptx   # For PowerPoint
 
 See [Librarian Configuration](LIBRARIAN_CONFIGURATION.md) for details.
 
-### OpenDocument: "this OpenDocument file cannot be read while the document converter is not running"
+### OpenDocument: "this OpenDocument file could not be read, the document converter gave no result"
 
 **Problem:** That sentence, or "the document converter is busy. Attach the file again in a moment.",
 in place of the text of an attached `.odt`, `.ods` or `.odp`
 
 **Solution:** VAF has no reader of its own for OpenDocument. An attached file is converted to a PDF
-for the document viewer, and the agent reads the text of that PDF. Start the converter (Update and
+for the document viewer, and the agent reads the text of that PDF. Start the converter when it is down (Update and
 Repair, or `vaf repair`), or wait a moment when it is busy; then remove the attachment and attach
 the file again. A document attached before stays as it was read.
+A file the running converter cannot read, a damaged one for example, gets the same sentence.
 
 ### Word and PowerPoint: "too large to open here"
 

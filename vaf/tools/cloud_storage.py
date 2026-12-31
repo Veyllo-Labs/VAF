@@ -735,13 +735,12 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
                                               name=f"Session {session_id}")
             if not getattr(session, "runtime_state", None):
                 session.runtime_state = {}
-            stored = session.runtime_state.get("sidebar_documents") or []
-            sidebar = with_ids(stored)
+            sidebar = with_ids(session.runtime_state.get("sidebar_documents"))
             # `path` names only the provider and the file's name here, so it decides only for
-            # an entry stored before documents had ids.
-            if any(d["id"] == new_doc["id"] for d in sidebar) or any(
-                    isinstance(d, dict) and not d.get("id") and d.get("path") == new_doc["path"]
-                    for d in stored):
+            # an entry stored before documents had ids (`with_ids` gave it an `old-` one).
+            if any(d["id"] == new_doc["id"] or (d["id"].startswith("old-")
+                                                and d.get("path") == new_doc["path"])
+                   for d in sidebar):
                 return f'Document "{meta.name}" is already open in the Document Viewer (Anhänge).'
             sidebar.append(new_doc)
             session.runtime_state["sidebar_documents"] = sidebar

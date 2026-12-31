@@ -929,8 +929,8 @@ def test_page_wiring():
     assert len(re.findall(r"!documentEditorState\.isOpen && !documentViewerState\.isOpen", src)) == 0
     # An attached workbook is drawn from its `path`, so both frames must carry it on. That they do
     # is run in tests/test_sidebar_documents_web.py; here, that the page uses that code.
-    for handler, call in (("sidebar_documents_set", "mergeDocuments(prev.documents, contents"),
-                          ("sidebar_documents_restored", "restoreDocuments(contents)")):
+    for handler, call in (("sidebar_documents_set", "answeredPanel(prev, contents"),
+                          ("sidebar_documents_restored", "restoredPanel(prev, contents)")):
         body = src[src.index(f"else if (data.type === '{handler}')"):]
         body = body[:body.index("else if (data.type ===", 10)]
         assert call in body, handler

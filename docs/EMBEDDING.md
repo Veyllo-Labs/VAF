@@ -3720,7 +3720,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `research_state` | `topic`, `stage`, `sections`, `sectionsHtml`, `sources`, `wordsTarget`, `loop` | the research report grew or its step changed (the plan, a step, a section and its word count, a source, the end: `Completed`, or `Stopped` for a run that ended early) |
 | `document_state` | `title`, `format`, `docType`, `stage`, `sections`, `sectionsHtml`, `placeholders`, `wordsTarget`, `savePath`, `loop` | the document grew |
 | `librarian_state` | `root`, `stage`, `readOnly`, `totalSize`, `totalFiles`, `totalFolders`, `entries`, `topFolders`, `drives`, `search`, `activity`, `currentFolder` | a librarian task started or ended |
-| `learn_state` | `docName`, `docTag`, `batch`, `batchesTotal`, `phase` | a batch of a document being learned into the memory |
+| `learn_state` | `docId` (the attachment it was started for, or empty), `docName`, `docTag`, `batch`, `batchesTotal`, `phase` | a batch of a document being learned into the memory |
 | `browser_state` | `task`, `url`, `status`, `step`, `maxSteps`, `vision`, `actions`, `history` | with every screenshot of a browser run |
 | `browser_frame_update` | `frame` (a JPEG, base64), `url`, `timestamp` | a screenshot of the browser agent, about every 1.5 seconds |
 | `browser_step_update` | `line` | a log line of the browser agent's step |

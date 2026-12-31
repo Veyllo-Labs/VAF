@@ -108,7 +108,7 @@ export type DocumentViewerProps = {
      *  the persisted file itself; a client-supplied path is never trusted). The
      *  button appears once indexing is ready; the click is the confirmation. */
     onLearnDocument?: (name: string, id: string) => void;
-    /** Per-document learn state (keyed by name), driven by learn_state frames. */
+    /** Per-document learn state (keyed by its `id`), driven by learn_state frames. */
     learnStates?: Record<string, 'learning' | 'learned' | 'error' | undefined>;
     /** DURABLE "indexing finished this session": the transient indexStatus
      *  auto-clears after seconds (header back to neutral), which re-locked the
@@ -425,7 +425,7 @@ function HtmlDocumentIframe({
             ref={iframeRef}
             srcDoc={htmlContent}
             title={doc.name}
-            className="w-full flex-1 min-h-[400px] border-0 rounded"
+            className="w-full flex-1 min-h-[400px] border-0 rounded bg-white"
             sandbox="allow-same-origin"
             onLoad={handleIframeLoad}
         />
@@ -976,16 +976,16 @@ export default function DocumentViewer({
                                                 type="button"
                                                 onClick={(e) => {
                                                     e.stopPropagation();
-                                                    if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') onLearnDocument(doc.name, doc.id);
+                                                    if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.id] !== 'learning') onLearnDocument(doc.name, doc.id);
                                                 }}
-                                                disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}
+                                                disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.id] === 'learning'}
                                                 className="rounded p-1 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"
-                                                title={learnStates?.[doc.name] === 'learned' ? 'Learned into long-term memory' : 'Learn this document into long-term memory'}
+                                                title={learnStates?.[doc.id] === 'learned' ? 'Learned into long-term memory' : 'Learn this document into long-term memory'}
                                                 aria-label={`Learn ${doc.name}`}
                                             >
-                                                {learnStates?.[doc.name] === 'learning'
+                                                {learnStates?.[doc.id] === 'learning'
                                                     ? <Loader2 size={12} className="animate-spin text-violet-600" />
-                                                    : learnStates?.[doc.name] === 'learned'
+                                                    : learnStates?.[doc.id] === 'learned'
                                                         ? <Check size={12} className="text-emerald-600" />
                                                         : indexStatus === 'indexing'
                                                             ? <Loader2 size={12} className="animate-spin text-amber-500/70" />

@@ -8664,13 +8664,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     doc_name = str(cmd.get("name") or "").strip()
                     # The document's `id` when the client sends one: two attachments can
-                    # have the same name.
-                    doc_id = cmd.get("id")
+                    # have the same name. Every answer names the document it is about by it.
+                    doc_id = cmd.get("id") if isinstance(cmd.get("id"), str) else ""
 
                     def _deny(reason: str):
                         return websocket.send_json({
                             "type": "learn_denied", "sessionId": session_id,
-                            "name": doc_name, "reason": reason,
+                            "id": doc_id, "name": doc_name, "reason": reason,
                         })
 
                     if not session_id or not doc_name:
@@ -8688,7 +8688,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         for _d in _stored_sidebar_documents(_loaded_sess):
                             if (_d["id"] == doc_id if doc_id
                                     else str(_d.get("name") or "") == doc_name):
-                                _doc_path = str(_d.get("path") or "")
+                                _doc_path, doc_id = str(_d.get("path") or ""), _d["id"]
                                 break
                     except Exception:
                         _doc_path = ""
@@ -8738,7 +8738,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     if _done:
                         await websocket.send_json({
                             "type": "learn_denied", "sessionId": session_id,
-                            "name": doc_name, "reason": "already_learned",
+                            "id": doc_id, "name": doc_name, "reason": "already_learned",
                             "message": (
                                 f'"{_done["doc_title"] or _title}" is already learned '
                                 f'({_done["total_pages"]} page(s), '
@@ -8746,7 +8746,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         })
                         continue
                     _spec = LearnJobSpec(path=_doc_path, document_title=_title,
-                                         doc_tag=_normalize_doc_tag(_title))
+                                         doc_tag=_normalize_doc_tag(_title),
+                                         document_id=doc_id)
                     # Both also when empty, over a value this process inherited.
                     _sub_env = {"VAF_USER_SCOPE_ID": str(user_scope_id or ""),
                                 "VAF_USER_ROLE": str(_role or "")}
@@ -8759,7 +8760,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     if spawned:
                         await websocket.send_json({
                             "type": "learn_started", "sessionId": session_id,
-                            "name": doc_name, "taskId": spawned.task_id,
+                            "id": doc_id, "name": doc_name, "taskId": spawned.task_id,
                         })
                     else:
                         await _deny("spawn_failed")
@@ -12749,8 +12750,9 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                             text = (f"[ERROR] {filename}: the document converter is busy. "
                                     "Attach the file again in a moment.")
                         else:
-                            text = (f"[ERROR] {filename}: this OpenDocument file cannot be read "
-                                    "while the document converter is not running.")
+                            text = (f"[ERROR] {filename}: this OpenDocument file could not be "
+                                    "read, the document converter gave no result. Open Update and "
+                                    "Repair, or run vaf repair, then attach the file again.")
                         entry["content"] = text + _advisory_note(_verdict)
                 results.append(entry)
             finally:

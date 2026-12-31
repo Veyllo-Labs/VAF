@@ -100,7 +100,7 @@ _CHECK = (
     "process.stdout.write(JSON.stringify(out));"
 )
 
-_LEARN = "docName: string; docTag: string | undefined; batch: number; batchesTotal: number; phase: string"
+_LEARN = "docId: string; docName: string; docTag: string | undefined; batch: number; batchesTotal: number; phase: string"
 _CODER = ("fileTree: unknown[]; git: object; diffs: Record<string, string>; tasks: unknown[]; "
           "loop: number; taskProgress: string; linterOk: boolean; projectName: string; "
           "projectPath: string; activity: string; guards: unknown[]; phases: unknown[]")
@@ -115,7 +115,7 @@ def _cases() -> dict:
     cases = {}
     for kind, fields, drop, literal in (
             ("learn_state", _LEARN, "docTag: string | undefined; ",
-             "docName: '', batch: 0, batchesTotal: 0, phase: 'learning'"),
+             "docId: '', docName: '', batch: 0, batchesTotal: 0, phase: 'learning'"),
             ("coder_state", _CODER, "diffs: Record<string, string>; ", _CODER_LITERAL)):
         short = kind.split("_")[0]
         cases[f"exact_{short}"] = (

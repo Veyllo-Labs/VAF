@@ -145,6 +145,8 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
   // Why the last save failed, said by the banner; the text stays in the editor.
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Counts what was opened here: the viewer stays mounted from one file to the next.
+  const openedRef = useRef(0);
   const language = detectLanguage(filePath);
   const isMarkdown = language === 'markdown';
   const fileName = filePath.split('/').pop() ?? filePath;
@@ -189,6 +191,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
     revisionRef.current = null;
     setConflict(null);
     setSaveError(null);
+    setIsSaving(false);
     if (initialContent !== undefined) {
       // Content supplied directly (e.g. browser-attached file without server path)
       setContent(initialContent);
@@ -197,6 +200,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
     } else if (filePath) {
       fetchContent();
     }
+    return () => { openedRef.current++; };
   }, [isOpen, filePath, initialContent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -210,7 +214,8 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   // ── Save ────────────────────────────────────────────────────────────────────
   // Raw text, as it is in the editor: the Markdown preview is a view, never what is saved.
   const handleSave = useCallback(async (opts: { overwrite?: boolean; asCopy?: boolean } = {}) => {
-    if (!filePath || (!isDirty && !opts.asCopy && !opts.overwrite)) return;
+    if (!filePath || isSaving || (!isDirty && !opts.asCopy && !opts.overwrite)) return;
+    const opened = openedRef.current;
     setIsSaving(true);
     setSaveError(null);
     try {
@@ -220,6 +225,9 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         base_revision: opts.overwrite ? (conflict?.currentRevision ?? null) : revisionRef.current,
         as_copy: Boolean(opts.asCopy),
       });
+      // The answer is about the file that was saved, not about one opened since: neither its
+      // failure nor its revision belongs to that one.
+      if (openedRef.current !== opened) return;
       if (!outcome.ok) {
         if (outcome.conflict) { setConflict(outcome.conflict); return; }
         setSaveError(outcome.error || tf('saveFailedTitle'));
@@ -239,11 +247,11 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
       setIsDirty(stillDirty);
       if (!stillDirty) setSavedAt(new Date());
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      if (openedRef.current === opened) setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsSaving(false);
+      if (openedRef.current === opened) setIsSaving(false);
     }
-  }, [filePath, content, isDirty, conflict, onRetarget, tf]);
+  }, [filePath, content, isDirty, isSaving, conflict, onRetarget, tf]);
 
   // Ctrl+S to save, Esc to close
   useEffect(() => {

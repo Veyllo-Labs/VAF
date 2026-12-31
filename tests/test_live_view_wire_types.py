@@ -184,7 +184,7 @@ _DECLARED = {
                         "totalSize"},
     "browser_state": {"actions", "history", "maxSteps", "status", "step", "task", "url",
                       "vision"},
-    "learn_state": {"batch", "batchesTotal", "docName", "docTag", "phase"},
+    "learn_state": {"batch", "batchesTotal", "docId", "docName", "docTag", "phase"},
     "browser_frame_update": {"frame", "timestamp", "url"},
     "browser_step_update": {"line"},
     "subagent_update": {"agentName", "code", "file", "model", "presence", "provider", "status",
@@ -259,7 +259,7 @@ def test_the_declared_fields_are_the_ten_views() -> None:
     assert all(isinstance(fields, frozenset) for fields in VAF_LIVE_VIEW_FIELDS.values())
     assert set(VAF_LIVE_VIEW_FIELDS) <= VAF_LIVE_VIEW_TYPES
     assert set(VAF_LIVE_VIEW_FIELDS) == VAF_LIVE_VIEW_TYPES
-    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 73
+    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 74
     # Named boundary (progress.py docstring): not on the facade.
     assert not hasattr(vaf, "VAF_LIVE_VIEW_FIELDS")
     assert "VAF_LIVE_VIEW_FIELDS" not in vaf.__all__

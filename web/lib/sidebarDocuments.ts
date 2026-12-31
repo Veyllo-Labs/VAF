@@ -69,13 +69,56 @@ export function mergeDocuments(
     return [...merged, ...[...held.values()].filter(doc => !stored || !doc.saved)];
 }
 
-/** The documents of a chat that is opened again (`sidebar_documents_restored`). */
-export function restoreDocuments(contents: AnsweredDocument[]): DocumentViewerDocument[] {
-    return contents.map(entry => ({ ...answered(entry), saved: true }));
+/** What the page keeps of a chat's attachments. `unsent`: the list was changed while no message
+ *  could go out, so the chat still has the one before. A removal leaves no other trace: every
+ *  document that is left is `saved`. */
+export type DocumentPanel = { isOpen: boolean; documents: DocumentViewerDocument[]; unsent?: boolean };
+
+/** The panel after a `sidebar_documents_set`. */
+export function answeredPanel(
+    prev: DocumentPanel, contents: AnsweredDocument[], options: { stored?: boolean } = {},
+): DocumentPanel {
+    return {
+        isOpen: contents.length > 0 || prev.isOpen,
+        documents: mergeDocuments(prev.documents, contents, options),
+        unsent: false,
+    };
+}
+
+/** The panel of a chat that is opened again (`sidebar_documents_restored`): what the page holds
+ *  is newer, also when that is a list emptied while no message could go out. */
+export function restoredPanel(prev: DocumentPanel, contents: AnsweredDocument[]): DocumentPanel {
+    if (prev.documents.length > 0 || prev.unsent) return prev;
+    return { isOpen: true, documents: contents.map(entry => ({ ...answered(entry), saved: true })) };
+}
+
+/** Whether the server has to be told the list. `synced`: it was, since this chat was opened. */
+export function mustSend({ documents, unsent }: DocumentPanel, synced: boolean): boolean {
+    return !!unsent || (!synced && !documents.every(doc => doc.saved));
 }
 
 /** The `documents` of `set_sidebar_documents`: `data` only for one the chat does not have. */
 export function documentsToSend(documents: DocumentViewerDocument[]) {
     return documents.map(({ id, name, mimeType, data, saved }) => (
         saved ? { id, name, mimeType } : { id, name, mimeType, data }));
+}
+
+/** The id of a file opened from the disk: a digest of its path, then a random part. The first
+ *  tells that it is the same file, also after a reload; the second makes the document a new
+ *  one, because the file can hold something else by now. */
+export async function openedFileId(path: string): Promise<string> {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(path)));
+    const hex = Array.from(digest.slice(0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+    return `${OPENED}${hex}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+const OPENED = 'file-';
+
+/** The documents with one opened from the disk (its id from `openedFileId`): it takes the place
+ *  of the same file opened before, never that of another document with the same name. */
+export function withOpenedFile(
+    documents: DocumentViewerDocument[], opened: DocumentViewerDocument,
+): DocumentViewerDocument[] {
+    const file = opened.id.slice(0, OPENED.length + 33);
+    return [...documents.filter(doc => !doc.id.startsWith(file)), opened];
 }

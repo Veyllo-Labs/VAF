@@ -2245,7 +2245,7 @@ def test_the_page_reads_answer_codes_through_the_registry_and_says_a_refused_doc
 
 
 def test_a_refused_document_list_ends_its_chats_indexing_banner():
-    """Attaching sets the chat's banner to indexing before `set_sidebar_documents` goes out,
+    """Attaching sets the chat's banner to indexing as `set_sidebar_documents` goes out,
     and a refused list is never indexed, so no indexing event would end it: typing and closing
     the viewer stayed blocked until Stop. The refusal ends it for its own chat, also after a
     switch away (the frame passes the session filter), and the toast shows only on screen. One
@@ -2253,9 +2253,10 @@ def test_a_refused_document_list_ends_its_chats_indexing_banner():
     dropAttachmentIndexing call from the refusal branch - red; leave the frame out of the
     session filter - red; show the toast for another chat - red."""
     src = _page()
-    attach = _between(src, "setAttachmentIndexStatus(prev2 => ({ ...prev2, [currentSessionId]: 'indexing' }));",
-                      "sidebarDocsSyncedForSessionRef.current = currentSessionId;")
-    assert "type: 'set_sidebar_documents'," in attach
+    # Only a list that went out sets the banner: nothing would answer the other.
+    attach = _between(src, "const unsent = !sendSidebarDocuments(newList);", "return { ...prev")
+    assert "if (!unsent && currentSessionId) {" in attach
+    assert "setAttachmentIndexStatus(prev2 => ({ ...prev2, [currentSessionId]: 'indexing' }));" in attach
     denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {",
                       "\n                else if (")
     assert "const deniedSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';" in denied

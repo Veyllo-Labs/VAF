@@ -117,13 +117,17 @@ class LearnJobSpec:
     # (BaseTool identity key "request_origin"): every stored row carries it as
     # `metadata.origin`, so it is read back fenced (vaf/core/agent_origin.py).
     request_origin: Optional[str] = None
+    # The `id` of the chat attachment this learns, when it was started for one: the
+    # learn_state frames name it, because two attachments can have one name and the
+    # frames' `docName` is a title, not the file name.
+    document_id: str = ""
 
     def to_json(self) -> str:
         return json.dumps({
             "path": self.path, "document_title": self.document_title,
             "doc_tag": self.doc_tag, "resume": bool(self.resume),
             "force_relearn": bool(self.force_relearn), "source": self.source,
-            "request_origin": self.request_origin,
+            "request_origin": self.request_origin, "document_id": self.document_id,
         })
 
     @classmethod
@@ -135,7 +139,8 @@ class LearnJobSpec:
                    resume=bool(d.get("resume", True)),
                    force_relearn=bool(d.get("force_relearn", False)),
                    source=str(d.get("source") or "learn_document"),
-                   request_origin=(str(d["request_origin"]) if d.get("request_origin") else None))
+                   request_origin=(str(d["request_origin"]) if d.get("request_origin") else None),
+                   document_id=str(d.get("document_id") or ""))
 
 
 @dataclass
@@ -671,7 +676,7 @@ def run_learn_job(spec_json: str) -> str:
         # field names (its `progress` is Optional[int]; a string there is a
         # silent ValidationError that kills the run's whole bridge stream).
         publisher.publish(
-            {"docName": doc_name, "batch": int(done), "batchesTotal": int(total),
+            {"docId": spec.document_id, "docName": doc_name, "batch": int(done), "batchesTotal": int(total),
              "phase": "learning"},
             session_id=session_id or "")
 
@@ -687,7 +692,7 @@ def run_learn_job(spec_json: str) -> str:
                 cancel_cb=_cancel,
             )
         publisher.publish(
-            {"docName": doc_name, "docTag": outcome.doc_tag,
+            {"docId": spec.document_id, "docName": doc_name, "docTag": outcome.doc_tag,
              "batch": int(outcome.batches_done), "batchesTotal": int(outcome.batches_total),
              "phase": "done" if outcome.status == "complete" else outcome.status},
             session_id=session_id or "", force=True)

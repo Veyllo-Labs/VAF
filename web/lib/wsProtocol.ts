@@ -394,6 +394,7 @@ export const PAYLOAD_FIELDS = {
     learn_state: [
         'batch',
         'batchesTotal',
+        'docId',
         'docName',
         'docTag',
         'phase',
@@ -1016,6 +1017,7 @@ export type PayloadValueTypes = {
     learn_state: {
         batch: number;
         batchesTotal: number;
+        docId: string;
         docName: string;
         docTag: string;
         phase: string;

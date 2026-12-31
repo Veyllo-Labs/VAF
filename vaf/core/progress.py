@@ -197,7 +197,8 @@ VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
             "step": "int", "task": "str", "url": "str", "vision": "str",
         },
         "learn_state": {
-            "batch": "int", "batchesTotal": "int", "docName": "str", "docTag": "str",
+            "batch": "int", "batchesTotal": "int", "docId": "str", "docName": "str",
+            "docTag": "str",
             "phase": "str",
         },
         "browser_frame_update": {"frame": "str", "timestamp": "str", "url": "str"},

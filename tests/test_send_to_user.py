@@ -13,6 +13,7 @@ double-delivery dedup.
 """
 import io
 import os
+import threading
 import pytest
 from pathlib import Path
 from types import SimpleNamespace
@@ -381,10 +382,10 @@ def said(world, monkeypatch):  # noqa: F811
     from vaf.core import telegram_send
     from vaf.core.app_link import bridge
     out = SimpleNamespace(read=[], kept=[], world=world)
-    post, deliver = telegram_send.requests.post, bridge.deliver
+    post, deliver, me = telegram_send.requests.post, bridge.deliver, threading.current_thread()
 
     def posting(url, json=None, **kw):
-        if json and "recipient_id" not in json:
+        if json and "recipient_id" not in json and threading.current_thread() is me:
             out.read.append(json.get("text") or json.get("content"))
         return post(url, json=json, **kw)
 
@@ -404,6 +405,19 @@ def said(world, monkeypatch):  # noqa: F811
     out.push = lambda channel, text, path: _main_lane(world, channel, lambda: (
         mc.deliver_to_main_messenger(ALICE, "alice", text, file_path=str(path))))
     return out
+
+
+def test_only_this_tests_own_posts_are_read(said):  # noqa: F811
+    """A heartbeat another test left behind posts too. MUTATION: note every thread's post in
+    ``said`` - red."""
+    from vaf.core import telegram_send
+    post = lambda: telegram_send.requests.post("http://x", json={"client_id": "1", "text": "beat"})  # noqa: E731
+    thread = threading.Thread(target=post, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert said.read == []
+    post()
+    assert said.read == ["beat"]
 
 
 def _main_lane(w, channel, call):

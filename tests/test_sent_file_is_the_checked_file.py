@@ -66,7 +66,7 @@ class _World:
 
 @pytest.fixture
 def world(accounts, monkeypatch):  # noqa: F811
-    w = _World()
+    w, me = _World(), threading.current_thread()
     real_start, real_init = JudgedWalk.start, OutgoingFile.__init__
 
     def start(self):
@@ -90,8 +90,11 @@ def world(accounts, monkeypatch):  # noqa: F811
     monkeypatch.setattr("vaf.core.channel_message_store.append_message", lambda **_k: None)
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *_a, **_k: None)
 
-    # Telegram and Discord: one HTTP client
+    # Telegram and Discord: one HTTP client, the whole process's. A thread another test left behind
+    # (a heartbeat) posts and publishes too, and must not bring on a moment of this send.
     def post(url, json=None, data=None, files=None, headers=None, timeout=None):
+        if threading.current_thread() is not me:
+            return SimpleNamespace(ok=True, status_code=200, text="", json=dict)
         if not files:
             w.at("text")
             w.texts.append(url)
@@ -162,7 +165,8 @@ def world(accounts, monkeypatch):  # noqa: F811
     # the automation runner and the cloud folder
     monkeypatch.setattr(automation, "_resolve_username", lambda _s: "alice")
     monkeypatch.setattr(automation, "append_domain_log", lambda _d, line: w.log.append(line))
-    monkeypatch.setattr("vaf.core.agent_events.publish", lambda *_a, **_k: w.at("text"))
+    monkeypatch.setattr("vaf.core.agent_events.publish",
+                        lambda *_a, **_k: threading.current_thread() is me and w.at("text"))
     monkeypatch.setattr("vaf.core.agent_events.chat_in_view", lambda _s: "chat")
     monkeypatch.setattr(cloud_storage, "_get_cloud_accounts",
                         lambda _u: [{"provider": "google_drive", "account_id": "acct"}])
@@ -278,6 +282,29 @@ def test_every_lane_sends_the_file_under_its_name(accounts, world, lane, name): 
     LANES[lane](world, _pair(accounts, name))
     assert world.sent == [(name, MINE.encode())]
     assert len(world.handles) == 1 and world.handles[0].closed
+
+
+def test_a_thread_left_behind_brings_on_no_moment(accounts, world):  # noqa: F811
+    """One beat of the terminal's heartbeat, and one event, from a thread that is not the send's.
+    MUTATION: answer every thread alike in ``post``, or in ``publish`` - red."""
+    from vaf.cli.cmd.run import _heartbeat_loop
+    from vaf.core import agent_events
+
+    class Once(threading.Event):
+        def wait(self, timeout=None):
+            self.set()
+
+    def beat():
+        _heartbeat_loop(stop=Once())
+        agent_events.publish("anything")
+    path = _pair(accounts, "f.txt")
+    world.plan["text"] = [_swap(accounts, PLACES["a folder above"].format("f.txt"))]
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert world.plan and world.texts == []
+    LANES["main telegram"](world, path)
+    assert not world.plan and world.sent == [("f.txt", MINE.encode())]
 
 
 @pytest.mark.parametrize("place", PLACES)

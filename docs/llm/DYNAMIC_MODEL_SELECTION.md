@@ -34,11 +34,10 @@ Enter GOOGLE API key: [your key]
 | Success Found 12 models
 
 Select GOOGLE model (12 available):
-  > gemini-2.5-pro
-    gemini-2.5-flash
-    gemini-3.8-flash
-    gemini-2.5-flash-lite
-    gemini-3-flash-preview
+  > gemini-3.8-flash
+    gemini-3.6-flash
+    gemini-3.5-flash-lite
+    gemini-3.1-pro-preview
     gemini-2.5-flash-lite
     ...
     Keep current
@@ -51,7 +50,7 @@ In Settings menu:
 ```
 Settings Menu:
   🌐 AI Provider: GOOGLE
-  🤖 API Model: gemini-2.5-pro  ← New menu item!
+  🤖 API Model: gemini-3.8-flash  ← New menu item!
   🔧 Sub-Agent Provider: LOCAL (inherited)
   ─────────────────
   ...
@@ -75,7 +74,7 @@ GET https://api.openai.com/v1/models
 
 # Example: Google
 GET https://generativelanguage.googleapis.com/v1beta/models?key=...
-→ Returns: gemini-2.5-pro, gemini-2.5-flash, ...
+→ Returns: gemini-3.8-flash, gemini-3.5-flash-lite, ...
 ```
 
 ### Custom Model Support
@@ -85,8 +84,8 @@ New model released? Just enter the ID:
 Select Model:
   > Enter custom model ID
 
-Enter custom model ID: gpt-5.5
-✓ Model set to: gpt-5.5
+Enter custom model ID: gpt-5.4
+✓ Model set to: gpt-5.4
 ```
 
 A custom id has to be one VAF can drive. A listing can show models whose request shape
@@ -100,9 +99,9 @@ accepts them is unproven, so it is not offered until it is.
 Your current model is marked:
 ```
 Select Model:
-  ✓ gemini-2.5-pro (current)
-    gemini-2.5-flash
-    gemini-3.8-flash
+  ✓ gemini-3.8-flash (current)
+    gemini-3.5-flash-lite
+    gemini-2.5-flash-lite
     ...
 ```
 
@@ -175,7 +174,6 @@ Enter API key: sk-proj...
 - gpt-5.6-terra
 - gpt-5.6-luna
 - gpt-5.6-sol
-- gpt-4.1
 ```
 
 ### Example 2: Google with All Gemini Variants
@@ -186,13 +184,10 @@ vaf run → Settings → AI Provider → Google AI Studio
 Enter API key: AIza...
 
 # Models fetched from Google API:
-- gemini-2.5-pro
 - gemini-3.8-flash
-- gemini-3.1-flash-lite
-- gemini-2.5-flash
-- gemini-2.5-flash-lite
-- gemini-2.5-pro
-- gemini-3-flash-preview
+- gemini-3.6-flash
+- gemini-3.5-flash-lite
+- gemini-3.1-pro-preview
 - gemini-2.5-flash-lite
 ```
 
@@ -208,7 +203,7 @@ Enter API key: sk-or-...
 - anthropic/claude-opus-4.8
 - openai/gpt-5.6-terra
 - openai/gpt-5.6-luna
-- google/gemini-2.5-flash
+- google/gemini-3.5-flash-lite
 - meta-llama/llama-3.1-405b-instruct
 - mistralai/mistral-large
 - cohere/command-r-plus
@@ -226,7 +221,7 @@ No need to update VAF when providers release new models. Models are fetched dire
 Released today? Available today:
 ```
 # A model the catalog does not offer, but VAF can drive? Just:
-Settings → API Model → Enter custom model ID: gpt-5.5
+Settings → API Model → Enter custom model ID: gpt-5.4
 ```
 
 ### Discover Models You Didn't Know Existed
@@ -248,7 +243,7 @@ Only relevant models shown:
 
 ## Vision Model Fallback
 
-Some providers (notably DeepSeek) do not support image input. VAF lets you configure a separate **Vision Model** that is used automatically whenever the primary model cannot process images.
+Some models (for example DeepSeek's `deepseek-v4-pro`) do not support image input. VAF lets you configure a separate **Vision Model** that is used automatically whenever the primary model cannot process images.
 
 ### Configuration
 
@@ -263,10 +258,10 @@ Some providers (notably DeepSeek) do not support image input. VAF lets you confi
 
 1. User sends a message with an image attached.
 2. If the primary provider supports vision (Veyllo with `veyllo-chat`, Anthropic, Google, OpenAI with `gpt-5.6-terra`, etc.) → image is processed normally.
-3. If the primary provider **does not** support vision (e.g. DeepSeek) and a `vision_provider` is configured:
+3. If the primary model **does not** support vision (e.g. `deepseek-v4-pro`) and a `vision_provider` is configured:
    - VAF makes a short auxiliary call to the vision provider to analyse the image.
    - The description is injected into the message as `[Vision (provider/model): ...]`.
-   - The primary model (DeepSeek etc.) then answers based on the text description.
+   - The primary model then answers based on the text description.
 4. If no `vision_provider` is set, the main provider serves vision when it is vision-capable; otherwise the image degrades to an "automatic analysis is unavailable" marker (no hard error).
 
 ### Vision-capable providers
@@ -275,9 +270,9 @@ Some providers (notably DeepSeek) do not support image input. VAF lets you confi
 |----------|---------------|-------------------|
 | OpenAI | Yes | `gpt-5.6-terra` |
 | Anthropic | Yes, every current Claude model | `claude-sonnet-4-6` |
-| Google | Yes, all Gemini | `gemini-2.5-flash` |
+| Google | Yes, all Gemini | `gemini-3.5-flash-lite` |
 | OpenRouter | Yes, varies | `anthropic/claude-sonnet-4.6` (the OpenRouter default) |
-| DeepSeek | No | - |
+| DeepSeek | Yes, `deepseek-flash` only | `deepseek-flash` |
 | Local | Yes, via `vision_provider = local` (llama server + mmproj projector) | loaded GGUF |
 
 ### Image persistence in chat

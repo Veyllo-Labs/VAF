@@ -9,7 +9,7 @@ VAF now supports multiple AI providers through API integration, allowing you to 
 - **OpenAI** - GPT-4, GPT-4o, GPT-3.5-turbo
 - **Anthropic** - Claude Sonnet 4.6, Claude Opus 4.8, Claude Haiku 4.5 (native Messages API: tool use, streaming, adaptive thinking, prompt caching)
 - **DeepSeek** - DeepSeek V4 Flash, DeepSeek V4 Pro
-- **Google AI Studio** - Gemini 2.5 Flash/Pro, Gemini 3.5 Flash (native google-genai SDK: tool use, streaming, thinking)
+- **Google AI Studio** - Gemini 3.5 Flash-Lite, Gemini 3.8 Flash (native google-genai SDK: tool use, streaming, thinking)
 - **OpenRouter** - Multi-provider access (Claude, GPT-4, Llama, etc.)
 
 ## Configuration
@@ -74,7 +74,7 @@ Each provider has default models, but you can customize:
   "api_model_openai": "gpt-5.6-terra",
   "api_model_anthropic": "claude-sonnet-4-6",
   "api_model_deepseek": "deepseek-flash",
-  "api_model_google": "gemini-2.5-flash",
+  "api_model_google": "gemini-3.5-flash-lite",
   "api_model_openrouter": "anthropic/claude-sonnet-4.6"
 }
 ```
@@ -83,7 +83,7 @@ Each provider has default models, but you can customize:
 
 ### Single source of truth for provider models
 
-The per-provider default model, the static fallback list shown in the dropdown and the price of every model live in one place: the model catalog `vaf/core/model_catalog.py` (as of 2026-10-29). `PROVIDER_MODELS` in `vaf/core/config.py` is derived from it. To change a default, a fallback or a price, edit the catalog only - every Python call site reads it (`Config.get_default_model()` / `Config.get_fallback_models()`, `APIBackendManager`, the agent, the browser agent, the tools' `query_llm`, the spend estimate in `cost.py`), and the web UI reads it through `GET /api/provider-models` and `GET /api/usage/prices`. A deprecated model leaves the dropdown at once and stays priced; a saved config that names it moves to the catalog's successor on the provider's shutdown day (see [PROVIDER_MODES.md](PROVIDER_MODES.md), row "All API (model catalog and prices)").
+The per-provider default model, the static fallback list shown in the dropdown and the price of every model live in one place: the model catalog `vaf/core/model_catalog.py` (as of 2026-12-31). `PROVIDER_MODELS` in `vaf/core/config.py` is derived from it. To change a default, a fallback or a price, edit the catalog only - every Python call site reads it (`Config.get_default_model()` / `Config.get_fallback_models()`, `APIBackendManager`, the agent, the browser agent, the tools' `query_llm`, the spend estimate in `cost.py`), and the web UI reads it through `GET /api/provider-models` and `GET /api/usage/prices`. A deprecated model leaves the dropdown at once and stays priced; a saved config that names it moves to the catalog's successor on the provider's shutdown day (see [PROVIDER_MODES.md](PROVIDER_MODES.md), row "All API (model catalog and prices)").
 
 The dropdown is otherwise populated dynamically: when you enter an API key, VAF fetches the provider's live model list (`/v1/models`) and the live list takes precedence. The static fallback is used only when no key is set or the fetch fails (offline, rate limit). `local` is not in `PROVIDER_MODELS` - GGUF models are discovered from disk, not a fixed list.
 
@@ -197,7 +197,7 @@ Which model takes images is the `vision` flag of its catalog entry (`vaf/core/mo
 - **Anthropic** (every current Claude model) - converted to `source.base64` format
 - **Google** (Gemini 2.5 and 3.x) - converted to `Part.from_bytes` (inline_data) parts
 - **OpenRouter** - provider-dependent (model must support vision)
-- **DeepSeek** - VAF sends no images to DeepSeek. DeepSeek's pricing page now lists image input for `deepseek-flash`, but the image wire format has not been probed against VAF's requests, so the provider stays marked text-only (`vision_capable=False`). Use Anthropic or OpenAI for vision tasks.
+- **DeepSeek** - `deepseek-flash` takes images (OpenAI-style `image_url` parts). `deepseek-v4-pro` is text only, and `deepseek-auto` gets no images either, because it may send a turn to the pro model
 - **Local** (`vision_provider = "local"`): VAF's own llama-server is launched with the model's mmproj projector and sees images itself, no cloud. The projector is resolved by `backend.resolve_mmproj_for` (explicit `vision_local_mmproj` ref, else `mmproj-F16.gguf` from the model's known repo); vision activates on the next model (re)start. With an external OpenAI-compatible server (`local_api_url`, e.g. Ollama) the loaded model must support vision itself (e.g. `llava`).
 
 **How it works (default `vision_mode = "description_tool"`):** the main reasoning model is **text-only** - raw image bytes never enter its context. Vision is a separate, on-demand service.
@@ -323,8 +323,15 @@ ls -l ~/.vaf/config.json   # expect -rw------- (600)
 `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` are deprecated (OpenAI shuts them
 down on 2027-01-14) and no longer offered; a saved one keeps working until that day and
 then moves to `gpt-5.6-terra` (`gpt-5.6-luna` for the mini models). `gpt-4-turbo` was shut
-down on 2026-10-23 and moves to `gpt-5.6-sol`. The `gpt-6` family is priced in the usage
+down on 2026-10-23 and moves to `gpt-5.6-sol`. `o3`, `gpt-5` and `gpt-5-pro` were shut down
+on 2026-12-11 and move to `gpt-5.6-terra`, `gpt-5-mini` and `gpt-5-nano` to `gpt-5.6-luna`.
+`gpt-5.1` and `gpt-5.4-nano` end on 2027-04-01. The `gpt-6` family is priced in the usage
 comparison but not offered yet: VAF's request shape for it is unproven.
+
+The context window VAF counts with for `gpt-5.6` and `gpt-6` is 922,000 tokens, the largest
+input of their 1,050,000 token window. OpenAI bills a request above 272,000 input tokens at
+the long tier (double input). With the default `context_compress_tokens` (45,000) a chat never
+gets there; with `0` it can.
 
 Reasoning models (`o1`/`o3`/`o4` series, `gpt-5`) are supported. VAF detects them and
 adjusts the request automatically: it sends `max_completion_tokens` instead of `max_tokens`
@@ -361,6 +368,10 @@ coder, which talks raw HTTP.
 - `claude-opus-4-8` - Most capable Opus model, for demanding agentic work
 - `claude-haiku-4-5` - Fast, cheaper, for simple tasks
 
+`claude-sonnet-4-5` was retired by Anthropic on 2026-11-30 and moves to `claude-sonnet-4-6`;
+`claude-opus-4-5` moves to `claude-opus-4-8` on 2027-01-22. The Claude 5 models are priced in
+the usage comparison but not offered yet: they refuse a request field VAF still sends.
+
 VAF calls Anthropic through the native Messages API (official SDK): tool use, streaming,
 and adaptive thinking. Two optional config flags (`~/.vaf/config.json`):
 
@@ -387,19 +398,20 @@ Retired names move to `deepseek-flash` when the config loads: `deepseek-v4-flash
 
 **Get API Key:** https://platform.deepseek.com/
 
-**Note:** VAF sends no images to DeepSeek (see Vision / Image Input above). Use Anthropic or OpenAI for vision tasks.
+**Note:** only `deepseek-flash` takes images (see Vision / Image Input above).
 
 ### Google AI Studio
 
 **Models:**
-- `gemini-2.5-flash` - Best price-performance, 1M context (recommended, default)
-- `gemini-2.5-pro` - Deep reasoning
-- `gemini-2.5-flash-lite` - Fastest, most budget-friendly
-- `gemini-3.8-flash` - Google's current flash model
-- `gemini-3.5-flash-lite` - Google's current budget model
+- `gemini-3.5-flash-lite` - Fast and cheap, 1M context (recommended, default)
+- `gemini-3.8-flash` - More capable, 1M context
+- `gemini-2.5-flash-lite` - The cheapest; Google limits it to projects that used a 2.5 model
+  before
 
-Google limits the 2.5 models to projects that used them before and points new projects
-at 3.5 Flash-Lite or 3.8 Flash. `gemini-3.5-flash` and `gemini-3.7-flash` are routed by
+Google shut `gemini-2.5-flash` and `gemini-2.5-pro` down on 2026-12-01 and answers them with
+`gemini-3.5-flash-lite` and `gemini-3.8-flash`; a saved one moves there on load. The Gemini 4
+models and `gemini-helium` are priced in the usage comparison but not offered yet: VAF's
+request shape for them is unproven. `gemini-3.5-flash` and `gemini-3.7-flash` are routed by
 Google to `gemini-3.6-flash` and `gemini-3.8-flash`; a saved one moves there on load.
 
 VAF uses the native **google-genai** SDK (the deprecated `google-generativeai` package
@@ -410,8 +422,7 @@ config flag (`~/.vaf/config.json`):
 | :--- | :--- | :--- |
 | `google_thinking` | `true` | Surface model reasoning on thinking-capable models (Gemini 2.5/3.x), shown wrapped in `<think>…</think>` like DeepSeek. Set `false` to hide it. |
 
-**Note:** Gemini 1.5 models are retired (return 404) and `gemini-2.0-flash` is being
-shut down - use the 2.5/3.x models above.
+**Note:** Gemini 1.5 and 2.0 models are retired - use the models above.
 
 **Get API Key:** https://makersuite.google.com/app/apikey
 
@@ -421,7 +432,7 @@ shut down - use the 2.5/3.x models above.
 
 **Popular Models** (OpenRouter uses dotted ids, e.g. `claude-sonnet-4.6`):
 - `anthropic/claude-sonnet-4.6`
-- `google/gemini-2.5-flash`
+- `google/gemini-3.5-flash-lite`
 - `anthropic/claude-haiku-4.5`
 - `meta-llama/llama-3.1-405b-instruct`
 

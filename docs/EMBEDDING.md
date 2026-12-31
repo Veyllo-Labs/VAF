@@ -706,6 +706,10 @@ chain could never find a key while this page said "pass your key". Your dict is 
 the highest-precedence source, above anything stored on the machine, and a later
 provider switch cannot substitute the machine's value for yours.
 
+A model id in this dict is sent as you wrote it. VAF moves a model its provider has shut down to
+the successor only in the saved machine configuration, so follow your provider's shutdown dates
+yourself, or leave `api_model_<provider>` out: each VAF release brings a current default.
+
 Two consequences worth knowing before you rely on it:
 
 - **A provider key arms every capability that uses that provider.** Passing

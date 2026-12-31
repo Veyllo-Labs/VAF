@@ -107,12 +107,12 @@ Default API models (from `Config.PROVIDER_MODELS`, derived from the model catalo
 | openai | `gpt-5.6-terra` |
 | anthropic | `claude-sonnet-4-6` |
 | deepseek | `deepseek-flash` |
-| google | `gemini-2.5-flash` |
+| google | `gemini-3.5-flash-lite` |
 | openrouter | `anthropic/claude-sonnet-4.6` |
 
 A saved model id that its provider has retired is moved to the catalog's successor
 when the config loads, and written back: at once for an id already shut down
-(`gpt-4-turbo`, `deepseek-v4-flash`, `deepseek-chat`), on the shutdown day for one
+(`gemini-2.5-flash`, `gpt-4-turbo`, `deepseek-chat`), on the shutdown day for one
 that still answers (`gpt-4o` moves to `gpt-5.6-terra` on 2027-01-14). This covers
 every `api_model_*` key plus `subagent_model`, `thinking_model`, `vision_model`,
 `browser_agent_model`, `voice_agent_model` and `failover_backup_model`, and only for

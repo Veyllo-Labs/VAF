@@ -108,7 +108,7 @@ def test_defaults_are_pinned():
         "openai": "gpt-5.6-terra",
         "anthropic": "claude-sonnet-4-6",
         "deepseek": "deepseek-flash",
-        "google": "gemini-2.5-flash",
+        "google": "gemini-3.5-flash-lite",
         "openrouter": "anthropic/claude-sonnet-4.6",
         "veyllo": "veyllo-chat",
     }
@@ -117,6 +117,104 @@ def test_defaults_are_pinned():
 
 
 # ── AC4: everything a user can pick has a price ───────────────────────────────
+
+# The provider's own numbers, typed from its price page on 2026-12-31 and not read back
+# from the table: input, output, cached input, long tier (from, input, output).
+_L = 272_000
+_PRICES = {
+    "gpt-6.3-astra": (8, 40, 0.40, _L, 16, 60),
+    "gpt-6.2-astra": (8, 40, 0.40, _L, 16, 60),
+    "gpt-6.2-sol": (2, 10, 0.10, _L, 4, 15),
+    "gpt-6.1-terra": (1, 5, 0.05, _L, 2, 7.50),
+    "gpt-6-sol": (2, 10, 0.20, _L, 4, 15),
+    "gpt-6-luna": (0.10, 0.50, 0.01, _L, 0.20, 0.75),
+    "gpt-6-astra": (10, 50, 1.00, _L, 20, 75),
+    "gpt-6.1-sol": (2, 10, 0.10, _L, 4, 15),
+    "gpt-5.6-sol": (5, 30, 0.50, _L, 10, 45),
+    "gpt-5.6-terra": (2, 12, 0.20, _L, 4, 18),
+    "gpt-5.6-luna": (0.20, 1.20, 0.02, _L, 0.40, 1.80),
+    "gpt-5.5": (5, 30, 0.50, _L, 10, 45),
+    "gpt-5.4": (2.50, 15, 0.25, _L, 5, 22.50),
+    "gpt-5.4-mini": (0.75, 4.50, 0.075, None, None, None),
+    "gpt-5.4-nano": (0.20, 1.25, 0.02, None, None, None),
+    "gpt-5.2": (1.75, 14, 0.175, None, None, None),
+    "gpt-5.1": (1.25, 10, 0.125, None, None, None),
+    "gpt-4.1": (2, 8, 0.50, None, None, None),
+    "gpt-4.1-mini": (0.40, 1.60, 0.10, None, None, None),
+    "gpt-4o": (2.50, 10, 1.25, None, None, None),
+    "gpt-4o-mini": (0.15, 0.60, 0.075, None, None, None),
+    "claude-opus-4-1": (15, 75, 1.50, None, None, None),
+    "claude-fable-5-2": (8, 40, 0.20, None, None, None),
+    "claude-mythos-5-2": (8, 40, 0.20, None, None, None),
+    "claude-fable-5-1": (10, 50, 0.25, None, None, None),
+    "claude-mythos-5-1": (10, 50, 0.25, None, None, None),
+    "claude-fable-5": (10, 50, 1.00, None, None, None),
+    "claude-mythos-5": (10, 50, 1.00, None, None, None),
+    "claude-opus-5-6": (4, 20, 0.20, None, None, None),
+    "claude-opus-5-5": (4, 20, 0.20, None, None, None),
+    "claude-opus-5": (5, 25, 0.50, None, None, None),
+    "claude-opus-4-8": (5, 25, 0.50, None, None, None),
+    "claude-opus-4-7": (5, 25, 0.50, None, None, None),
+    "claude-opus-4-6": (5, 25, 0.50, None, None, None),
+    "claude-opus-4-5": (5, 25, 0.50, None, None, None),
+    "claude-sonnet-5-6": (2, 10, 0.10, None, None, None),
+    "claude-sonnet-5-5": (2, 10, 0.10, None, None, None),
+    "claude-sonnet-5": (2, 10, 0.20, None, None, None),
+    "claude-sonnet-4-6": (3, 15, 0.30, None, None, None),
+    "claude-sonnet-4-5": (3, 15, 0.30, None, None, None),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 100_000, 0.50, 2.50),
+    "claude-haiku-4-5": (1, 5, 0.10, None, None, None),
+    "gemini-4-carbon": (4, 20, 0.20, None, None, None),
+    "gemini-4-argon": (4, 20, 0.20, None, None, None),
+    "gemini-4-neon": (3, 15, 0.15, None, None, None),
+    "gemini-helium": (1.50, 7.50, 0.075, None, None, None),
+    "gemini-4-hydrogen": (1.50, 7.50, 0.075, None, None, None),
+    "gemini-3.8-flash": (1.50, 7.50, 0.15, None, None, None),
+    "gemini-3.6-flash": (1.50, 7.50, 0.15, None, None, None),
+    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03, None, None, None),
+    "gemini-3.1-pro-preview": (2, 12, 0.20, 200_000, 4, 18),
+    "gemini-2.5-flash-lite": (0.10, 0.40, 0.01, None, None, None),
+    "gemini-2.5-flash": (0.30, 2.50, 0.03, None, None, None),
+    "gemini-2.5-pro": (1.25, 10, 0.125, 200_000, 2.50, 15),
+    "deepseek-flash": (0.30, 1.20, 0.006, None, None, None),
+    "deepseek-v4-pro": (1.32, 3.96, 0.044, None, None, None),
+    "deepseek/deepseek-v4-pro": (1.30, 2.60, 0.10, None, None, None),
+    "veyllo-chat": (0.90, 1.90, None, None, None, None),
+    "veyllo-vision": (3.45, 20.70, None, None, None, None),
+}
+
+
+@pytest.mark.parametrize("model", sorted(_PRICES))
+def test_prices_are_the_ones_on_the_providers_page(model):
+    """MUTATION: gpt-5.6-sol back to 4/20 (its spend was shown a third too low)."""
+    e = mc.find_model(model)[1]
+    assert e.id == model
+    assert (e.input, e.output, e.cached_input,
+            e.long_context_from, e.long_input, e.long_output) == _PRICES[model]
+
+
+def test_every_priced_id_still_sold_is_in_the_pinned_table():
+    """A new row needs its page number too. MUTATION: drop a row of _PRICES. Left out: ids
+    that no price page lists any more, whose last known price stays for old ledgers."""
+    gone = {"gpt-4-turbo", "o3", "deepseek-v4-flash", "gemini-3.5-flash", "gemini-3.7-flash",
+            "gemini-3.1-pro"}
+    assert set(mc.flat_prices()) - gone == set(_PRICES)
+
+
+@pytest.mark.parametrize("model,window", [
+    ("gpt-5.6-terra", 922_000), ("gpt-6-luna", 922_000), ("gpt-6.3-astra", 922_000),
+    ("claude-sonnet-5-6", 1_000_000), ("claude-opus-5-6", 1_000_000),
+    ("claude-haiku-5-5", 1_000_000), ("claude-haiku-4-5", 200_000),
+    ("claude-sonnet-4-6", 1_000_000), ("gemini-3.5-flash-lite", 1_048_576),
+    ("anthropic/claude-sonnet-4.6", 1_000_000),
+])
+def test_the_context_window_of_each_family(model, window):
+    """For OpenAI it is the largest INPUT of the 1,050,000 window: that is what a history
+    is held against. MUTATION: drop the `gpt-6` row of _CTX_TABLE."""
+    from vaf.core.api_backend import APIBackendManager
+
+    assert APIBackendManager.static_context_window(model) == window
+
 
 def _offered():
     for p, info in Config.PROVIDER_MODELS.items():
@@ -234,11 +332,15 @@ def test_a_vendors_cache_discount_applies_only_where_the_vendor_rate_is_billed()
     assert direct.usd == pytest.approx(0.20 / 10)
 
 
-def test_an_openrouter_rate_above_the_vendor_rate_is_billed_as_openrouter_publishes_it():
-    """OpenRouter serves deepseek-v4-pro through third-party hosts at an input
-    price above DeepSeek's own; the vendor entry would under-count it."""
+def test_openrouters_own_rate_is_billed_where_it_differs_from_the_vendors():
+    """OpenRouter serves deepseek-v4-pro through third-party hosts at its own rate.
+    Its cached price is above DeepSeek's, so the vendor entry would under-count it.
+    MUTATION: drop the three prices of the OpenRouter entry."""
     got = estimate_cost("openrouter", "deepseek/deepseek-v4-pro", 1_000_000, 0)
-    assert got.cost_known and got.usd == 1.60
+    assert got.cost_known and got.usd == 1.30
+    cached = estimate_cost("openrouter", "deepseek/deepseek-v4-pro", 1_000_000, 0,
+                           cache=cache_usage(1_000_000, 0, in_input=True))
+    assert cached.usd == pytest.approx(0.10)
 
 
 # ── AC7: the model's own cache rate ───────────────────────────────────────────
@@ -318,7 +420,7 @@ def test_the_catalog_entry_decides_before_the_family_rule(monkeypatch):
     ("openai", "gpt-3.5-turbo", False),
     ("openai", "gpt-4o-audio-preview", True),    # the gpt-4o family, as before
     ("openai", "gpt-4.5-preview", True),
-    ("openai", "gpt-5.5", True),
+    ("openai", "gpt-5.3", True),
     ("openai", "o4-mini", True),
     ("openai", "o3-mini", False),                # text only on OpenAI's model page
     ("openai", "o3-mini-2025-01-31", False),
@@ -332,7 +434,7 @@ def test_the_catalog_entry_decides_before_the_family_rule(monkeypatch):
     ("openrouter", "anthropic/claude-instant-1", False),
     ("openrouter", "openai/gpt-4", False),
     ("openrouter", "anthropic/claude-3.5-sonnet", True),
-    ("openrouter", "anthropic/claude-sonnet-4.5", True),
+    ("openrouter", "anthropic/claude-sonnet-4", True),
     ("openrouter", "openai/o3-pro", True),
     ("openrouter", "meta-llama/llama-3.1-405b-instruct", False),
 ])
@@ -523,6 +625,36 @@ def test_config_load_moves_a_deprecated_id_on_its_shutdown_day(monkeypatch, tmp_
     loaded, raw = _load_with(monkeypatch, tmp_path, {"api_model_openai": "gpt-4o"},
                              dt.date(2027, 1, 14))
     assert loaded["api_model_openai"] == raw["api_model_openai"] == "gpt-5.6-terra"
+
+
+@pytest.mark.parametrize("key,saved,day,target", [
+    ("api_model_google", "gemini-2.5-flash", dt.date(2026, 12, 1), "gemini-3.5-flash-lite"),
+    ("api_model_google", "gemini-2.5-pro", dt.date(2026, 12, 1), "gemini-3.8-flash"),
+    ("api_model_anthropic", "claude-sonnet-4-5", dt.date(2026, 11, 30), "claude-sonnet-4-6"),
+    ("api_model_anthropic", "claude-sonnet-4-5-20250929", dt.date(2026, 11, 30),
+     "claude-sonnet-4-6"),
+    ("api_model_openai", "gpt-4o", dt.date(2027, 1, 14), "gpt-5.6-terra"),
+    ("api_model_openai", "gpt-5.1", dt.date(2027, 4, 1), "gpt-5.6-terra"),
+])
+def test_a_saved_model_moves_on_its_shutdown_day_and_not_before(
+        monkeypatch, tmp_path, key, saved, day, target):
+    """MUTATION: remove the shutdown_on of gemini-2.5-flash, or the `bare` lookup in
+    migration_target (Anthropic's own models list hands out the dated spelling)."""
+    before, raw = _load_with(monkeypatch, tmp_path, {key: saved}, day - dt.timedelta(days=1))
+    assert before[key] == raw[key] == saved
+    after, raw = _load_with(monkeypatch, tmp_path, {key: saved}, day)
+    assert after[key] == raw[key] == target
+
+
+def test_saved_models_without_a_known_price_move_too(monkeypatch, tmp_path):
+    """Shut down and off the price page. MUTATION: drop the migrations of OpenAI or of
+    OpenRouter."""
+    for key, saved, target in [
+            ("api_model_openai", "gpt-5", "gpt-5.6-terra"),
+            ("api_model_openai", "gpt-5-mini", "gpt-5.6-luna"),
+            ("api_model_openrouter", "google/gemini-2.5-flash", "google/gemini-3.5-flash-lite")]:
+        loaded, raw = _load_with(monkeypatch, tmp_path, {key: saved}, dt.date(2026, 12, 31))
+        assert loaded[key] == raw[key] == target
 
 
 def test_config_load_does_not_write_a_default_into_a_sparse_file(monkeypatch, tmp_path):

@@ -43,7 +43,7 @@ ALL_FAMILY_KEYS = LANE_KEYS + ("vision_local_mmproj", "vision_mode",
 # What an admin chose: models of the named providers, so the foreign-lane reset leaves
 # them alone.
 ADMIN_CHOICE = {"provider": "openai", "vision_provider": "google",
-                "vision_model": "gemini-2.5-flash", "browser_agent_provider": "openai",
+                "vision_model": "gemini-3.8-flash", "browser_agent_provider": "openai",
                 "browser_agent_model": "gpt-5.6-terra", "tts_auto_speak": False}
 HOSTILE = {"vision_provider": "openrouter", "vision_model": "openrouter/auto",
            "browser_agent_provider": "openrouter", "browser_agent_model": "openrouter/auto",

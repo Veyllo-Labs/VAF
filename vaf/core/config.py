@@ -191,7 +191,7 @@ class Config:
         "vision_provider": "",   # "veyllo"/"google"/"openai"/"anthropic"/"openrouter", or "local":
                                  # the llama server is launched with the model's mmproj projector
                                  # (backend.resolve_mmproj_for) and sees images itself.
-        "vision_model": "",      # e.g. "gemini-2.5-flash", "gpt-5.6-terra"; empty = provider default
+        "vision_model": "",      # e.g. "gemini-3.8-flash", "gpt-5.6-terra"; empty = provider default
         # Local vision projector ref "owner/repo/file.gguf"; empty = derived from the
         # model's known repo (mmproj-F16.gguf). Admin-only: it is a server LAUNCH argument.
         "vision_local_mmproj": "",

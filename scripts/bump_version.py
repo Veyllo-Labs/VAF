@@ -4,8 +4,12 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """
 Simple script to bump the version number in vaf/version.py
-Usage: python scripts/bump_version.py [major|minor|patch|x.y.z]
+Usage: python scripts/bump_version.py [major|minor|patch|x.y.z|--check]
+
+Every run also says when the model catalog (vaf/core/model_catalog.py) needs a look
+before a release. `--check` does only that and leaves the version alone.
 """
+import datetime
 import sys
 import re
 from pathlib import Path
@@ -15,6 +19,41 @@ from pathlib import Path
 # on a piped or CI invocation.
 from vaf.core.console import force_utf8_streams
 force_utf8_streams()
+
+CATALOG_MAX_AGE_DAYS = 30
+
+
+def catalog_warnings(today):
+    """What is stale in the model catalog on that day, one sentence each.
+
+    A warning in this script, not a test: a test that turns red by the calendar breaks
+    unrelated work, and nobody but the person preparing a release can act on it.
+    """
+    from vaf.core import model_catalog as mc
+    found = []
+    age = (today - datetime.date.fromisoformat(mc.CATALOG_AS_OF)).days
+    if age > CATALOG_MAX_AGE_DAYS:
+        found.append(f"The model prices were last checked on {mc.CATALOG_AS_OF}, {age} days ago.")
+    for prov in mc.CATALOG.values():
+        for entry in prov.models:
+            if not entry.shutdown_on or not (entry.offered or entry.id == prov.default):
+                continue
+            left = (datetime.date.fromisoformat(entry.shutdown_on) - today).days
+            if left <= CATALOG_MAX_AGE_DAYS:
+                when = "was" if left < 0 else "is"
+                found.append(f"{prov.label} model {entry.id} is offered, but its shutdown "
+                             f"{when} on {entry.shutdown_on}.")
+    return found
+
+
+def print_catalog_warnings():
+    found = catalog_warnings(datetime.date.today())
+    for line in found:
+        print(f"Warning: {line}")
+    if found:
+        print("Check vaf/core/model_catalog.py against the pages it names before the release.")
+    return found
+
 
 def bump_version(part, current_version):
     major, minor, patch = map(int, current_version.split('.'))
@@ -27,6 +66,12 @@ def bump_version(part, current_version):
     return current_version
 
 def main():
+    found = print_catalog_warnings()
+    if sys.argv[1:] == ["--check"]:
+        if not found:
+            print("The model catalog is up to date.")
+        return
+
     root_dir = Path(__file__).parent.parent
     version_file = root_dir / "vaf" / "version.py"
     
@@ -54,7 +99,7 @@ def main():
             new_version = arg
         else:
             print(f"Invalid argument: {arg}")
-            print("Usage: python scripts/bump_version.py [major|minor|patch|x.y.z]")
+            print("Usage: python scripts/bump_version.py [major|minor|patch|x.y.z|--check]")
             sys.exit(1)
     else:
         # Interactive mode

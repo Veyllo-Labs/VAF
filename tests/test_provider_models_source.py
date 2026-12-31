@@ -59,7 +59,9 @@ def test_no_retired_models_in_source():
     for retired in ("claude-3-5-sonnet-20241022", "claude-3-opus-20240229",
                     "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash",
                     "gpt-4-turbo", "gpt-4o", "gpt-4o-mini", "deepseek-v4-flash",
-                    "deepseek-chat", "gemini-3.5-flash", "gemini-3.7-flash"):
+                    "deepseek-chat", "gemini-3.5-flash", "gemini-3.7-flash",
+                    "gemini-2.5-flash", "gemini-2.5-pro", "gemini-4-argon",
+                    "claude-sonnet-4-5", "gpt-5-mini", "google/gemini-2.5-flash"):
         assert retired not in flat.split(), f"retired model {retired} leaked into PROVIDER_MODELS"
 
 
@@ -68,5 +70,5 @@ def test_provider_models_endpoint_returns_source():
     from vaf.api.config_routes import get_provider_models
     result = asyncio.run(get_provider_models())
     assert result == Config.PROVIDER_MODELS
-    assert result["google"]["default"] == "gemini-2.5-flash"
+    assert result["google"]["default"] == "gemini-3.5-flash-lite"
     assert result["openai"]["default"] == "gpt-5.6-terra"

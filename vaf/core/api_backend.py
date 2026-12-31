@@ -2122,10 +2122,16 @@ class APIBackendManager:
         ("o1",              200_000),
         ("o3",              200_000),
         ("o4",              200_000),
-        # Anthropic — Claude 4 family (Sonnet/Opus/Fable/Mythos) is 1M; Haiku 4.5 + legacy 3.x = 200K
+        # The largest INPUT of the 1,050,000 window, which is what a history is held against.
+        ("gpt-5.6",         922_000),
+        ("gpt-6",           922_000),
+        # Anthropic: Sonnet/Opus 4, every Claude 5, Fable and Mythos are 1M; Haiku 4.5 + legacy 3.x = 200K
         ("claude-haiku-4",  200_000),
         ("claude-sonnet-4",1_000_000),
         ("claude-opus-4",  1_000_000),
+        ("claude-sonnet-5",1_000_000),
+        ("claude-opus-5",  1_000_000),
+        ("claude-haiku-5", 1_000_000),
         ("claude-fable",   1_000_000),
         ("claude-mythos",  1_000_000),
         ("claude",          200_000),

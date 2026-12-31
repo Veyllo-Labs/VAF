@@ -183,6 +183,7 @@ postgresql://vaf:vaf_dev_secret@localhost:5432/vaf_memory
 
 ```bash
 python scripts/bump_version.py
+python scripts/bump_version.py --check   # only says whether the model catalog needs a look
 ```
 
 ### Fix Windows venv

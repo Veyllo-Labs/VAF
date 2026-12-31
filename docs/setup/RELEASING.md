@@ -247,6 +247,10 @@ earlier versions read them.
    `tests/test_json_validity.py::test_npm_manifest_agrees_with_its_lockfile`
    fails when the manifest and its lock disagree, so a forgotten lock is caught
    locally rather than in CI.
+   Then run `venv/bin/python scripts/bump_version.py --check`. It changes nothing and warns when
+   the model prices were last checked more than 30 days ago, or when a model VAF offers is past
+   or within 30 days of its shutdown. On a warning, compare `vaf/core/model_catalog.py` with the
+   pages its docstring names before the release goes out.
    A fourth place is not a version but moves with one: `web/lib/changelog.ts`
    needs an entry whose `version` matches the new full version exactly, or the
    in-app "what's new" announcement still describes the previous release.

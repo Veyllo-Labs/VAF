@@ -25,15 +25,16 @@ request shapes, and the estimate is an upper bound on what it does send.
 
 ``cached_input`` is the provider's own cache-read rate for that model, because
 the fraction differs by model generation (OpenAI 0.5x on gpt-4o, 0.1x on
-gpt-5.6; Anthropic 0.1x, 0.05x on the 5.5 models, 0.025x on 5.1). ``None``
+gpt-5.6, 0.05x from gpt-6.1 on; Anthropic 0.1x, 0.05x on Opus and Sonnet from
+5.5 on, 0.025x on Fable and Mythos from 5.1 on). ``None``
 means the provider's ``cache_read_multiplier`` applies; a provider without one
 (Veyllo publishes no cached rate) bills cached tokens at the full input rate.
 ``long_context_from`` is the prompt size ABOVE which the provider bills the
 whole call at ``long_input``/``long_output``; the cached rate scales with it.
 
-A model id leaves the dropdown once the provider deprecates it, but stays
-priced (``legacy``) so the history of a ledger is not repriced at the unknown
-rate. ``shutdown_on`` is the provider's announced shutdown day; on and after
+A model id leaves the dropdown once the provider deprecates it, and the panel
+once a newer model took its place, but it stays priced (``legacy``) so the
+history of a ledger is not repriced at the unknown rate. ``shutdown_on`` is the provider's announced shutdown day; on and after
 it, ``migration_target`` moves a saved config value to ``replaced_by``.
 Replacements are models VAF can drive today, which is why the provider's own
 recommendation is not always the one carried here.
@@ -75,7 +76,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional, Tuple
 
-CATALOG_AS_OF = "2026-10-29"
+CATALOG_AS_OF = "2026-12-31"
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ class ProviderCatalog:
 _OPENAI = ProviderCatalog(
     name="openai", label="OpenAI", currency="USD", default="gpt-5.6-terra",
     source_url="https://platform.openai.com/docs/pricing.md",
-    checked_on="2026-10-29",
+    checked_on="2026-12-31",
     # Fallback only: every entry carries its own cached rate. The write premium is
     # the 30-minute rate, 1.25x on every model that lists one.
     cache_read_multiplier=0.10, cache_write_multiplier=1.25,
@@ -138,15 +139,33 @@ _OPENAI = ProviderCatalog(
                    vision=True, offered=True),
         ModelEntry("gpt-5.6-luna", 0.20, 1.20, 0.02, 272_000, 0.40, 1.80,
                    vision=True, offered=True),
-        ModelEntry("gpt-5.6-sol", 4.00, 20.00, 0.40, 272_000, 8.00, 30.00,
+        ModelEntry("gpt-5.6-sol", 5.00, 30.00, 0.50, 272_000, 10.00, 45.00,
                    vision=True, offered=True),
         # Priced for the panel, not offered: VAF's request shape for gpt-6 is
         # unproven (openai_is_reasoning_model matches gpt-5 only).
-        ModelEntry("gpt-6-astra", 10.00, 50.00, 1.00, 272_000, 20.00, 75.00, vision=True),
-        ModelEntry("gpt-6.1-sol", 2.00, 10.00, 0.10, 272_000, 4.00, 15.00, vision=True),
+        ModelEntry("gpt-6.3-astra", 8.00, 40.00, 0.40, 272_000, 16.00, 60.00, vision=True),
+        ModelEntry("gpt-6.2-astra", 8.00, 40.00, 0.40, 272_000, 16.00, 60.00, vision=True),
+        ModelEntry("gpt-6.2-sol", 2.00, 10.00, 0.10, 272_000, 4.00, 15.00, vision=True),
         ModelEntry("gpt-6.1-terra", 1.00, 5.00, 0.05, 272_000, 2.00, 7.50, vision=True),
         ModelEntry("gpt-6-sol", 2.00, 10.00, 0.20, 272_000, 4.00, 15.00, vision=True),
         ModelEntry("gpt-6-luna", 0.10, 0.50, 0.01, 272_000, 0.20, 0.75, vision=True),
+        # Still served, superseded by a newer model of the same size.
+        ModelEntry("gpt-6-astra", 10.00, 50.00, 1.00, 272_000, 20.00, 75.00,
+                   vision=True, legacy=True),
+        ModelEntry("gpt-6.1-sol", 2.00, 10.00, 0.10, 272_000, 4.00, 15.00,
+                   vision=True, legacy=True),
+        ModelEntry("gpt-5.5", 5.00, 30.00, 0.50, 272_000, 10.00, 45.00,
+                   vision=True, legacy=True),
+        ModelEntry("gpt-5.4", 2.50, 15.00, 0.25, 272_000, 5.00, 22.50,
+                   vision=True, legacy=True),
+        ModelEntry("gpt-5.4-mini", 0.75, 4.50, 0.075, vision=True, legacy=True),
+        ModelEntry("gpt-5.4-nano", 0.20, 1.25, 0.02, vision=True, legacy=True,
+                   shutdown_on="2027-04-01", replaced_by="gpt-5.6-luna",
+                   note="deprecated 2026-10-01"),
+        ModelEntry("gpt-5.2", 1.75, 14.00, 0.175, vision=True, legacy=True),
+        ModelEntry("gpt-5.1", 1.25, 10.00, 0.125, vision=True, legacy=True,
+                   shutdown_on="2027-04-01", replaced_by="gpt-5.6-terra",
+                   note="deprecated 2026-10-01"),
         # OpenAI recommends gpt-6-luna for the four below; gpt-5.6 is what VAF drives.
         ModelEntry("gpt-4o", 2.50, 10.00, 1.25, vision=True, legacy=True,
                    shutdown_on="2027-01-14", replaced_by="gpt-5.6-terra",
@@ -165,15 +184,22 @@ _OPENAI = ProviderCatalog(
                    shutdown_on="2026-10-23", replaced_by="gpt-5.6-sol",
                    note="OpenAI's own substitute"),
         ModelEntry("o3", 2.00, 8.00, 0.50, vision=True, legacy=True,
-                   shutdown_on="2026-12-11", replaced_by="gpt-5.6-sol",
-                   note="deprecated 2026-06-11"),
+                   shutdown_on="2026-12-11", replaced_by="gpt-5.6-terra",
+                   note="the gpt-5.6 model at o3's own price level"),
     ),
+    # Shut down 2026-12-11, no longer on the pricing page.
+    migrations={
+        "gpt-5": "gpt-5.6-terra",
+        "gpt-5-pro": "gpt-5.6-terra",
+        "gpt-5-mini": "gpt-5.6-luna",
+        "gpt-5-nano": "gpt-5.6-luna",
+    },
 )
 
 _ANTHROPIC = ProviderCatalog(
     name="anthropic", label="Anthropic", currency="USD", default="claude-sonnet-4-6",
     source_url="https://platform.claude.com/docs/en/about-claude/pricing.md",
-    checked_on="2026-10-29",
+    checked_on="2026-12-31",
     # The write premium is the FIVE-MINUTE rate, the only one VAF produces: the
     # adapter sends an ephemeral cache_control with no ttl (an hour is 2.0x).
     cache_read_multiplier=0.10, cache_write_multiplier=1.25,
@@ -185,16 +211,30 @@ _ANTHROPIC = ProviderCatalog(
                    note="listed active; retirement 'not sooner than 2026-10-15'"),
         # Priced for the panel, not offered: Claude 5.x answers 400 to temperature,
         # which VAF still sends when adaptive thinking is off.
-        ModelEntry("claude-sonnet-5-5", 2.00, 10.00, 0.10, vision=True),
-        ModelEntry("claude-opus-5-5", 4.00, 20.00, 0.20, vision=True),
+        ModelEntry("claude-opus-5-6", 4.00, 20.00, 0.20, vision=True),
+        ModelEntry("claude-sonnet-5-6", 2.00, 10.00, 0.10, vision=True),
         ModelEntry("claude-haiku-5-5", 0.10, 0.50, 0.01, 100_000, 0.50, 2.50, vision=True,
                    note="prompt length counts cache reads and writes"),
-        ModelEntry("claude-fable-5-1", 10.00, 50.00, 0.25, vision=True),
-        ModelEntry("claude-mythos-5-1", 10.00, 50.00, 0.25, vision=True),
-        ModelEntry("claude-sonnet-5", 2.00, 10.00, 0.20, vision=True),
-        ModelEntry("claude-opus-5", 5.00, 25.00, 0.50, vision=True),
-        ModelEntry("claude-fable-5", 10.00, 50.00, 1.00, vision=True),
-        ModelEntry("claude-mythos-5", 10.00, 50.00, 1.00, vision=True),
+        ModelEntry("claude-fable-5-2", 8.00, 40.00, 0.20, vision=True),
+        ModelEntry("claude-mythos-5-2", 8.00, 40.00, 0.20, vision=True,
+                   note="verified organisations only"),
+        # Still served, superseded by a newer model of the same family.
+        ModelEntry("claude-opus-5-5", 4.00, 20.00, 0.20, vision=True, legacy=True),
+        ModelEntry("claude-opus-5", 5.00, 25.00, 0.50, vision=True, legacy=True),
+        ModelEntry("claude-sonnet-5-5", 2.00, 10.00, 0.10, vision=True, legacy=True),
+        ModelEntry("claude-sonnet-5", 2.00, 10.00, 0.20, vision=True, legacy=True),
+        ModelEntry("claude-fable-5-1", 10.00, 50.00, 0.25, vision=True, legacy=True),
+        ModelEntry("claude-fable-5", 10.00, 50.00, 1.00, vision=True, legacy=True),
+        ModelEntry("claude-mythos-5-1", 10.00, 50.00, 0.25, vision=True, legacy=True),
+        ModelEntry("claude-mythos-5", 10.00, 50.00, 1.00, vision=True, legacy=True),
+        ModelEntry("claude-opus-4-7", 5.00, 25.00, 0.50, vision=True, legacy=True),
+        ModelEntry("claude-opus-4-6", 5.00, 25.00, 0.50, vision=True, legacy=True),
+        ModelEntry("claude-opus-4-5", 5.00, 25.00, 0.50, vision=True, legacy=True,
+                   shutdown_on="2027-01-22", replaced_by="claude-opus-4-8",
+                   note="deprecated 2026-11-23"),
+        ModelEntry("claude-sonnet-4-5", 3.00, 15.00, 0.30, vision=True, legacy=True,
+                   shutdown_on="2026-11-30", replaced_by="claude-sonnet-4-6",
+                   note="deprecated 2026-09-30"),
         ModelEntry("claude-opus-4-1", 15.00, 75.00, 1.50, vision=True, legacy=True,
                    shutdown_on="2026-08-05", replaced_by="claude-opus-4-8"),
     ),
@@ -203,7 +243,7 @@ _ANTHROPIC = ProviderCatalog(
 _DEEPSEEK = ProviderCatalog(
     name="deepseek", label="DeepSeek", currency="USD", default="deepseek-flash",
     source_url="https://api-docs.deepseek.com/quick_start/pricing/",
-    checked_on="2026-10-29",
+    checked_on="2026-12-31",
     # Quoted at PEAK (off-peak is half). The fallback multiplier is rounded up
     # from the published 0.02x and 0.033x; every entry carries its own rate.
     cache_read_multiplier=0.04, cache_write_multiplier=1.00,
@@ -211,7 +251,7 @@ _DEEPSEEK = ProviderCatalog(
         # Image input: deepseek-flash only (DeepSeek's feature table marks
         # deepseek-v4-pro "Not supported"); OpenAI-style image_url parts.
         ModelEntry("deepseek-flash", 0.30, 1.20, 0.006, vision=True, offered=True,
-                   note="served by DeepSeek-V4.1-Flash-1017"),
+                   note="served by DeepSeek-V4.1-Flash-1214"),
         ModelEntry("deepseek-v4-pro", 1.32, 3.96, 0.044, offered=True,
                    note="DeepSeek-V4-Pro-0813"),
         ModelEntry("deepseek-v4-flash", 0.30, 1.20, 0.006, vision=True, legacy=True,
@@ -229,26 +269,35 @@ _DEEPSEEK = ProviderCatalog(
 )
 
 _GOOGLE = ProviderCatalog(
-    name="google", label="Google", currency="USD", default="gemini-2.5-flash",
+    name="google", label="Google", currency="USD", default="gemini-3.5-flash-lite",
     source_url="https://ai.google.dev/gemini-api/docs/pricing.md.txt",
-    checked_on="2026-10-29",
+    checked_on="2026-12-31",
     # Text and image input rates (VAF sends no audio). Implicit caching: no write premium.
     cache_read_multiplier=0.10, cache_write_multiplier=1.00,
     models=(
-        ModelEntry("gemini-2.5-flash", 0.30, 2.50, 0.03, vision=True, offered=True,
-                   note="2.5 access limited to projects that used it before"),
-        ModelEntry("gemini-2.5-pro", 1.25, 10.00, 0.125, 200_000, 2.50, 15.00,
-                   vision=True, offered=True),
-        ModelEntry("gemini-2.5-flash-lite", 0.10, 0.40, 0.01, vision=True, offered=True),
-        ModelEntry("gemini-3.8-flash", 1.50, 7.50, 0.15, vision=True, offered=True,
-                   note="promotion 0.75/3.75 until 2026-12-31; regular rate carried"),
         ModelEntry("gemini-3.5-flash-lite", 0.30, 2.50, 0.03, vision=True, offered=True),
-        ModelEntry("gemini-3.6-flash", 1.50, 7.50, 0.15, vision=True,
-                   note="promotion 0.75/3.75 until 2026-12-31; regular rate carried"),
+        ModelEntry("gemini-3.8-flash", 1.50, 7.50, 0.15, vision=True, offered=True),
+        ModelEntry("gemini-2.5-flash-lite", 0.10, 0.40, 0.01, vision=True, offered=True,
+                   note="access limited to projects that used a 2.5 model before"),
+        # Priced for the panel, not offered: VAF's request shape for them is unproven.
+        ModelEntry("gemini-4-carbon", 4.00, 20.00, 0.20, vision=True),
+        ModelEntry("gemini-4-neon", 3.00, 15.00, 0.15, vision=True),
+        ModelEntry("gemini-helium", 1.50, 7.50, 0.075, vision=True),
+        ModelEntry("gemini-4-hydrogen", 1.50, 7.50, 0.075, vision=True),
+        ModelEntry("gemini-3.6-flash", 1.50, 7.50, 0.15, vision=True),
         ModelEntry("gemini-3.1-pro-preview", 2.00, 12.00, 0.20, 200_000, 4.00, 18.00,
                    vision=True, note="preview, no shutdown announced"),
-        ModelEntry("gemini-4-argon", 4.00, 20.00, 0.20, vision=True,
-                   note="promotion 2.00/10.00 until 2026-11-30; regular rate carried"),
+        # Google answers these three with the successor, at the successor's price.
+        ModelEntry("gemini-2.5-flash", 0.30, 2.50, 0.03, vision=True, legacy=True,
+                   shutdown_on="2026-12-01", replaced_by="gemini-3.5-flash-lite",
+                   note="routes to gemini-3.5-flash-lite"),
+        ModelEntry("gemini-2.5-pro", 1.25, 10.00, 0.125, 200_000, 2.50, 15.00,
+                   vision=True, legacy=True,
+                   shutdown_on="2026-12-01", replaced_by="gemini-3.8-flash",
+                   note="routes to gemini-3.8-flash"),
+        ModelEntry("gemini-4-argon", 4.00, 20.00, 0.20, vision=True, legacy=True,
+                   shutdown_on="2026-12-15", replaced_by="gemini-4-carbon",
+                   note="routes to gemini-4-carbon"),
         # The two below are routed by Google to their successor; the date is the
         # day the routing was read off the deprecations page.
         ModelEntry("gemini-3.5-flash", 1.50, 7.50, 0.15, vision=True, legacy=True,
@@ -267,28 +316,30 @@ _OPENROUTER = ProviderCatalog(
     name="openrouter", label="OpenRouter", currency="USD",
     default="anthropic/claude-sonnet-4.6",
     source_url="https://openrouter.ai/api/v1/models",
-    checked_on="2026-10-29",
+    checked_on="2026-12-31",
     # Its models list publishes input_cache_read per model, equal to the vendor's
-    # (claude-sonnet-4.6 0.30, gpt-5.6-terra 0.20, gemini-2.5-flash 0.03).
+    # (claude-sonnet-4.6 0.30, gpt-5.6-terra 0.20, gemini-3.5-flash-lite 0.03).
     passes_vendor_cache_rates=True,
     # Dotted ids (claude-sonnet-4.6), unlike Anthropic's dashed ones. An entry
     # without a price resolves through the vendor's entry after normalization;
     # OpenRouter's per-token prices equal the vendor's for these, or fall below.
     models=(
         ModelEntry("anthropic/claude-sonnet-4.6", vision=True, offered=True),
-        ModelEntry("google/gemini-2.5-flash", vision=True, offered=True),
+        ModelEntry("google/gemini-3.5-flash-lite", vision=True, offered=True),
         ModelEntry("anthropic/claude-haiku-4.5", vision=True, offered=True),
-        # Served by third-party hosts at OpenRouter's own rate, whose INPUT price is
+        # Served by third-party hosts at OpenRouter's own rate, whose CACHED price is
         # above DeepSeek's: the vendor entry would under-count it.
-        ModelEntry("deepseek/deepseek-v4-pro", 1.60, 3.20, 0.135,
+        ModelEntry("deepseek/deepseek-v4-pro", 1.30, 2.60, 0.10,
                    note="OpenRouter's own rate, text only"),
     ),
+    # No longer in OpenRouter's models list.
+    migrations={"google/gemini-2.5-flash": "google/gemini-3.5-flash-lite"},
 )
 
 _VEYLLO = ProviderCatalog(
     name="veyllo", label="Veyllo", currency="EUR", default="veyllo-chat",
     source_url="https://veyllo.app/pricing",
-    checked_on="2026-10-29",
+    checked_on="2026-12-31",
     # No cache multipliers: Veyllo publishes no cached-input rate, so a cached token
     # is billed at the full input rate here, the upper bound.
     models=(
@@ -413,10 +464,11 @@ def migration_target(model_id: str, today: Optional[_dt.date] = None,
                      provider: Optional[str] = None) -> Optional[str]:
     """The id a saved config value should move to, or ``None``.
 
-    Exact match only, so a local GGUF name or an id this table does not know is
-    never touched. With ``provider``, only that provider's names move: an id
-    saved for one provider is not another provider's retired model, even when
-    the strings match. A retired name in a provider's ``migrations`` moves at
+    Exact match only, apart from the snapshot date a provider's own models list
+    puts behind an id (``claude-sonnet-4-5-20250929`` is ``claude-sonnet-4-5``),
+    so a local GGUF name or an id this table does not know is never touched. With
+    ``provider``, only that provider's names move: an id saved for one provider is
+    not another provider's retired model, even when the strings match. A retired name in a provider's ``migrations`` moves at
     once; an entry moves on and after its ``shutdown_on`` day, not before, so a
     model that still answers stays the user's choice until the provider turns
     it off.
@@ -424,13 +476,15 @@ def migration_target(model_id: str, today: Optional[_dt.date] = None,
     name = str(model_id or "").strip()
     if not name:
         return None
+    bare = _SNAPSHOT_SUFFIX.sub("", name)
     wanted = str(provider).strip().lower() if provider is not None else None
     for prov in CATALOG.values():
         if wanted is not None and prov.name != wanted:
             continue
-        if name in prov.migrations:
-            return prov.migrations[name]
-    hit = _INDEX.get(name)
+        for spelling in (name, bare):
+            if spelling in prov.migrations:
+                return prov.migrations[spelling]
+    hit = _INDEX.get(name) or _INDEX.get(bare)
     if hit is None or (wanted is not None and hit[0] != wanted):
         return None
     entry = hit[1]

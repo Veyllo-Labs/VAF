@@ -111,6 +111,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- **Prices and models are up to date (31 December 2026).** Google has switched off
+  `gemini-2.5-flash` and `gemini-2.5-pro`. VAF now uses `gemini-3.5-flash-lite` at the same price,
+  and `gemini-3.8-flash`. If you had chosen one of the old ones, VAF changes your setting by itself.
+  `gpt-5.6-sol` was listed too cheaply, so its costs were shown too low; from now on they are right.
+- VAF knows the real context size of GPT-5.6. If you set `context_compress_tokens` to 0, chats can
+  now grow much longer before they are shortened, and OpenAI charges double for input above 272,000
+  tokens.
 - VAF's WhatsApp notices and error messages in the web interface now appear in your language.
   Technical details in them stay in English.
 - The installer and `vaf update` install the exact package versions each VAF release was tested

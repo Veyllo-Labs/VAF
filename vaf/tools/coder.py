@@ -29,7 +29,7 @@ from dataclasses import asdict
 
 from vaf.core import agent_events
 from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
-from vaf.core.terminal_text import file_link, terminal_text
+from vaf.core.terminal_text import file_link, for_model, terminal_text
 from vaf.core.text_match import compile_de, fold, fold_all
 
 from vaf.tools.base import BaseTool
@@ -3127,7 +3127,8 @@ def _plan_status(task_mgr, continuation: str = "") -> str:
         if len(remaining) > 5:
             text += f"\n- ... and {len(remaining) - 5} more"
     if (failed or remaining) and continuation:
-        text += f"\n\n**💡 To complete all tasks, continue with:**\n`{continuation}`"
+        text += "\n\n" + for_model(
+            f"**💡 To complete all tasks, continue with:**\n`{continuation}`")
     return text
 
 
@@ -3205,7 +3206,7 @@ def _unfinished_outcome(cause: str, detail: str, files: list, base_dir: str, tas
                     "in the folder.")
     plan = _plan_status(task_mgr, continuation)
     if continuation and continuation not in plan:
-        plan += f"\n\n**💡 To continue:**\n`{continuation}`"
+        plan += "\n\n" + for_model(f"**💡 To continue:**\n`{continuation}`")
     detail = f"{detail}\n\n" if detail else ""
     return f"{cause} {said}\n\n{detail}**Full Path**: `{base_dir}`\n{listed}{plan}"
 
@@ -11447,7 +11448,8 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                     # A content-only run names no continuation call (its folder is temporary).
                     completion_note = "**Note**: Loop ended before all tasks were completed."
                 else:
-                    completion_note = "**Note**: Loop ended before all tasks were completed. Continue with the call above, which keeps the plan."
+                    completion_note = ("**Note**: Loop ended before all tasks were completed.\n"
+                                       + for_model("Continue with the call above, which keeps the plan."))
                 status_signal = "[VAF_CODING_AGENT_STATUS: PARTIAL]"
             else:
                 completion_header = "### ✅ Task Completed"
@@ -11467,9 +11469,9 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                 f"{git_line}"
                 f"{task_status}\n\n"
                 f"{completion_note}\n\n"
-                f"**🔧 To continue working on this project, use:**\n"
-                f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`"
-                f"{placeholder_warning}"
+                + for_model(f"**🔧 To continue working on this project, use:**\n"
+                            f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`")
+                + placeholder_warning
             ))
         else:
             # Even if no files were created, show the directory
@@ -11487,8 +11489,8 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                 f"No files were created in {loop.loop_count} loops."
                 f"{task_status}\n\n"
                 f"**💡 Suggestion**: Try a more specific task description.\n\n"
-                f"**🔧 To retry, use:**\n"
-                f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`"
+                + for_model(f"**🔧 To retry, use:**\n"
+                            f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`")
             ))
 
 

@@ -195,14 +195,32 @@ def test_the_drain_fallback_names_the_path():
     assert message == "The sub-agent finished. Result:\n\n" + ("x" * 1990 + path)[:2000]
 
 
+def test_a_persons_text_leaves_out_only_what_vaf_wrote_for_the_model():
+    """MUTATIONS: match the notes over two results; match the tag in the middle of a line;
+    return the empty rest."""
+    from vaf.core.terminal_text import for_model, person_text
+    note = for_model("Call `coding_agent(...)`.")
+    two = f"[VAF_CODING_AGENT_STATUS: COMPLETE]\n\none\n\n{note}\n\n---\n\ntwo\n{note}\nend"
+    assert person_text(two) == "one\n\n---\n\ntwo\nend"
+    for kept in ("write `<for_model>` like </for_model> this", "<for_model>\nnever closed",
+                 "see [VAF_CODING_AGENT_STATUS: FAILED] there", "a\n\n\n\nb  ", note, ""):
+        assert person_text(kept) == kept
+    assert person_text(None) == ""
+    # A failed workflow step names its reason, not what the model should do next.
+    from vaf.workflows.engine import _step_failure_reason
+    assert _step_failure_reason(f"[LIBRARIAN_ERROR type=x]\nPath: a\n{note}") == \
+        "Tool returned error message: Path: a"
+
+
 def test_every_drain_fallback_site_shares_the_one_message():
     """AC 6. The chat fallback, the messenger's and the result behind a stopped summary build
     their text from one helper; no hand
     copy of the `[:2000]` cut of the raw result is left in the drain. MUTATION: restore one
     inline copy of the messenger body - red."""
     source = inspect.getsource(hr.run_headless_agent)
-    assert source.count("_drain_fallback_message(combined_results, user_lang)") == 3
-    assert not re.search(r"combined_results[^\n]*\[:2000\]", source)
+    assert source.count("_drain_fallback_message(person_results, user_lang)") == 3
+    assert not re.search(r"(?:combined|person)_results[^\n]*\[:2000\]", source)
+    assert "person_text(r)[:_per_limit]" in source, "the limit cuts a note for the model open"
     assert "_drain_fallback_head(user_lang)" in source    # the head alone stays the last resort
 
 

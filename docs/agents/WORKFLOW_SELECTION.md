@@ -276,7 +276,7 @@ work.
   any other.
 
 The run's `error` is the failed step's answer in one line, at most 200 characters, with a
-report's status tag and heading marks dropped (`Repeated Error Detected. The same error
+report's status tag, notes for the model and heading marks dropped (`Repeated Error Detected. The same error
 occurred ...`); an answer that does not open with `Error:` gets `Tool returned error message: `
 in front. A failed step then does what the step says: the run stops (`stop_on_error`), goes on
 (`optional`, the step stays failed and the run reports failed), or jumps (`on_failure`, the

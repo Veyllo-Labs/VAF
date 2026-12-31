@@ -424,6 +424,36 @@ def own_links_as_labels(value: Any) -> str:
     return "".join(pieces)
 
 
+NOTE_OPEN = "<for_model>"
+NOTE_CLOSE = "</for_model>"
+_NOTE_RE = re.compile(rf"^{NOTE_OPEN}\n.*?^{NOTE_CLOSE}[ \t]*$\n?", re.DOTALL | re.MULTILINE)
+_STATUS_TAG_RE = re.compile(
+    r"^\[(?:VAF_CODING_AGENT_STATUS:|LIBRARIAN_ERROR )[^\]\n]*\][ \t]*\n?", re.MULTILINE)
+
+
+def for_model(note: str) -> str:
+    """The part of a helper's answer that speaks to the model (the call that continues a
+    project, what not to do again), on lines of its own inside `<for_model>`. `person_text`
+    leaves it out; the model reads the answer with it."""
+    return f"{NOTE_OPEN}\n{note}\n{NOTE_CLOSE}"
+
+
+def person_text(value: Any) -> str:
+    """A helper's answer as a person reads it, for the lanes that deliver one without a model
+    in between (an automation's result, the drain's fallback, a failed workflow step): without
+    its notes for the model (`for_model`) and its status tags, VAF's own file links as paths.
+    Nothing else is touched, so an answer that carries none of these comes back as written,
+    and one that would be left empty comes back whole.
+
+    Named boundary: not on the facade. The notes are plain text there, and no embedder lane
+    has shown a person a helper's raw answer; its model repeats what it read."""
+    text = own_links_as_labels(value)
+    cut = _STATUS_TAG_RE.sub("", _NOTE_RE.sub("", text))
+    if cut == text:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", cut).strip() or text
+
+
 _LINK_OPEN, _LINK_CLOSE = "[link=", "[/link]"
 
 

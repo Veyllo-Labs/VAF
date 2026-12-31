@@ -639,16 +639,14 @@ def _step_answer_failed(tool, result) -> bool:
     return tool_call_failed(tool, result, content_carrying=True)
 
 
-_STATUS_TAG_RE = re.compile(r"^\[VAF_CODING_AGENT_STATUS:[^\]\n]*\]\s*")
-
-
 def _step_failure_reason(result) -> str:
     """The failed step's error as a person reads it (the run's `error`, shown as the reason
-    a workflow stopped): one line, at most 200 characters. A report's status tag and its
-    markdown heading marks are dropped ("### ❌ Repeated Error Detected" reads "Repeated
+    a workflow stopped): one line, at most 200 characters. A report's status tag, its notes
+    for the model (`person_text`) and its markdown heading marks are dropped ("### ❌ Repeated Error Detected" reads "Repeated
     Error Detected. ..."), and an answer that already opens with "Error:" is not prefixed
     a second time."""
-    text = _STATUS_TAG_RE.sub("", str(result or "").strip())
+    from vaf.core.terminal_text import person_text
+    text = person_text(str(result or "").strip())
     lines = [ln.strip().lstrip("#❌ \t").strip() for ln in text.splitlines()]
     lines = [ln for ln in lines if ln]
     if len(lines) > 1 and not lines[0].endswith((".", ":", "!", "?")):

@@ -15,6 +15,7 @@ import requests
 
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.progress import StatePublisher, resolve_ui_session_id
+from vaf.core.terminal_text import NOTE_CLOSE, NOTE_OPEN, for_model
 from vaf.core.text_match import compile_de
 import sys
 import subprocess
@@ -1661,13 +1662,16 @@ Remove duplicates and ensure smooth flow.
             return (
                 f"[LIBRARIAN_ERROR type=file_not_found]\n"
                 f"Path: {file_path}\n"
+                f"This file does not exist.\n"
                 f"Home: {self.home}\n"
                 f"{nearby}\n"
-                f"Suggestions for Main Agent:\n"
-                f"- Verify the exact filename and extension\n"
-                f"- The path may contain spaces — pass it in quotes\n"
-                f"- Use librarian_agent(task='list files in {parent}') to see what is there\n"
-                f"- On Windows paths use backslash: C:\\Users\\...\\file.txt"
+                + for_model(
+                    "Suggestions for Main Agent:\n"
+                    f"- Verify the exact filename and extension\n"
+                    f"- The path may contain spaces, pass it in quotes\n"
+                    f"- Use librarian_agent(task='list files in {parent}') to see what is there\n"
+                    f"- On Windows paths use backslash: C:\\Users\\...\\file.txt"
+                )
             )
 
         if not entry.is_file:
@@ -1675,8 +1679,10 @@ Remove duplicates and ensure smooth flow.
                 f"[LIBRARIAN_ERROR type=not_a_file]\n"
                 f"Path: {file_path}\n"
                 f"This path exists but is a directory, not a file.\n"
-                f"Suggestions for Main Agent:\n"
-                f"- Use librarian_agent(task='list files in {file_path}') to list its contents"
+                + for_model(
+                    "Suggestions for Main Agent:\n"
+                    f"- Use librarian_agent(task='list files in {file_path}') to list its contents"
+                )
             )
         
         try:
@@ -1861,9 +1867,11 @@ Remove duplicates and ensure smooth flow.
                 f"[LIBRARIAN_ERROR type=permission_denied]\n"
                 f"Path: {file_path}\n"
                 f"The file exists but cannot be read (permission denied).\n"
-                f"Suggestions for Main Agent:\n"
-                f"- This file is protected by the OS and cannot be opened\n"
-                f"- Try a different file or ask the user to check permissions"
+                + for_model(
+                    "Suggestions for Main Agent:\n"
+                    f"- This file is protected by the OS and cannot be opened\n"
+                    f"- Try a different file or ask the user to check permissions"
+                )
             )
         except Exception as e:
             error_type = type(e).__name__
@@ -1871,10 +1879,12 @@ Remove duplicates and ensure smooth flow.
                 f"[LIBRARIAN_ERROR type=read_failed error={error_type}]\n"
                 f"Path: {file_path}\n"
                 f"Error: {e}\n"
-                f"Suggestions for Main Agent:\n"
-                f"- The file format may not be supported or the file may be corrupted\n"
-                f"- Supported formats: PDF, DOCX, XLSX, PPTX, TXT, MD, JSON, XML, CSV and most text files\n"
-                f"- Try: librarian_agent(task='list files in {file_path.parent}') to verify the file exists"
+                + for_model(
+                    "Suggestions for Main Agent:\n"
+                    f"- The file format may not be supported or the file may be corrupted\n"
+                    f"- Supported formats: PDF, DOCX, XLSX, PPTX, TXT, MD, JSON, XML, CSV and most text files\n"
+                    f"- Try: librarian_agent(task='list files in {file_path.parent}') to verify the file exists"
+                )
             )
 
     def _read_file_chunked(self, entry, ext: str) -> str:
@@ -2309,6 +2319,7 @@ Remove duplicates and ensure smooth flow.
 **What went wrong:**
 {chr(10).join(suggestions) if suggestions else "- Unable to determine specific issue"}
 
+{NOTE_OPEN}
 **Available Tools:**
 {chr(10).join([f"- {t.name}: {t.description[:60]}..." for t in self.tools.values()])}
 
@@ -2322,6 +2333,7 @@ Remove duplicates and ensure smooth flow.
 **Context:**
 - Home directory: {self.home}
 - Available folder aliases: {', '.join(list(self.folder_aliases.keys())[:5])}...
+{NOTE_CLOSE}
 """
         return error_report
     
@@ -2337,10 +2349,12 @@ Remove duplicates and ensure smooth flow.
 - Could not connect to the LLM server (http://127.0.0.1:8080)
 - The server might be down or not responding
 
+{NOTE_OPEN}
 **Suggestions for Main Agent:**
 1. **Check server status** - Verify the LLM server is running
 2. **Try again later** - The server might be temporarily unavailable
 3. **Use alternative approach** - Consider using direct file operations if possible
+{NOTE_CLOSE}
 
 **Note:** The librarian agent needs the LLM server to process complex queries.
 """
@@ -2828,4 +2842,4 @@ home: {self.home}
             if m.get('role') == 'tool':
                 return f"### Librarian Report\n\n{m.get('content', '')[:1000]}"
         
-        return "Librarian could not complete the task."
+        return "Error: Librarian could not complete the task."

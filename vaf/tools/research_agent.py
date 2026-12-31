@@ -36,7 +36,7 @@ from vaf.core.subagent_ipc import get_current_session_id, in_automation_run
 from vaf.core.trust_map import filter_results_by_quality, find_optimal_threshold, rate_url_quality
 from vaf.tools.base import BaseTool
 from vaf.tools.search import WebSearchTool
-from vaf.core.terminal_text import terminal_text
+from vaf.core.terminal_text import for_model, terminal_text
 
 
 def _progress_line(message: str) -> str:
@@ -336,6 +336,20 @@ def _clamp_runaway_heading(html: str, title: str) -> str:
             + after[close.end():]
         )
     return html
+
+
+def _report_answer(topic, path, sections: int, words: int, sources: int, outline: str) -> str:
+    """The answer for a saved report: what a person needs, then what the model must know."""
+    return (
+        f"Research report finished: {topic}\n\n"
+        f"Saved to: {path}\n"
+        f"{sections} sections, ~{words} words\n"
+        f"{sources} sources analyzed\n"
+        f"Outline: {outline}\n\n"
+        + for_model("TASK COMPLETE. The report has been saved and is now open in the Document "
+                    "Editor.\nDO NOT run another research or open the file again. Summarize "
+                    "briefly for the user using the outline and counts above.")
+    )
 
 
 class ResearchAgentTool(BaseTool):
@@ -1154,16 +1168,8 @@ class ResearchAgentTool(BaseTool):
                 outline = "; ".join(getattr(sp, "title", str(sp)) for sp in specs[:15])
                 if _debug_lg:
                     _debug_lg.event("research_complete", output_path=str(output_path), word_count=word_count, num_sections=len(rendered_sections))
-                return (
-                    f"TASK COMPLETE — Research Report: {topic}\n\n"
-                    f"Saved to: {output_path}\n"
-                    f"{len(rendered_sections)} sections, ~{word_count} words\n"
-                    f"{len(all_sources)} sources analyzed\n"
-                    f"Outline (for your verbal summary to the user): {outline}\n\n"
-                    f"The report has been saved and is now open in the Document Editor.\n"
-                    f"DO NOT run another research or open the file again. "
-                    f"Summarize briefly for the user using the outline and counts above."
-                )
+                return _report_answer(topic, output_path, len(rendered_sections), word_count,
+                                      len(all_sources), outline)
 
             if out_format == "html_fragment":
                 # Return only fragments (useful for patching missing sections)
@@ -1262,16 +1268,8 @@ class ResearchAgentTool(BaseTool):
 
                 word_count = sum(len(s.split()) for s in rendered_sections)
                 outline = "; ".join(getattr(sp, "title", str(sp)) for sp in specs[:15])
-                summary = (
-                    f"TASK COMPLETE — Research Report: {topic}\n\n"
-                    f"Saved to: {output_path}\n"
-                    f"{len(rendered_sections)} sections, ~{word_count} words\n"
-                    f"{len(all_sources)} sources analyzed\n"
-                    f"Outline (for your verbal summary to the user): {outline}\n\n"
-                    f"The report has been saved and is now open in the Document Editor.\n"
-                    f"DO NOT run another research or open the file again. "
-                    f"Summarize briefly for the user using the outline and counts above."
-                )
+                summary = _report_answer(topic, output_path, len(rendered_sections), word_count,
+                                      len(all_sources), outline)
                 if _debug_lg:
                     _debug_lg.event("research_complete", output_path=str(output_path),
                                    word_count=word_count, num_sections=len(rendered_sections))

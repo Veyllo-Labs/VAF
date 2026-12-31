@@ -41,7 +41,7 @@ from vaf.core.tray_context import TrayContext
 from vaf.core import agent_events
 from vaf.core.at_files import inline_at_files
 from vaf.core.narration import narrate, narrate_failed_turn
-from vaf.core.terminal_text import own_links_as_labels
+from vaf.core.terminal_text import own_links_as_labels, person_text
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_crash_log, append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
 from vaf.core.config import Config, subagent_provider_override
@@ -4432,6 +4432,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 )
                                 _per_limit = 4000 if _is_coding_result else 1000
                                 combined_results = "\n\n---\n\n".join(r[:_per_limit] for r in found_results_text) if found_results_text else ""
+                                # The same for a person, cut after the notes for the model are
+                                # out: the limit would cut one open.
+                                person_results = "\n\n---\n\n".join(
+                                    person_text(r)[:_per_limit] for r in found_results_text)
 
                                 if any_needs_retry and getattr(agent, "_pending_user_question", None):
                                     # Ask-first invariant (incident 2026-07-13): the agent asked the user a
@@ -4600,7 +4604,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                     # stays, and the result itself follows it, without the model.
                                     _said = _clean_result if _clean_result != GENERATION_STOPPED else ""
                                     _clean_result = "\n\n".join(t for t in (
-                                        _said, _drain_fallback_message(combined_results, user_lang)) if t)
+                                        _said, _drain_fallback_message(person_results, user_lang)) if t)
 
                                 if _clean_result:
                                     # 1. The whole text, for a UI that missed part of the stream
@@ -4636,7 +4640,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                     # that then vanished on reload and the thread never
                                     # acknowledged the sub-agent's work. Deliver a deterministic
                                     # message built from the raw result instead.
-                                    _fb_msg = _drain_fallback_message(combined_results, user_lang)
+                                    _fb_msg = _drain_fallback_message(person_results, user_lang)
                                     try:
                                         agent_events.publish(agent, "agent_message_update", {
                                             "role": "assistant",
@@ -4670,7 +4674,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                         out = _prepare_channel_outbound(_clean_result or "")
                                         if not out:
                                             out = (_prepare_channel_outbound(
-                                                _drain_fallback_message(combined_results, user_lang))
+                                                _drain_fallback_message(person_results, user_lang))
                                                 or _drain_fallback_head(user_lang))
                                         from vaf.core.channel_reply import reply_to_chat
                                         from vaf.core.revocation import account_stands

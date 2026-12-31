@@ -628,7 +628,7 @@ def test_the_file_list_is_short_and_tells_equal_names_apart(tmp_path):
     assert len(listed) == coder._UNFINISHED_FILES_SHOWN and "- ... and 4 more" in out
     import os
     assert " index.html (" in listed[0] and f" {os.path.join('docs', 'index.html')} (" in listed[1]
-    assert out.endswith("`CALL`")
+    assert out.endswith("`CALL`\n</for_model>")
 
 
 def test_one_windows_file_has_one_key():
@@ -802,3 +802,40 @@ def test_the_chain_ends_on_a_circle_and_ignores_text():
     a.__cause__, b.__context__ = b, a
     a.reason = "a text"
     assert error_chain(a) == [a, b]
+
+
+# ── What a person reads of a run's end ────────────────────────────────────────────────────
+
+def _done(i):
+    return _sse(_call(f"d{i}", "task_done", summary="done"))
+
+
+def test_a_person_reads_the_finished_run_without_the_notes_for_the_model(rig):
+    """The real answers of whole runs. MUTATIONS: write the continuation call without
+    `for_model`; keep the status tag in `person_text`."""
+    from vaf.core.terminal_text import person_text
+    from vaf.core.tool_dispatch import tool_call_failed
+    out = rig.run(PLAN, WRITE, _done(1),
+                  _sse(_call("c4", "write_file", path="script.js", content="let a = 1;\n")),
+                  *[_done(i) for i in range(2, 12)])
+    assert out.startswith("[VAF_CODING_AGENT_STATUS: COMPLETE]") and "coding_agent(" in out
+    assert not tool_call_failed(None, out, content_carrying=True)
+    shown = person_text(out)
+    assert shown.startswith("### ✅ Task Completed")
+    for fact in (str(rig.project), "Files (2)", "style.css", "script.js", "2/2 tasks completed"):
+        assert fact in shown, fact
+    for note in ("STATUS:", "coding_agent(", "for_model", "[link=", "To continue"):
+        assert note not in shown, note
+
+
+def test_a_person_reads_the_failed_run_without_the_notes_for_the_model(rig, monkeypatch):
+    """A run that ends without a file. MUTATION: write the retry call without `for_model`."""
+    from vaf.core.terminal_text import person_text
+    from vaf.core.tool_dispatch import tool_call_failed
+    monkeypatch.setattr(coder, "_rescue_edited_outcome", lambda *a, **k: [])
+    out = rig.run(PLAN, *[_done(i) for i in range(1, 40)])
+    assert out.startswith("[VAF_CODING_AGENT_STATUS: FAILED]") and "coding_agent(" in out
+    assert tool_call_failed(None, out, content_carrying=True)
+    shown = person_text(out)
+    assert shown.startswith("### ❌ Task Failed") and "No files were created" in shown
+    assert "coding_agent(" not in shown and "STATUS:" not in shown

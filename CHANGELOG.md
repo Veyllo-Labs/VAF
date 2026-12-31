@@ -415,12 +415,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A trusted source such as `web.de` is stored under its real name. Sites added before the update may
   be stored without their first letters: remove such an entry and add it again.
 - Two workflows that run at the same time each show their own output until the end.
-- On Windows, moving a folder onto the name of an existing file no longer replaces that file. The
-  move is refused and both stay as they were, as on Linux and macOS.
-- On Windows the agent can change upper and lower case in a folder's name, `Notes` to `notes`. It
-  said before that a folder cannot be moved into itself.
-- On Windows, a file that cannot be saved because a folder name in its path is too long no longer
-  leaves the empty folders before that name behind.
 - On Windows, two messages the agent sends to the same chat within the same moment both stay in the
   stored chat history. The second one could replace the first there; both were always sent.
 

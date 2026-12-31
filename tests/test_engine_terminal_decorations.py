@@ -244,7 +244,7 @@ def test_the_automation_name_falls_back_to_the_words(name_tool, monkeypatch):
 
 # ── the automation CLI lives in the CLI ────────────────────────────────────────────
 
-COMMANDS = ("list", "create", "run", "delete", "start", "enable", "disable", "reload")
+COMMANDS = ("list", "create", "run", "delete", "start", "enable", "disable", "reload", "trash", "restore")
 
 
 def test_the_automation_cli_left_the_engine():
@@ -269,7 +269,7 @@ def test_the_automation_cli_left_the_engine():
     assert names == set(COMMANDS)
 
 
-def test_vaf_automation_help_lists_the_eight_commands():
+def test_vaf_automation_help_lists_every_command():
     """Read without colour codes: under GITHUB_ACTIONS typer colours the page although nothing
     here is a terminal. MUTATION: the page searched as it comes - red under
     scripts/hostile_env.py and on every runner."""

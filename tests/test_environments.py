@@ -821,6 +821,31 @@ def test_delete_removes_all_four_and_can_run_twice(docker, mgr):
     assert disconnects and disconnects[0][-1] == envmod.PROXY_CONTAINER
 
 
+@pytest.mark.parametrize("admin", [False, True])
+def test_delete_can_be_tried_again_after_the_container_went(docker, mgr, admin):
+    """Docker kept the volume in the first try. The record says whose it is, and never which names
+    go. MUTATIONS: do not look at the record; do not compare its owner; take the names from it - red."""
+    env = mgr.create(ALICE, network="registries")
+    docker.fail_volume_rm = True
+    with pytest.raises(EnvironmentRefused, match="could not be removed"):
+        mgr.delete(ALICE, env.id)
+    assert env.container not in docker.containers and env.volume in docker.volumes
+    docker.fail_volume_rm = False
+    other = mgr.create(BOB)
+    path = mgr._state_dir() / f"{env.id}.json"
+    path.write_text(json.dumps({**mgr._read_state(env.id), "container": other.container,
+                                "volume": other.volume}), "utf-8")
+    with pytest.raises(EnvironmentRefused, match="no environment"):
+        mgr.delete(BOB, env.id)
+    assert env.volume in docker.volumes
+    mgr.delete(BOB if admin else ALICE, env.id, admin=admin)
+    assert env.volume not in docker.volumes and other.volume in docker.volumes
+    assert other.container in docker.containers
+    assert mgr._read_state(env.id) is None
+    with pytest.raises(EnvironmentRefused, match="no environment"):
+        mgr.delete(ALICE, env.id)
+
+
 # -- the reaper --------------------------------------------------------------------------
 
 def test_the_reaper_removes_expired_ones_and_spares_busy_ones(docker, mgr):

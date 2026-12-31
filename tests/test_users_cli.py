@@ -1174,6 +1174,19 @@ def test_the_kept_list_and_its_deletion(ends, world, monkeypatch):
     assert "No data of deleted accounts" in _said(_run(["kept"]))
 
 
+def test_two_ids_that_begin_alike_get_a_longer_code(ends, world):
+    """MUTATION: always show eight signs - red."""
+    ends["kept"][1].update(id="3f9a12c4e0f2", can_be_deleted=True)
+    ends["answer"] = (200, {"data": "deleted", "left": []})
+    said = _said(_run(["kept"]))
+    assert "3f9a12c4e00 zoe" in said and "3f9a12c4e0f olga" in said
+    world["answers"] = ["the-real-key"]
+    assert "no entry" in _said(_run(["delete-kept", "3f9a12c4", "--recovery-key"]))
+    world["answers"] = ["the-real-key"]
+    assert _run(["delete-kept", "3f9a12c4e0f", "--recovery-key"], input_text="olga\n").exit_code == 0
+    assert ends["http"] == [("DELETE", "users/ended/3f9a12c4e0f2", {"name": "olga"})]
+
+
 def test_what_an_earlier_version_deleted_is_said_as_it_is(ends):
     """Only its name is known, so not everything is promised right before the last question.
     MUTATION: print both texts - red."""

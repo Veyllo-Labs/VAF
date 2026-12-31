@@ -28,10 +28,12 @@ can run twice.
 
 NAMED BOUNDARIES:
 - Logs and other short-lived files (`Store.account == "ages"`) are not searched; they are rotated.
-- A copy of a long chat from before it was shortened (``context_archive``) that names no chat, or
-  cannot be read, may be this account's. It is named until `context_archive_max_age_days` have
-  taken it. The working memory of a run without a chat is found by its start folder, which
-  nothing records; it holds that run's plan and notes.
+- A copy of a long chat from before it was shortened (``context_archive``) that names neither an
+  account nor a chat, or cannot be read, may be this account's. It is named until
+  `context_archive_max_age_days` have taken it. One that names only a chat is not found when that
+  chat was deleted before the account; the same number of days takes it. The working memory of a
+  run without a chat is found by its start folder, which nothing records; it holds that run's plan
+  and notes.
 - An account that ended without a record (an earlier version's deletion) is known by its name
   alone. What lay under the name is removed; what is stored under its scope cannot be told from
   other old data and stays.
@@ -362,22 +364,23 @@ def _chats(work: _Work, rooms: Set[str]) -> None:
 
 
 def _context_archives(work: _Work, ids: Set[str], twice: Set[str]) -> None:
-    """``twice`` are ids another account has a chat under as well. A copy names the chat alone, so
-    one of those may be the other account's and stays until that account's data goes."""
+    """``twice`` are ids another account has a chat under as well. A copy that names
+    the chat alone may be the other account's then and stays until that account's data goes."""
     from vaf.core import data_files
     from vaf.core.platform import Platform
     folder = Platform.vaf_dir() / "context_archive"
     unknown = both = 0
-    for name in _names(folder) if ids or twice else []:
+    for name in _names(folder) if ids or twice or work.scope else []:
         try:
-            chat = json.loads(data_files.read_bytes(folder / name).decode("utf-8")).get("chat")
+            copy = json.loads(data_files.read_bytes(folder / name).decode("utf-8"))
+            chat, owner = copy.get("chat"), copy.get("user_scope_id")
         except FileNotFoundError:
             continue
         except Exception:                                                 # noqa: BLE001
-            chat = None
-        unknown += not chat
-        both += chat in twice
-        if chat in ids:
+            chat = owner = None
+        unknown += not chat and not owner
+        both += chat in twice and not owner
+        if chat in ids or work.is_mine(owner):
             os.unlink(folder / name)
     if both:
         work.stays("the copies of long chats", f"{both} of them can be another account's, which has "

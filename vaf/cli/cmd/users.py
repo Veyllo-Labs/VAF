@@ -708,8 +708,12 @@ def delete_user(
 
 
 # How much of an entry's id the list shows: a place in the list would be another entry's as soon
-# as one more account is deleted.
+# as one more account is deleted. More of it while two ids begin alike.
 _CODE = 8
+
+
+def _code_length(ids: list) -> int:
+    return next((n for n in range(_CODE, 65) if len({i[:n] for i in ids}) == len(ids)), 64)
 
 
 def _kept_entries() -> list:
@@ -732,10 +736,11 @@ def list_kept():
     if not rows:
         UI.info("No data of deleted accounts.")
         return
+    length = _code_length([row["id"] for row in rows])
     for row in rows:
         state = {"kept": "data kept", "ending": "deletion of the account not finished",
                  "deleting": "deletion of the data not finished"}.get(row["state"], row["state"])
-        print(f"{row['id'][:_CODE]}  {_ascii(row['name']) or '-'}, deleted {_day(row['at'])}, {state}")
+        print(f"{row['id'][:length]}  {_ascii(row['name']) or '-'}, deleted {_day(row['at'])}, {state}")
         for left in row["left"]:
             print(_ascii(f"          still there: {left.get('what')} ({left.get('why')})"))
     print("`vaf users delete-kept CODE` deletes the data of one of them for good; the code is the "

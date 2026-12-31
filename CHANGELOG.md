@@ -436,6 +436,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Two workflows that run at the same time each show their own output until the end.
 - On Windows, two messages the agent sends to the same chat within the same moment both stay in the
   stored chat history. The second one could replace the first there; both were always sent.
+- Deleting a sandbox environment can be tried again when Docker had removed its container and kept
+  its volume. Before, the second try said that there is no such environment.
 
 ### Security
 

@@ -4325,9 +4325,9 @@ vaf.resume_account_ends()                        # once, when your application s
   (`set_account_directory_resolver`) is asked, and while that answers nothing, what lies under
   the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`; `data` is
   `"deleted"` when all of it is gone and `"partly_deleted"` while something of it is left. A row
-  has `"shared": True` for what somebody else uses as well, another account or a guest in a room (it stays, and no other try changes
-  that), `"file"` in
-  a row when a stored file could not be read, and `"entries"` (places in the settings, as
+  has `"shared": True` for what somebody else uses as well, another account or a guest in a
+  room (it stays, and no other try changes that), `"file"` in a row when a stored
+  file could not be read, and `"entries"` (places in the settings, as
   `github_config_by_user > alice`) when the system's keyring does not answer and may hold the keys
   of the connections listed there. A step that fails is in `left` and does not raise.
   An account that still stands does (`AccountEndError`), and then nothing was changed: it is not
@@ -4336,8 +4336,8 @@ vaf.resume_account_ends()                        # once, when your application s
   `"deleted"` means that everything is proven gone. What cannot be removed, read or asked is a row
   in `left`, the entry stays, and `resume_account_ends` tries again. That includes the memory
   database with `memory_enabled` off, because an account may have used it before. An application
-  that never had one sets `memory_enabled` to `False` and leaves `memory_db_url` as shipped; then
-  nothing is asked.
+  that never had one sets `memory_enabled` to `False` and leaves `memory_db_url` as shipped; while
+  VAF's services were never started there, a database that does not answer is then no row in `left`.
 - **`leave()`** on what `begin_account_end` returned: call it instead of `withdraw()` when you
   cannot tell whether your account row is gone. The record stays, and `resume_account_ends`
   decides when your directory answers again.

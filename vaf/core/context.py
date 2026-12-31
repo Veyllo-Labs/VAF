@@ -1122,17 +1122,19 @@ class ContextManager:
     
     def _archive_history(self, history: List[Dict]):
         """Keep the history before a compression as a file, for somebody who looks into a chat's
-        course. Nothing reads it back into an agent. It names the chat, so that it goes when the
-        chat's account is deleted for good (vaf/core/account_data.py)."""
+        course. Nothing reads it back into an agent. It names the chat and the account of the turn,
+        so that it goes when the account is deleted for good (vaf/core/account_data.py)."""
         archive_file = self.ARCHIVE_DIR / f"context_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(str(datetime.now()).encode()).hexdigest()[:6]}.json"
         try:
             # Richer than the chat file it came from: the FULL history right
             # before compression. Same at-rest treatment as the chat itself.
             from vaf.core import data_files
+            from vaf.core.log_helper import current_log_scope
             from vaf.core.subagent_ipc import get_current_session_id
             data_files.write_json_atomic(archive_file, {
                 "timestamp": datetime.now().isoformat(),
                 "chat": get_current_session_id() or "",
+                "user_scope_id": current_log_scope(),
                 "history": history,
                 "intent": self.intent.__dict__,
                 "state": {k: v for k, v in self.state.__dict__.items() if k != 'code_snippets'},

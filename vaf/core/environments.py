@@ -1230,12 +1230,36 @@ class EnvironmentManager:
 
     def delete(self, owner_scope: Any, env_id: str, *, admin: bool = False) -> Environment:
         """Container, volume, network and state, all of them. Idempotent: what is
-        already gone is skipped, so racing reapers and a person clicking twice agree."""
-        env = self.get(owner_scope, env_id, admin=admin)
+        already gone is skipped, so racing reapers and a person clicking twice agree. One
+        whose container went in an earlier try while docker kept its volume is found by its
+        record."""
+        try:
+            env = self.get(owner_scope, env_id, admin=admin)
+        except EnvironmentsUnlisted:
+            raise
+        except EnvironmentRefused:
+            env = self._recorded_leftover(owner_scope, str(env_id or "").strip(), admin)
+            if env is None:
+                raise
         if not self._remove(env):
             raise EnvironmentRefused(f"environment {env_id} could not be removed: docker still "
                                      f"has its container or its volume; try again")
         return env
+
+    def _recorded_leftover(self, owner_scope: Any, env_id: str, admin: bool) -> Optional[Environment]:
+        """The environment of a record without a container, to remove the rest of it. The names
+        are the ones VAF gives this id; the record only says whose it is and whether it has a
+        project folder in place of a volume."""
+        state = self._read_state(env_id)
+        if not isinstance(state, dict) or state.get("kind") not in KINDS:
+            return None
+        owner = str(state.get("owner") or "")
+        if not admin and owner != containers.scope_hash(resolve_owner(owner_scope)):
+            return None
+        container, volume, net = self._names(env_id, owner, str(state.get("project_path") or ""))
+        return Environment(id=env_id, kind=state["kind"], network=str(state.get("network") or ""),
+                           owner=owner, container=container, volume=volume, net=net,
+                           name=str(state.get("name") or ""))
 
     def delete_everything_of(self, owner_scope: Any) -> List[str]:
         """Every environment of an account that is deleted for good, also one whose container is

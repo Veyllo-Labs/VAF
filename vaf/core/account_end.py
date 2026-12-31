@@ -717,19 +717,20 @@ def _name_prefixes(name: str) -> Tuple[str, ...]:
 _NOBODYS_ARCHIVE, _NO_OWNER = "ended", "no-owner"
 
 
-def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[Tuple[str, str]]],
-                     found_memories: Callable[[Set[str]], None],
+def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[Tuple[str, Dict[str, Any]]]],
+                     found_memories: Callable[[Dict[str, Any], Set[str]], None],
                      may_be_mine: Callable[[str], bool]) -> List[Dict[str, str]]:
     """Move the messenger and mail chats `whose_archive(id, metadata)` answers for into an
     archive (`SessionManager.archive_dir`), and their working memory out of its place. The answer
-    is the owner the chat names ("" for none) and the scope of the end it belongs to; None leaves
+    is the owner the chat names ("" for none) and the recorded end it belongs to; None leaves
     a chat alone. Such a chat's id is built from the account name or the
     messenger's own id, so the next account of that name, or the next to pair that messenger,
     would continue it. The files are moved unchanged; an archived chat is read by the owner it
     names alone, so one that is nobody's ("") is put with the chats of that end, where
-    nobody reads it. The new names of the working memories go to `found_memories` before the chat
-    moves: a name says whose chat it was only by the chat's id, which another account can have by
-    now. One a stopped run had moved already is found while its chat is still in place
+    nobody reads it. The new names of the working memories go to `found_memories`, with that end,
+    before the chat moves: a name says whose chat it was only by the chat's id, which another
+    account can have by now. One a stopped run had moved already is found while its chat is still in
+    place
     (`may_be_mine`: set aside since this end began, and in nobody's record)."""
     from vaf.core.main_persistence import SESSIONS_DIR, MainPersistenceManager, store_dir
     from vaf.core.session import (CHAT_REWRITE_LOCK, InvalidSessionId, SessionManager,
@@ -764,9 +765,9 @@ def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[Tup
         found = whose_archive(sid, meta) if isinstance(meta, dict) else None
         if found is None:
             return
-        owner, ended_scope = found
+        owner, end = found
         try:
-            scope = owner or ended_scope or _NOBODYS_ARCHIVE
+            scope = owner or end["scope"] or _NOBODYS_ARCHIVE
             if safe_entry_name(scope) != scope:
                 raise PathEscape("not one folder name")
             target = manager.archive_dir(scope)
@@ -776,7 +777,7 @@ def _set_chats_aside(whose_archive: Callable[[str, Dict[str, Any]], Optional[Tup
             if is_there(memory):
                 names.add(_aside(memory, "ended").name)
             if names:
-                found_memories(names)
+                found_memories(end, names)
             os.rename(path, _free_chat_place(target, "" if owner else _NO_OWNER,
                                              path.name))
             note_transcript_changed(sid)
@@ -1106,7 +1107,7 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str, login
 
     unclear = 0
 
-    def whose_archive(sid: str, meta: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    def whose_archive(sid: str, meta: Dict[str, Any]) -> Optional[Tuple[str, Dict[str, Any]]]:
         nonlocal unclear
         owner = its_owner(sid, meta)
         said = _text(meta.get("username"))
@@ -1115,9 +1116,14 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str, login
             unclear += not (_text(meta.get("user_scope_id")) or whose.by_name) and said == name \
                 and not any(s.name == name for s in standing)
             return None
-        # One without an owner that names another recorded end exactly is that end's.
-        theirs = None if owner or said == name else claims.named(said)
-        return owner, theirs["scope"] if theirs else scope
+        # One that names another recorded end, by its owner or without one by the exact name, is
+        # that end's.
+        if owner:
+            theirs = next((e for e in claims.others if _same_scope(e["scope"], owner)), None) \
+                if not _same_scope(owner, scope) else None
+        else:
+            theirs = None if said == name else claims.named(said)
+        return owner, theirs or entry
 
     def its_owner(sid: str, meta: Dict[str, Any]) -> Optional[str]:
         """The scope whose chat this is when it is the ended account's, "" for one without an
@@ -1141,9 +1147,9 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str, login
         return None
     noted = {m for e in [entry, *claims.others] for m in e.get("memories") or ()}
 
-    def found_memories(names: Set[str]) -> None:
-        entry["memories"] = sorted({*(entry.get("memories") or ()), *names})
-        _put(entry)
+    def found_memories(end: Dict[str, Any], names: Set[str]) -> None:
+        end["memories"] = sorted({*(end.get("memories") or ()), *names})
+        _put(end)
 
     def may_be_mine(name: str) -> bool:
         return name not in noted and name.split(".ended-", 1)[1][:16] >= entry["at"]
@@ -1215,7 +1221,9 @@ def _finish(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Dict[st
             stays, retry = [_left("the account's folders", _why(e))], True
         shared = [r for r in shared if "users/" not in str(r.get("what"))]
         if retry:
-            left, again = left + stays, True
+            # The next try looks at everything under the name again: what could not be moved now is
+            # in neither list, and what moved before a stop is found by its name alone.
+            left, again, entry["name_freed"] = left + stays, True, False
         else:
             shared += stays
     entry.pop("by", None)                      # the row is gone; whoever comes next goes on
@@ -1256,19 +1264,32 @@ def _delete_data(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Di
                                                 "the list of accounts could not be read")]
                 _put(entry)
                 return entry
-        rows = remove_account_data(entry, standing, [e for e in entries if e["id"] != entry["id"]],
-                                   accounts)
+        others = [e for e in entries if e["id"] != entry["id"]]
+        rows = remove_account_data(entry, standing, others, accounts)
         with names_held():
             entries = _load()
             stored = next((e for e in entries if e["id"] == entry["id"]), None)
             if stored is None:
                 return {**entry, "left": []}
-            # A folder another account's end wrote into the entry meanwhile (`_Claims.give`).
+            # What another account's end wrote into the entry meanwhile (`_Claims.give`,
+            # `found_memories`).
             came = set(stored["folders"]) - set(entry["folders"])
             entry["folders"] = sorted({*entry["folders"], *came})
+            memories = set(stored.get("memories") or ()) - set(entry.get("memories") or ())
+            if memories:
+                entry["memories"] = sorted({*(entry.get("memories") or ()), *memories})
             entry["left"] = access + [r for r in rows if not r.get("shared")] + [
                 _left(f"the folder {f.partition('/')[2]}", "it was found only now")
                 for f in sorted(came)]
+            if memories:
+                entry["left"].append(_left("the working memory of a chat", "it was found only now"))
+            # Two processes that delete two ends at once leave what both used to each other. The
+            # one that comes last keeps its record, and its next try takes it.
+            if {e["id"] for e in others} - {e["id"] for e in entries} \
+                    and any(r.get("shared") for r in rows):
+                entry["left"].append(_left("the data of the account",
+                                           "another account that used some of it as well was deleted at "
+                                           "the same time"))
             entry["another_ends"] = [r for r in rows if r.get("shared")]     # of this run alone
             if entry["left"]:
                 _put(entry)

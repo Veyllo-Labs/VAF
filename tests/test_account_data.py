@@ -753,6 +753,32 @@ def test_a_copy_of_a_long_chat_names_its_chat(house, monkeypatch):
     assert _traces(house, "cedar-alice") == set() and _traces(house, "cedar-bob")
 
 
+def test_a_copy_of_a_long_chat_names_its_account(house, monkeypatch):
+    """So one is found whose chat was deleted before, or whose chat id another account has too.
+    MUTATIONS: leave "user_scope_id" out of `_archive_history`; decide by the chat alone; count
+    another account's among those nobody can attribute - red."""
+    from vaf.core import log_helper
+    from vaf.core.context import ContextManager
+    monkeypatch.setattr(ContextManager, "ARCHIVE_DIR", house.vaf / "context_archive")
+    house.add("alice")
+    _archived(house, house.scope("alice"), "telegram_55", "x")
+    _archived(house, house.scope("bob"), "telegram_55", "x")
+    before = log_helper.current_log_scope()
+    try:
+        for name in ("alice", "bob"):
+            log_helper.set_log_scope(house.scope(name))
+            for sid in ("maple-gone", "telegram_55", None):
+                with subagent_ipc.session_context(sid):
+                    ContextManager(max_tokens=1000)._archive_history(
+                        [{"role": "user", "content": _mark(name)}])
+    finally:
+        log_helper.set_log_scope(before)
+    assert len(_traces(house, _mark("alice"))) == 3
+    answer = _delete(house, "alice")
+    assert (answer["data"], answer["left"]) == ("deleted", [])
+    assert _traces(house, _mark("alice")) == set() and len(_traces(house, _mark("bob"))) == 3
+
+
 # ── the routes ────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -1195,10 +1221,28 @@ def test_a_copy_of_a_chat_two_accounts_have(house):
     assert _traces(house, _mark("bob"), _mark("alice")) == set()
 
 
-def test_a_copy_that_names_no_chat(house):
-    """It can be the account's until its age takes it. MUTATION: skip it - red."""
+def test_a_summary_state_nobody_can_read(house):
+    """The chats are gone by the time it can be read again; the record still knows their ids.
+    MUTATION: swallow the error in `forget_compaction_state` - red."""
     house.add("alice")
     _everything(house, "alice", "4917000001")
+    path = house.vaf / "compaction_state.json"
+    state = path.read_bytes()
+    path.write_text("{torn", "utf-8")
+    answer = _delete(house, "alice")
+    assert [r["what"] for r in answer["left"]] == ["the summary state of the chats"]
+    path.write_bytes(state)
+    assert account_end.resume_account_ends() == 0
+    assert "cedar-alice" not in path.read_text("utf-8")
+
+
+@pytest.mark.parametrize("chats", [True, False])
+def test_a_copy_that_names_no_chat(house, chats):
+    """It can be the account's until its age takes it, also of one that has no chat any more.
+    MUTATIONS: skip it; look only for an account with chats - red."""
+    house.add("alice")
+    if chats:
+        _everything(house, "alice", "4917000001")
     old = house.vaf / "context_archive" / "context_old.json"
     data_files.write_json_atomic(old, {"history": ["?"]})
     answer = _delete(house, "alice")
@@ -1704,6 +1748,92 @@ def test_a_folder_two_ended_accounts_used(house, bob_first):
     assert ends["alice"]["data"] == "deleted" and ends["alice"]["left"]
     assert account_end.delete_kept_data(ends["bob"]["kept_id"])["data"] == "deleted"
     assert _traces(house, _mark("bob"), _mark("alice")) == set()
+
+
+@posix_only
+def test_a_folder_that_stood_and_cannot_be_moved_later(house, monkeypatch):
+    """bob's link kept alice's folder in place; the link is gone when her data is deleted, and the
+    move fails once. The next try looks at it again.
+    MUTATION: leave `name_freed` as it is in `_finish` - red."""
+    house.add("alice")
+    _by_name(house, "alice", "", house.app_users.parent)
+    link = house.app_users / "bob"
+    link.symlink_to("alice", target_is_directory=True)
+    kept = _delete(house, "alice", data="keep")["kept_id"]
+    link.unlink()
+    assert _traces(house, _mark("alice"))
+    real = account_end._move_folder
+    monkeypatch.setattr(account_end, "_move_folder",
+                        lambda *_a: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    assert account_end.delete_kept_data(kept)["data"] == "partly_deleted"
+    monkeypatch.setattr(account_end, "_move_folder", real)
+    assert account_end.delete_kept_data(kept) == {"data": "deleted", "left": []}
+    assert _traces(house, _mark("alice")) == set()
+
+
+def _late_chat(w, by):
+    """A chat of "Alice" that is still in use after her account ended: one without an owner stays
+    while "alice" stands, one with hers was written back by a turn that ran."""
+    w.add("alice")
+    scope = w.add("Alice")
+    if by == "name":
+        _save_chat("telegram_77", "", "Alice", _mark("Alice"))
+    kept = _delete(w, "Alice", data="keep")["kept_id"]
+    if by == "owner":
+        _save_chat("telegram_77", scope, "Alice", _mark("Alice"))
+    return kept
+
+
+@pytest.mark.parametrize("by", ["name", "owner"])
+def test_the_working_memory_goes_to_the_end_its_chat_goes_to(house, by):
+    """The end of "alice" moves that chat to Alice's, whose data is kept, and the chat's memory with
+    it. MUTATIONS: write the names into the entry that is running; look for the owner's end by the
+    name alone - red."""
+    kept = _late_chat(house, by)
+    _delete(house, "alice")
+    memories = (house.vaf / "main").rglob("notes.md")
+    assert [p.read_text("utf-8") for p in memories] == [_mark("Alice")]
+    assert account_end.delete_kept_data(kept)["data"] == "deleted"
+    assert _traces(house, "-to-Alice-") == set()
+
+
+def test_a_working_memory_that_became_its_own_during_the_removal(house, monkeypatch):
+    """The same, while Alice's data is being deleted.
+    MUTATION: leave out the memories that came in `_delete_data` - red."""
+    kept = _late_chat(house, "name")
+    real, ended = account_data._memories, []
+
+    def meanwhile(work):
+        if not ended:
+            ended.append(_delete(house, "alice", data="keep"))
+        real(work)
+    monkeypatch.setattr(account_data, "_memories", meanwhile)
+    report = account_end.delete_kept_data(kept)
+    assert ended and report["data"] == "partly_deleted"
+    assert "it was found only now" in [r["why"] for r in report["left"]]
+    assert account_end.delete_kept_data(kept)["data"] == "deleted"
+    assert _traces(house, "-to-Alice-") == set()
+
+
+@posix_only
+def test_two_processes_delete_two_ends_of_one_folder(house, monkeypatch):
+    """Each leaves the folder to the other. The other one is through first and its record gone, so
+    this one is the last that knows the folder. MUTATION: drop the row about it - red."""
+    house.add("alice")
+    _by_name(house, "alice", "", house.app_users.parent)
+    (house.app_users / "bob").symlink_to("alice", target_is_directory=True)
+    ends = {name: _delete(house, name, data="keep")["kept_id"] for name in ("bob", "alice")}
+    real = account_data._memories
+
+    def meanwhile(work):
+        with account_end.names_held():
+            account_end._save([e for e in account_end._load() if e["id"] != ends["bob"]])
+        real(work)
+    monkeypatch.setattr(account_data, "_memories", meanwhile)
+    assert account_end.delete_kept_data(ends["alice"])["data"] == "partly_deleted"
+    assert _traces(house, _mark("alice"))
+    assert account_end.delete_kept_data(ends["alice"]) == {"data": "deleted", "left": []}
+    assert _traces(house, _mark("alice")) == set()
 
 
 # ── fuzz ──────────────────────────────────────────────────────────────────────

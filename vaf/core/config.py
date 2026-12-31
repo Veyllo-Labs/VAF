@@ -2463,7 +2463,8 @@ def get_local_admin_scope_id() -> str:
 
 def local_admin_former(config: dict) -> Dict[str, Any]:
     """`local_admin_former` out of a settings dict, whatever is stored there:
-    `{"names": [str], "scopes": [str], "placeholder_taken": bool, "earliest_done": bool}`."""
+    `{"names": [str], "scopes": [str], "placeholder_taken": bool, "earliest_done": bool,
+    "admin_store_done": bool}`."""
     raw = config.get("local_admin_former")
     raw = raw if isinstance(raw, dict) else {}
 
@@ -2480,7 +2481,8 @@ def local_admin_former(config: dict) -> Dict[str, Any]:
 
     return {"names": _texts("names"), "scopes": [s for s in _texts("scopes") if _is_scope(s)],
             "placeholder_taken": bool(raw.get("placeholder_taken")),
-            "earliest_done": bool(raw.get("earliest_done"))}
+            "earliest_done": bool(raw.get("earliest_done")),
+            "admin_store_done": bool(raw.get("admin_store_done"))}
 
 
 def former_owner_scopes() -> Tuple[str, ...]:
@@ -2661,6 +2663,16 @@ def messenger_lane_identity(
     if user_scope_id is not None and str(user_scope_id).strip():
         return user_scope_id, username
     return None
+
+
+def present_lane_name(user_scope_id: Optional[Any], username: Optional[str]) -> Optional[str]:
+    """`username`, or the machine owner's present name when it is one of the owner's in the owner's
+    lane (`messenger_lane_identity`): the literal "admin" of the Discord bridge, and what a chat
+    or a task from before the first account carries. What is kept by name is read with it."""
+    if not str(username or "").strip():
+        return username
+    ident = messenger_lane_identity(user_scope_id, username)
+    return ident[1] if ident else username
 
 
 def get_local_admin_username() -> str:

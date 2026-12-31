@@ -18,6 +18,9 @@ Whose data it is: a former name counts only while no other account has it. The s
 account directory and leaves everything alone when that does not answer, unless this installation
 never had an account (`_no_account_yet`).
 
+An owner who got another name under an earlier version has no former name on the list. Their
+Discord history in `users/admin/` is collected all the same, once (`admin_store_done`).
+
 "Local Admin" is what the owner was called before "admin". No installation wrote that down, so its
 folder is looked for, once: `earliest_done` is set when it was moved or when an account had the
 name, and new accounts are refused it (`user_admin.create_local_user`).
@@ -46,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 #: The name before "admin".
 EARLIEST_NAME = "Local Admin"
+#: What the Discord lane calls the owner, whatever the owner is called.
+DISCORD_NAME = "admin"
 
 
 def claim_names(*, move_login: bool = False, in_use: Optional[Iterable[str]] = None) -> List[str]:
@@ -81,7 +86,10 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
             and (Config.APP_DIR / "users" / EARLIEST_NAME).is_dir():
         names.append(EARLIEST_NAME)
     names = [name for name in names if name != new]
-    if not new or not (names or recorded):
+    from vaf.core.channel_message_store import has_separate_store
+    store = (not former["admin_store_done"] and new.lower() != DISCORD_NAME
+             and has_separate_store(DISCORD_NAME))
+    if not new or not (names or recorded or store):
         return []
 
     from vaf.core.path_jail import portable_name_key
@@ -112,12 +120,31 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
                            "account has that name", old)
         elif not _claim(old, new, move_login, in_use):
             left.append(old)
+    if store:
+        store = _the_discord_store(new, taken, names, left)
     try:
-        _write_down(names, new, left, taken)
+        _write_down(names, new, left, taken, store)
     except Exception as e:  # noqa: BLE001 - the next start repeats it
         logger.warning("The owner's former names could not be taken off the settings: %s", e)
         return names
     return left
+
+
+def _the_discord_store(new: str, taken: Set[str], names: List[str], left: List[str]) -> bool:
+    """Whether what `users/admin/` holds of the messenger history is settled for good. An owner who
+    got another name under an earlier version has no former name on the list, but that store."""
+    from vaf.core.channel_message_store import rename_owner
+    if DISCORD_NAME in taken:
+        return True                                     # that account's, also when it is deleted later
+    if DISCORD_NAME in names:
+        return DISCORD_NAME not in left
+    try:
+        rename_owner(DISCORD_NAME, new)
+        return True
+    except Exception as e:  # noqa: BLE001 - the next start repeats it
+        logger.warning("The messenger history in users/%s could not be moved (%s). The next start "
+                       "tries again.", DISCORD_NAME, e)
+        return False
 
 
 def _note_the_earliest() -> None:
@@ -311,7 +338,7 @@ def _whatsapp(old: str, new: str) -> Optional[bool]:
     return None
 
 
-def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) -> None:
+def _write_down(names: List[str], new: str, left: List[str], taken: Set[str], store: bool) -> None:
     """The present name in the owner's whitelist entries, and the finished names off the list, in
     one config write. Nothing is written when nothing changed."""
     from vaf.core.config import Config, former_owner_scopes, get_local_admin_scope_id, local_admin_former
@@ -338,8 +365,10 @@ def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) ->
         former: Dict[str, Any] = local_admin_former(config)
         still = [name for name in former["names"] if name in left or name not in names and name != new]
         looked = former["earliest_done"] or EARLIEST_NAME in names and EARLIEST_NAME not in left
-        if still != former["names"] or looked != former["earliest_done"]:
-            config["local_admin_former"] = {**former, "names": still, "earliest_done": looked}
+        after = {**former, "names": still, "earliest_done": looked,
+                 "admin_store_done": former["admin_store_done"] or store}
+        if after != former:
+            config["local_admin_former"] = after
             changed = True
         if changed:
             Config.save(config)

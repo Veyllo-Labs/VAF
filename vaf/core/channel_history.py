@@ -98,13 +98,11 @@ def _session_rows(session, channel: str) -> List[Dict[str, Any]]:
 def _session_identity(session, channel: str) -> Tuple[str, Optional[str]]:
     """Owning (username, user_scope_id) for store isolation, from session metadata. The machine
     owner's name is the present one: a chat from before the first account still says "admin"."""
-    from vaf.core.config import messenger_lane_identity
+    from vaf.core.config import present_lane_name
     from vaf.core.contacts_store import message_channel_username
     meta = getattr(session, "metadata", None) or {}
-    username = str(meta.get("username") or "admin")
     scope = meta.get("user_scope_id")
-    if scope:
-        username = (messenger_lane_identity(scope, username) or (scope, username))[1]
+    username = present_lane_name(scope, str(meta.get("username") or "admin"))
     return message_channel_username(channel, username), scope
 
 

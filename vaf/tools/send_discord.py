@@ -124,8 +124,9 @@ class SendDiscordTool(BaseTool):
         # find_discord_messages can see it (parallel to the send_telegram out-hook).
         try:
             from vaf.core.channel_message_store import append_message
+            from vaf.core.contacts_store import message_channel_username
             append_message(
-                username=str(username or "admin"), chat_id=str(user_id), body=out,
+                username=message_channel_username("discord", username), chat_id=str(user_id), body=out,
                 direction="out", content_type=("document" if file else "text"),
                 channel="discord", user_scope_id=user_scope_id,
             )

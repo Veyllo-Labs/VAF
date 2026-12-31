@@ -111,6 +111,7 @@ STORES: Tuple[Store, ...] = (
     # ── app: Config.APP_DIR ──────────────────────────────────────────────────────
     _s("app", "config.json", DATA, "vaf/core/config.py", "includes the database connection strings"),
     _s("app", "config.json.lock", RUNTIME, "vaf/core/config.py"),
+    _s("app", "owner_claim.lock", RUNTIME, "vaf/auth/owner_claim.py"),
     _s("app", "inference_profile.lock", RUNTIME, "vaf/core/inference_profile.py"),
     _s("app", "secure_store.kek", KEY, "vaf/core/secure_store.py", "the machine key (file backend)"),
     _s("app", "secure_store.kek.where", KEY, "vaf/core/secure_store.py"),

@@ -1709,17 +1709,25 @@ def _turn_folder(task, meta, wake, *, by_a_person: bool) -> "tuple[str, str]":
     return "", f"The folder {shown} cannot be used: {why}."
 
 
+def _with_present_name(identity: Identity) -> Identity:
+    """The profile, the Front Office rules and the time zone are kept by name, and a Discord task
+    says "admin" whatever the owner is called. The scope stays as it was given."""
+    from vaf.core.config import present_lane_name
+    return replace(identity, username=present_lane_name(identity.scope, identity.username))
+
+
 def _task_turn_binding(task, session_mgr) -> TurnBinding:
     """What a queued task's turn is bound to, decided from the task and its chat.
 
-    The identity is the task's, taken raw (`identity_from_metadata`), and the chat is the
-    task's own, reloaded from the store when its transcript changed under a live agent (a
-    rewind: the in-memory history is otherwise authoritative, so without it the worker
-    answers from the very reply the store no longer has). A contact's turn (Front Office)
-    gets the Front Office tools and nothing else, offered and run: the engine's allowed set
-    holds against the router, the riders, the owner's recent tools and any name the model
-    calls, and a set that cannot be applied fails the task rather than opening every tool to
-    a stranger. Raises nothing of its own beyond what building the binding raises."""
+    The identity is the task's (`identity_from_metadata`), the owner's under their present
+    name (`present_lane_name`), and the chat is the task's own, reloaded from the store when
+    its transcript changed under a live agent (a rewind: the in-memory history is otherwise
+    authoritative, so without it the worker answers from the very reply the store no longer
+    has). A contact's turn (Front Office) gets the Front Office tools and nothing else,
+    offered and run: the engine's allowed set holds against the router, the riders, the
+    owner's recent tools and any name the model calls, and a set that cannot be applied
+    fails the task rather than opening every tool to a stranger. Raises nothing of its own
+    beyond what building the binding raises."""
     from vaf.core.front_office_tools import FRONT_OFFICE_ALLOWED_TOOLS
     from vaf.core.task_queue import wake_kind as _wake_kind
     task_meta_for_env = (task.metadata or {}) if getattr(task, "metadata", None) else {}
@@ -1742,7 +1750,7 @@ def _task_turn_binding(task, session_mgr) -> TurnBinding:
     _folder, _folder_refused = ("", "") if from_contact or asked_by_agent else _turn_folder(
         task, task_meta_for_env, _wake, by_a_person=_turn_is_human)
     return TurnBinding(
-        identity=identity_from_metadata(task_meta_for_env),
+        identity=_with_present_name(identity_from_metadata(task_meta_for_env)),
         source=str(getattr(task, "source", None) or "web"),
         session_id=task.session_id,
         # The account the web enqueued the turn for, as the queue's fairness reads it.
@@ -1822,8 +1830,8 @@ def _session_owner_identity(meta) -> Identity:
     from vaf.core.config import is_admin_account
     meta = meta or {}
     scope = meta.get("user_scope_id")
-    return Identity(scope=scope, username=meta.get("username"),
-                    role="admin" if is_admin_account(scope) else None)
+    return _with_present_name(Identity(scope=scope, username=meta.get("username"),
+                                       role="admin" if is_admin_account(scope) else None))
 
 
 def _drain_turn_binding(session_mgr, session_id) -> TurnBinding:
@@ -2760,7 +2768,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 try:
                                     from vaf.core.front_office_profile import load_front_office_profile
                                     _fo_general = bool(load_front_office_profile(
-                                        (task.metadata or {}).get("username")).get("use_general_memory"))
+                                        _binding.identity.username).get("use_general_memory"))
                                 except Exception:
                                     _fo_general = False
                             try:

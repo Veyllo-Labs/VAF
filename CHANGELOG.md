@@ -198,8 +198,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Creating the first administrator account no longer hides what you did before it: automations keep
   running, and calendar, reminders, memories, paired devices, your profile and the WhatsApp link stay.
   The set-up suggests the name your agent has already, and the user name "Local Admin" is reserved.
-  For other interfaces: `GET /api/auth/needs-setup?new_name=true` always makes a new name up, as it
-  did before (wire contract `6110e79d9a99`).
+  Other interfaces ask for that name with `GET /api/auth/needs-setup?present_name=true`
+  (wire contract `ac76c7bab586`).
+- When the administrator is not called "admin", the agent on Discord knows their profile, their time
+  zone and their Front Office rules again, and the Discord chats from before are all in one list.
 - Chats from before the first admin account was created are in the list again after the next start,
   archived ones too. When an administrator deletes somebody's chat and keeps a copy, the copy is in
   that person's archive. A chat file copied or renamed by hand is no longer opened under the other

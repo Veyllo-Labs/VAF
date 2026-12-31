@@ -334,7 +334,7 @@ def test_what_was_there_before_the_account_is_there_after_it(h, store, name):
     assert get_local_admin_username() == name
     assert found() == ["tea"]
     assert local_admin_former(Config.load()) == {"names": [], "scopes": [], "placeholder_taken": True,
-                                                 "earliest_done": False}
+                                                 "earliest_done": False, "admin_store_done": False}
     before = _files()
     assert _start() == [] and _files() == before, "a second run changed something"
 
@@ -434,7 +434,8 @@ def test_accounts_that_cannot_be_read_give_a_new_scope(h):
     import asyncio
     scope, former, names = asyncio.run(user_admin._first_admin_identity(Broken(), "dana"))
     assert str(scope) != PLACEHOLDER and names == set()
-    assert former == {"names": [], "scopes": [], "placeholder_taken": True, "earliest_done": True}
+    assert former == {"names": [], "scopes": [], "placeholder_taken": True, "earliest_done": True,
+                      "admin_store_done": True}
 
 
 def test_unreadable_settings_give_a_new_scope(h):
@@ -548,6 +549,183 @@ def test_discord_rows_from_a_store_of_their_own_come_along(h):
     assert _start() == []
     assert sorted(_discord_found()) == ["milk", "tea"]
     assert _start() == [] and len(_discord_found()) == 2
+
+
+# ── Discord, which calls the owner "admin" ──────────────────────────────────────────
+
+def _separate_discord_store(h, *, name="dana"):
+    """An installation whose owner got their name under an earlier version: no former name is
+    recorded, and Discord's rows, a waiting send with its file and a decided one lie apart."""
+    _discord()
+    scope = get_local_admin_scope_id()
+    messages.park_held_send("admin", "discord", "send_discord", "{}", preview="milk", file_name="a.txt",
+                            file_data=b"the file", session_id="discord_9")
+    gone = messages.park_held_send("admin", "discord", "send_discord", "{}", preview="old")
+    messages.settle_held_send(gone, "admin", "discarded", replaced_by="call:1")
+    aside = Platform.data_dir() / "users" / "admin"
+    aside.mkdir(parents=True)
+    for what in ("channel_messages.db", "held_files"):
+        os.replace(Platform.data_dir() / what, aside / what)
+    h.add_user(name, "x" * 14, role="admin")
+    Config.set("local_admin_username", name)
+    Config.set("local_admin_scope_id", str(h.user(name).user_scope_id))
+    assert scope != get_local_admin_scope_id()
+    messages.mark_seen("admin", "discord", "9", None, ts=5)
+    messages.park_held_send(name, "whatsapp", "send_whatsapp", "{}", preview="mine",
+                            user_scope_id=get_local_admin_scope_id())
+    return aside
+
+
+def _waiting(name="dana"):
+    scope = get_local_admin_scope_id()
+    return {r["preview"]: messages.held_file(r, name, scope) for r in messages.held_sends(name, scope)}
+
+
+@pytest.mark.parametrize("name", ["dana", "Dana B."])
+def test_the_separate_discord_store_is_collected_without_a_former_name(h, name):
+    """MUTATION: collect it for a listed name only; leave the files; keep the number of a send
+    although the owner's store has it; leave the rows in the old store."""
+    aside = _separate_discord_store(h, name=name)
+    copies = [p.name for p in (aside / "held_files").iterdir()]
+    assert _start() == []
+    assert _discord_found() == ["tea"] and _waiting(name) == {"mine": None, "milk": b"the file"}
+    assert [p.name for p in (Platform.data_dir() / "held_files").iterdir()] == copies
+    assert not list((aside / "held_files").glob("*"))
+    rows = {r["preview"]: r for r in messages.held_sends(name, get_local_admin_scope_id(), state="")}
+    assert rows["old"]["replaced_by"] == f"call:{rows['milk']['id']}" != "call:1"
+    assert messages.chat_marks("admin", None)[("discord", "9")]["seen_ts"] > 5
+    import sqlite3
+    with sqlite3.connect(aside / "channel_messages.db") as old:
+        assert [old.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in ("channel_messages", "chat_marks", "held_sends")] == [0, 0, 0]
+    old.close()
+    assert local_admin_former(Config.load())["admin_store_done"]
+
+
+@pytest.mark.parametrize("stop", ["after the files", "after the rows"])
+def test_a_stop_while_the_store_is_collected(h, monkeypatch, stop):
+    """And the send is dropped before the next start. MUTATION: move the files instead of copying
+    them; put every row in again."""
+    _separate_discord_store(h)
+
+    class Stopped(BaseException):
+        pass
+    real = messages._get_conn
+
+    class Conn:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def __enter__(self):
+            return self.conn.__enter__()
+
+        def __exit__(self, *a):
+            return self.conn.__exit__(*a)
+
+        def execute(self, sql, *a):
+            if sql.startswith("INSERT INTO main." if stop == "after the files" else "DELETE FROM aside."):
+                raise Stopped()
+            return self.conn.execute(sql, *a)
+    with monkeypatch.context() as m:
+        m.setattr(messages, "_get_conn", lambda *a: Conn(real(*a)))
+        with pytest.raises(Stopped):
+            _start()
+    scope = get_local_admin_scope_id()
+    if stop == "after the rows":
+        row = next(r for r in messages.held_sends("admin", scope) if r["preview"] == "milk")
+        assert messages.held_file(row, "dana", scope) == b"the file"
+        messages.settle_held_send(row["id"], "admin", "discarded", scope)
+    else:
+        # A sweep in between takes the copies no row names.
+        messages.reclaim_stranded_held_sends("dana", scope, now=time.time() + 3600)
+    for _ in range(2):
+        assert _start() == []
+        assert _discord_found() == ["tea"]
+        assert _waiting() == ({"mine": None} if stop == "after the rows" else {"mine": None, "milk": b"the file"})
+
+
+def test_the_store_of_an_account_called_admin_stays(h):
+    """Byte for byte, and also when the account is deleted later.
+    MUTATION: do not ask for the accounts' names; do not write down that it was looked at."""
+    aside = _separate_discord_store(h)
+    h.add_user("admin", "x" * 14)
+    before = {p: p.read_bytes() for p in aside.rglob("*") if p.is_file()}
+    _start()
+    _delete_account(h, "admin")
+    _start()
+    assert {p: p.read_bytes() for p in aside.rglob("*") if p.is_file()} == before
+    assert _waiting() == {"mine": None}
+
+
+def _discord_task(**meta):
+    return SimpleNamespace(session_id="discord_9", source="discord", input_text="hi", task_class="interactive",
+                           metadata={"user_scope_id": None, "username": "admin", "discord_author_id": "9", **meta})
+
+
+def _what_a_discord_turn_reads():
+    from vaf.core import headless_runner as runner
+    from vaf.core.front_office_profile import front_office_briefing
+    from vaf.core.session import SessionManager
+    from vaf.core.user_time import resolve_user_timezone
+    from vaf.core.vocab import resolve_user_language
+    who = runner._task_turn_binding(_discord_task(), SessionManager()).identity
+    # The turn that reports a finished helper has the chat only.
+    assert runner._session_owner_identity({"username": "admin"}).username == who.username
+    assert who.scope is None
+    workspace = UserWorkspace(who.username)
+    profile = workspace.get_user_identity()
+    return {"briefing": "Never quote a price." in front_office_briefing(who.username),
+            "name": profile["name"], "messenger": profile["main_messenger"],
+            "language": resolve_user_language(None, who.username),
+            "zone": str(resolve_user_timezone(who.username)),
+            "greets a new person": workspace.is_default_user_identity(profile)}
+
+
+@pytest.mark.parametrize("name", ["dana", "Dana Miller"])
+def test_a_discord_turn_knows_the_owner_before_and_after_the_account(h, name):
+    """MUTATION: bind the task's name as it stands; do it for tasks only."""
+    from vaf.core.front_office_profile import save_front_office_profile
+    save_front_office_profile("admin", briefing="Never quote a price.")
+    workspace = UserWorkspace("admin")
+    workspace.ensure_exists()
+    workspace.save_user_identity({**workspace.get_user_identity(), "name": "Sam", "preferred_language": "de",
+                                  "timezone": "Asia/Tokyo", "main_messenger": "telegram"})
+    before = _what_a_discord_turn_reads()
+    assert before == {"briefing": True, "name": "Sam", "messenger": "telegram", "language": "de",
+                      "zone": "Asia/Tokyo", "greets a new person": False}
+    _create(h, name)
+    assert _what_a_discord_turn_reads() == before
+
+
+def test_only_the_owners_lane_gets_the_owners_name(h):
+    """MUTATION: rename every task that says "admin"; name a task that names nobody."""
+    from vaf.core import headless_runner as runner
+    from vaf.core.session import SessionManager
+    _create(h)
+    for scope, name, want in ((REAL, "admin", "admin"), (REAL, "erin", "erin"), (None, "erin", "erin"),
+                              (None, None, None), (PLACEHOLDER, "admin", "dana")):
+        task = _discord_task(user_scope_id=scope, username=name)
+        assert runner._task_turn_binding(task, SessionManager()).identity.username == want
+
+
+def test_the_discord_tools_read_and_write_where_the_bridge_does(h, monkeypatch):
+    """MUTATION: search, or store, under the caller's name."""
+    from vaf.core import discord_history, discord_send, messaging_connections
+    from vaf.tools import send_discord
+    from vaf.tools.find_discord_messages import FindDiscordMessagesTool
+    _create(h)
+    _discord()
+    monkeypatch.setattr(discord_history, "sync_discord_history", lambda: None)
+    who = {"username": "dana", "user_scope_id": get_local_admin_scope_id()}
+    assert "No Discord messages" not in FindDiscordMessagesTool().run(query="tea", **who)
+    monkeypatch.setattr(messaging_connections, "get_discord_user_id", lambda *a: "9")
+    monkeypatch.setattr(send_discord, "channel_secret", lambda *a: "token")
+    monkeypatch.setattr(discord_send, "send_discord_dm", lambda *a, **k: True)
+    send_discord.SendDiscordTool().run(message="milk", **who)
+    assert sorted(_discord_found()) == ["milk", "tea"]
 
 
 @pytest.mark.parametrize("folder", ["", "users/admin"])
@@ -830,15 +1008,16 @@ def test_another_accounts_phone_keeps_its_name(h):
 def test_the_browser_setup_offers_the_name_the_agent_has(h):
     """A suggestion nobody touched is sent as the answer. The dice asks for a new one, and another
     device learns the name with the code only.
-    MUTATION: offer a made-up name first; ignore `new_name`; tell a browser without the code."""
+    MUTATION: offer a made-up name first; answer it to a page that did not ask; tell a browser without the code."""
     ask = "/api/auth/needs-setup"
-    made_up = h.client(None).get(ask).json()["agent_name_suggestion"]
+    present = ask + "?present_name=true"
+    made_up = h.client(None).get(present).json()["agent_name_suggestion"]
     assert made_up.startswith("Nobel") and not (Config.APP_DIR / "users" / "admin").exists()
     _persona()
-    assert h.client(None).get(ask).json()["agent_name_suggestion"] == "tea"
-    assert h.client(None).get(ask + "?new_name=true").json()["agent_name_suggestion"].startswith("Nobel")
+    assert h.client(None).get(present).json()["agent_name_suggestion"] == "tea"
+    assert h.client(None).get(ask).json()["agent_name_suggestion"].startswith("Nobel")
     stranger = h.client("192.168.1.50")
-    assert stranger.get(ask).json()["agent_name_suggestion"].startswith("Nobel")
+    assert stranger.get(present).json()["agent_name_suggestion"].startswith("Nobel")
     code = user_admin.first_run_setup_code()
     assert "agent_name_suggestion" not in stranger.post("/api/auth/setup-code", json={"code": "x"}).json()
     assert stranger.post("/api/auth/setup-code", json={"code": code}).json() == {

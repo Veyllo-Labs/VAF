@@ -170,7 +170,7 @@ export default function LoginPage() {
                     window.setTimeout(() => checkSetup(attempt + 1), 10000);
                 }
             };
-            fetch(`${apiPrefix}/api/auth/needs-setup`, { credentials: 'include', cache: 'no-store' })
+            fetch(`${apiPrefix}/api/auth/needs-setup?present_name=true`, { credentials: 'include', cache: 'no-store' })
                 .then((res) => {
                     if (cancelled) return;
                     // 503 = DB still booting; other 5xx = backend/proxy not fully up yet
@@ -362,7 +362,7 @@ export default function LoginPage() {
     // terminal setup's shape and is never rebuilt in JavaScript.
     const rerollAgentName = async () => {
         try {
-            const res = await fetch(`${getApiBase()}/api/auth/needs-setup?new_name=true`, { cache: 'no-store' });
+            const res = await fetch(`${getApiBase()}/api/auth/needs-setup`, { cache: 'no-store' });
             const data = await res.json().catch(() => ({}));
             if (typeof data?.agent_name_suggestion === 'string' && data.agent_name_suggestion) {
                 setAgentNameSuggestion(data.agent_name_suggestion);

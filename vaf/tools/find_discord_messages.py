@@ -65,7 +65,8 @@ class FindDiscordMessagesTool(BaseTool):
         except Exception:
             pass
 
-        matches = search_messages(username, query, chat_id=chat_id, limit=limit,
+        from vaf.core.contacts_store import message_channel_username
+        matches = search_messages(message_channel_username("discord", username), query, chat_id=chat_id, limit=limit,
                                   user_scope_id=user_scope_id, channel="discord")
         if not matches:
             scope = f" in chat {chat_id}" if chat_id else ""

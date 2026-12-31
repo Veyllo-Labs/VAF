@@ -283,7 +283,7 @@ def _setup_code_required(request: Request) -> bool:
 
 
 @router.get("/needs-setup")
-async def needs_setup(request: Request, new_name: bool = False):
+async def needs_setup(request: Request, present_name: bool = False):
     """
     Returns whether the first admin account must be created.
     Callable without auth. When true, show Create Admin flow instead of login.
@@ -311,15 +311,15 @@ async def needs_setup(request: Request, new_name: bool = False):
             # The suggestion travels with the answer so the wizard's name step can
             # offer the same shape the terminal setup offers - generated HERE, not
             # duplicated in JavaScript, which is also why the dice button in the
-            # wizard simply asks this endpoint again (`new_name`). The agent's present name comes
-            # first when it has one, but not for a browser that has not shown the setup code yet
-            # (`check_setup_code` answers it).
+            # wizard simply asks this endpoint again. A page that asks for it (`present_name`)
+            # gets the name the agent has already, but not a browser that has not shown the setup
+            # code yet (`check_setup_code` answers it).
             from vaf.auth.user_admin import present_agent_name, suggest_agent_name
             from vaf.core.inference_profile import current as inference_profile
             # The profile tells the wizard whether skipping the provider step leaves a
             # local model to fall back on (only while no admin exists, like the rest).
             stranger = _setup_code_required(request)
-            present = "" if new_name or stranger else await asyncio.to_thread(present_agent_name)
+            present = await asyncio.to_thread(present_agent_name) if present_name and not stranger else ""
             answer = {"needs_setup": True, "agent_name_suggestion": present or suggest_agent_name(),
                       "inference_profile": inference_profile(),
                       "setup_code_required": stranger,

@@ -45,6 +45,7 @@ _OLD_DB_NAME = "whatsapp_messages.db"   # legacy file name, migrated on first in
 _DEFAULT_RETENTION_DAYS = 90
 
 _HELD_FILES = "held_files"
+_HELD_FILE_NAME = re.compile(r"[0-9a-f]{32}\.bin")
 #: The most the files of one account's waiting calls may take together.
 HELD_FILES_LIMIT = 500 * 1024 * 1024
 #: A copy is written before its row, so one without a row may be a call still being parked.
@@ -466,7 +467,7 @@ def _held_file_path(ref: Any, username: Optional[str],
                     user_scope_id: Optional[str]) -> Optional[Path]:
     """Where the copy a row names lies, or None for a name that is not one `park_held_send`
     gives: a row never leads out of the account's own folder."""
-    if not re.fullmatch(r"[0-9a-f]{32}\.bin", str(ref or "")):
+    if not _HELD_FILE_NAME.fullmatch(str(ref or "")):
         return None
     return _held_files_dir(username, user_scope_id) / str(ref)
 
@@ -1117,47 +1118,90 @@ def _is_there(path: Path) -> bool:
     return path.exists() or (path.parent / _OLD_DB_NAME).exists()
 
 
+_LATER_MARKS = "ON CONFLICT (username, channel, chat_id) DO UPDATE SET " + ", ".join(
+    f"{c} = NULLIF(MAX(COALESCE({c}, 0), COALESCE(excluded.{c}, 0)), 0)"
+    for c in ("seen_ts", "done_ts", "owner_asked_ts"))
+
+
+def _separate_store(name: str) -> Path:
+    return Platform.data_dir() / "users" / name / _DB_NAME
+
+
+def has_separate_store(name: str) -> bool:
+    """Whether `users/<name>/` holds a message history. An owner who was not called "admin" had
+    Discord's rows in `users/admin/`, apart from their own."""
+    return is_one_folder_name(name) and _is_there(_separate_store(name))
+
+
+def _collect_separate_store(old: str, conn: Any, folder: Path) -> None:
+    """What `users/<old>/` holds, into the owner's store `conn` in `folder`: the files of the waiting
+    sends, then all rows in one commit, and only then is it removed there. Stopped anywhere it can
+    be done again: nothing is missing and nothing comes twice."""
+    from vaf.core.secure_store import atomic_write_bytes
+    aside = _separate_store(old)
+    _init_db(aside)
+    conn.execute("ATTACH DATABASE ? AS aside", (str(aside),))
+    kept = aside.parent / _HELD_FILES
+    held = [dict(row) for row in conn.execute("SELECT * FROM aside.held_sends ORDER BY id")]
+    for row in held:
+        ref = str(row["file_ref"] or "")
+        if _HELD_FILE_NAME.fullmatch(ref) and (kept / ref).is_file():
+            atomic_write_bytes(folder / _HELD_FILES / ref, (kept / ref).read_bytes())
+    with conn:
+        for table, twice in (("channel_messages", "ON CONFLICT DO NOTHING"), ("chat_marks", _LATER_MARKS)):
+            columns = ", ".join(row["name"] for row in conn.execute(f"PRAGMA main.table_info({table})"))
+            conn.execute(f"INSERT INTO main.{table} ({columns}) "
+                         f"SELECT {columns} FROM aside.{table} WHERE true {twice}")
+        numbers, answers = {}, []
+        for row in held:
+            # The moment it was parked names a send: one that came before a stop may be decided by
+            # now, and must not wait again.
+            if conn.execute("SELECT 1 FROM main.held_sends WHERE created_ts = ? AND tool = ?",
+                            (row["created_ts"], row["tool"])).fetchone():
+                continue
+            number = row["id"]
+            if conn.execute("SELECT 1 FROM main.held_sends WHERE id = ?", (number,)).fetchone():
+                row["id"] = None                        # both stores counted from 1
+            cur = conn.execute(f"INSERT INTO main.held_sends ({', '.join(row)}) "
+                               f"VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
+            numbers[number] = cur.lastrowid
+            answers.append((cur.lastrowid, row["replaced_by"]))
+        refs = {f"call:{number}": f"call:{now}" for number, now in numbers.items()}
+        conn.executemany("UPDATE main.held_sends SET replaced_by = ? WHERE id = ?",
+                         [(refs[ref], mine) for mine, ref in answers if ref in refs])
+    with conn:
+        for table in ("channel_messages", "chat_marks", "held_sends"):
+            conn.execute(f"DELETE FROM aside.{table}")
+    for path in kept.glob("*.bin"):
+        _remove_held_file(path)
+
+
 def rename_owner(old: str, new: str) -> None:
     """The machine owner's rows under the name `old` get the name `new`, in one transaction: the
     messages, the marks per chat and the waiting sends. A message `new` already has stays that
     one; of two marks for one chat the later times count. Run again, it finds nothing.
 
     Discord's rows stay: that lane writes and reads them under "admin" whatever the owner is called
-    (`contacts_store.message_channel_username`). An owner with another name used to have those in a
-    store of their own, `users/admin/`; what a store under the former name holds comes into the
-    owner's store first. A waiting send keeps its id, its card in the chat asks for it by that; one
-    whose id the owner's store has already stays where it is."""
+    (`contacts_store.message_channel_username`). A store of its own under the former name comes
+    into the owner's first (`_collect_separate_store`)."""
     scope = _local_admin_scope_id()
-    if old == new:
+    place = _db_path(new, scope)
+    aside = has_separate_store(old)
+    if old == new or not (aside or _is_there(place)):
         return
-    aside = Platform.data_dir() / "users" / old / _DB_NAME
-    has_aside = is_one_folder_name(old) and _is_there(aside)
-    if not (has_aside or _is_there(_db_path(new, scope))):
-        return
-    if has_aside:
-        _init_db(aside)
     init_store(new, scope)
     conn = _get_conn(new, scope)
     try:
-        if has_aside:
-            conn.execute("ATTACH DATABASE ? AS aside", (str(aside),))
+        if aside:
+            _collect_separate_store(old, conn, place.parent)
         with conn:
-            for table in ("channel_messages", "chat_marks", "held_sends") if has_aside else ():
-                columns = ", ".join(row["name"] for row in conn.execute(f"PRAGMA main.table_info({table})"))
-                conn.execute(f"INSERT OR IGNORE INTO main.{table} ({columns}) "
-                             f"SELECT {columns} FROM aside.{table}")
-                if table != "held_sends":
-                    conn.execute(f"DELETE FROM aside.{table}")
             conn.execute("UPDATE OR IGNORE channel_messages SET username = ? "
                          "WHERE username = ? AND channel != 'discord'", (new, old))
             conn.execute("DELETE FROM channel_messages WHERE username = ? AND channel != 'discord'", (old,))
-            later = ", ".join(f"{c} = NULLIF(MAX(COALESCE({c}, 0), COALESCE(excluded.{c}, 0)), 0)"
-                              for c in ("seen_ts", "done_ts", "owner_asked_ts"))
             conn.execute(
                 "INSERT INTO chat_marks (username, channel, chat_id, seen_ts, done_ts, owner_asked_ts) "
                 "SELECT ?, channel, chat_id, seen_ts, done_ts, owner_asked_ts FROM chat_marks "
-                "WHERE username = ? AND channel != 'discord' "
-                f"ON CONFLICT (username, channel, chat_id) DO UPDATE SET {later}", (new, old))
+                f"WHERE username = ? AND channel != 'discord' {_LATER_MARKS}", (new, old))
             conn.execute("DELETE FROM chat_marks WHERE username = ? AND channel != 'discord'", (old,))
             conn.execute("UPDATE held_sends SET username = ? WHERE username = ?", (new, old))
     finally:

@@ -4750,9 +4750,8 @@ async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Reques
 
 
 class _OpenFile:
-    """An open file where `FileResponse` takes a path. Starlette opens that path in one of
-    three places, once per answer, and Python's ``open`` takes an integer file descriptor there
-    as well: it gets one of its own on this file, at the first byte, and closes it. A thread
+    """An open file where `FileResponse` takes a path. It is opened once per answer, and
+    Python's ``open`` takes an integer file descriptor there as well: it gets one of its own on this file, at the first byte, and closes it. A thread
     may still ask for one while a cancelled answer closes the file, and the number of a closed
     file is given to the next one opened: one lock keeps the two apart, and a closed file is an
     error.
@@ -4804,6 +4803,19 @@ class _OpenFileResponse(FileResponse):
                       if name != "http.response.pathsend"}
         with closing(self.path):
             await super().__call__({**scope, "extensions": extensions}, receive, send)
+
+    @asynccontextmanager
+    async def _open_file(self):
+        """The step where Starlette opens the file. Its own calls ``os.open``, which takes no
+        descriptor; an older Starlette has no such step and calls ``open`` on the path. Should
+        the step change its name, the answer fails: `_OpenFile` has no name to open."""
+        import anyio
+        copy = await anyio.open_file(self.path, mode="rb")
+        try:
+            yield copy, self.stat_result
+        finally:
+            with anyio.CancelScope(shield=True):    # a cancelled answer closes it as well
+                await copy.aclose()
 
 
 @router.get("/api/file")

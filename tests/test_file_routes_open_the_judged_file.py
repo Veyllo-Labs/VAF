@@ -455,8 +455,16 @@ def _until(response, scope, how: str) -> None:
 @pytest.mark.parametrize("asked", [{}, {"range": "bytes=70000-"}, {"range": "bytes=0-9,90000-"}],
                          ids=["whole", "range", "ranges"])
 @pytest.mark.parametrize("how", ["send fails", "scope cancelled", "task cancelled"])
-def test_a_client_that_goes_away_leaves_no_file_open(tmp_path, how, asked):
-    """MUTATION: call Starlette's answer without closing the file behind it - red."""
+def test_a_client_that_goes_away_leaves_no_file_open(tmp_path, monkeypatch, how, asked):
+    """The copies that were read are closed by the answer, not by the garbage collector.
+    MUTATION: call Starlette's answer without closing the file behind it - red;
+    `_OpenFileResponse._open_file` without its shield, or without closing its copy - red."""
+    real, copies = anyio.open_file, []
+
+    async def open_file(*args, **kwargs):
+        copies.append(await real(*args, **kwargs))
+        return copies[-1]
+    monkeypatch.setattr(anyio, "open_file", open_file)
     path = tmp_path / "f.bin"
     path.write_bytes(bytes(400_000))
     asyncio.run(anyio.to_thread.run_sync(int))
@@ -464,7 +472,10 @@ def test_a_client_that_goes_away_leaves_no_file_open(tmp_path, how, asked):
     held = [open(path, "rb") for _ in range(20)]
     for fh in held:
         _until(ws._OpenFileResponse(fh, media_type="a/b"), _scope(asked), how)
-    assert all(fh.closed for fh in held)
+    assert all(fh.closed for fh in held) and len(copies) == len(held)
+    if hasattr(FileResponse, "_open_file"):     # an older Starlette opens and closes by itself
+        assert all(copy.wrapped.closed for copy in copies)
+    copies.clear()
     assert _descriptors() <= before
 
 

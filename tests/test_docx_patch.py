@@ -536,6 +536,11 @@ SHAPE = (f"<wps:wsp {_WPS}><wps:txbx><w:txbxContent><w:p><w:r><w:t>BOXED</w:t></
          "</w:txbxContent></wps:txbx></wps:wsp>")
 
 
+# Two frames in one drawing, each with a description of its own.
+_BOX_FRAME = _drawing(SHAPE).replace("The author's own words", "of the box")
+TWO_FRAMES = DRAWN.replace("</w:drawing>", _BOX_FRAME[len("<w:drawing>"):])
+
+
 def _versions(*choice: str, fallback: str = "") -> str:
     return (f"<w:r><mc:AlternateContent {_MC}><mc:Choice Requires=\"wps\">" + "".join(choice)
             + f"</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent></w:r>")
@@ -581,6 +586,7 @@ DELETED = {
                           "content_left_out"),
     "other_direction": (f'<w:bdo w:val="rtl">{_r("turned")}</w:bdo>', "content_left_out"),
     "group": (f"<w:r>{_drawing(PIC, SHAPE)}</w:r>", "content_left_out"),
+    "text_box_beside_a_picture": (f"<w:r>{TWO_FRAMES}</w:r>", "content_left_out"),
     "linked_picture": (PICTURE.replace("r:embed", "r:link"), "content_left_out"),
     # What the editor showed, the person saw go.
     "link": (LINK, ""), "content_control": (CONTROL, ""), "field": (_field(_r("7")), ""),
@@ -634,7 +640,6 @@ def test_what_a_table_hides_is_named_when_it_is_deleted(tmp_path, hidden):
 
 @pytest.mark.parametrize("table", [
     "<w:tblPr><w:tblPrChange w:id='7'><w:tblPr/></w:tblPrChange></w:tblPr><w:tblGrid/><w:tr>|</w:tr>",
-    "<w:tblPr/><w:tblGrid><w:tblGridChange w:id='7'/></w:tblGrid><w:tr>|</w:tr>",
     "<w:tblPr/><w:tblGrid/><w:tr><w:trPr><w:trPrChange w:id='7'><w:trPr/></w:trPrChange></w:trPr>|</w:tr>",
     "<w:tblPr/><w:tblGrid/><w:tr><w:tblPrEx><w:tblPrExChange w:id='7'/></w:tblPrEx>|</w:tr>",
     *(f"<w:tblPr/><w:tblGrid/><w:tr>|{_tc('x', mark)}</w:tr>"
@@ -642,12 +647,21 @@ def test_what_a_table_hides_is_named_when_it_is_deleted(tmp_path, hidden):
                    "<w:tcPrChange w:id='7'/>")),
     f"<w:tblPr/><w:tblGrid/><w:tr>{_tc('x')}</w:tr>".replace(
         "<w:p>", "<w:p><w:pPr><w:pPrChange w:id='7'><w:pPr/></w:pPrChange></w:pPr>"),
-], ids=["table", "grid", "row", "exception", "cellIns", "cellDel", "cellMerge", "cell", "paragraph"])
+], ids=["table", "row", "exception", "cellIns", "cellDel", "cellMerge", "cell", "paragraph"])
 def test_a_tracked_change_of_a_table_is_named_when_it_is_deleted(tmp_path, table):
     """Each kind by its name: a program that leaves the author out still recorded a change."""
     model = opened(data := _doc(f"<w:tbl>{table.replace('|', _tc('own'))}</w:tbl>"), tmp_path)
     model["sections"][0]["blocks"] = blocks(model)[1:]
     assert save(data, model)[1] == ("tracked_changes",)
+
+
+def test_the_grid_google_docs_writes_into_every_table_is_no_tracked_change(tmp_path):
+    data = _doc("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='900'/><w:tblGridChange w:id='0'><w:tblGrid>"
+                "<w:gridCol w:w='900'/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr>"
+                + _tc("own") + "</w:tr></w:tbl>")
+    model = opened(data, tmp_path)
+    model["sections"][0]["blocks"] = blocks(model)[1:]
+    assert save(data, model)[1] == ()
 
 
 def test_text_beside_a_field_does_not_repeat_a_recorded_change(tmp_path):
@@ -677,14 +691,15 @@ OLD_DRAWING = '<w:pict><v:shape><v:imagedata r:id="rImg"/></v:shape></w:pict>'
 
 @pytest.mark.parametrize("held, pictures, left", [
     (f"<w:r>{DRAWN}</w:r>", 1, []), (_versions(DRAWN, fallback=OLD_DRAWING), 1, []),
-    (_versions(DRAWN, DRAWN), 2, ["AlternateContent", "drawing", "pic"]),
-    (_versions(DRAWN, _drawing(SHAPE)), 1, ["AlternateContent", "drawing", "txbxContent"]),
-    (f"<w:r>{_drawing(PIC, SHAPE)}</w:r>", 1, ["drawing", "txbxContent"]),
-    (f"<w:r>{_drawing(PIC, PIC)}</w:r>", 2, ["drawing", "pic"]),
+    (_versions(DRAWN, DRAWN), 2, ["AlternateContent", "drawing", "inline", "pic"]),
+    (_versions(DRAWN, _drawing(SHAPE)), 1, ["AlternateContent", "drawing", "inline", "txbxContent"]),
+    (f"<w:r>{TWO_FRAMES}</w:r>", 1, ["drawing", "inline", "txbxContent"]),
+    (f"<w:r>{_drawing(PIC, SHAPE)}</w:r>", 1, ["drawing", "inline", "txbxContent"]),
+    (f"<w:r>{_drawing(PIC, PIC)}</w:r>", 2, ["drawing", "inline", "pic"]),
     (_versions(_drawing(SHAPE.replace("</w:t></w:r>", f"</w:t></w:r><w:r>{DRAWN}</w:r>"))), 1,
-     ["AlternateContent", "drawing", "txbxContent"]),
-    (f"<w:r>{_drawing(FILLED)}</w:r>", 1, ["drawing"]),
-], ids=["alone", "in_two_versions", "beside_a_picture", "beside_a_text_box", "in_a_group",
+     ["AlternateContent", "drawing", "inline", "txbxContent"]),
+    (f"<w:r>{_drawing(FILLED)}</w:r>", 1, ["drawing", "inline"]),
+], ids=["alone", "in_two_versions", "beside_a_picture", "beside_a_text_box", "in_another_frame", "in_a_group",
         "in_a_group_of_pictures", "in_a_text_box", "as_a_filling"])
 def test_only_the_deleted_picture_goes(tmp_path, held, pictures, left):
     """What is drawn beside it was not deleted, whether the editor shows it or not."""
@@ -697,7 +712,7 @@ def test_only_the_deleted_picture_goes(tmp_path, held, pictures, left):
     (line, *_) = body(after)
     assert lost == () and shown(line) == "words" + "BOXED" * ("txbxContent" in left)
     assert [etree.QName(e).localname for e in line.iter("*") if etree.QName(e).localname in (
-        "AlternateContent", "drawing", "pic", "txbxContent")] == left
+        "AlternateContent", "drawing", "inline", "pic", "txbxContent")] == left
     assert len([n for n in parts(after) if "media" in n]) == pictures - 1
     assert len([b for b in blocks(opened(after, tmp_path)) if b["type"] == "image"]) == pictures - 1
 
@@ -722,6 +737,22 @@ def test_a_deleted_paragraph_takes_only_the_parts_that_were_its_own(tmp_path, na
     assert "goes" not in "".join(map(shown, body(after))) and parts(after)["word/styles.xml"]
     named = b'"rLink"' if names == LINK else b'"center"'
     assert (named in parts(after)["word/_rels/document.xml.rels"]) is not bool(goes)
+
+
+def test_a_deleted_picture_takes_the_photo_word_keeps_beside_it(tmp_path):
+    """Word stores the picture before an artistic effect a second time, as a part of its own."""
+    effect = ('<a:blip r:embed="rImg"><a:extLst><a:ext uri="{BEBA8EAE}"><a14:imgProps xmlns:a14="http://'
+              'schemas.microsoft.com/office/drawing/2010/main"><a14:imgLayer r:embed="rPhoto"/>'
+              "</a14:imgProps></a:ext></a:extLst></a:blip>")
+    doc = docx.Document(io.BytesIO(_doc("<w:p>" + PICTURE.replace('<a:blip r:embed="rImg"/>', effect) + "</w:p>")))
+    photo = Part(PackURI("/word/media/hdphoto1.wdp"), "image/vnd.ms-photo", b"PHOTO", doc.part.package)
+    doc.part.rels.add_relationship("http://schemas.microsoft.com/office/2007/relationships/hdphoto", photo, "rPhoto")
+    data = _bytes(doc)
+    assert "word/media/hdphoto1.wdp" in parts(data)
+    model = opened(data, tmp_path)
+    model["sections"][0]["blocks"] = [b for b in blocks(model) if b["type"] != "image"]
+    after, lost = save(data, model)
+    assert lost == () and not [name for name in parts(after) if "media" in name]
 
 
 @pytest.mark.parametrize("place", ["body", "cell", "header"])
@@ -1130,6 +1161,122 @@ def test_the_description_of_a_picture_can_be_changed(tmp_path):
     assert lost == () and [p.get("descr") for p in body(after)[4].iter("{*}docPr")] == ["New words"]
 
 
+def test_the_description_is_that_of_the_pictures_own_frame(tmp_path):
+    box_first = _BOX_FRAME.replace("</w:drawing>", DRAWN[len("<w:drawing>"):])
+    model = opened(_doc(f"<w:p>{_r('x')}<w:r>{box_first}</w:r></w:p>"), tmp_path)
+    assert [b["alt_text"] for b in blocks(model) if b["type"] == "image"] == ["The author's own words"]
+
+
+# ---- values python-docx does not know ----------------------------------------------------
+
+# As LibreOffice 25 writes them: right-aligned, left-aligned, and both from right to left.
+LIBREOFFICE = [f'<w:p><w:pPr><w:pStyle w:val="Normal"/><w:bidi w:val="{turned}"/><w:jc w:val="{side}"/>'
+               f"<w:rPr></w:rPr></w:pPr><w:r><w:rPr></w:rPr><w:t>{text}</w:t></w:r></w:p>"
+               for turned, side, text in ((0, "end", "a"), (0, "start", "b"), (1, "end", "c"),
+                                          (1, "start", "d"))]
+
+
+def test_a_document_of_libreoffice_opens_and_keeps_its_alignments(lane, tmp_path):
+    data = _doc(*LIBREOFFICE)
+    model = opened(data, tmp_path)
+    assert [b["alignment"] for b in blocks(model)[:4]] == ["right", "left", "left", "right"]
+    type_into(blocks(model)[0], "a new")
+    blocks(model)[1]["alignment"] = "center"
+    after, lost = save(data, model)
+    assert lost == () and [p.find(f"{W}pPr/{W}jc").get(W + "val") for p in body(after)[:4]] == [
+        "end", "center", "end", "start"]
+
+
+@pytest.mark.parametrize("side", ["left", "right", "center", "justify"])
+@pytest.mark.parametrize("turned", ["", "<w:bidi/>", '<w:bidi w:val="0"/>'])
+def test_an_alignment_that_is_set_reads_back_the_same(tmp_path, side, turned):
+    """In a paragraph from right to left, "left" in the file is where a line begins."""
+    data = _doc(f'<w:p><w:pPr>{turned}<w:jc w:val="nonsense"/></w:pPr>{_r("x")}</w:p>')
+    model = opened(data, tmp_path)
+    turns = turned == "<w:bidi/>"
+    assert blocks(model)[0]["alignment"] == ("right" if turns else "left")
+    blocks(model)[0]["alignment"] = "center"
+    data, _ = save(data, model)
+    model = opened(data, tmp_path)
+    blocks(model)[0]["alignment"] = side
+    after, _ = save(data, model)
+    assert blocks(opened(after, tmp_path))[0]["alignment"] == side
+    if side in ("left", "right"):
+        written = body(after)[0].find(f"{W}pPr/{W}jc").get(W + "val")
+        assert (written == side) is not turns
+
+
+@pytest.mark.parametrize("kind", ["both", "distribute", "thaiDistribute", "lowKashida"])
+def test_every_kind_of_justified_text_is_shown_as_justified(tmp_path, kind):
+    model = opened(_doc(f'<w:p><w:pPr><w:jc w:val="{kind}"/></w:pPr>{_r("x")}</w:p>'), tmp_path)
+    assert blocks(model)[0]["alignment"] == "justify"
+
+
+def _unknown(tag: str, value: str) -> str:
+    """A document's first block with this value (None: without one) for a property."""
+    prop = f"<w:{tag}/>" if value is None else f'<w:{tag} w:val="{value}"/>'
+    if tag in ("gridSpan", "gridBefore"):
+        return ("<w:tbl><w:tblPr/><w:tblGrid/><w:tr>" + (
+            _tc("x", prop) if tag == "gridSpan" else f"<w:trPr>{prop}</w:trPr>{_tc('x')}") + "</w:tr></w:tbl>")
+    if tag == "type":
+        return f"<w:p><w:pPr><w:sectPr>{prop}</w:sectPr></w:pPr>{_r('x')}</w:p>"
+    if tag in ("jc", "pStyle"):
+        return f"<w:p><w:pPr>{prop}</w:pPr>{_r('x')}</w:p>"
+    return f"<w:p>{_r('x', prop)}</w:p>"
+
+
+@pytest.mark.parametrize("before", [
+    *(_unknown(tag, value) for tag in ("jc", "b", "i", "u", "color", "sz", "highlight", "vertAlign",
+                                       "gridSpan", "gridBefore", "type", "pStyle")
+      for value in ("nonsense", "", "none", "10.5", None)),
+    *(f'<w:p><w:pPr><w:sectPr><w:{tag}/></w:sectPr></w:pPr>{_r("x")}</w:p>' for tag in (
+        'pgSz w:w="11906.5" w:h="16838.2"', *(f'pgMar w:{side}="56.7"' for side in (
+            "top", "bottom", "left", "right")))),
+    '<w:p><w:pPr><w:tabs><w:tab w:val="nonsense" w:pos="q"/></w:tabs></w:pPr>' + _r("x") + "</w:p>",
+    _unknown("pStyle", "OddType"),
+])
+def test_an_unknown_value_keeps_no_document_from_opening_or_saving(tmp_path, before):
+    data = _doc(before, "<w:p>" + _r("beside") + "</w:p>",
+                styles='<w:style w:type="nonsense" w:styleId="OddType"><w:name w:val="Odd"/></w:style>')
+    path = tmp_path / "opened.docx"
+    model = opened(data, tmp_path)
+    assert all(b"x" in office_convert.convert(path, "word", want=want).data for want in ("text", "html"))
+    type_into(paragraph(model, "beside"), "changed")
+    paragraph(model, "changed")["style_name"] = "Heading 1"
+    after, lost = save(data, model)
+    assert lost == () and canon(body(after)[0]) == canon(body(data)[0])
+    assert paragraph(opened(after, tmp_path), "changed")["style_name"] == "Heading 1"
+
+
+def test_a_style_is_looked_up_past_one_of_an_unknown_type(tmp_path):
+    odd = '<w:style w:type="nonsense" w:default="odd" w:styleId="OddType"><w:name w:val="Odd"/></w:style>'
+    data = _doc(f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{_r("x")}</w:p>', styles=odd)
+    model = opened(data, tmp_path)
+    blocks(model)[0]["style_name"] = "Nobody's"
+    after, _ = save(data, model)
+    assert canon(body(after)[0]) == canon(body(data)[0])
+    # The document's default style is the one a paragraph does not name.
+    for data, named in ((data, ["Normal"]), (_doc(f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{_r("x")}</w:p>'), [])):
+        blocks(model := opened(data, tmp_path))[0]["style_name"] = "Normal"
+        after, _ = save(data, model)
+        assert [e.get(W + "val") for e in body(after)[0].iter(W + "pStyle")] == named
+
+
+def test_a_table_is_added_to_a_page_whose_width_is_not_known(tmp_path):
+    """Its columns take their widths from the page."""
+    doc = docx.Document()
+    doc.sections[0]._sectPr.find(f"{W}pgSz").set(W + "w", "11906.5")
+    data = _bytes(doc)
+    model = opened(data, tmp_path)
+    model["sections"][0]["blocks"].append({"id": "new", "type": "table", "style_name": "Table Grid", "rows": [
+        {"id": "r", "cells": [{"id": "c", "paragraphs": [new_paragraph("p", "in a table")]},
+                              {"id": "e", "paragraphs": []}]},
+        {"id": "short", "cells": [{"id": "d", "paragraphs": [new_paragraph("q", "")]}]}]})
+    after, _ = save(data, model)
+    (table, *_) = body(after)
+    assert shown(table) == "in a table" and [len(cell.findall(W + "p")) for cell in table.iter(W + "tc")] == [1] * 4
+
+
 @pytest.mark.parametrize("model", [b"", b"[]", b"nope", b'{"sections": 7}', b'{"sections":[{"blocks":[7]}]}'])
 def test_a_model_that_is_none_is_refused(lane, tmp_path, model):
     with pytest.raises(OfficeFileUnreadable) as refused:
@@ -1205,7 +1352,7 @@ def _drawn_document(rng) -> tuple:
         draw = rng.random()
         if draw < 0.7:
             props = "" if draw > 0.1 else "<w:pPr>" + rng.choice((
-                '<w:jc w:val="center"/>', '<w:pStyle w:val="ListBullet"/>',
+                '<w:jc w:val="center"/>', '<w:bidi/><w:jc w:val="end"/>', '<w:bidi/>', '<w:pStyle w:val="ListBullet"/>',
                 '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>')) + "</w:pPr>"
             if 0.1 < draw < 0.25:
                 props = f'<w:pPr><w:sectPr><w:pgSz w:w="{5000 + index}" w:h="9000"/></w:sectPr></w:pPr>'
@@ -1303,7 +1450,7 @@ def _draw_edits(rng, model: dict) -> None:
         elif block["type"] == "paragraph":
             _draw_runs(rng, block)
             if rng.random() < 0.2:
-                block["alignment"] = "right"
+                block["alignment"] = rng.choice(("left", "right"))
         elif block["type"] == "table":
             cell = rng.choice(rng.choice(block["rows"])["cells"] or [{"paragraphs": [{"runs": []}]}])
             _draw_runs(rng, rng.choice(cell["paragraphs"]))
@@ -1394,6 +1541,12 @@ def _check(data: bytes, codes: list, before: dict, model: dict, after: bytes, lo
         assert canon(etree.fromstring(old_parts[name])) == canon(etree.fromstring(new_parts[name]))
 
 
+def _aligned(model: dict) -> list:
+    """Without their order: a paragraph goes with a picture of its own that is put elsewhere."""
+    return sorted((text_of(block), block["alignment"]) for block in blocks(model)
+                  if block["type"] == "paragraph" and text_of(block).strip())
+
+
 def fuzz(draws: int, seed: int, tmp_path) -> int:
     """How many of the drawn edits left the file as it was."""
     same = 0
@@ -1407,6 +1560,7 @@ def fuzz(draws: int, seed: int, tmp_path) -> int:
         try:
             after, lost = save(data, model)
             _check(data, codes, before, model, after, lost)
+            assert _aligned(opened(after, tmp_path)) == _aligned(model)
         except Exception as e:
             raise AssertionError(f"draw {seed}/{draw}: {type(e).__name__}: {e} {e.__cause__!r}") from e
         same += after == data

@@ -1842,12 +1842,15 @@ The native DOCX editor uses dedicated backend endpoints instead of the legacy HT
   - `lost` in the answer names what went with a deleted block and was not shown (`comments`,
     `content_left_out`, `tracked_changes`, `unsupported_block`). It comes with `redirected`: the
     document was written to the copy named in `path`, the original is as it was.
-  - 409 with `detail` `{"code": "copy_exists", "path", "current_revision", "message", "lost"}` when
-    such a copy is there already: nothing was saved. Without the deletion the same save goes into
-    the file. `lost` is missing when the copy was asked for with `as_copy`.
-  - A model without `source` is written as a new document. Over a file that exists, a copy
-    included, it goes to that file's copy, as does a save to another file than the one named by the
-    model's `path`.
+  - 409 with `detail` `{"code": "copy_exists", "path", "current_revision", "message", "lost",
+    "other_file"}` when such a copy is there already: nothing was saved. Without the deletion the same
+    save goes into the file. With `"other_file": true` the model was not opened from this file (see
+    below), and undoing a deletion does not change the answer. `lost` and `other_file` are missing
+    when the copy was asked for with `as_copy`.
+  - A model without `source` is written as a new document. After that first save, load the model
+    of the new file and go on with it: the one you sent still has no `source`. Over a file that
+    exists, a copy included, a model without `source` goes to that file's copy, as does a save to
+    another file than the one named by the model's `path`.
   - 422 with `detail` `{"code", "message"}` when `source` does not match `source_revision`, or the
     document cannot be saved here (it would be too large to open again, is damaged or is not a Word
     file). 503 with `detail`

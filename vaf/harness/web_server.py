@@ -5642,7 +5642,7 @@ def _revision_of_judged(path) -> Optional[str]:
 
 def _save_editor_file(target, data: bytes, base_revision: Optional[str], request: Request, *,
                       office: bool, as_copy: bool = False, lossy: Optional[bool] = None,
-                      lost: tuple = ()) -> dict:
+                      refused_for: Optional[dict] = None) -> dict:
     """The one way an editor save reaches the disk.
 
     - Only while the file is at the revision the editor loaded (`file_revision`): a change
@@ -5655,7 +5655,7 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
       the person opens it instead.
     - ``lossy``, when given, is that decision as the caller measured it (a workbook's and a
       Word document's save say themselves what they lose), and the loss report is not asked.
-      ``lost`` are its reasons, which a 409 `copy_exists` names: nothing was saved then.
+      ``refused_for`` is why, for the detail of a 409 `copy_exists`: nothing was saved then.
     """
     from vaf.core.file_revision import RevisionConflict, edit_copy_path, write_if_revision
     dest, base, redirected = target, base_revision, False
@@ -5675,7 +5675,7 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
                 "code": "copy_exists", "path": str(dest),
                 "current_revision": _revision_of_judged(dest),
                 "message": "An edited copy of this file already exists; open it instead.",
-                **({"lost": list(lost)} if lost and not as_copy else {})})
+                **({} if as_copy else refused_for or {})})
         if lossy and not as_copy and (base_revision or None) != _revision_of_judged(target):
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "path": str(target),
@@ -5765,14 +5765,17 @@ def _save_native_docx(target, body: FileSaveDocxNativeRequest, request: Request)
         raise HTTPException(status_code=503, detail=f"DOCX support not installed: {e}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save native docx: {describe_error(e)}")
-    lossy = False
+    lossy, refused_for = False, {}
     if target.exists() and not body.as_copy:
         edited = _edited_docx(target, document.get("path"), request) if source else ""
         if not edited:
             lost = lost or ("content_left_out",)
+            # Undoing a deletion does not help then, so the answer says that it is this.
+            refused_for["other_file"] = True
         lossy = edited != "copy" and bool(lost)
+        refused_for["lost"] = list(lost)
     result = _save_editor_file(target, data, body.base_revision, request, office=False,
-                               as_copy=body.as_copy, lossy=lossy, lost=lost)
+                               as_copy=body.as_copy, lossy=lossy, refused_for=refused_for)
     if lost and result["redirected"]:
         result["lost"] = list(lost)
     return result

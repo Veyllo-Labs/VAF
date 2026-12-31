@@ -34,10 +34,10 @@ from docx.opc.constants import CONTENT_TYPE as CT
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.packuri import PackURI
 from docx.oxml import OxmlElement
-from docx.oxml.table import CT_Tbl, CT_Tc
+from docx.oxml.table import CT_Tbl
 from docx.parts.numbering import NumberingPart
 from docx.shared import Inches, Length, Pt, RGBColor
-from docx.table import Table
+from docx.styles.style import StyleFactory
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
@@ -47,11 +47,14 @@ from vaf.core.docx_import import (
     TablePlace,
     W,
     _native_model,
+    on_its_side,
     page_breaks,
     picture_description,
+    picture_frame,
     picture_unit,
     run_elements,
     table_grid,
+    value_or,
 )
 from vaf.core.docx_native_model import (
     DocxImage,
@@ -198,7 +201,8 @@ class _Writer:
         columns = max((sum(span for _, span, _ in cells) for cells in rows), default=1) or 1
         if self._text_width is None:
             section = self.doc.sections[-1]
-            measures = (section.page_width, section.left_margin, section.right_margin)
+            measures = [value_or(None, lambda: getattr(section, name)) for name in (
+                "page_width", "left_margin", "right_margin")]
             self._text_width = Inches(6) if None in measures else max(
                 measures[0] - measures[1] - measures[2], Inches(1))
         width = Length(self._text_width)
@@ -207,17 +211,15 @@ class _Writer:
             row = OxmlElement("w:tr")
             for cell, span, down in [*cells, *([(None, 1, None)] * (
                     min(columns, _MAX_COLUMNS) - sum(span for _, span, _ in cells)))]:
-                element = CT_Tc.new()
+                element = OxmlElement("w:tc")
                 element.width = Length(width // columns * span)
                 if span > 1:
                     element.grid_span = span
                 if down is not None:
                     element.vMerge = down
-                if cell is not None:
-                    for empty in list(element.p_lst):
-                        element.remove(empty)
-                    for paragraph in cell.paragraphs:
-                        element.append(self.new_paragraph(paragraph))
+                # A cell ends with a paragraph.
+                for paragraph in (cell and cell.paragraphs) or [DocxParagraph(id="")]:
+                    element.append(self.new_paragraph(paragraph))
                 row.append(element)
             table.append(row)
         self.set_table_style(table, model.style_name)
@@ -227,7 +229,7 @@ class _Writer:
         for wanted in (name, "Table Grid"):
             style = self.style(wanted, WD_STYLE_TYPE.TABLE)
             if style is not None:
-                Table(table, self.doc).style = style
+                table.tblStyle_val = self._style_id(style)
                 return
 
     # -- formats --
@@ -249,9 +251,10 @@ class _Writer:
             name = model.style_name
         style = None if name is None else self.style(name, WD_STYLE_TYPE.PARAGRAPH)
         if style is not None:
-            paragraph.style = style
+            element.style = self._style_id(style)
         if model.alignment != opened.alignment:
-            paragraph.alignment = _ALIGNMENT_MAP.get(model.alignment, WD_ALIGN_PARAGRAPH.LEFT)
+            paragraph.alignment = _ALIGNMENT_MAP.get(
+                on_its_side(element, model.alignment), WD_ALIGN_PARAGRAPH.LEFT)
         for flag in ("keep_with_next", "keep_together", "page_break_before"):
             if getattr(model, flag) != getattr(opened, flag):
                 setattr(paragraph.paragraph_format, flag, getattr(model, flag))
@@ -260,15 +263,20 @@ class _Writer:
         """The document's style of that name; one it does not have is brought along from
         python-docx's template, None when that has none either."""
         if (name, kind) not in self._styles:
-            found = next((s for s in self.doc.styles if s.name == name and s.type == kind), None)
+            found = _style_in(self.doc.styles, name, kind)
             self._styles[name, kind] = found or self._bring_style(name, kind)
         return self._styles[name, kind]
+
+    def _style_id(self, style):
+        """What a paragraph or table names of a style, None for the document's default."""
+        default = value_or(None, lambda: self.doc.styles.default(style.type))
+        return None if default == style else style.style_id
 
     def _bring_style(self, name: str, kind):
         if self._template is None:
             self._template = Document()
         styles = self.doc.styles
-        source = next((s for s in self._template.styles if s.name == name and s.type == kind), None)
+        source = _style_in(self._template.styles, name, kind)
         if source is None:
             return None
         element = deepcopy(source._element)
@@ -278,7 +286,7 @@ class _Writer:
         if base is not None:
             base = self.style(base.name, kind)
             element.basedOn_val = None if base is None else base.style_id
-        taken = {style.style_id for style in styles}
+        taken = {style.styleId for style in styles._element.style_lst}
         own = element.styleId
         while element.styleId in taken:
             element.styleId += "0"
@@ -287,7 +295,7 @@ class _Writer:
             number.set(W + "val", str(self._bring_numbering(number.get(W + "val"), own,
                                                             element.styleId)))
         styles._element.append(element)
-        return next(style for style in styles if style._element is element)
+        return StyleFactory(element)
 
     def _bring_numbering(self, number: str, own_style: str, style_id: str) -> int:
         """The template's list definition ``number`` under a number that is free here."""
@@ -341,6 +349,15 @@ class _Writer:
             part = NumberingPart(PackURI(name), CT.WML_NUMBERING, root, package)
             self.doc.part.relate_to(part, RT.NUMBERING)
             return root
+
+
+def _style_in(styles, name: str, kind):
+    """The style of that name and type, past those whose own values python-docx does not know."""
+    for element in styles._element.style_lst:
+        style = value_or(None, lambda: StyleFactory(element))
+        if style is not None and value_or(None, lambda: style.name) == name and style.type == kind:
+            return style
+    return None
 
 
 def _set_run_format(run: Run, model, opened) -> None:
@@ -586,11 +603,12 @@ def _fields(runs: list) -> tuple:
 # what was moved or put around content.
 _TRACKED = tuple(W + name for name in (
     "ins", "del", "moveFrom", "moveTo",
-    "rPrChange", "pPrChange", "sectPrChange", "tblPrChange", "tblPrExChange", "tblGridChange",
+    "rPrChange", "pPrChange", "sectPrChange", "tblPrChange", "tblPrExChange",
     "trPrChange", "tcPrChange", "numberingChange", "cellIns", "cellDel", "cellMerge",
     *(f"{what}Range{end}" for end in ("Start", "End") for what in (
         "moveFrom", "moveTo", "customXmlIns", "customXmlDel", "customXmlMoveFrom", "customXmlMoveTo"))))
-# Later versions name others, each with the person who made it.
+# Not `tblGridChange`: Google Docs writes one into every table, and beside a tracked change of a
+# table stands a mark of its own. Later versions name others, each with the person who made it.
 _AUTHOR = W + "author"
 _COMMENTED = tuple(W + name for name in ("commentReference", "commentRangeStart", "commentRangeEnd"))
 _EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
@@ -700,10 +718,9 @@ def _is_picture(thing) -> bool:
 
 
 def _drawn(drawing) -> list:
-    """What a drawing shows: its pictures, shapes, charts and whatever else, those in groups
-    too."""
-    held = next((e for e in drawing.iter("*") if _name(e) == "graphicData"), None)
-    found, waiting = [], [] if held is None else [held]
+    """What a drawing or one of its frames shows: its pictures, shapes, charts and whatever else,
+    those in groups too."""
+    found, waiting = [], [e for e in drawing.iter("*") if _name(e) == "graphicData"]
     while waiting:
         for thing in waiting.pop().iterchildren("*"):
             if _name(thing) in ("wgp", "grpSp", "wpc"):
@@ -749,7 +766,7 @@ _OLD_RELATION = "{urn:schemas-microsoft-com:office:office}relid"
 _HELD_BY_TEXT = frozenset((
     "image", "hyperlink", "chart", "chartEx", "diagramData", "diagramLayout", "diagramQuickStyle",
     "diagramColors", "oleObject", "package", "control", "aFChunk", "subDocument", "audio", "video",
-    "media"))
+    "media", "hdphoto"))
 
 
 # ---- the edits, in the opened document -------------------------------------------------------
@@ -909,6 +926,10 @@ class _Patch:
             if unit is None:
                 return
             picture = next(iter(place.blip.xpath("ancestor::*[local-name()='pic'][1]")), place.blip)
+            frame = picture_frame(place.blip)
+            if _drawn(frame) == [picture] != _drawn(unit):
+                self._take_out(frame, self.doc.part)  # another frame of the drawing stays
+                return
             if _drawn(unit) != [picture]:
                 # Beside a shape or another picture, or a shape's filling: only the picture goes.
                 self._take_out(picture, self.doc.part)

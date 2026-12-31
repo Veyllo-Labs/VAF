@@ -25,6 +25,7 @@ export default function EditorFileBanner({
     loadFailed = false,
     saveError = null,
     onRetrySave,
+    onReloadInstead,
     pendingFile = null,
     onOpenPending,
     onKeepDraft,
@@ -36,6 +37,7 @@ export default function EditorFileBanner({
     currentPath,
     onDismissSavedFrom,
     conflictNote,
+    unsaved = false,
 }: {
     info: EditorFileInfo | null;
     conflict: SaveConflict | null;
@@ -44,6 +46,8 @@ export default function EditorFileBanner({
     /** Why the last save failed; the draft is still in the editor below the notice. */
     saveError?: string | null;
     onRetrySave?: () => void;
+    /** In place of saving again, where that cannot help: load the file anew. */
+    onReloadInstead?: () => void;
     /** Another file the agent opened while this draft has unsaved changes. */
     pendingFile?: string | null;
     onOpenPending?: () => void;
@@ -58,6 +62,8 @@ export default function EditorFileBanner({
     onDismissSavedFrom?: () => void;
     /** A second line under the conflict, for an editor whose Overwrite works differently. */
     conflictNote?: string;
+    /** The draft has changes that opening another file discards. */
+    unsaved?: boolean;
 }) {
     const t = useTranslations('editorFile');
     const btn = 'px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
@@ -77,14 +83,17 @@ export default function EditorFileBanner({
         body = t('loadFailedBody');
         if (onReload) actions.push({ label: t('reload'), onClick: onReload });
     } else if (conflict?.code === 'copy_exists') {
-        // Refused for what was deleted: the way back is Undo, so opening the copy is not the loud
-        // choice. Either way the text says that opening it discards the draft.
+        // Refused for what was deleted, the way back is Undo; a draft that was not opened from
+        // this file has none. Opening the copy discards the draft, so it is never the loud choice.
+        const file = fileName(currentPath || '');
+        const copy = fileName(conflict.path);
         const lost = conflict.lost.length > 0;
-        title = lost ? t('saveFailedTitle') : t('copyExistsTitle');
-        body = lost
-            ? t('copyExistsLostBody', { file: fileName(currentPath || ''), reasons: named(conflict.lost), copy: fileName(conflict.path) })
-            : t('copyExistsBody', { copy: fileName(conflict.path) });
-        if (onOpenCopy) actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(conflict.path), primary: !lost });
+        title = lost || conflict.otherFile ? t('saveFailedTitle') : t('copyExistsTitle');
+        body = conflict.otherFile ? t('copyExistsOtherBody', { file, copy })
+            : lost ? t('copyExistsLostBody', { file, reasons: named(conflict.lost), copy })
+            : t('copyExistsBody', { copy });
+        if (conflict.otherFile && onReload) actions.push({ label: t('reload'), onClick: onReload });
+        if (onOpenCopy) actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(conflict.path) });
     } else if (conflict) {
         title = t('conflictTitle');
         body = conflictNote ? `${t('conflictBody')}\n${conflictNote}` : t('conflictBody');
@@ -107,6 +116,7 @@ export default function EditorFileBanner({
         title = t('saveFailedTitle');
         body = saveError;
         if (onRetrySave) actions.push({ label: t('retrySave'), onClick: onRetrySave, primary: true });
+        else if (onReloadInstead) actions.push({ label: t('reload'), onClick: onReloadInstead });
     } else if (info && info.loss.length > 0) {
         title = t('lossTitle');
         body = info.editCopy
@@ -114,7 +124,7 @@ export default function EditorFileBanner({
             : t('lossBody', { reasons });
         if (info.editCopy && onOpenCopy) {
             const copy = info.editCopy;
-            actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(copy), primary: true });
+            actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(copy), primary: !unsaved });
         }
     } else if (info?.savedFrom) {
         const file = fileName(info.savedFrom.path);

@@ -366,18 +366,18 @@ _ROWSPAN_MAX = 65_534
 
 
 def _word_html(doc) -> list:
-    from vaf.core.docx_import import shown_cells
+    from vaf.core.docx_import import shown_cells, style_name
     parts = _Pieces("html")
     for para in doc.paragraphs:
         text = para.text.strip()
         if not text:
             continue
-        style_name = (para.style.name or "").lower()
-        if "heading 1" in style_name or para.style.name == "Title":
+        style = style_name(para)
+        if "heading 1" in style.lower() or style == "Title":
             tag = "h1"
-        elif "heading 2" in style_name:
+        elif "heading 2" in style.lower():
             tag = "h2"
-        elif "heading 3" in style_name:
+        elif "heading 3" in style.lower():
             tag = "h3"
         else:
             tag = "p"

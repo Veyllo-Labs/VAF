@@ -958,6 +958,7 @@ function LegacyDocumentEditor({
             onSaveAsCopy={() => void saveDocument({ asCopy: true })}
             onOverwrite={() => void saveDocument({ overwrite: true })}
             onOpenCopy={onOpenFile}
+            unsaved={dirtyRef.current}
             onDismiss={() => onExternalChangeHandled?.()}
         />
     );

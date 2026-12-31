@@ -372,6 +372,9 @@ def test_an_edit_of_the_agent_is_never_dropped():
     # One that only runs through a later place leaves the header, which stands before it.
     assert _replaced(two, "plain.\nReport 2026\nEnd", "end.") == [
         ["Report 2026", ["Plain, ", "bold", " and end."]], ["Report 2026", [""]]]
+    # Nor does one that begins there: what is written behind it is not the text of every page.
+    assert _replaced(two, "2026\nEnd", "2027 End") == [
+        ["Report 2026", ["Plain, ", "bold", " and plain."]], ["Report 2026", ["2027 End"]]]
     hidden = {"id": "unsupported-1", "type": "unsupported", "label": "Block", "xml_tag": "", "xml_payload": ""}
     assert _replaced(_with(hidden), "[Block]", "words")[0] == ["", ["words"]]
     assert _replaced(_with(hidden, words), "[Block]\nPlain", "Simple")[0] == ["", ["Simple, ", "bold", " and plain."]]

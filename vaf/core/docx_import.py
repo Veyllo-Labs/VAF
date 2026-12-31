@@ -13,7 +13,12 @@ What is read of a paragraph are its runs, those inside links, content controls, 
 inserted text included (`_RUN_PARENTS`): a list of what is READ, so an element nobody thought of
 stays hidden, stays in the file, and counts as hidden when its paragraph is deleted. Not shown,
 NAMED BOUNDARIES: text boxes, formulas, footnote marks and tables within cells; a numbered
-paragraph without a bullet style is shown as "1.", whatever its numbering is."""
+paragraph without a bullet style is shown as "1.", whatever its numbering is. A paragraph runs
+from right to left where it says so itself; one that has it from its style is read as the others.
+
+Other programs write values python-docx has no word for (`w:jc="end"`, `w:highlight="none"`, a
+width with a fraction), and it raises at them. `value_or` reads those as not given: no value of a
+format keeps a document from opening, and an edit elsewhere leaves it in the file as it is."""
 from __future__ import annotations
 
 import base64
@@ -22,6 +27,8 @@ from xml.etree.ElementTree import tostring
 
 from docx import Document
 from docx.enum.section import WD_SECTION_START
+from docx.exceptions import InvalidXmlError
+from docx.oxml.exceptions import InvalidXmlError as InvalidElementError
 from docx.oxml.ns import qn
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
@@ -46,12 +53,12 @@ from vaf.core.docx_native_model import (
 )
 
 
-_ALIGNMENT_MAP = {
-    0: "left",
-    1: "center",
-    2: "right",
-    3: "justify",
-}
+# "start" and "end" are what LibreOffice and newer versions of the format write.
+_ALIGNMENTS = {"left": "left", "start": "left", "right": "right", "end": "right",
+               "center": "center", **dict.fromkeys((
+                   "both", "distribute", "thaiDistribute", "lowKashida", "mediumKashida",
+                   "highKashida"), "justify")}
+_OTHER_SIDE = {"left": "right", "right": "left"}
 
 _SECTION_START_MAP = {
     WD_SECTION_START.NEW_PAGE: "newPage",
@@ -65,6 +72,7 @@ _SECTION_START_MAP = {
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 _BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+_WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 # Elements whose runs are read as the paragraph's own. A content control holds its in `sdtContent`.
 _RUN_PARENTS = frozenset(W + name for name in (
     "hyperlink", "smartTag", "sdt", "sdtContent", "fldSimple", "ins", "moveTo"))
@@ -89,6 +97,34 @@ class PicturePlace(NamedTuple):
 class TablePlace(NamedTuple):
     element: object
     opened: DocxTable
+
+
+def value_or(default, read):
+    """``read()``, or ``default`` where the file holds a value python-docx does not know."""
+    try:
+        return read()
+    except (ValueError, InvalidXmlError, InvalidElementError):
+        return default
+
+
+def style_name(thing, default: str = "") -> str:
+    """The name of the style of a paragraph or table."""
+    return str(value_or(None, lambda: getattr(thing.style, "name", None)) or default)
+
+
+def on_its_side(element, alignment: str) -> str:
+    """An alignment of the file as the editor shows it, and the other way round. In a paragraph
+    that runs from right to left, "left" in the file means where a line begins: the right."""
+    props = element.pPr
+    if props is None or not _on_off_property_enabled(props.find(W + "bidi")):
+        return alignment
+    return _OTHER_SIDE.get(alignment, alignment)
+
+
+def _alignment(element) -> str:
+    given = None if element.pPr is None else element.pPr.find(W + "jc")
+    return on_its_side(element, _ALIGNMENTS.get(
+        "" if given is None else given.get(W + "val"), "left"))
 
 
 def _native_model(doc, title: str, path: str, places: Optional[dict] = None) -> NativeDocxDocument:
@@ -185,7 +221,8 @@ def _native_paragraph(paragraph: Paragraph, key: str, run_key: str, places: Opti
     field's characters, are left out, but one stays, whose format is that of what is typed there."""
     elements = run_elements(paragraph._element)
     # Once for all runs: the paragraph is searched to its end for the style it does not name.
-    font = getattr(getattr(paragraph.style, "font", None), "name", None) if elements else None
+    font = value_or(None, lambda: getattr(
+        getattr(paragraph.style, "font", None), "name", None)) if elements else None
     runs = [_run_to_native(Run(element, paragraph), font, f"{run_key}-run-{index}")
             for index, element in enumerate(elements)]
     filled = [i for i, run in enumerate(runs)
@@ -195,8 +232,8 @@ def _native_paragraph(paragraph: Paragraph, key: str, run_key: str, places: Opti
         elements, runs = [None], [DocxRun(id=f"{key}-run-0")]
     native = DocxParagraph(
         id=key,
-        style_name=str(getattr(paragraph.style, "name", "Normal") or "Normal"),
-        alignment=_ALIGNMENT_MAP.get(int(paragraph.alignment)) if paragraph.alignment is not None else "left",
+        style_name=style_name(paragraph, "Normal"),
+        alignment=_alignment(paragraph._element),
         runs=runs,
         **fields,
     )
@@ -229,26 +266,21 @@ def _paragraph_to_block(document: Document, paragraph: Paragraph, block_index: i
 
 
 def _run_to_native(run, paragraph_font: Optional[str], run_id: str) -> DocxRun:
-    color = ""
-    if run.font.color is not None and run.font.color.rgb is not None:
-        color = str(run.font.color.rgb)
-
-    highlight = ""
-    if run.font.highlight_color is not None:
-        highlight = str(run.font.highlight_color)
-
-    font_size_pt = run.font.size.pt if run.font.size is not None else None
+    font = run.font
+    color = value_or(None, lambda: font.color.rgb)
+    highlight = value_or(None, lambda: font.highlight_color)
+    size = value_or(None, lambda: font.size)
 
     return DocxRun(
         id=run_id,
         text=run.text or "",
-        bold=bool(run.bold),
-        italic=bool(run.italic),
-        underline=bool(run.underline),
-        font_name=str(run.font.name or paragraph_font or ""),
-        font_size_pt=float(font_size_pt) if font_size_pt is not None else None,
-        color=color,
-        highlight=highlight,
+        bold=bool(value_or(False, lambda: run.bold)),
+        italic=bool(value_or(False, lambda: run.italic)),
+        underline=bool(value_or(False, lambda: run.underline)),
+        font_name=str(font.name or paragraph_font or ""),
+        font_size_pt=None if size is None else float(size.pt),
+        color="" if color is None else str(color),
+        highlight="" if highlight is None else str(highlight),
     )
 
 
@@ -257,14 +289,21 @@ def picture_unit(blip):
     return next(blip.iterancestors(W + "drawing", W + "pict", W + "object"), None)
 
 
+def picture_frame(blip):
+    """What holds a picture in the text, with its size and description: one of the frames of a
+    drawing, which may have several, or the old shape or object."""
+    return next(blip.iterancestors(_WP + "inline", _WP + "anchor", W + "drawing", W + "pict",
+                                   W + "object"), None)
+
+
 def picture_description(blip):
     """The element whose ``descr`` is the picture's alternative text: the drawing's, or in a group
     of pictures its own. None in an old shape."""
-    unit = picture_unit(blip)
-    if unit is None:
+    frame = picture_frame(blip)
+    if frame is None:
         return None
-    if sum(1 for _ in unit.iter(_BLIP)) == 1:
-        named = unit.xpath(".//*[local-name()='docPr']")
+    if sum(1 for _ in frame.iter(_BLIP)) == 1:
+        named = frame.xpath(".//*[local-name()='docPr']")
     else:
         named = blip.xpath("ancestor::*[local-name()='pic'][1]//*[local-name()='cNvPr']")
     return named[0] if named else None
@@ -310,10 +349,10 @@ def table_grid(table) -> list:
     cell of its own, so its text is never hidden."""
     rows, above = [], {}
     for row in table.iterchildren(W + "tr"):
-        before = column = min(max(row.grid_before, 0), SPAN_MAX)
+        before = column = min(max(value_or(0, lambda: row.grid_before), 0), SPAN_MAX)
         cells, open_here, last = [], {}, None
         for cell in row.iterchildren(W + "tc"):
-            span = min(max(cell.grid_span, 1), SPAN_MAX)
+            span = min(max(value_or(1, lambda: cell.grid_span), 1), SPAN_MAX)
             props = cell.tcPr
             across = None if props is None else props.find(W + "hMerge")
             if last is not None and across is not None and across.get(W + "val") != "restart":
@@ -374,7 +413,7 @@ def _table_to_block(table: Table, block_index: int, places=None) -> DocxTable:
     native = DocxTable(
         id=f"table-{block_index}",
         rows=rows,
-        style_name=str(getattr(table.style, "name", "Table Grid") or "Table Grid"),
+        style_name=style_name(table, "Table Grid"),
     )
     _place(places, native.id, TablePlace(table._tbl, native))
     return native
@@ -424,14 +463,18 @@ def _header_footer_from_part(part, prefix: str, places=None) -> DocxHeaderFooter
 def _section_properties_from_docx(section_ref) -> DocxSectionProperties:
     if section_ref is None:
         return DocxSectionProperties()
+
+    def twips(name):
+        return _emu_to_twips(value_or(None, lambda: getattr(section_ref, name)))
+
     return DocxSectionProperties(
-        page_width_twips=_emu_to_twips(getattr(section_ref, "page_width", None)),
-        page_height_twips=_emu_to_twips(getattr(section_ref, "page_height", None)),
-        margin_top_twips=_emu_to_twips(getattr(section_ref, "top_margin", None)),
-        margin_right_twips=_emu_to_twips(getattr(section_ref, "right_margin", None)),
-        margin_bottom_twips=_emu_to_twips(getattr(section_ref, "bottom_margin", None)),
-        margin_left_twips=_emu_to_twips(getattr(section_ref, "left_margin", None)),
-        start_type=_SECTION_START_MAP.get(getattr(section_ref, "start_type", WD_SECTION_START.NEW_PAGE), "newPage"),
+        page_width_twips=twips("page_width"),
+        page_height_twips=twips("page_height"),
+        margin_top_twips=twips("top_margin"),
+        margin_right_twips=twips("right_margin"),
+        margin_bottom_twips=twips("bottom_margin"),
+        margin_left_twips=twips("left_margin"),
+        start_type=_SECTION_START_MAP.get(value_or(None, lambda: section_ref.start_type), "newPage"),
     )
 
 
@@ -449,14 +492,14 @@ def _paragraph_has_section_break(paragraph: Paragraph) -> bool:
 
 
 def _paragraph_list_kind(paragraph: Paragraph) -> str:
-    style_name = str(getattr(paragraph.style, "name", "") or "").lower()
-    if "list bullet" in style_name:
+    name = style_name(paragraph).lower()
+    if "list bullet" in name:
         return "bullet"
-    if "list number" in style_name:
+    if "list number" in name:
         return "numbered"
     num_pr = _paragraph_num_pr(paragraph)
     if num_pr is not None:
-        if "bullet" in style_name:
+        if "bullet" in name:
             return "bullet"
         return "numbered"
     return "none"

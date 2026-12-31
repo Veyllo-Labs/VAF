@@ -1015,6 +1015,9 @@ export default function NativeDocxEditor({
     if (!active || active === document.body) rootRef.current?.focus({ preventScroll: true });
   };
 
+  // Saving the same document again gets the same answer.
+  const unreadable = tf('documentUnreadableSave');
+
   /** Save the model, naming the revision it was edited from (see web/lib/editorFile.ts). */
   const saveDocument = async (opts: { overwrite?: boolean; asCopy?: boolean } = {}) => {
     if (!documentModel || loadFailed) return;
@@ -1380,7 +1383,8 @@ export default function NativeDocxEditor({
         loadFailed={loadFailed}
         pendingFile={pendingFile}
         saveError={saveError}
-        onRetrySave={() => void saveDocument()}
+        onRetrySave={saveError === unreadable ? undefined : () => void saveDocument()}
+        onReloadInstead={() => void loadModel()}
         onOpenPending={onOpenPending}
         onKeepDraft={onKeepDraft}
         onReload={() => { setConflict(null); void loadModel(); }}

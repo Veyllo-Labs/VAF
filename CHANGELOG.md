@@ -215,7 +215,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Word editor: saving changes only what you edited. Page numbers, links, headers and footers, comments,
   tracked changes, styles and numbering stay, and the file is saved in place instead of as a copy. If
   you delete something that holds more than the editor shows, such as a footnote, the save goes to a
-  copy and the editor says why.
+  copy and the editor says why. After this update, reload the browser tabs that were still open.
+- Word editor: documents with an alignment as LibreOffice writes it open. Before, the editor said
+  that the file cannot be read here. The same goes for other values the reader did not know. Text that
+  runs from right to left is shown on its own side.
 - Word editor: merged table cells stay merged when you save, and their text appears once, also when the
   agent reads the document. A cell with several paragraphs keeps them.
 - Word editor: documents that use their own paragraph styles can be saved.

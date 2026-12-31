@@ -40,6 +40,9 @@ export type SaveConflict = {
     currentRevision: string | null;
     /** `copy_exists`: what saving into the file itself would have lost, when a Word save says it. */
     lost: string[];
+    /** `copy_exists`: the draft was not opened from this file, so nothing undone in it lets it
+     *  be saved there. */
+    otherFile?: boolean;
 };
 
 export type SaveOutcome =
@@ -101,6 +104,7 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
                 path: String(d.path || ''),
                 currentRevision: d.current_revision ? String(d.current_revision) : null,
                 lost: Array.isArray(d.lost) ? d.lost.map(String) : [],
+                otherFile: d.other_file === true,
             },
         };
     }

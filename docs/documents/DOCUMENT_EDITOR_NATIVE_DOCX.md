@@ -152,9 +152,17 @@ the answer names the reasons (`lost`), the banner says them, and the editor work
 undoing the deletion brings the block back with everything in it, because `source` still holds it.
 Afterwards the editor shows the copy, with no steps to undo: open the original, which still has
 everything. When the copy exists already, nothing is saved (409 `copy_exists`), the draft stays, and
-with the deletion undone the save goes into the file. A link, a page number or a picture that was
+with the deletion undone the next save goes into the file. A link, a page number or a picture that was
 shown is deleted like any other text and is no loss. With a picture only that picture goes, not what
 is drawn beside it.
+
+**Values of other programs.** Word files carry values the reader has no word for: LibreOffice aligns
+with `start` and `end`, a highlight can be `none`, a page can be 11906.5 twips wide. Such a value
+never keeps a document from opening. `start` is read as left and `end` as right, every kind of
+justified text as justified, anything else as if it were not given, and what is not edited keeps its
+own value in the file. In a paragraph that runs from right to left (`w:bidi`), the file's "left" is
+where a line begins: the editor shows it on the right, and turns it back when it writes. Not read:
+a direction the paragraph has from its style.
 
 **Merged cells.** The model shows a merged cell once, in its first place, with `column_span` and
 `row_span`; `grid_before` of a row is the number of columns left free before it. The merge itself is

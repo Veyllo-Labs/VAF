@@ -565,8 +565,10 @@ def _old_word_html(doc):
         text = para.text.strip()
         if not text:
             continue
-        style_name = (para.style.name or "").lower()
-        if "heading 1" in style_name or para.style.name == "Title":
+        # A document without a default style was refused then, and opens now.
+        name = getattr(para.style, "name", "") or ""
+        style_name = name.lower()
+        if "heading 1" in style_name or name == "Title":
             parts.append(f"<h1>{html.escape(text)}</h1>")
         elif "heading 2" in style_name:
             parts.append(f"<h2>{html.escape(text)}</h2>")
@@ -913,11 +915,12 @@ def test_the_openers_words_reach_every_surface(put, files, no_preview, kind):
 
 
 def test_a_document_the_model_cannot_take_is_not_called_invalid(put):
-    """It opened, its text and page are there, and only the model has no place for a value
-    (an alignment python-docx does not know). The library's own words stay out. MUTATION:
+    """It opened, its text and page are there, and only the model needs what is missing (a header
+    named by a section that is not in the file). The library's own words stay out. MUTATION:
     "not a valid Word file" for it - red."""
     target = put("aligned.docx", _with_body(
-        "docx", '<w:p><w:pPr><w:jc w:val="nowhere"/></w:pPr><w:r><w:t>read me</w:t></w:r></w:p>'))
+        "docx", '<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="nowhere"/></w:sectPr>'
+        "</w:pPr><w:r><w:t>read me</w:t></w:r></w:p>"))
     assert "read me" in _facade(target) and "<p>read me</p>" in _as_html(target)
     shown = _as_model(target)
     assert "a Word file with something in it that cannot be read here" in shown

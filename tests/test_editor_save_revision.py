@@ -172,11 +172,17 @@ def test_a_deleted_note_goes_to_one_copy_and_an_undo_brings_it_back(tree):
     detail = _conflict(_module().save_file_as_docx_native, _module().FileSaveDocxNativeRequest,
                        path=str(path), document={**model, "sections": []}, base_revision=base)
     assert detail["code"] == "copy_exists" and detail["lost"] == ["content_left_out"]
-    assert detail["path"] == str(copy) and path.read_bytes() == before
+    assert detail["path"] == str(copy) and path.read_bytes() == before and "other_file" not in detail
+    # Nothing was deleted in these: the answer says that they are not this file.
+    for other in ({k: v for k, v in model.items() if k != "source"}, {**model, "path": str(path.with_name("b.docx"))}):
+        detail = _conflict(_module().save_file_as_docx_native, _module().FileSaveDocxNativeRequest,
+                           path=str(path), document=other, base_revision=base)
+        assert detail["code"] == "copy_exists" and detail["other_file"] is True
+        assert path.read_bytes() == before
     # A copy the person asked for is refused for its name alone.
     detail = _conflict(_module().save_file_as_docx_native, _module().FileSaveDocxNativeRequest,
                        path=str(path), document={**model, "sections": []}, base_revision=base, as_copy=True)
-    assert detail["code"] == "copy_exists" and "lost" not in detail
+    assert detail["code"] == "copy_exists" and not {"lost", "other_file"} & set(detail)
     # Undone, the save goes into the file, though the copy is there.
     _type(model, "Dear Carol")
     assert _save_letter(path, model, base)["path"] == str(path)
@@ -634,7 +640,9 @@ def test_a_save_the_reader_refused_is_worded_by_its_code(rel):
         "<EditorFileBanner"):]
     banner = banner[:banner.index("/>")]
     assert "saveError={saveError}" in banner
-    assert "onRetrySave={() => void saveDocument()}" in banner
+    # Not for a document that the same save would refuse again.
+    unless = "saveError === unreadable ? undefined : " if "Native" in rel else ""
+    assert f"onRetrySave={{{unless}() => void saveDocument()}}" in banner
     # A load that succeeds clears it.
     load = src[src.index("const loadModel = " if "Native" in rel else "const loadDocument = "):]
     load = load[:load.index("finally")]
@@ -660,20 +668,31 @@ def test_the_save_notice_gives_way_to_the_file_state_notices():
 
 
 def test_a_save_refused_for_the_copy_says_what_would_have_been_lost():
-    """Nothing was saved, and the way back is to undo the deletion. Opening the copy discards the
-    draft, which every such notice says. MUTATIONS: the plain text for a loss, the loud button, a
-    language without the words, the answer's reasons dropped on the way - red."""
+    """Nothing was saved, and the way back is to undo the deletion and save again. A draft that was
+    not opened from the file has no such way back, so it is not told of one. Opening the copy
+    discards the draft, which every such notice says, so it is never the loud button. MUTATIONS:
+    the plain text for a loss, the loud button, a language without the words, the answer's
+    reasons dropped on the way - red."""
     banner = _src("web/components/EditorFileBanner.tsx")
     branch = banner[banner.index("conflict?.code === 'copy_exists'"):banner.index("} else if (conflict) {")]
-    assert "title = lost ? t('saveFailedTitle')" in branch and "primary: !lost" in branch
-    assert "t('copyExistsLostBody', { file: fileName(currentPath || ''), reasons: named(conflict.lost)" in branch
-    assert "lost: Array.isArray(d.lost) ? d.lost.map(String) : []," in _src("web/lib/editorFile.ts")
+    assert "title = lost || conflict.otherFile ? t('saveFailedTitle')" in branch and "primary" not in branch
+    assert (branch.index("body = conflict.otherFile ? t('copyExistsOtherBody', { file, copy })")
+            < branch.index("lost ? t('copyExistsLostBody', { file, reasons: named(conflict.lost), copy })"))
+    assert "if (conflict.otherFile && onReload) actions.push({ label: t('reload')" in branch
+    assert "onOpenCopy(copy), primary: !unsaved }" in banner  # the notice about a deck
+    assert "unsaved={dirtyRef.current}" in _src("web/components/DocumentEditor.tsx")
+    lib = _src("web/lib/editorFile.ts")
+    assert "lost: Array.isArray(d.lost) ? d.lost.map(String) : []," in lib
+    assert "otherFile: d.other_file === true," in lib
     for lang in ("en", "de", "ja", "ko", "th", "tr", "zh"):
         words = json.loads(_src(f"web/messages/{lang}.json"))["editorFile"]
         assert all("{%s}" % name in words["copyExistsLostBody"] for name in ("file", "reasons", "copy")), lang
         assert words["copyExistsBody"].count("{copy}") == 1, lang
+        assert all("{%s}" % name in words["copyExistsOtherBody"] for name in ("file", "copy")), lang
+        assert "{reasons}" not in words["copyExistsOtherBody"], lang
     said = json.loads(_src("web/messages/en.json"))["editorFile"]
-    assert all("discards your unsaved changes" in said[key] for key in ("copyExistsBody", "copyExistsLostBody"))
+    assert all("discards your unsaved changes" in said[key] for key in ("copyExistsBody", "copyExistsLostBody", "copyExistsOtherBody"))
+    assert "Undo" in said["copyExistsLostBody"] and "Undo" not in said["copyExistsOtherBody"]
 
 
 def test_a_document_the_save_refuses_is_worded_for_a_document():
@@ -686,6 +705,16 @@ def test_a_document_the_save_refuses_is_worded_for_a_document():
     assert "const own = REFUSED_SAVE[outcome.refusal?.code ?? ''];" in src and ": own ? tf(own) :" in src
     for lang in ("en", "de", "ja", "ko", "th", "tr", "zh"):
         assert set(keys.values()) <= set(json.loads(_src(f"web/messages/{lang}.json"))["editorFile"]), lang
+
+
+def test_a_document_that_cannot_be_saved_offers_to_load_it_again():
+    """The same save gets the same answer. MUTATION: offer Save again for it - red."""
+    src = _src("web/components/NativeDocxEditor.tsx")
+    assert "const unreadable = tf('documentUnreadableSave');" in src
+    assert "onRetrySave={saveError === unreadable ? undefined : () => void saveDocument()}" in src
+    assert "onReloadInstead={() => void loadModel()}" in src
+    banner = _src("web/components/EditorFileBanner.tsx")
+    assert "else if (onReloadInstead) actions.push({ label: t('reload'), onClick: onReloadInstead });" in banner
 
 
 def test_a_failed_save_is_said_under_every_notice_that_comes_first():

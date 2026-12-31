@@ -195,8 +195,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - In server mode, a save in the settings window can no longer switch the network off.
 - WhatsApp messages from a person's earlier IDs stay in that person's chat when your account becomes
   an admin. A chat you then assign to a number counts for your own account too.
-- The workspace window, the document viewer and the file viewers and editors are in your language
-  throughout. Some buttons, hints and messages were in English in every language.
 - The buttons, hints and messages of the workspace window, the document viewer and the file viewers
   and editors are in your language. Many were in English in every language.
 - When a file cannot be loaded or saved because VAF does not answer, the message is in your
@@ -275,14 +273,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - What the agent learns from a chat's attachments at the request of the Veyllo App's agent is marked
   as such.
 - When learning a document breaks off, the message names the right batch and what is already learned.
-- In the terminal with its own agent (`vaf run` without the VAF service, or `vaf run --local`) a switch
-  of the provider, the model or the engine is no longer refused at random with "not while a turn is
-  running" although no reply was being written. While one is being written, the terminal says so and
-  that esc stops it, and right after the start it says that it is still starting. There the context
-  display now always gets its figures at the start.
-- There a message or a command is said to be "queued, runs after the current turn" only when a reply
-  is being written or a message waits before it, and `/clear` speaks of a discarded reply only when
-  there is one. Before, a `/clear` at the wrong moment also hid the reply to your next message.
 - The workspace window says why a file could not be uploaded, or a file, folder or workspace could not
   be renamed or deleted. Before, nothing happened on screen.
 - Word editor: text in tables is readable in the dark design, the buttons and hints are in your

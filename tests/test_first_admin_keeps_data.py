@@ -339,6 +339,25 @@ def test_what_was_there_before_the_account_is_there_after_it(h, store, name):
     assert _start() == [] and _files() == before, "a second run changed something"
 
 
+@pytest.mark.parametrize("before,name", [("admin", "Admin"), ("dana", "Dana")])
+@pytest.mark.parametrize("store", STORES)
+def test_a_name_that_differs_in_case_only(h, store, before, name):
+    """Windows and macOS open one folder for both spellings; here the second is a link to the first.
+    MUTATION: leave the profile's name when the folder is the same one."""
+    Config.set("local_admin_username", before)
+    users = Config.APP_DIR / "users"
+    (users / before).mkdir(parents=True)
+    if not (users / name).exists():
+        if os.name == "nt":
+            pytest.skip("this folder tells upper and lower case apart, and a link needs a privilege")
+        (users / name).symlink_to(users / before, target_is_directory=True)
+    fill, found = STORES[store]
+    fill()
+    assert found() == ["tea"], "precondition"
+    _create(h, name)
+    assert found() == ["tea"] and _start() == []
+
+
 def _files():
     return {str(p): p.read_bytes() for root in (Config.APP_DIR, Platform.data_dir())
             for p in root.rglob("*") if p.is_file() and p.suffix not in (".lock", ".db-wal", ".db-shm")}

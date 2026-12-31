@@ -216,9 +216,11 @@ def _user_folders(old: str, new: str) -> Optional[bool]:
             if (root / "users" / old).is_dir():
                 done = _no_folder_name(old, new, "the files")
             continue
-        if not source.is_dir() or _same(source, target):
+        if not source.is_dir():
             continue
         _name_the_profile(source / "user_identity.json", old, new)
+        if _same(source, target):
+            continue                                    # "admin" and "Admin" where names ignore case
         _move_tree(source, target, new, top=True)
     return done
 

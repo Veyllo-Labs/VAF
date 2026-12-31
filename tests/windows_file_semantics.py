@@ -257,6 +257,35 @@ def folders_replace_files(monkeypatch):
     monkeypatch.setattr(os, "replace", replace)
 
 
+def folders_in_use_stay(monkeypatch):
+    """`os.rename` of a folder is refused while this process has a file below it open, whoever
+    opened it and however (`os.open` too), as on Windows. Needs /proc/self/fd; False without it,
+    and where the system answers so itself."""
+    if os.name == "nt" or not os.path.isdir("/proc/self/fd"):
+        return False
+    real = os.rename
+
+    def open_below(folder):
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                target = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:                     # the handle of the listing itself
+                continue
+            if target.startswith(folder + os.sep) and os.path.isfile(target):
+                return True
+        return False
+
+    def rename(src, dst, **handles):
+        if os.path.isdir(src) and not os.path.islink(src) and open_below(os.path.realpath(src)):
+            raise PermissionError(*ACCESS_DENIED, os.fsdecode(os.fspath(src)))
+        return real(src, dst, **handles)
+    monkeypatch.setattr(os, "rename", rename)
+    accessor = getattr(pathlib, "_NormalAccessor", None)
+    if accessor is not None and "rename" in vars(accessor):    # Python 3.10
+        monkeypatch.setattr(accessor, "rename", staticmethod(rename))
+    return True
+
+
 def hold_until_the_first_retry(monkeypatch, target):
     """A reader thread that keeps `target` open until the calling thread's first retry sleep
     (`secure_store.time.sleep`), which releases it and waits until it is closed. Other threads

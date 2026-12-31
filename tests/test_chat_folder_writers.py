@@ -31,6 +31,7 @@ from fake_clock import only_on_thread
 from vaf.core import path_jail
 from vaf.core import session as session_mod
 from vaf.core.path_jail import PathEscape
+from windows_file_semantics import folders_in_use_stay
 
 ALICE = "ab12cd34-0000-4000-8000-000000000000"
 STAMP = "20260102_030405"
@@ -738,6 +739,8 @@ def test_a_download_lands_in_the_judged_folder(files, monkeypatch, lane, role, w
     """MUTATION, one each - red: `place_for_write` asked again in `ftp.download`, or right before
     the transfer in the two tools; no comparison of the folder in the last step of
     `replacing_below`; `describe_error` for `folder_error`."""
+    if when == "transfer" and os.name == "nt":
+        pytest.skip("a folder with an open file in it cannot be renamed there: the next test")
     before = _replace_the_folder(files, monkeypatch, when)
     said = DOWNLOADS[lane](files.folder / "t.txt", role, _transfer(
         before.swap if when == "transfer" else lambda: None))
@@ -745,6 +748,23 @@ def test_a_download_lands_in_the_judged_folder(files, monkeypatch, lane, role, w
     assert _tree(files.other) == before, said
     assert _downloaded(said) == (when == "last" and path_jail._DIR_FD), said
     assert "cafe1234" not in said
+
+
+@pytest.mark.parametrize("lane", DOWNLOADS)
+def test_windows_keeps_the_folder_of_a_transfer_in_its_place(files, monkeypatch, lane):
+    """The file that is written is open below the folder, so nobody can put a link there meanwhile,
+    and the download is saved. MUTATION: the file written after the transfer, from memory - red."""
+    if path_jail._DIR_FD or not (folders_in_use_stay(monkeypatch) or os.name == "nt"):
+        pytest.skip("only where a folder in use cannot be renamed")
+    before, refused = _tree(files.other), []
+
+    def during():
+        with pytest.raises(PermissionError) as stopped:
+            files.folder.rename(files.folder.with_name("moved"))
+        refused.append(stopped.value)
+    said = DOWNLOADS[lane](files.folder / "t.txt", "user", _transfer(during))
+    assert refused and _downloaded(said), said
+    assert (files.folder / "t.txt").read_bytes() == b"new" and _tree(files.other) == before
 
 
 @pytest.mark.parametrize("by", ["a link", "another folder"])
@@ -1281,7 +1301,7 @@ def test_a_deep_path_is_asked_about_once(chat, monkeypatch, first):
     _link(chat.folder / "chain", chat.folder / "dangling")
     start = str(chat.folder / first)
     levels = (path_jail.PATH_CHARS_MAX - len(start) - len("/f.txt")) // 2
-    path, asked, looked = start + "/a" * levels + "/f.txt", [], []
+    path, asked, looked = os.sep.join([start, *["a"] * levels, "f.txt"]), [], []
     real, lstat = session_mod.own_folder_for_write, os.lstat
     monkeypatch.setattr(session_mod, "own_folder_for_write",
                         lambda folder: (asked.append(folder), real(folder))[1])

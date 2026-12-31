@@ -37,9 +37,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `whitelist_count` as the number of all entries. For an ordinary account the answer is now `removed`
   for every number, and the count covers the entries it may see. Read `GET /api/whatsapp/config` to
   see which numbers are left.
-- **`GET /api/whatsapp/qr` answers 400 for a sign-in that is linked to no account.** Affected: an
-  interface or script of your own that reads this case as status `error` in a 200 answer. Sign out
-  and sign in again; the answer has the `code` `sign_in_again`.
 
 - **A settings save stores Telegram or Discord only with a bot token while the bot is not set up.**
   Affected: an interface or script of your own that saves `telegram_config` or `discord_config`

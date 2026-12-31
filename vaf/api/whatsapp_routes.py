@@ -1419,8 +1419,10 @@ async def get_qr_code(request: Request):
             return _qr_answer({"status": "qr", "qr_png": state["qr_png"]})
         message = state.get("message") or answer("waiting")
         return _qr_answer({"status": "waiting", "message": message, **coded(message)})
-    except WhatsAppRefused:
-        raise       # the sign-in's refusal is no state of a link flow
+    except WhatsAppRefused as e:
+        # The poll answers every state with 200, and an interface that reads `status` relies on it:
+        # a sign-in without an account is an error in the answer, under its own code.
+        return _qr_answer({"status": "error", "error": e.detail, "code": e.code, "params": e.params})
     except Exception as e:
         logger.exception("WhatsApp QR endpoint error: %s", e)
         error = answer("internal_error", reason=describe_error(e))

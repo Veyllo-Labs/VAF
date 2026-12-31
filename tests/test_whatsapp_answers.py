@@ -156,15 +156,25 @@ def test_a_refusal_of_the_window_has_its_code(api, monkeypatch, who, prepare, me
 
 
 @pytest.mark.parametrize("method, path", [
-    ("get", "qr"), ("post", "qr/reset"), ("post", "qr/start"), ("post", "start"), ("put", "switch"), ("get", "status")])
+    ("post", "qr/reset"), ("post", "qr/start"), ("post", "start"), ("put", "switch"), ("get", "status")])
 def test_a_sign_in_without_an_account_has_its_code(api, method, path):
-    """The poll gives it as a refusal, not as a broken link flow. MUTATION: drop the wrapper
-    around `user_routes.request_account`; drop the `except WhatsAppRefused` in the poll - red."""
+    """MUTATION: drop the wrapper around `user_routes.request_account` - red."""
     from vaf.api.user_routes import UNLINKED_SIGN_IN
     res = _client({"username": "alice", "role": "user"}).request(
         method, f"/api/whatsapp/{path}", **({"json": {"enabled": True}} if method == "put" else {}))
     assert (res.status_code, res.json()) == (400, {"detail": UNLINKED_SIGN_IN, "code": "sign_in_again", "params": {}})
     assert answers.ANSWERS["sign_in_again"] == UNLINKED_SIGN_IN
+
+
+def test_the_poll_gives_a_sign_in_without_an_account_inside_a_200_answer(api):
+    """An interface that polls reads `status`, so this case stays an error in the answer; the code
+    tells it from a broken link flow. MUTATION: drop the `except WhatsAppRefused` in the poll
+    (`internal_error`), let it raise (400), or leave `code` out - red."""
+    from vaf.api.user_routes import UNLINKED_SIGN_IN
+    res = _client({"username": "alice", "role": "user"}).get("/api/whatsapp/qr")
+    assert (res.status_code, res.json()) == (200, {
+        "status": "error", "error": UNLINKED_SIGN_IN, "code": "sign_in_again", "params": {}})
+    assert res.headers["cache-control"] == "no-store"
 
 
 def test_the_reason_of_a_failed_send_is_whatsapps_own_words(api, monkeypatch):

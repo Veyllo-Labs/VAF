@@ -200,6 +200,17 @@ def test_a_refused_poll_is_shown_by_its_code():
     assert "showProblem(codedText(ta, { ...data, code }, " in known and known.rstrip().endswith("return;")
 
 
+def test_an_error_inside_the_poll_answer_ends_the_polling_with_its_code():
+    """A sign-in without an account arrives this way, and leaves only "Close". MUTATION: hand the
+    answer on without its `code`; keep polling after it - red."""
+    failed = _between(_src(WIZARD), "if (data.status === 'error' && data.error) {", "\n            }\n")
+    assert "showProblem(codedText(ta, data, " in failed and "data.code, 'flow', knowsCode(ta, data.code));" in failed
+    assert failed.rstrip().endswith("return;")
+    for stage in ("reset", "start", "flow"):
+        got = _problem("sign_in_again", stage)
+        assert (got["retry"], got["reset"]) == (None, False), stage
+
+
 def test_the_setups_error_screen_follows_the_table():
     """MUTATION: a reset button outside `problem.reset`; close without reading the link again
     after a link that worked - red."""

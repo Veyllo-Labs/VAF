@@ -585,8 +585,8 @@ the `code` and shows its own words; the English sentence is for a log, a script 
 not know yet, and its wording may change. A request FastAPI itself rejects (a missing field, a
 wrong type) keeps the framework's list in `detail` and has no code, and neither has one the
 sign-in or the origin check turns away in front of the routes (401, 403). A sign-in without an
-account is refused by the routes themselves (`sign_in_again`, 400); `/qr` answers it with that
-status too, not as a state of the link.
+account is refused by the routes themselves (`sign_in_again`, 400); `/qr` answers it like
+every other state, with status 200, `status` `error` and that code.
 
 `vaf/api/whatsapp_answers.py` is the one list (`ANSWERS`), and a refusal is raised with
 `refused(status, answer)`. An answer is a string with a code, so it is passed on as it is: an

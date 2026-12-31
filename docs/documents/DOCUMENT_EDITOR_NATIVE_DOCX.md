@@ -104,7 +104,7 @@ The native DOCX editor currently supports these concepts directly:
 - font family and font size
 - bullet and numbered lists
 - tables
-- images
+- images; the export writes `alt_text` as a line below the picture, so the import leaves it empty (the words beside a picture are a paragraph of their own)
 - headers and footers
 - page breaks
 - section properties at import/export level

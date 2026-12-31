@@ -183,7 +183,9 @@ def _extract_image_blocks(document: Document, paragraph: Paragraph, block_index:
             images.append(
                 DocxImage(
                     id=f"image-{block_index}-{run_index}-{image_index}",
-                    alt_text=paragraph.text.strip() or filename,
+                    # A save writes this text below the picture. The words of the paragraph
+                    # are a block of their own: here too, they would stand in the file twice.
+                    alt_text="",
                     filename=filename,
                     content_type=str(getattr(rel, "content_type", "")),
                     base64_data=base64.b64encode(blob).decode("ascii"),

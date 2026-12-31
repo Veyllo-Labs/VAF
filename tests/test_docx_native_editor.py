@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import base64
+from io import BytesIO
 from pathlib import Path
 
 from docx import Document
@@ -324,6 +325,22 @@ def test_import_export_roundtrip_keeps_supported_text_features(tmp_path: Path):
         block.type == "paragraph" and getattr(block, "list_kind", "none") == "numbered"
         for block in reopened.sections[0].blocks
     )
+
+
+def test_a_save_adds_no_text_below_a_picture(tmp_path):
+    """MEASURED: every save wrote the words beside a picture once more below it, and the name of
+    the picture's file where it stood alone. MUTATION: give the picture those words again - red."""
+    source, exported = tmp_path / "source.docx", tmp_path / "exported.docx"
+    doc = Document()
+    doc.add_paragraph("Total 1000 EUR").add_run().add_picture(BytesIO(base64.b64decode(SAMPLE_PNG_BASE64)))
+    doc.add_picture(BytesIO(base64.b64decode(SAMPLE_PNG_BASE64)))
+    doc.save(source)
+    native = _model_of(source)
+    native.sections[0].blocks[0].runs[0].text = "Total 2000 EUR"
+    export_native_docx(native, exported)
+    saved = Document(str(exported))
+    assert [p.text for p in saved.paragraphs if p.text] == ["Total 2000 EUR"]
+    assert len(saved.inline_shapes) == 2
 
 
 def test_import_drops_trailing_body_sectpr_without_warning(tmp_path):

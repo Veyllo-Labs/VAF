@@ -677,7 +677,7 @@ def test_answer_codes_by_site():
     for _, _, _, code, _ in _answer_sites():
         if isinstance(code, ast.Constant):
             counts[code.value] = counts.get(code.value, 0) + 1
-    assert counts == {"admin_required": 18, "invalid_command": 23, "not_found": 5, "conflict": 4,
+    assert counts == {"admin_required": 18, "invalid_command": 23, "not_found": 7, "conflict": 4,
                       "busy": 2, "unavailable": 4, "blocked": 2, "access_denied": 2,
                       "failed": 34}, counts
     helper = sum(1 for _, _, _, code, _ in _answer_sites()

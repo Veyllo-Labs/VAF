@@ -84,6 +84,7 @@ export default function SpreadsheetEditor({
 }: SpreadsheetEditorProps) {
     const t = useTranslations('spreadsheet');
     const tf = useTranslations('editorFile');
+    const tv = useTranslations('fileViewer');
     const locale = useLocale();
 
     // The draft and its history change together. The ref is the state as it is now, so a
@@ -228,7 +229,7 @@ export default function SpreadsheetEditor({
                 }
                 const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
                 const words = failure ? (failure.ns === 'editorFile' ? tf(failure.key) : t(failure.key)) : null;
-                setSaveError(words ?? (outcome.error || t('error')));
+                setSaveError(words ?? (outcome.error || tv('saveError')));
                 setRetryable(true);
                 return;
             }
@@ -263,7 +264,7 @@ export default function SpreadsheetEditor({
             savingRef.current = false;
             setSaving(false);
         }
-    }, [apply, conflict, filePath, loadFailed, onExternalChangeHandled, onRetarget, sessionId, setFileInfo, t, tf]);
+    }, [apply, conflict, filePath, loadFailed, onExternalChangeHandled, onRetarget, sessionId, setFileInfo, t, tf, tv]);
 
     const reload = useCallback(() => {
         apply({ draft: EMPTY_DRAFT, history: createEditHistory<SheetDraft>() });

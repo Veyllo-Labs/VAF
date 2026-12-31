@@ -116,10 +116,11 @@ def test_code_viewer_labels_fold_below_md():
     viewer = _src(VIEWER)
     assert "max-md:hidden" in _tokens(_class_after(viewer, _VIEWER_BADGE, "span"))
     toggle = _block(viewer, "{/* Markdown preview toggle")
-    assert "<span className=\"max-md:hidden\">{mdPreview ? 'Source' : 'Preview'}</span>" in toggle
-    for label, anchor in (("Save", "{/* Save button */}"), ("Download", "{/* Download button */}")):
+    assert "<span className=\"max-md:hidden\">{mdPreview ? tv('source') : tv('preview')}</span>" in toggle
+    for label, word, anchor in (("Save", "tc('save')", "{/* Save button */}"),
+                                ("Download", "ts('download')", "{/* Download button */}")):
         button = _block(viewer, anchor)
-        assert f'<span className="max-md:hidden">{label}</span>' in button, label
+        assert f'<span className="max-md:hidden">{{{word}}}</span>' in button, label
         # No bare text node left beside the icon: it would keep its width on a phone.
         assert not re.search(r"\n\s*" + label + r"\s*\n", button), label
     # The file name keeps its room, and LIVE and Saved keep their words.
@@ -134,12 +135,13 @@ def test_icon_only_buttons_keep_their_names():
     on a touch screen); the titles stay as the hover hint."""
     viewer = _src(VIEWER)
     save = _block(viewer, "{/* Save button */}")
-    assert 'title="Save (Ctrl+S)"' in save and 'aria-label="Save"' in save
+    assert "title={ts('saveTitle', { shortcut: `${tc('ctrlKey')}+S` })}" in save
+    assert "aria-label={tc('save')}" in save
     download = _block(viewer, "{/* Download button */}")
-    assert 'title="Download file"' in download and 'aria-label="Download"' in download
+    assert "title={tv('downloadFile')}" in download and "aria-label={ts('download')}" in download
     toggle = _block(viewer, "{/* Markdown preview toggle")
-    assert "title={mdPreview ? 'Show Markdown source' : 'Show rendered preview'}" in toggle
-    assert "aria-label={mdPreview ? 'Source' : 'Preview'}" in toggle
+    assert "title={mdPreview ? tv('showSource') : tv('showPreview')}" in toggle
+    assert "aria-label={mdPreview ? tv('source') : tv('preview')}" in toggle
 
 
 def test_tool_editor_stacks_the_sidebar_below_md():

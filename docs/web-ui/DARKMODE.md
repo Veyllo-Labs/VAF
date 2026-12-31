@@ -174,6 +174,12 @@ These deliberately keep their light appearance:
   nearly white on white). `:where(.dark .vaf-doc-paper)` therefore sets `--foreground` and
   `color` again, with the light theme's value, and at no specificity, so a colour class on the
   paper element still wins. The same test holds the two values together.
+  The document viewer's pages (`DocumentViewer.tsx`, `PdfWithHighlights.tsx`) carry it as well,
+  while the space around them follows the theme (`bg-gray-300 dark:bg-gray-50`). A Word file the
+  viewer converts itself draws its pages inside a frame: there the body is transparent and the
+  frame has `[color-scheme:light]`, because a frame whose colour scheme differs from its
+  document's gets an opaque white canvas. A document without pages of its own, such as the reason
+  shown instead of a preview, is one white page.
   The spreadsheet viewer's paper (formula bar,
   grid, sheet tabs) carries it too; its cells draw the workbook's own colours, and its dark
   header stays dark in both themes, like the HTML Viewer's.

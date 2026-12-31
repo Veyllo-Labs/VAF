@@ -1002,7 +1002,7 @@ def test_document_viewer_embeds_a_workbook():
     assert src.count("textView(doc)") == 2
     assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(doc\.content \? \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
     # The placeholder is outside the selectable text.
-    assert '<p className="m-0 text-sm text-gray-500 select-none">(No text content)</p>' in src
+    assert '<p className="m-0 text-sm text-gray-500 select-none">{t(\'noText\')}</p>' in src
     assert "{getContentWithHighlightsForDoc(doc) ?? doc.content}" in src
     # Select, then attach: the selected cell goes to the chat, read-only.
     assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 1

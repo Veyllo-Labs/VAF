@@ -409,6 +409,8 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   * { -webkit-tap-highlight-color: transparent; }
   /* Opt-in 44px minimum hit area for small icon buttons (apply `.touch-target`). */
   .touch-target { min-width: 44px; min-height: 44px; }
+  /* The same height for a field or a select, which keeps its own width. */
+  .touch-height { min-height: 44px; }
   /* Stop rubber-band scroll from chaining into the page behind drawers/modals. */
   body { overscroll-behavior-y: none; }
 }

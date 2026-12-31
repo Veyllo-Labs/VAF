@@ -195,6 +195,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - In server mode, a save in the settings window can no longer switch the network off.
 - WhatsApp messages from a person's earlier IDs stay in that person's chat when your account becomes
   an admin. A chat you then assign to a number counts for your own account too.
+- The workspace window, the document viewer and the file viewers and editors are in your language
+  throughout. Some buttons, hints and messages were in English in every language.
+- When a file cannot be loaded or saved because VAF does not answer, the message is in your
+  language too.
+- In the dark theme the space around the pages in the document viewer is dark; the pages stay
+  white.
+- On a phone or tablet the buttons of the workspace window and of the document editors are large
+  enough for a finger. On a phone the format tools are one row you can scroll sideways, and Save,
+  Print and PDF stay in view.
 - When a long Telegram message with a file breaks off, VAF tells you up to where it arrived, and the
   chat history holds only what arrived. A large file after a long text no longer runs into the time
   limit of 120 seconds.

@@ -10,7 +10,7 @@ import { useTranslations } from 'next-intl';
 import { useEditShortcuts } from '@/hooks/useEditShortcuts';
 import type { editor as monacoEditor } from 'monaco-editor';
 import EditorFileBanner from '@/components/EditorFileBanner';
-import { saveEditorFile, type SaveConflict } from '@/lib/editorFile';
+import { fileLoadFailure, saveEditorFile, type FileLoadFailure, type SaveConflict } from '@/lib/editorFile';
 
 // Dark-theme markdown preview (inline styles so no tailwind-typography dependency). Images load
 // only from this server's file lane (web/lib/markdownImages.ts), so the img style sees only those.
@@ -129,13 +129,16 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   // Markdown opens in rendered preview by default (clean to read); toggle to raw source.
   const [mdPreview, setMdPreview] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<FileLoadFailure | null>(null);
   const [lastFetched, setLastFetched] = useState<Date | null>(null);
   const editorRef = useRef<monacoEditor.IStandaloneCodeEditor | null>(null);
   // What Monaco's own history can still take back; refreshed on every content change.
   const [history, setHistory] = useState({ canUndo: false, canRedo: false });
   const tc = useTranslations('common');
   const tf = useTranslations('editorFile');
+  const tv = useTranslations('fileViewer');
+  const ts = useTranslations('spreadsheet');
+  const tw = useTranslations('wordEditor');
   const shortcuts = useEditShortcuts(tc('ctrlKey'));
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // The revision the text in the editor was loaded or saved at. A save names it, so a file
@@ -156,7 +159,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
     if (!filePath) return;
     try {
       const res = await fetch(`/api/file?path=${encodeURIComponent(filePath)}`);
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      if (!res.ok) { if (!silent) setLoadFailure(fileLoadFailure(res.status)); return; }
       const text = await res.text();
       const revision = res.headers.get('X-VAF-Revision');
       if (!silent || !isDirty) {
@@ -165,7 +168,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         setConflict(null);
         setSaveError(null);
         setLastFetched(new Date());
-        setLoadError(null);
+        setLoadFailure(null);
         onContentLoad?.(text);
       } else if (revision && revisionRef.current && revision !== revisionRef.current) {
         // Changed on disk under unsaved edits: said now, not at the next save - and with the
@@ -174,8 +177,8 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
           ? prev
           : { code: 'conflict', path: filePath, currentRevision: revision, lost: [] });
       }
-    } catch (err) {
-      if (!silent) setLoadError(String(err));
+    } catch {
+      if (!silent) setLoadFailure(fileLoadFailure());
     }
   }, [filePath, isDirty, onContentLoad]);
 
@@ -184,7 +187,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
     if (!isOpen) return;
     setIsDirty(false);
     setSavedAt(null);
-    setLoadError(null);
+    setLoadFailure(null);
     // Whatever opens now is a different file or text: the previous one's revision and its
     // conflict banner do not belong to it. Content handed in directly has no revision, so
     // its save names none and is refused over a file that exists, never written over it.
@@ -230,7 +233,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
       if (openedRef.current !== opened) return;
       if (!outcome.ok) {
         if (outcome.conflict) { setConflict(outcome.conflict); return; }
-        setSaveError(outcome.error || tf('saveFailedTitle'));
+        setSaveError(outcome.error || tv('saveError'));
         return;
       }
       setConflict(null);
@@ -251,7 +254,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
     } finally {
       if (openedRef.current === opened) setIsSaving(false);
     }
-  }, [filePath, content, isDirty, isSaving, conflict, onRetarget, tf]);
+  }, [filePath, content, isDirty, isSaving, conflict, onRetarget, tv]);
 
   // Ctrl+S to save, Esc to close
   useEffect(() => {
@@ -303,29 +306,29 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         {liveRefresh && (
           <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            LIVE
+            {tv('live')}
           </span>
         )}
 
         {/* Saved indicator */}
         {savedAt && !isDirty && (
-          <span className="text-[10px] text-emerald-400 shrink-0">Saved</span>
+          <span className="text-[10px] text-emerald-400 shrink-0">{tw('saved')}</span>
         )}
 
         {/* Markdown preview toggle (Code / Preview) */}
         {isMarkdown && (
           <button
             onClick={() => setMdPreview((v) => !v)}
-            className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors shrink-0"
-            title={mdPreview ? 'Show Markdown source' : 'Show rendered preview'}
-            aria-label={mdPreview ? 'Source' : 'Preview'}
+            className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors shrink-0"
+            title={mdPreview ? tv('showSource') : tv('showPreview')}
+            aria-label={mdPreview ? tv('source') : tv('preview')}
           >
             {mdPreview ? (
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             ) : (
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
             )}
-            <span className="max-md:hidden">{mdPreview ? 'Source' : 'Preview'}</span>
+            <span className="max-md:hidden">{mdPreview ? tv('source') : tv('preview')}</span>
           </button>
         )}
 
@@ -335,7 +338,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
             <button
               onClick={() => runHistory('undo')}
               disabled={!history.canUndo}
-              className="p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[#9ca3af] transition-colors shrink-0"
+              className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[#9ca3af] transition-colors shrink-0"
               title={tc('undoWithShortcut', { shortcut: shortcuts.undo })}
               aria-label={tc('undo')}
             >
@@ -344,7 +347,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
             <button
               onClick={() => runHistory('redo')}
               disabled={!history.canRedo}
-              className="p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[#9ca3af] transition-colors shrink-0"
+              className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[#9ca3af] transition-colors shrink-0"
               title={tc('redoWithShortcut', { shortcut: shortcuts.redo })}
               aria-label={tc('redo')}
             >
@@ -357,16 +360,16 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         <button
           onClick={() => void handleSave()}
           disabled={!isDirty || isSaving}
-          className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
-          title="Save (Ctrl+S)"
-          aria-label="Save"
+          className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
+          title={ts('saveTitle', { shortcut: `${tc('ctrlKey')}+S` })}
+          aria-label={tc('save')}
         >
           {isSaving ? (
             <svg className="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" opacity=".25"/><path d="M12 2a10 10 0 0 1 10 10" /></svg>
           ) : (
             <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
           )}
-          <span className="max-md:hidden">Save</span>
+          <span className="max-md:hidden">{tc('save')}</span>
         </button>
 
         {/* Download button */}
@@ -381,19 +384,20 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
             URL.revokeObjectURL(url);
           }}
           disabled={!content}
-          className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
-          title="Download file"
-          aria-label="Download"
+          className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          title={tv('downloadFile')}
+          aria-label={ts('download')}
         >
           <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span className="max-md:hidden">Download</span>
+          <span className="max-md:hidden">{ts('download')}</span>
         </button>
 
         {/* Refresh button */}
         <button
           onClick={() => fetchContent()}
-          className="p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 transition-colors shrink-0"
-          title="Reload from disk"
+          className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 transition-colors shrink-0"
+          title={tv('reloadFromDisk')}
+          aria-label={tv('reloadFromDisk')}
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         </button>
@@ -401,8 +405,9 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         {/* Close button */}
         <button
           onClick={onClose}
-          className="p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 transition-colors shrink-0"
-          title="Close"
+          className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 transition-colors shrink-0"
+          title={tc('close')}
+          aria-label={tc('close')}
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -420,11 +425,11 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
 
       {/* ── Editor area ────────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-hidden">
-        {loadError ? (
+        {loadFailure ? (
           <div className="flex flex-col items-center justify-center h-full gap-3 text-[#9ca3af]">
             <svg className="w-8 h-8 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <p className="text-sm">{loadError}</p>
-            <button onClick={() => fetchContent()} className="text-xs px-3 py-1.5 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors">Retry</button>
+            <p className="text-sm">{loadFailure === 'loadFailedTitle' ? tf(loadFailure) : ts(loadFailure)}</p>
+            <button onClick={() => fetchContent()} className="touch-target text-xs px-3 py-1.5 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors">{tf('tryAgain')}</button>
           </div>
         ) : isMarkdown && mdPreview ? (
           <MarkdownPreview source={content} />
@@ -468,9 +473,9 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
       <div className="flex items-center gap-2 px-3 py-1 bg-[#2d2d2d] border-t border-[#3e3e3e] text-[10px] text-[#6b7280] shrink-0">
         <span className="flex-1 truncate font-mono">{filePath}</span>
         {lastFetched && (
-          <span>Updated {lastFetched.toLocaleTimeString()}</span>
+          <span>{tv('updatedAt', { time: lastFetched.toLocaleTimeString() })}</span>
         )}
-        {isDirty && <span className="text-yellow-400">● Unsaved changes</span>}
+        {isDirty && <span className="text-yellow-400">● {ts('unsaved')}</span>}
       </div>
     </div>
   );

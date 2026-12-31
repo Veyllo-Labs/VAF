@@ -4,7 +4,9 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { useTranslations } from 'next-intl';
 import MonacoEditor from '@/components/MonacoEditor';
+import { fileLoadFailure, type FileLoadFailure } from '@/lib/editorFile';
 import { useThemeStore } from '@/lib/themeStore';
 
 export function isHtmlFile(filePath: string): boolean {
@@ -24,9 +26,13 @@ interface HtmlViewerProps {
 
 // ── Component ─────────────────────────────────────────────────────────────────
 export default function HtmlViewer({ isOpen, filePath, title, initialContent, onClose }: HtmlViewerProps) {
+  const tc = useTranslations('common');
+  const tf = useTranslations('editorFile');
+  const ts = useTranslations('spreadsheet');
+  const tv = useTranslations('fileViewer');
   const [mode, setMode] = useState<'preview' | 'source'>('preview');
   const [content, setContent] = useState(initialContent ?? '');
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<FileLoadFailure | null>(null);
   const fileName = title ?? filePath?.split('/').pop() ?? 'file.html';
   const theme = useThemeStore((s) => s.theme);
 
@@ -35,18 +41,18 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
     if (!filePath) return;
     try {
       const res = await fetch(`/api/file?path=${encodeURIComponent(filePath)}`);
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      if (!res.ok) { setLoadFailure(fileLoadFailure(res.status)); return; }
       setContent(await res.text());
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(String(err));
+      setLoadFailure(null);
+    } catch {
+      setLoadFailure(fileLoadFailure());
     }
   }, [filePath]);
 
   useEffect(() => {
     if (!isOpen) return;
     setMode('preview');
-    setLoadError(null);
+    setLoadFailure(null);
     if (initialContent !== undefined) {
       setContent(initialContent);
     } else if (filePath) {
@@ -85,23 +91,23 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
         <div className="flex rounded overflow-hidden border border-[#4e4e4e] shrink-0">
           <button
             onClick={() => setMode('preview')}
-            className={`text-xs px-2.5 py-1 transition-colors ${
+            className={`touch-height text-xs px-2.5 py-1 transition-colors ${
               mode === 'preview'
                 ? 'bg-orange-600 text-white'
                 : 'bg-[#3e3e3e] text-gray-400 hover:text-gray-200'
             }`}
           >
-            Preview
+            {tv('preview')}
           </button>
           <button
             onClick={() => setMode('source')}
-            className={`text-xs px-2.5 py-1 transition-colors ${
+            className={`touch-height text-xs px-2.5 py-1 transition-colors ${
               mode === 'source'
                 ? 'bg-orange-600 text-white'
                 : 'bg-[#3e3e3e] text-gray-400 hover:text-gray-200'
             }`}
           >
-            Source
+            {tv('source')}
           </button>
         </div>
 
@@ -109,22 +115,24 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
         <button
           onClick={handleDownload}
           disabled={!content}
-          className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
-          title="Download HTML file"
+          className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          title={tv('downloadHtml')}
+          aria-label={ts('download')}
         >
           <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          Download
+          <span className="max-md:hidden">{ts('download')}</span>
         </button>
 
         {/* Close button */}
         <button
           onClick={onClose}
-          className="p-1 rounded hover:bg-[#3e3e3e] text-gray-400 hover:text-gray-200 transition-colors shrink-0"
-          title="Close"
+          className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-gray-400 hover:text-gray-200 transition-colors shrink-0"
+          title={tc('close')}
+          aria-label={tc('close')}
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"/>
@@ -135,23 +143,23 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
 
       {/* ── Content area ───────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-hidden">
-        {loadError ? (
+        {loadFailure ? (
           <div className="flex flex-col items-center justify-center h-full gap-3 text-gray-400">
             <svg className="w-8 h-8 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="10"/>
               <line x1="12" y1="8" x2="12" y2="12"/>
               <line x1="12" y1="16" x2="12.01" y2="16"/>
             </svg>
-            <p className="text-sm">{loadError}</p>
-            <button onClick={fetchContent} className="text-xs px-3 py-1.5 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors">
-              Retry
+            <p className="text-sm">{loadFailure === 'loadFailedTitle' ? tf(loadFailure) : ts(loadFailure)}</p>
+            <button onClick={fetchContent} className="touch-target text-xs px-3 py-1.5 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors">
+              {tf('tryAgain')}
             </button>
           </div>
         ) : mode === 'preview' ? (
           <iframe
             srcDoc={content || (theme === 'dark'
-              ? '<html><body style="font-family:sans-serif;color:#8a8a8a;background:#181818;padding:2rem;margin:0">Loading…</body></html>'
-              : '<html><body style="font-family:sans-serif;color:#888;padding:2rem">Loading…</body></html>')}
+              ? `<html><body style="font-family:sans-serif;color:#8a8a8a;background:#181818;padding:2rem;margin:0">${tc('loading')}</body></html>`
+              : `<html><body style="font-family:sans-serif;color:#888;padding:2rem">${tc('loading')}</body></html>`)}
             title={fileName}
             className="w-full h-full border-0 bg-white"
             // Scripts yes, the app's origin no. The file can come from anywhere (a downloaded
@@ -190,7 +198,7 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
       {/* ── Footer ─────────────────────────────────────────────────────────── */}
       <div className="flex items-center gap-2 px-3 py-1 bg-[#2d2d2d] border-t border-[#3e3e3e] text-[10px] text-gray-500 shrink-0">
         <span className="flex-1 truncate font-mono">{filePath ?? fileName}</span>
-        {content && <span>{content.length.toLocaleString()} chars</span>}
+        {content && <span>{tv('characters', { count: content.length })}</span>}
       </div>
     </div>
   );

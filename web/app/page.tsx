@@ -2810,6 +2810,7 @@ function VAFDashboardContent() {
     const tStatus = useTranslations('status');
     const tMain = useTranslations('main');
     const tSheet = useTranslations('spreadsheet');
+    const tWorkspace = useTranslations('workspaceWindow');
     const tLocalEngine = useTranslations('localEngine');
     const tNav = useTranslations('nav');
     const tCommon = useTranslations('common');
@@ -4053,7 +4054,7 @@ function VAFDashboardContent() {
         refreshWorkspace(sid, '');
     }, [refreshWorkspace]);
     const renameWorkspace = useCallback(async (sid: string, current: string) => {
-        const label = window.prompt('Workspace name', current || '');
+        const label = window.prompt(tWorkspace('renamePrompt'), current || '');
         if (label == null) return;
         setWorkspaceNotice([]);
         let reason: string | null = tMain('workspaceRenameFailed');
@@ -4067,7 +4068,7 @@ function VAFDashboardContent() {
         } catch { /* no answer: the fallback above says so */ }
         if (reason) showWorkspaceRefusals([`${current || sid}: ${reason}`]);
         else await refreshAllWorkspaces();
-    }, [refreshAllWorkspaces, showWorkspaceRefusals, tMain]);
+    }, [refreshAllWorkspaces, showWorkspaceRefusals, tMain, tWorkspace]);
     // Delete with confirmation dialog (target held in state while the dialog is open,
     // and with it why the last attempt was refused, so another target never shows that reason)
     const [workspaceDeleteTarget, setWorkspaceDeleteTarget] = useState<{ name: string; isDir: boolean; items?: number; kind?: 'workspace'; sessionId?: string; error?: string } | null>(null);
@@ -7166,7 +7167,7 @@ function VAFDashboardContent() {
                             // has open with UNSAVED changes: the draft stays and the editor says
                             // so, instead of being thrown away for the new file; another file
                             // waits until the draft is saved or dropped (`openInEditor`).
-                            setDocumentEditorStateForSession(sid, (prev) => openInEditor(prev, fp, data.title || 'Document', 'agent'));
+                            setDocumentEditorStateForSession(sid, (prev) => openInEditor(prev, fp, data.title || fp.split(/[\\/]/).pop() || fp, 'agent'));
                             if (sid === activeSid) {
                                 // The dock draws the image, HTML and code views above the
                                 // editor: the file the agent opened shows in front of them. A
@@ -12973,7 +12974,7 @@ function VAFDashboardContent() {
                                 <button
                                     type="button"
                                     onClick={() => setSubAgentSheetOpen(false)}
-                                    aria-label="Back to chat"
+                                    aria-label={tCommon('back')}
                                     className="lg:hidden absolute top-2 left-2 z-[80] h-9 w-9 flex items-center justify-center rounded-full bg-white/90 shadow-md border border-gray-200 text-gray-700 active:bg-gray-100"
                                 >
                                     <ChevronLeft size={20} />
@@ -13193,12 +13194,12 @@ function VAFDashboardContent() {
                                 <h3 className="text-2xl font-bold text-gray-900 flex items-center gap-3 min-w-0 max-md:text-lg">
                                     <Folder className="text-gray-800 shrink-0" size={22} />
                                     {workspaceView === 'index' ? (
-                                        <span className="truncate">My Workspaces</span>
+                                        <span className="truncate">{tWorkspace('title')}</span>
                                     ) : (
                                         <>
                                             <span className="truncate">{workspaceInfo?.displayName || workspaceInfo?.name}</span>
                                             <span className="text-[10px] font-bold text-violet-700 bg-violet-100 px-2 py-0.5 rounded shrink-0">
-                                                Chat Workspace
+                                                {tWorkspace('chatBadge')}
                                             </span>
                                         </>
                                     )}
@@ -13211,19 +13212,19 @@ function VAFDashboardContent() {
                                         <input
                                             value={workspaceSearch}
                                             onChange={e => setWorkspaceSearch(e.target.value)}
-                                            placeholder="Search names and file contents…"
-                                            className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-8 pr-8 text-sm font-normal text-gray-800 placeholder:text-gray-400 focus:border-violet-300 focus:outline-none"
+                                            placeholder={tWorkspace('searchPlaceholder')}
+                                            className="touch-height w-full rounded-lg border border-gray-200 bg-white py-2 pl-8 pr-8 text-sm font-normal text-gray-800 placeholder:text-gray-400 focus:border-violet-300 focus:outline-none"
                                         />
                                         {workspaceSearch && (
-                                            <button onClick={() => setWorkspaceSearch('')} className="absolute right-2 rounded p-1 text-gray-400 hover:text-gray-700" title="Clear search"><X size={14} /></button>
+                                            <button onClick={() => setWorkspaceSearch('')} className="touch-target [&>svg]:mx-auto absolute right-2 rounded p-1 text-gray-400 hover:text-gray-700" title={tWorkspace('clearSearch')} aria-label={tWorkspace('clearSearch')}><X size={14} /></button>
                                         )}
                                     </div>
                                 )}
                                 <button
                                     onClick={closeWorkspaceModal}
-                                    className="ml-auto shrink-0 p-2 hover:bg-gray-200 rounded-full transition-colors text-gray-400 hover:text-gray-700"
+                                    className="touch-target [&>svg]:mx-auto ml-auto shrink-0 p-2 hover:bg-gray-200 rounded-full transition-colors text-gray-400 hover:text-gray-700"
                                 >
-                                    <span className="sr-only">Close</span>
+                                    <span className="sr-only">{tCommon('close')}</span>
                                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                                 </button>
                             </div>
@@ -13248,7 +13249,7 @@ function VAFDashboardContent() {
 
                         {/* Explorer toolbar: Back / Up / address bar / refresh / upload (folder view only) */}
                         {workspaceView === 'folder' && workspaceInfo?.path && (
-                        <div className="shrink-0 flex items-center gap-2 border-b border-gray-100 bg-white px-6 py-2.5">
+                        <div className="shrink-0 flex items-center gap-2 border-b border-gray-100 bg-white px-6 py-2.5 max-md:px-3">
                             <button
                                 onClick={() => {
                                     if (workspaceNavHist.length === 0 && !workspaceInfo?.subpath) {
@@ -13262,8 +13263,9 @@ function VAFDashboardContent() {
                                     }
                                     else { workspaceGoBack(); }
                                 }}
-                                className="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
-                                title={workspaceNavHist.length === 0 && !workspaceInfo?.subpath ? 'All workspaces' : 'Back'}
+                                className="touch-target [&>svg]:mx-auto rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
+                                title={workspaceNavHist.length === 0 && !workspaceInfo?.subpath ? tWorkspace('allWorkspaces') : tCommon('back')}
+                                aria-label={workspaceNavHist.length === 0 && !workspaceInfo?.subpath ? tWorkspace('allWorkspaces') : tCommon('back')}
                             >
                                 <ArrowLeft size={16} />
                             </button>
@@ -13289,22 +13291,23 @@ function VAFDashboardContent() {
                                 ))}
                             </div>
                             <span className="shrink-0 text-[11px] text-gray-300">
-                                {workspaceInfo.dirs.length + workspaceInfo.files.length} {workspaceInfo.dirs.length + workspaceInfo.files.length === 1 ? 'item' : 'items'}
+                                {tWorkspace('items', { count: workspaceInfo.dirs.length + workspaceInfo.files.length })}
                             </span>
                             <button
                                 onClick={() => refreshWorkspace()}
-                                className="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
-                                title="Refresh"
+                                className="touch-target [&>svg]:mx-auto rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
+                                title={tCommon('refresh')}
+                                aria-label={tCommon('refresh')}
                             >
                                 <RefreshCw size={15} />
                             </button>
                             <button
                                 onClick={() => workspaceFileInputRef.current?.click()}
                                 disabled={workspaceUploading}
-                                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-700 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
+                                className="touch-target inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-700 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                             >
                                 {workspaceUploading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
-                                {workspaceUploading ? 'Uploading…' : 'Upload'}
+                                {workspaceUploading ? tWorkspace('uploading') : tWorkspace('upload')}
                             </button>
                         </div>
                         )}
@@ -13315,20 +13318,20 @@ function VAFDashboardContent() {
                                 <div className="flex items-center justify-between px-3 pb-1">
                                     <span className="text-[11px] text-gray-300">
                                         {workspaceSearch.trim()
-                                            ? `${visibleWorkspaces.length} of ${allWorkspaces.length} ${allWorkspaces.length === 1 ? 'workspace' : 'workspaces'}`
-                                            : `${allWorkspaces.length} ${allWorkspaces.length === 1 ? 'workspace' : 'workspaces'}`}
+                                            ? tWorkspace('workspacesShown', { shown: visibleWorkspaces.length, count: allWorkspaces.length })
+                                            : tWorkspace('workspaces', { count: allWorkspaces.length })}
                                     </span>
                                     <div className="flex items-center gap-1">
-                                        <button onClick={() => setShowWorkspaceLegend(v => !v)} className={cn("rounded-lg p-2 transition-colors hover:bg-gray-100 hover:text-gray-800", showWorkspaceLegend ? "bg-gray-100 text-gray-800" : "text-gray-500")} title="What do the colors mean?"><Info size={15} /></button>
-                                        <button onClick={() => refreshAllWorkspaces()} className="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800" title="Refresh"><RefreshCw size={15} /></button>
+                                        <button onClick={() => setShowWorkspaceLegend(v => !v)} className={cn("touch-target [&>svg]:mx-auto rounded-lg p-2 transition-colors hover:bg-gray-100 hover:text-gray-800", showWorkspaceLegend ? "bg-gray-100 text-gray-800" : "text-gray-500")} title={tWorkspace('legendButton')} aria-label={tWorkspace('legendButton')}><Info size={15} /></button>
+                                        <button onClick={() => refreshAllWorkspaces()} className="touch-target [&>svg]:mx-auto rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800" title={tCommon('refresh')} aria-label={tCommon('refresh')}><RefreshCw size={15} /></button>
                                     </div>
                                 </div>
                                 {showWorkspaceLegend && (
                                     <div className="mx-3 mb-1 space-y-1.5 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-[11px] leading-relaxed text-gray-600">
-                                        <div className="flex items-center gap-2"><Folder size={16} strokeWidth={1} className="shrink-0 text-amber-400" fill="#fde68a" /><span>Workspace of an active chat. Its name is the chat&apos;s title (or a name you set via Rename).</span></div>
-                                        <div className="flex items-center gap-2"><Folder size={16} strokeWidth={1} className="shrink-0 text-gray-300" fill="#f3f4f6" /><span>Files kept from a deleted chat (<span className="rounded bg-amber-100 px-1 py-px text-[9px] font-bold text-amber-700">chat deleted</span>). Deleting a chat never deletes its files. These sort to the end.</span></div>
-                                        <div className="flex items-center gap-2"><span className="ml-[3px] mr-[3px] h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500 ring-2 ring-white" /><span>The chat you have open right now.</span></div>
-                                        <div className="text-gray-400">Rename changes only the display name. Delete removes the folder and all its files permanently.</div>
+                                        <div className="flex items-center gap-2"><Folder size={16} strokeWidth={1} className="shrink-0 text-amber-400" fill="#fde68a" /><span>{tWorkspace('legendLive')}</span></div>
+                                        <div className="flex items-center gap-2"><Folder size={16} strokeWidth={1} className="shrink-0 text-gray-300" fill="#f3f4f6" /><span>{tWorkspace.rich('legendDeleted', { badge: (chunks) => <span className="rounded bg-amber-100 px-1 py-px text-[9px] font-bold text-amber-700">{chunks}</span> })}</span></div>
+                                        <div className="flex items-center gap-2"><span className="ml-[3px] mr-[3px] h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500 ring-2 ring-white" /><span>{tWorkspace('legendCurrent')}</span></div>
+                                        <div className="text-gray-400">{tWorkspace('legendNote')}</div>
                                     </div>
                                 )}
                                 <div className="grid content-start gap-1 p-2 [grid-template-columns:repeat(auto-fill,minmax(150px,1fr))]">
@@ -13345,27 +13348,27 @@ function VAFDashboardContent() {
                                                     ? "border-emerald-300 bg-emerald-50/50"
                                                     : "border-transparent hover:border-violet-100 hover:bg-violet-50/60"
                                             )}
-                                            title={w.sessionId === currentSessionId ? `${w.displayName} — current chat` : w.displayName}
+                                            title={w.sessionId === currentSessionId ? tWorkspace('currentTile', { name: w.displayName }) : w.displayName}
                                         >
                                             {w.sessionId === currentSessionId && (
                                                 <span
                                                     className="absolute left-1.5 top-1.5 z-10 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
-                                                    title="Current chat"
+                                                    title={tWorkspace('currentChat')}
                                                 />
                                             )}
                                             <div className="absolute right-1.5 top-1.5 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                                                <button onClick={(e) => { e.stopPropagation(); renameWorkspace(w.sessionId, w.displayName); }} className="rounded-full bg-white p-1.5 text-gray-400 shadow-sm hover:bg-violet-100 hover:text-violet-600" title="Rename"><Edit2 size={13} /></button>
-                                                <button onClick={(e) => { e.stopPropagation(); setWorkspaceDeleteTarget({ name: w.displayName, isDir: true, items: w.fileCount + w.folderCount, kind: 'workspace', sessionId: w.sessionId }); }} className="rounded-full bg-white p-1.5 text-gray-400 shadow-sm hover:bg-red-100 hover:text-red-600" title="Delete workspace"><Trash2 size={13} /></button>
+                                                <button onClick={(e) => { e.stopPropagation(); renameWorkspace(w.sessionId, w.displayName); }} className="rounded-full bg-white p-1.5 text-gray-400 shadow-sm hover:bg-violet-100 hover:text-violet-600" title={tWorkspace('rename')} aria-label={tWorkspace('rename')}><Edit2 size={13} /></button>
+                                                <button onClick={(e) => { e.stopPropagation(); setWorkspaceDeleteTarget({ name: w.displayName, isDir: true, items: w.fileCount + w.folderCount, kind: 'workspace', sessionId: w.sessionId }); }} className="rounded-full bg-white p-1.5 text-gray-400 shadow-sm hover:bg-red-100 hover:text-red-600" title={tWorkspace('deleteWorkspace')} aria-label={tWorkspace('deleteWorkspace')}><Trash2 size={13} /></button>
                                             </div>
                                             <Folder size={44} strokeWidth={1} className={w.orphan ? 'text-gray-300' : 'text-amber-400'} fill={w.orphan ? '#f3f4f6' : '#fde68a'} />
                                             <span className="line-clamp-2 w-full break-words text-xs font-medium leading-tight text-gray-800">{w.displayName}</span>
-                                            {w.orphan && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">chat deleted</span>}
+                                            {w.orphan && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">{tWorkspace('chatDeleted')}</span>}
                                             <span className="text-[10px] text-gray-300">
                                                 {(() => {
                                                     const parts: string[] = [];
-                                                    if (w.fileCount) parts.push(`${w.fileCount} ${w.fileCount === 1 ? 'file' : 'files'}`);
-                                                    if (w.folderCount) parts.push(`${w.folderCount} ${w.folderCount === 1 ? 'folder' : 'folders'}`);
-                                                    return parts.length ? parts.join(' · ') : 'empty';
+                                                    if (w.fileCount) parts.push(tWorkspace('files', { count: w.fileCount }));
+                                                    if (w.folderCount) parts.push(tWorkspace('folders', { count: w.folderCount }));
+                                                    return parts.length ? parts.join(' · ') : tWorkspace('empty');
                                                 })()}
                                             </span>
                                             {workspaceSearchHits?.[w.sessionId] && (
@@ -13375,7 +13378,7 @@ function VAFDashboardContent() {
                                                     ))}
                                                     {(workspaceSearchHits[w.sessionId].files.length > 2 || workspaceSearchHits[w.sessionId].truncated) && (
                                                         <div className="text-[9px] text-gray-400">
-                                                            {workspaceSearchHits[w.sessionId].files.length > 2 ? `+${workspaceSearchHits[w.sessionId].files.length - 2} more` : 'more matches'}
+                                                            {workspaceSearchHits[w.sessionId].files.length > 2 ? tWorkspace('moreHits', { count: workspaceSearchHits[w.sessionId].files.length - 2 }) : tWorkspace('moreMatches')}
                                                         </div>
                                                     )}
                                                 </div>
@@ -13384,11 +13387,11 @@ function VAFDashboardContent() {
                                     ))}
                                     {allWorkspaces.length > 0 && visibleWorkspaces.length === 0 && (
                                         <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">
-                                            {workspaceSearching ? 'Searching…' : `No matches for "${workspaceSearch.trim()}".`}
+                                            {workspaceSearching ? tWorkspace('searching') : tWorkspace('noMatches', { query: workspaceSearch.trim() })}
                                         </div>
                                     )}
                                     {allWorkspaces.length === 0 && (
-                                        <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">No workspaces yet.</div>
+                                        <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">{tWorkspace('noWorkspaces')}</div>
                                     )}
                                 </div>
                             </div>
@@ -13414,7 +13417,7 @@ function VAFDashboardContent() {
                         >
                             {workspaceDragOver && (
                                 <div className="pointer-events-none absolute inset-3 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-violet-300 bg-violet-50/80 text-sm font-semibold text-violet-600">
-                                    Drop files to upload into {workspaceInfo.subpath ? workspaceInfo.subpath.split('/').pop() : workspaceInfo.name}
+                                    {tWorkspace('dropHere', { folder: workspaceInfo.subpath.split('/').pop() || workspaceInfo.name })}
                                 </div>
                             )}
                             {/* Explorer-style icon grid */}
@@ -13430,12 +13433,12 @@ function VAFDashboardContent() {
                                             // window's ladder, which answers before this input ever
                                             // sees the press. A branch here would read live and be dead.
                                             onKeyDown={(ev) => { if (ev.key === 'Enter') createWorkspaceFolder(); }}
-                                            placeholder="New folder"
+                                            placeholder={tWorkspace('newFolder')}
                                             className="w-full rounded border border-violet-200 bg-white px-1 py-0.5 text-center text-xs font-medium text-gray-800 outline-none placeholder:text-gray-300 focus:border-violet-400"
                                         />
                                         {workspaceNewFolder.error
                                             ? <span className="w-full break-words text-[10px] leading-tight text-red-500">{workspaceNewFolder.error}</span>
-                                            : <span className="text-[10px] text-gray-300">Enter creates it, Esc cancels</span>}
+                                            : <span className="text-[10px] text-gray-300">{tWorkspace('newFolderHint')}</span>}
                                     </div>
                                 )}
                                 {workspaceInfo.dirs.map(d => (
@@ -13447,18 +13450,19 @@ function VAFDashboardContent() {
                                         onKeyDown={(e) => { if (e.key === 'Enter') navigateWorkspace(workspaceInfo.subpath ? `${workspaceInfo.subpath}/${d.name}` : d.name); }}
                                         onContextMenu={(e) => openWorkspaceMenu(e, d.name)}
                                         className="group relative flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-transparent px-2 py-3 text-center transition-colors hover:border-violet-100 hover:bg-violet-50/60"
-                                        title={`${d.name} (${d.items} ${d.items === 1 ? 'item' : 'items'})`}
+                                        title={tWorkspace('folderTile', { name: d.name, count: d.items })}
                                     >
                                         <button
                                             onClick={(e) => { e.stopPropagation(); setWorkspaceDeleteTarget({ name: d.name, isDir: true, items: d.items }); }}
                                             className="absolute right-1.5 top-1.5 rounded-full bg-white p-1.5 text-gray-400 opacity-0 shadow-sm transition-opacity hover:bg-red-100 hover:text-red-600 group-hover:opacity-100"
-                                            title={`Delete folder ${d.name}`}
+                                            title={tWorkspace('deleteNamed', { name: d.name })}
+                                            aria-label={tWorkspace('deleteNamed', { name: d.name })}
                                         >
                                             <Trash2 size={13} />
                                         </button>
                                         <Folder size={44} strokeWidth={1} className="text-amber-400" fill="#fde68a" />
                                         <span className="line-clamp-2 w-full break-all text-xs font-medium leading-tight text-gray-800">{d.name}</span>
-                                        <span className="text-[10px] text-gray-300">{d.items} {d.items === 1 ? 'item' : 'items'}</span>
+                                        <span className="text-[10px] text-gray-300">{tWorkspace('items', { count: d.items })}</span>
                                     </div>
                                 ))}
                                 {workspaceInfo.files.map(f => {
@@ -13478,7 +13482,7 @@ function VAFDashboardContent() {
                                                 e.dataTransfer.setData('text/uri-list', abs);
                                             }}
                                             className="group relative flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-transparent px-2 py-3 text-center transition-colors hover:border-violet-100 hover:bg-violet-50/60"
-                                            title={`${f.name} — ${f.modified}`}
+                                            title={`${f.name} - ${f.modified}`}
                                         >
                                             <div className="absolute right-1.5 top-1.5 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                                                 <a
@@ -13496,14 +13500,16 @@ function VAFDashboardContent() {
                                                         }
                                                     }}
                                                     className="rounded-full bg-white p-1.5 text-gray-400 shadow-sm hover:bg-violet-100 hover:text-violet-700"
-                                                    title={`Download ${f.name}`}
+                                                    title={tSheet('downloadTitle', { name: f.name })}
+                                                    aria-label={tSheet('downloadTitle', { name: f.name })}
                                                 >
                                                     <Download size={13} />
                                                 </a>
                                                 <button
                                                     onClick={(e) => { e.stopPropagation(); setWorkspaceDeleteTarget({ name: f.name, isDir: false }); }}
                                                     className="rounded-full bg-white p-1.5 text-gray-400 shadow-sm hover:bg-red-100 hover:text-red-600"
-                                                    title={`Delete ${f.name}`}
+                                                    title={tWorkspace('deleteNamed', { name: f.name })}
+                                                    aria-label={tWorkspace('deleteNamed', { name: f.name })}
                                                 >
                                                     <Trash2 size={13} />
                                                 </button>
@@ -13516,7 +13522,7 @@ function VAFDashboardContent() {
                                 })}
                                 {workspaceInfo.dirs.length === 0 && workspaceInfo.files.length === 0 && !workspaceNewFolder && (
                                     <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-300">
-                                        This folder is empty - drop files here to upload, or right-click for a new folder.
+                                        {tWorkspace('emptyFolder')}
                                     </div>
                                 )}
                             </div>
@@ -13534,10 +13540,10 @@ function VAFDashboardContent() {
                                         <>
                                             <button
                                                 onClick={() => navigateWorkspace(workspaceInfo.subpath ? `${workspaceInfo.subpath}/${workspaceMenu.dirName}` : workspaceMenu.dirName!)}
-                                                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                className="touch-target flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                                             >
                                                 <FolderOpen size={12} className="text-gray-400" />
-                                                Open folder
+                                                {tWorkspace('openFolder')}
                                             </button>
                                             <button
                                                 onClick={() => {
@@ -13545,26 +13551,26 @@ function VAFDashboardContent() {
                                                     setWorkspaceDeleteTarget({ name: workspaceMenu.dirName!, isDir: true, items: d?.items });
                                                     setWorkspaceMenu(null);
                                                 }}
-                                                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                className="touch-target flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                                             >
                                                 <Trash2 size={12} className="text-gray-400" />
-                                                Delete folder…
+                                                {tWorkspace('deleteFolder')}
                                             </button>
                                         </>
                                     )}
                                     <button
                                         onClick={() => { setWorkspaceNewFolder({ value: '', error: null }); setWorkspaceMenu(null); }}
-                                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                        className="touch-target flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                                     >
                                         <FolderPlus size={12} className="text-gray-400" />
-                                        New folder…
+                                        {tWorkspace('newFolderMenu')}
                                     </button>
                                     <button
                                         onClick={() => { setWorkspaceMenu(null); workspaceFileInputRef.current?.click(); }}
-                                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                        className="touch-target flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                                     >
                                         <Upload size={12} className="text-gray-400" />
-                                        Upload files…
+                                        {tWorkspace('uploadFiles')}
                                     </button>
                                 </div>
                             )}
@@ -13581,14 +13587,15 @@ function VAFDashboardContent() {
                                         </div>
                                         <div className="min-w-0">
                                             <div className="text-sm font-bold text-gray-900">
-                                                Delete {workspaceDeleteTarget.kind === 'workspace' ? 'workspace' : workspaceDeleteTarget.isDir ? 'folder' : 'file'}?
+                                                {workspaceDeleteTarget.kind === 'workspace' ? tWorkspace('deleteWorkspaceTitle')
+                                                    : workspaceDeleteTarget.isDir ? tWorkspace('deleteFolderTitle') : tWorkspace('deleteFileTitle')}
                                             </div>
                                             <p className="mt-1 text-xs leading-relaxed text-gray-500">
-                                                <span className="font-mono font-semibold text-gray-700">{workspaceDeleteTarget.name}</span>
-                                                {workspaceDeleteTarget.isDir
-                                                    ? ` and everything inside it (${workspaceDeleteTarget.items ?? 0} ${(workspaceDeleteTarget.items ?? 0) === 1 ? 'item' : 'items'}) will be permanently deleted.`
-                                                    : ' will be permanently deleted.'}
-                                                {' '}This cannot be undone.
+                                                {tWorkspace.rich(workspaceDeleteTarget.isDir ? 'deleteFolderBody' : 'deleteFileBody', {
+                                                    target: workspaceDeleteTarget.name,
+                                                    count: workspaceDeleteTarget.items ?? 0,
+                                                    name: (chunks) => <span className="font-mono font-semibold text-gray-700">{chunks}</span>,
+                                                })}
                                             </p>
                                         </div>
                                     </div>
@@ -13601,17 +13608,17 @@ function VAFDashboardContent() {
                                         <button
                                             onClick={() => setWorkspaceDeleteTarget(null)}
                                             disabled={workspaceDeleting}
-                                            className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                                            className="touch-target rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50"
                                         >
-                                            Cancel
+                                            {tCommon('cancel')}
                                         </button>
                                         <button
                                             onClick={deleteWorkspaceEntry}
                                             disabled={workspaceDeleting}
-                                            className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                                            className="touch-target inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
                                         >
                                             {workspaceDeleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-                                            {workspaceDeleting ? 'Deleting…' : 'Delete'}
+                                            {workspaceDeleting ? tWorkspace('deleting') : tWorkspace('delete')}
                                         </button>
                                     </div>
                                 </div>
@@ -13621,7 +13628,7 @@ function VAFDashboardContent() {
                         {/* Footer hint */}
                         <div className="shrink-0 border-t border-gray-100 bg-gray-50/60 px-8 py-2.5">
                             <p className="text-xs text-gray-400">
-                                Drag files in to upload, drag files out to save them — the agent sees everything here instantly.
+                                {tWorkspace('footerHint')}
                             </p>
                             <input
                                 ref={workspaceFileInputRef}

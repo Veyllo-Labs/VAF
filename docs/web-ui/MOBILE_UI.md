@@ -49,6 +49,23 @@ exactly and the fourth did not show at all, so nothing said there was more. The 
 the answer, which the actions timeline drops below the avatar row at full width. A chat
 without check pictures renders exactly as before on every width.
 
+## The workspace window and the document editors
+
+On a touch device (`pointer: coarse`) the workspace window's buttons (Back, Refresh, Upload,
+Close, the entries of the long-press menu, Cancel and Delete in the confirmation) and every
+control of the two document toolbars (`NativeDocxEditor.tsx`, `DocumentEditor.tsx`) are 44 px
+high through `.touch-target`; a select or a text field uses `.touch-height`, which keeps its own
+width. An icon alone in such a button carries `[&>svg]:mx-auto`, because the icon is a block and
+would stay at the left edge of the wider button.
+
+At 44 px the format tools would take four rows of a phone. Below `md` they are one row that scrolls
+sideways (`TOOLBAR_TOOLS`), and Save, Print and PDF stay in view in the row under it. From `md`
+up the same element is `display: contents`, so the desktop toolbar is laid out as before.
+
+Two things stay smaller. The buttons a workspace tile shows on hover are invisible until then, and
+a larger invisible Delete beside a file name would be pressed by mistake; the long-press menu holds
+what a folder's do. The parts of the folder path share one line and shrink with it; Back does the same step.
+
 ## The document viewer's preview place
 
 While an Office document waits for its preview, the viewer's header (`DocumentViewer.tsx`)
@@ -182,11 +199,13 @@ sheet's back chevron covered the badge. Now:
   `<span className="max-md:hidden">`. The icons stay. Each of the three buttons carries the
   word the desktop shows as its `aria-label`, so its accessible name is the same on every
   width: a `title` alone shows no tooltip on a touch screen. The titles (`Save (Ctrl+S)`,
-  `Download file`, the toggle's two) stay as the hover hint.
+  `Download file`, the toggle's two, all from the `fileViewer` and `spreadsheet` catalogues) stay as the hover hint.
 - **LIVE** and **Saved** keep their words: a pulsing dot alone does not say what it means.
   Undo, Redo, Reload and Close stay as they are, because a phone without a keyboard needs them.
-- No button carries `.touch-target`: on a touch screen six 44 px buttons would take back the
-  room this frees, so they stay 22 to 28 px wide.
+- No button in the header carries `.touch-target`: on a touch screen six buttons 44 px wide would
+  take back the room this frees. They carry `.touch-height`, so they are 44 px high and stay 22 to
+  28 px wide. The HTML viewer's four header buttons
+  do the same, and its Download is the icon alone below `md`.
 
 Measured in headless Chromium at 390x844, the file name is now 138 px for `demo.py` (the whole
 name), 160 px for a Markdown file in preview and about 100 px (99.6) with LIVE on, and the header

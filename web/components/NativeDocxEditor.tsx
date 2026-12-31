@@ -13,6 +13,7 @@ import { useEditShortcuts } from '@/hooks/useEditShortcuts';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
 import { cn, getApiBase } from '@/lib/utils';
+import { refusalText } from '@/lib/apiRefusal';
 import EditorFileBanner from '@/components/EditorFileBanner';
 import { fileInfoFromResponse, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
 import { saveFailureKey } from '@/lib/workbookEdit';
@@ -716,6 +717,10 @@ function withEditedText(source: NativeDocxParagraph, edited: NativeDocxParagraph
 const REFUSED_SAVE: Record<string, string> = {
   too_large: 'documentTooLargeSave', invalid: 'documentUnreadableSave', encrypted: 'documentUnreadableSave',
 };
+/** The formatting tools of an editor's toolbar. On a desktop they are laid out as direct items of
+ *  the bar; below `md` they are one row that scrolls sideways, because at 44 px each they would
+ *  otherwise take four rows of a phone's screen. Save, Print and PDF stay on the row under it. */
+export const TOOLBAR_TOOLS = 'contents scrollbar-hide max-md:flex max-md:w-full max-md:items-center max-md:gap-0.5 max-md:overflow-x-auto max-md:overscroll-x-contain max-md:[&>*]:shrink-0';
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 
 // The document is shown in a clean serif (like the Document Viewer / a real Word print);
@@ -850,9 +855,9 @@ export default function NativeDocxEditor({
     if (!filePath) return;
     setIsLoading(true); setError(null);
     try {
-      const res = await fetch(`${getApiBase()}/api/file/docx-model?path=${encodeURIComponent(filePath.replace(/\\/g, '/'))}`);
-      const payload = await res.json();
-      if (!res.ok) throw new Error(payload?.detail || t('loadError'));
+      const res = await fetch(`${getApiBase()}/api/file/docx-model?path=${encodeURIComponent(filePath.replace(/\\/g, '/'))}`).catch(() => null);
+      const payload = await res?.json().catch(() => null);
+      if (!res?.ok || !payload) throw new Error(refusalText(false, payload, t('loadError')) ?? t('loadError'));
       if (isCancelled()) return;
       const info = fileInfoFromResponse(res);
       const model = payload as NativeDocxDocument;
@@ -1284,7 +1289,7 @@ export default function NativeDocxEditor({
         <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4 shrink-0">
           <span className="truncate text-xs font-semibold text-gray-900">{title}</span>
           {canClose && onClose && (
-            <button type="button" onClick={onClose} title={tc('close')} aria-label={tc('close')} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
+            <button type="button" onClick={onClose} title={tc('close')} aria-label={tc('close')} className="touch-target [&>svg]:mx-auto rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
           )}
         </div>
         <EditorFileBanner info={null} conflict={null} loadFailed onReload={() => void loadModel()} />
@@ -1322,15 +1327,16 @@ export default function NativeDocxEditor({
           </div>
         </div>
         {canClose && onClose && (
-          <button type="button" onClick={onClose} title={tc('close')} aria-label={tc('close')} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
+          <button type="button" onClick={onClose} title={tc('close')} aria-label={tc('close')} className="touch-target [&>svg]:mx-auto rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
         )}
       </div>
 
       {/* Toolbar — global formatting (applies to the selected paragraph) + actions, all at
           the top like Word / the A4 editor. Click a paragraph to select it, then format here. */}
       <div className="flex flex-wrap items-center gap-0.5 border-b border-gray-200 bg-gray-50 px-2 py-1 shrink-0">
-        <button type="button" onClick={() => stepHistory('undo')} disabled={!canUndo(editState.history)} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('undoWithShortcut', { shortcut: shortcuts.undo })} aria-label={tc('undo')}><Undo2 size={16} /></button>
-        <button type="button" onClick={() => stepHistory('redo')} disabled={!canRedo(editState.history)} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('redoWithShortcut', { shortcut: shortcuts.redo })} aria-label={tc('redo')}><Redo2 size={16} /></button>
+        <div className={TOOLBAR_TOOLS}>
+        <button type="button" onClick={() => stepHistory('undo')} disabled={!canUndo(editState.history)} className="touch-target [&>svg]:mx-auto rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('undoWithShortcut', { shortcut: shortcuts.undo })} aria-label={tc('undo')}><Undo2 size={16} /></button>
+        <button type="button" onClick={() => stepHistory('redo')} disabled={!canRedo(editState.history)} className="touch-target [&>svg]:mx-auto rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('redoWithShortcut', { shortcut: shortcuts.redo })} aria-label={tc('redo')}><Redo2 size={16} /></button>
         <Sep />
         <ToggleBtn active={!!selRun?.bold} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, bold: !r.bold }))} title={t('bold')}><Bold size={16} /></ToggleBtn>
         <ToggleBtn active={!!selRun?.italic} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, italic: !r.italic }))} title={t('italic')}><Italic size={16} /></ToggleBtn>
@@ -1343,36 +1349,37 @@ export default function NativeDocxEditor({
         <ToggleBtn active={selPara?.list_kind === 'bullet'} disabled={!selectedParagraph} onClick={() => setSelPara({ list_kind: selPara?.list_kind === 'bullet' ? 'none' : 'bullet' })} title={t('bulletedList')}><List size={16} /></ToggleBtn>
         <ToggleBtn active={selPara?.list_kind === 'numbered'} disabled={!selectedParagraph} onClick={() => setSelPara({ list_kind: selPara?.list_kind === 'numbered' ? 'none' : 'numbered' })} title={t('numberedList')}><ListOrdered size={16} /></ToggleBtn>
         <Sep />
-        <select value={selPara?.style_name ?? 'Normal'} disabled={!selectedParagraph} onChange={(e) => setSelPara({ style_name: e.target.value })} className="h-7 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title={t('paragraphStyle')}>
+        <select value={selPara?.style_name ?? 'Normal'} disabled={!selectedParagraph} onChange={(e) => setSelPara({ style_name: e.target.value })} className="touch-height h-7 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title={t('paragraphStyle')}>
           <option value="Normal">{t('styleNormal')}</option>
           <option value="Title">{t('styleTitle')}</option>
           <option value="Heading 1">{t('styleHeading', { level: 1 })}</option>
           <option value="Heading 2">{t('styleHeading', { level: 2 })}</option>
           <option value="Heading 3">{t('styleHeading', { level: 3 })}</option>
         </select>
-        <select value={String(selRun?.font_size_pt ?? 11)} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_size_pt: normalizeFontSize(e.target.value) }))} className="h-7 w-14 rounded border border-gray-200 bg-white px-1 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title={t('fontSize')}>
+        <select value={String(selRun?.font_size_pt ?? 11)} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_size_pt: normalizeFontSize(e.target.value) }))} className="touch-height h-7 w-14 rounded border border-gray-200 bg-white px-1 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title={t('fontSize')}>
           {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
-        <input value={selRun?.font_name || 'Arial'} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_name: e.target.value }), `font-name:${selectedBlock?.kind ?? ''}:${selectedBlock?.sectionIndex ?? ''}:${selectedBlock?.kind === 'block' ? selectedBlock.blockIndex : (selectedBlock?.paragraphIndex ?? '')}`)} className="h-7 w-24 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" placeholder={t('font')} title={t('fontFamily')} />
+        <input value={selRun?.font_name || 'Arial'} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_name: e.target.value }), `font-name:${selectedBlock?.kind ?? ''}:${selectedBlock?.sectionIndex ?? ''}:${selectedBlock?.kind === 'block' ? selectedBlock.blockIndex : (selectedBlock?.paragraphIndex ?? '')}`)} className="touch-height h-7 w-24 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" placeholder={t('font')} title={t('fontFamily')} />
         <Sep />
-        <button type="button" disabled={!selectedBlock || selectedBlock.kind !== 'block'} onClick={deleteSelectedBlock} className="rounded border border-gray-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:hover:bg-white" title={t('deleteBlock')}><Trash2 size={16} /></button>
-        {onInsertSelection && <button type="button" disabled={!selectedParagraph} onClick={insertSelectedBlockIntoChat} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={t('toChat')}><MessageSquare size={16} /></button>}
+        <button type="button" disabled={!selectedBlock || selectedBlock.kind !== 'block'} onClick={deleteSelectedBlock} className="touch-target [&>svg]:mx-auto rounded border border-gray-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:hover:bg-white" title={t('deleteBlock')}><Trash2 size={16} /></button>
+        {onInsertSelection && <button type="button" disabled={!selectedParagraph} onClick={insertSelectedBlockIntoChat} className="touch-target [&>svg]:mx-auto rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={t('toChat')}><MessageSquare size={16} /></button>}
         <Sep />
-        <button type="button" onClick={() => addBlock('paragraph')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200 inline-flex items-center gap-1" title={t('addParagraph')}><Plus size={14} />{t('paragraph')}</button>
-        <button type="button" onClick={() => addBlock('table')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title={t('addTable')}>{t('table')}</button>
-        <button type="button" onClick={() => addBlock('page_break')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title={t('pageBreak')}>{t('break')}</button>
+        <button type="button" onClick={() => addBlock('paragraph')} className="touch-target px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200 inline-flex items-center gap-1" title={t('addParagraph')}><Plus size={14} />{t('paragraph')}</button>
+        <button type="button" onClick={() => addBlock('table')} className="touch-target px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title={t('addTable')}>{t('table')}</button>
+        <button type="button" onClick={() => addBlock('page_break')} className="touch-target px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title={t('pageBreak')}>{t('break')}</button>
+        </div>
         {/* Names what a tap does, so it carries no pressed state beside the changing label. */}
         <button type="button" onClick={() => setActualSize((v) => !v)} className="touch-target px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200 inline-flex items-center justify-center gap-1 md:hidden">
           {actualSize ? <Minimize2 size={14} /> : <Maximize2 size={14} />}{actualSize ? t('fitWidth') : t('actualSize')}
         </button>
         <span className="ml-auto" />
-        <button type="button" onClick={() => void saveDocument()} disabled={isSaving || loadFailed || !documentModel} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100 disabled:opacity-50" title={tc('save')}>
+        <button type="button" onClick={() => void saveDocument()} disabled={isSaving || loadFailed || !documentModel} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100 disabled:opacity-50" title={tc('save')}>
           {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{tc('save')}
         </button>
-        <button type="button" onClick={printDocument} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title={t('print')}>
+        <button type="button" onClick={printDocument} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title={t('print')}>
           <Printer size={14} />{t('print')}
         </button>
-        <button type="button" onClick={exportPdf} disabled={isExportingPdf} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" title={t('saveAsPdf')}>
+        <button type="button" onClick={exportPdf} disabled={isExportingPdf} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" title={t('saveAsPdf')}>
           {isExportingPdf ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} PDF
         </button>
       </div>
@@ -1484,8 +1491,8 @@ export default function NativeDocxEditor({
                         )}
                         {sel && block.type === 'unsupported' && (
                           <div data-export-ignore="true" className="mt-2 flex items-center gap-2">
-                            <button type="button" onClick={deleteSelectedBlock} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{tc('delete')}</button>
-                            {onInsertSelection && <button type="button" onClick={insertSelectedBlockIntoChat} className="rounded border border-gray-300 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
+                            <button type="button" onClick={deleteSelectedBlock} className="touch-target rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{tc('delete')}</button>
+                            {onInsertSelection && <button type="button" onClick={insertSelectedBlockIntoChat} className="touch-target rounded border border-gray-300 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
                           </div>
                         )}
                       </InlineEditableBlock>
@@ -1586,8 +1593,8 @@ function InlineTableEditor({ table, onChange, onDelete, onInsertToChat }: {
         )))}
       </div>
       <div className="mt-2 flex items-center gap-2">
-        {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{t('deleteTable')}</button>}
-        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
+        {onDelete && <button type="button" onClick={onDelete} className="touch-target rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{t('deleteTable')}</button>}
+        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="touch-target rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
       </div>
     </div>
   );
@@ -1602,8 +1609,8 @@ function InlineImageEditor({ image, onChange, onDelete, onInsertToChat }: {
     <div data-export-ignore="true" className="mt-2 rounded-xl border border-gray-200 bg-white p-3 shadow-lg" onClick={(e) => e.stopPropagation()}>
       <input value={image.alt_text} onChange={(e) => onChange({ ...image, alt_text: e.target.value })} className="w-full rounded border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs text-gray-800 focus:border-blue-400 focus:outline-none" placeholder={t('altText')} />
       <div className="mt-2 flex items-center gap-2">
-        {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{tc('delete')}</button>}
-        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
+        {onDelete && <button type="button" onClick={onDelete} className="touch-target rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{tc('delete')}</button>}
+        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="touch-target rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
       </div>
     </div>
   );
@@ -1678,7 +1685,7 @@ function DocxBlockPreview({
           }}
           onChange={(e) => { setDraftText(e.target.value); autosize(e.currentTarget); }}
           onBlur={() => { isFocusedRef.current = false; commitDraft(); }}
-          className="block w-full resize-none overflow-hidden rounded-lg border-0 bg-white/90 px-0 py-0 text-sm text-gray-900 focus:outline-none focus:ring-0"
+          className="block w-full resize-none overflow-hidden border-0 bg-transparent px-0 py-0 text-sm text-gray-900 focus:outline-none focus:ring-0"
           style={{
             textAlign: editableSafe.alignment as any,
             // Match the rendered document look so editing a paragraph doesn't change it.
@@ -1738,7 +1745,7 @@ function DocxBlockPreview({
 
 function ToggleBtn({ active, onClick, title, children, disabled }: { active: boolean; onClick: () => void; title: string; children: React.ReactNode; disabled?: boolean }) {
   return (
-    <button type="button" onClick={onClick} title={title} disabled={disabled} className={cn('rounded border p-1.5 transition-colors disabled:opacity-40 disabled:cursor-default disabled:hover:bg-white', active ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-100')}>
+    <button type="button" onClick={onClick} title={title} disabled={disabled} className={cn('touch-target [&>svg]:mx-auto rounded border p-1.5 transition-colors disabled:opacity-40 disabled:cursor-default disabled:hover:bg-white', active ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-100')}>
       {children}
     </button>
   );

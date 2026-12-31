@@ -687,7 +687,7 @@ def test_page_wiring_editor():
     ready = src[src.index("else if (data.type === 'document_ready')"):]
     ready = ready[:ready.index("else if (data.type === 'editor_apply_edit')")]
     assert "'xlsx', 'xlsm'" in ready and "openSpreadsheetViewer" not in ready
-    assert "openInEditor(prev, fp, data.title || 'Document', 'agent')" in ready
+    assert "openInEditor(prev, fp, data.title || fp.split(/[\\\\/]/).pop() || fp, 'agent')" in ready
     created = src[src.index("else if (data.type === 'file_created')"):]
     created = created[:created.index("else if (data.type ===", 10)]
     assert "if (isSpreadsheetFile(data.filePath)) {" in created

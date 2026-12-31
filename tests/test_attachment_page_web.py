@@ -420,7 +420,7 @@ def test_the_words_are_there_in_every_language():
     files = sorted((WEB / "messages").glob("*.json"))
     assert len(files) == 7
     words = [json.loads(f.read_text(encoding="utf-8"))["documentViewer"] for f in files]
-    assert all(set(w) == KEYS and all(w.values()) for w in words)
+    assert all(set(w) >= KEYS and all(w.values()) for w in words)
     used = set(re.findall(r"'(page[A-Z]\w+|retry)'", _between(
         VIEWER.read_text(encoding="utf-8"), "function PageNotice(", "/** Still waiting")))
     assert used == KEYS

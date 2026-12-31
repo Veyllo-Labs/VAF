@@ -363,7 +363,7 @@ def test_an_agent_rewrite_keeps_a_dirty_draft():
     """MUTATION: reset the editor state on document_ready whatever it holds."""
     src = _src("web/app/page.tsx")
     ready = src[src.index("data.type === 'document_ready'"):src.index("data.type === 'editor_apply_edit'")]
-    assert "openInEditor(prev, fp, data.title || 'Document', 'agent')" in ready
+    assert "openInEditor(prev, fp, data.title || fp.split(/[\\\\/]/).pop() || fp, 'agent')" in ready
     opener = _open_in_editor(src)
     assert "if (prev.filePath === fp && prev.dirty && (prev.isOpen || by === 'user')) {" in opener
     assert "return by === 'agent' ? { ...prev, externalChange: true } : { ...prev, isOpen: true };" in opener
@@ -737,7 +737,7 @@ def test_the_code_viewer_says_a_failed_save_in_the_banner():
     assert "alert(" not in viewer
     save = viewer[viewer.index("const handleSave = useCallback("):viewer.index("// Ctrl+S to save")]
     assert save.index("setSaveError(null);") < save.index("await saveEditorFile(")
-    assert "setSaveError(outcome.error || tf('saveFailedTitle'));" in save
+    assert "setSaveError(outcome.error || tv('saveError'));" in save
     load = viewer[viewer.index("const fetchContent = useCallback("):viewer.index("// Initial load + live polling")]
     assert load.index("setContent(text);") < load.index("setSaveError(null);") < load.index("} else if (revision")
     assert "onRetrySave={() => void handleSave()}" in viewer
@@ -873,8 +873,8 @@ const env = {
   filePath: '/w/a.md', content: 'text', isDirty: true, isSaving: false, conflict: null, isOpen: true,
   initialContent: undefined, openedRef: {current: 0}, revisionRef: {current: 'rev-a'}, contentRef: {current: 'text'},
   setSaveError: set('saveError'), setConflict: set('conflict'), setIsSaving: set('saving'),
-  setIsDirty: set('dirty'), setSavedAt: () => {}, setLoadError: () => {}, setContent: () => {},
-  setLastFetched: () => {}, onContentLoad: undefined, tf: (k) => k,
+  setIsDirty: set('dirty'), setSavedAt: () => {}, setLoadFailure: () => {}, setContent: () => {},
+  setLastFetched: () => {}, onContentLoad: undefined, tf: (k) => k, tv: (k) => k,
   onRetarget: (path) => { page.retargeted = path; },
   fetchContent: () => { env.revisionRef.current = 'rev-b'; },
   saveEditorFile: async () => {

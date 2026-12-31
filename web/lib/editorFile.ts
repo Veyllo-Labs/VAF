@@ -82,6 +82,13 @@ export function fileInfoFromResponse(res: Response): EditorFileInfo {
     return { revision: res.headers.get('X-VAF-Revision'), loss, editCopy };
 }
 
+/** The catalogue key for a file that did not load: `spreadsheet.forbidden` and `.notFound` by the
+ *  status, `editorFile.loadFailedTitle` for everything else, also for no answer at all. */
+export type FileLoadFailure = 'forbidden' | 'notFound' | 'loadFailedTitle';
+export function fileLoadFailure(status?: number): FileLoadFailure {
+    return status === 403 ? 'forbidden' : status === 404 ? 'notFound' : 'loadFailedTitle';
+}
+
 /** POST one save. `base_revision` is the revision the draft was edited from. */
 export async function saveEditorFile(endpoint: string, body: Record<string, unknown>): Promise<SaveOutcome> {
     let res: Response;
@@ -91,8 +98,9 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
-    } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    } catch {
+        // No answer. The browser's own text for that is English, so the editor says its sentence.
+        return { ok: false };
     }
     const payload = await res.json().catch(() => ({}));
     if (res.status === 409 && payload?.detail && typeof payload.detail === 'object') {
@@ -113,7 +121,7 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
         // unable to start, a refused cell, ...) is worded by the editor that sent the save.
         const detail = typeof payload?.detail === 'string'
             ? payload.detail
-            : typeof payload?.detail?.message === 'string' ? payload.detail.message : res.statusText;
+            : typeof payload?.detail?.message === 'string' ? payload.detail.message : '';
         const d = payload?.detail && typeof payload.detail === 'object' ? payload.detail : null;
         const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
         const refusal = d ? {
@@ -123,7 +131,7 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
             cell: text(d.cell),
             function: text(d.function),
         } : undefined;
-        return { ok: false, error: detail || 'Save failed', status: res.status, refusal };
+        return { ok: false, error: detail || undefined, status: res.status, refusal };
     }
     return {
         ok: true,

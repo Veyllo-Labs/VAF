@@ -410,9 +410,13 @@ function HtmlDocumentIframe({
     onInsertSelection,
     insertedSelections,
     insertedSelectionsCount = 0,
+    pages = false,
 }: {
     doc: DocumentViewerDocument;
     htmlContent: string;
+    /** The document draws its own sheets (`wrapDocxAsDocument`): what surrounds them is the
+     *  viewer's surround. Any other document is one white page. */
+    pages?: boolean;
     onInsertSelection?: (text: string, range: { start: number; end: number; documentId: string }) => void;
     insertedSelections: InsertedSelectionRange[];
     insertedSelectionsCount?: number;
@@ -485,7 +489,10 @@ function HtmlDocumentIframe({
             ref={iframeRef}
             srcDoc={htmlContent}
             title={doc.name}
-            className="w-full flex-1 min-h-[400px] border-0 rounded bg-white"
+            // A frame whose colour scheme differs from its document's gets an opaque white canvas, so
+            // the surround of `pages` would stay white on a dark page. Light on both sides keeps the
+            // frame's own background visible.
+            className={cn('w-full flex-1 min-h-[400px] border-0 [color-scheme:light]', pages ? 'bg-gray-300 dark:bg-gray-50' : 'rounded vaf-doc-paper bg-white')}
             sandbox="allow-same-origin"
             onLoad={handleIframeLoad}
         />
@@ -513,12 +520,13 @@ function extractDocxBlocks(html: string): string[] {
 
 const DOCX_BLOCKS_PER_PAGE = 28;
 
-/** Paginate DOCX into DIN A4 pages. Tables stay whole. Document-like styling. */
-function wrapDocxAsDocument(bodyHtml: string): string {
+/** Paginate DOCX into DIN A4 pages. Tables stay whole. Document-like styling. `pageLabel` words the
+ *  line above a page. The space around the pages is the frame's own, so it follows the theme. */
+function wrapDocxAsDocument(bodyHtml: string, pageLabel: (page: number, total: number) => string): string {
     const blocks = extractDocxBlocks((bodyHtml || '').trim());
     const style = `
         html,body,*{box-sizing:border-box !important;}
-        body{margin:0;padding:16px 0;min-height:100%;background:#d1d5db !important;
+        body{margin:0;padding:16px 0;min-height:100%;background:transparent !important;
             font-family:'Times New Roman',Times,serif;font-size:11pt;line-height:1.35;color:#000;}
         .docx-doc{display:flex;flex-direction:column;align-items:center;gap:24px;width:210mm;margin:0 auto;}
         .docx-page-wrap{display:flex;flex-direction:column;align-items:flex-start;width:210mm;}
@@ -532,19 +540,19 @@ function wrapDocxAsDocument(bodyHtml: string): string {
         .docx-page u,.docx-placeholder{text-decoration:underline;text-underline-offset:1px;}
     `;
     if (blocks.length === 0) {
-        return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>${style}</style></head><body><div class="docx-doc"><div class="docx-page-wrap"><span class="docx-page-label">Page 1 of 1</span><div class="docx-page"><p></p></div></div></div></body></html>`;
+        return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>${style}</style></head><body><div class="docx-doc"><div class="docx-page-wrap"><span class="docx-page-label">${pageLabel(1, 1)}</span><div class="docx-page"><p></p></div></div></div></body></html>`;
     }
     const pageCount = Math.max(1, Math.ceil(blocks.length / DOCX_BLOCKS_PER_PAGE));
     const pages: string[] = [];
     for (let p = 0; p < pageCount; p++) {
         let chunk = blocks.slice(p * DOCX_BLOCKS_PER_PAGE, (p + 1) * DOCX_BLOCKS_PER_PAGE).join('');
         chunk = chunk.replace(/\[([^\]]+)\]/g, '<u class="docx-placeholder">[$1]</u>');
-        pages.push(`<div class="docx-page-wrap"><span class="docx-page-label">Page ${p + 1} of ${pageCount}</span><div class="docx-page">${chunk}</div></div>`);
+        pages.push(`<div class="docx-page-wrap"><span class="docx-page-label">${pageLabel(p + 1, pageCount)}</span><div class="docx-page">${chunk}</div></div>`);
     }
     return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>${style}</style></head><body><div class="docx-doc">${pages.join('')}</div></body></html>`;
 }
 
-/** DOCX viewer using mammoth.js (BSD-2-Clause) – converts in browser, no backend needed. */
+/** DOCX viewer using mammoth.js (BSD-2-Clause) - converts in browser, no backend needed. */
 function DocxMammothViewer({
     doc,
     onInsertSelection,
@@ -556,6 +564,7 @@ function DocxMammothViewer({
     insertedSelections: InsertedSelectionRange[];
     insertedSelectionsCount?: number;
 }) {
+    const t = useTranslations('documentViewer');
     const [htmlContent, setHtmlContent] = React.useState<string | null>(doc.htmlContent || null);
     const [error, setError] = React.useState<string | null>(null);
     const [loading, setLoading] = React.useState(!doc.htmlContent && !!doc.data);
@@ -569,7 +578,7 @@ function DocxMammothViewer({
         }
         if (!doc.data) {
             setLoading(false);
-            setError('No file data');
+            setError(t('noFileData'));
             return;
         }
         let cancelled = false;
@@ -583,36 +592,37 @@ function DocxMammothViewer({
             .convertToHtml({ arrayBuffer: bytes.buffer })
             .then((result) => {
                 if (cancelled) return;
-                const fullHtml = wrapDocxAsDocument(result.value);
+                const fullHtml = wrapDocxAsDocument(result.value, (page, total) => t('pageOf', { page, total }));
                 setHtmlContent(fullHtml);
                 setLoading(false);
             })
-            .catch((err) => {
+            .catch(() => {
                 if (cancelled) return;
-                setError(err?.message || 'Conversion failed');
+                setError(t('conversionFailed'));
                 setLoading(false);
                 setHtmlContent(null);
             });
         return () => { cancelled = true; };
-    }, [doc.id, doc.data, doc.htmlContent]);
+    }, [doc.id, doc.data, doc.htmlContent, t]);
 
     if (loading) {
         return (
             <div className="flex flex-1 min-h-[300px] items-center justify-center gap-2 text-gray-500">
                 <Loader2 size={20} className="animate-spin" />
-                <span className="text-sm">Loading document…</span>
+                <span className="text-sm">{t('loadingDocument')}</span>
             </div>
         );
     }
     if (error || !htmlContent) {
         return (
             <div className="flex flex-1 min-h-[200px] items-center justify-center text-sm text-amber-600">
-                {error || '(No text content)'}
+                {error || t('noText')}
             </div>
         );
     }
     return (
         <HtmlDocumentIframe
+            pages={!doc.htmlContent}
             doc={doc}
             htmlContent={htmlContent}
             onInsertSelection={onInsertSelection}
@@ -626,7 +636,7 @@ export default function DocumentViewer({
     isOpen,
     onClose,
     canClose = true,
-    title = 'Document Viewer',
+    title,
     documents,
     onAddFiles,
     onRemoveDocument,
@@ -642,6 +652,10 @@ export default function DocumentViewer({
     onEditSpreadsheet,
     onPageLoaded,
 }: DocumentViewerProps) {
+    const t = useTranslations('documentViewer');
+    const tMain = useTranslations('main');
+    const tWord = useTranslations('wordEditor');
+    const tc = useTranslations('common');
     const [selectedId, setSelectedId] = useState<string | null>(null);
     // Workbooks the spreadsheet viewer may not read (a file the document_viewer tool pushed
     // from outside the served roots) or that are gone: they show their text, as before. Kept
@@ -766,7 +780,7 @@ export default function DocumentViewer({
 
     const getContentWithHighlightsForDoc = React.useCallback(
         (doc: DocumentViewerDocument) => {
-            const content = doc.content ?? '(No text content)';
+            const content = doc.content ?? '';
             const rangesForDoc = insertedSelections
                 .map((s, i) => ({ start: s.start, end: s.end, colorIndex: i, documentId: s.documentId }))
                 .filter((s) => s.documentId === doc.id)
@@ -805,7 +819,7 @@ export default function DocumentViewer({
         </pre>
     ) : (
         // Outside the selectable text: selecting it must not put the placeholder in the chat.
-        <p className="m-0 text-sm text-gray-500 select-none">(No text content)</p>
+        <p className="m-0 text-sm text-gray-500 select-none">{t('noText')}</p>
     ));
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -824,10 +838,9 @@ export default function DocumentViewer({
         : indexStatus === 'error' ? 'text-red-600'
             : indexStatus === 'ready' ? 'text-green-600'
                 : '';
-    const idxLabel = indexStatus === 'indexing' ? 'Indexing…'
-        : indexStatus === 'error' ? 'Error'
-            : indexStatus === 'ready' ? 'Ready'
-                : 'Ready';
+    const idxLabel = indexStatus === 'indexing' ? t('indexing')
+        : indexStatus === 'error' ? t('indexError')
+            : tWord('ready');
 
     return (
         <div
@@ -855,13 +868,13 @@ export default function DocumentViewer({
                                 <FileText size={14} />
                             </div>
                             <div className="min-w-0">
-                                <div className="text-xs font-semibold text-gray-900">{title}</div>
+                                <div className="text-xs font-semibold text-gray-900">{title ?? tMain('documentViewerTitle')}</div>
                                 {/* With a preview notice the row stays on one line (the header is h-12 and
                                     clips a wrapped row); below md only the dot and the notice remain. */}
                                 <div className={previewNotice ? 'flex items-center gap-2 text-[10px] text-gray-500 flex-nowrap' : 'flex items-center gap-2 text-[10px] text-gray-500 flex-wrap'}>
                                     <span
                                         className="relative flex h-1.5 w-1.5 shrink-0"
-                                        title={indexStatus === 'indexing' ? 'Attachments are being prepared for search' : undefined}
+                                        title={indexStatus === 'indexing' ? t('preparing') : undefined}
                                     >
                                         {indexStatus === 'indexing' && (
                                             <span className="absolute inline-flex h-full w-full rounded-full bg-amber-500 opacity-75 animate-ping" />
@@ -875,14 +888,14 @@ export default function DocumentViewer({
                                     )}
                                     <span className={cn('text-gray-300', previewNotice && 'max-md:hidden')}>·</span>
                                     <span className={cn('rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-gray-500 shrink-0', previewNotice && 'max-md:hidden')}>
-                                        Attachments
+                                        {tMain('attachmentsShort')}
                                     </span>
                                     <span className={cn('truncate font-mono text-[11px] text-gray-600', previewNotice && 'max-md:hidden')}>
                                         {documents.length === 0
-                                            ? 'No document'
+                                            ? t('noDocument')
                                             : documents.length === 1
                                                 ? documents[0].name
-                                                : `${documents.length} documents (scroll through)`}
+                                                : t('documentCount', { count: documents.length })}
                                     </span>
                                 </div>
                             </div>
@@ -890,14 +903,14 @@ export default function DocumentViewer({
                         <button
                             onClick={() => { if (canClose) onClose(); }}
                             disabled={!canClose}
-                            title={canClose ? undefined : (indexStatus === 'indexing' ? 'Attachments are being indexed - please wait or press Stop' : undefined)}
+                            title={canClose ? undefined : (indexStatus === 'indexing' ? t('closeLocked') : undefined)}
                             className={cn(
-                                "rounded-full p-1 shrink-0 transition",
+                                "touch-target [&>svg]:mx-auto rounded-full p-1 shrink-0 transition",
                                 canClose
                                     ? "text-gray-400 hover:bg-gray-100 hover:text-gray-600"
                                     : "text-gray-300 cursor-not-allowed"
                             )}
-                            aria-label="Close"
+                            aria-label={tc('close')}
                         >
                             <X size={14} />
                         </button>
@@ -906,13 +919,13 @@ export default function DocumentViewer({
                         <div
                             ref={contentAreaRef}
                             onMouseUp={handleContentMouseUp}
-                            className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#d1d5db] w-full"
+                            className="flex-1 min-h-0 min-w-0 overflow-auto bg-gray-300 dark:bg-gray-50 w-full"
                         >
                             {!hasDocuments ? (
                                 <div className="flex flex-col items-center justify-center h-full min-h-[200px] gap-2 text-gray-400 text-sm">
                                     <FileText size={32} className="opacity-50" />
-                                    <p>No documents. Click &quot;Add document&quot; to open attachments.</p>
-                                    <p className="text-xs">The assistant can then respond based on their content.</p>
+                                    <p>{t('emptyTitle')}</p>
+                                    <p className="text-xs">{t('emptyHint')}</p>
                                 </div>
                             ) : (
                                 <div className="min-h-full flex flex-col items-center py-4 px-2 gap-6">
@@ -950,7 +963,7 @@ export default function DocumentViewer({
                                                 <div
                                                     className={cn(
                                                         'box-border rounded-sm flex flex-col',
-                                                        sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] max-md:p-4 bg-white shadow-sm',
+                                                        sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] max-md:p-4 vaf-doc-paper bg-white shadow-sm',
                                                     )}
                                                     style={showAsDocument ? undefined : {
                                                         backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 297mm, rgba(0,0,0,0.06) 297mm, rgba(0,0,0,0.06) 298mm)',
@@ -959,7 +972,7 @@ export default function DocumentViewer({
                                                     <div className="text-[10px] text-gray-400 font-mono mb-2 shrink-0 flex items-center justify-between gap-2">
                                                         <span>{doc.name}</span>
                                                         {onInsertSelection && (
-                                                            <span className="text-[9px] text-gray-400" title="Select text → colored attachment to chat">Select → Attachment</span>
+                                                            <span className="text-[9px] text-gray-400" title={t('selectHintTitle')}>{t('selectHint')}</span>
                                                         )}
                                                     </div>
                                                     {sheetPath ? (
@@ -1030,14 +1043,14 @@ export default function DocumentViewer({
                         <>
                             <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4 shrink-0">
                                 <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                                    Document list
+                                    {t('documentList')}
                                 </span>
                                 <button
                                     type="button"
                                     onClick={() => setListExpanded(false)}
-                                    className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition"
-                                    title="Collapse list"
-                                    aria-label="Collapse list"
+                                    className="touch-target [&>svg]:mx-auto rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition"
+                                    title={t('collapseList')}
+                                    aria-label={t('collapseList')}
                                 >
                                     <ChevronRight size={16} />
                                 </button>
@@ -1046,10 +1059,10 @@ export default function DocumentViewer({
                                 <button
                                     type="button"
                                     onClick={() => fileInputRef.current?.click()}
-                                    className="flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left text-[13px] font-medium text-gray-700 hover:border-blue-200 hover:bg-blue-50/50 transition"
+                                    className="touch-target flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left text-[13px] font-medium text-gray-700 hover:border-blue-200 hover:bg-blue-50/50 transition"
                                 >
                                     <Plus size={14} />
-                                    Add document
+                                    {t('addDocument')}
                                 </button>
                                 <input
                                     ref={fileInputRef}
@@ -1082,9 +1095,9 @@ export default function DocumentViewer({
                                                     if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.id] !== 'learning') onLearnDocument(doc.name, doc.id);
                                                 }}
                                                 disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.id] === 'learning'}
-                                                className="rounded p-1 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"
-                                                title={learnStates?.[doc.id] === 'learned' ? 'Learned into long-term memory' : 'Learn this document into long-term memory'}
-                                                aria-label={`Learn ${doc.name}`}
+                                                className="touch-target [&>svg]:mx-auto rounded p-1 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"
+                                                title={learnStates?.[doc.id] === 'learned' ? t('learned') : t('learn')}
+                                                aria-label={t('learnNamed', { name: doc.name })}
                                             >
                                                 {learnStates?.[doc.id] === 'learning'
                                                     ? <Loader2 size={12} className="animate-spin text-violet-600" />
@@ -1105,8 +1118,8 @@ export default function DocumentViewer({
                                                     setSelectedId(next?.id ?? null);
                                                 }
                                             }}
-                                            className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition"
-                                            aria-label={`Remove ${doc.name}`}
+                                            className="touch-target [&>svg]:mx-auto rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition"
+                                            aria-label={t('removeNamed', { name: doc.name })}
                                         >
                                             <Trash2 size={12} />
                                         </button>
@@ -1120,13 +1133,13 @@ export default function DocumentViewer({
                                 type="button"
                                 onClick={() => setListExpanded(true)}
                                 className="flex flex-col items-center gap-1.5 rounded-lg p-2 text-gray-600 hover:bg-gray-300 hover:text-gray-800 transition w-full"
-                                title="Show document list"
-                                aria-label="Show document list"
+                                title={t('showList')}
+                                aria-label={t('showList')}
                             >
                                 <ChevronLeft size={18} />
                                 <List size={16} />
                                 <span className="text-[9px] font-medium uppercase tracking-wider" style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}>
-                                    List
+                                    {t('listShort')}
                                 </span>
                             </button>
                             {documents.length > 0 && (

@@ -1721,7 +1721,7 @@ This matters most when VAF runs as a server: the browser is then the only way to
 
 ### Central Data Explorer (all workspaces)
 
-The workspace window's index view lists ALL of the requesting user's workspaces (`GET /api/workspaces`, security model in `docs/security/USER_ISOLATION.md`). Its visual language, implemented in the index grid in `web/app/page.tsx`:
+The workspace window's index view lists ALL of the requesting user's workspaces (`GET /api/workspaces`, security model in `docs/security/USER_ISOLATION.md`). Its visual language, implemented in the index grid in `web/app/page.tsx` (its words are the `workspaceWindow` catalogue):
 
 - **Amber folder icon** = workspace of a live chat. **Gray folder icon + "chat deleted" badge** = an orphaned workspace: the chat was deleted, its files were kept (deleting a chat never deletes files). A **green dot** marks the currently open chat's workspace.
 - **Display name precedence** (`resolve_workspace_display_name`): user-set label (Rename) > live chat title > raw folder name (== session id). Because delete-time title preservation (above) writes the title into the label, orphans normally keep their chat's name; a raw session-id name only appears for orphans created before that behavior existed.

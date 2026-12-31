@@ -38,6 +38,7 @@ class FileReader {
 const env = {
   apiRefusalText: lib.exports.refusalText,
   tMain: (key, v) => key + (v ? JSON.stringify(v) : ''),
+  tWorkspace: (key) => key,
   getApiBase: () => '',
   FileReader,
   window: {prompt: () => 'New name'},

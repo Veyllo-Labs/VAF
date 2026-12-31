@@ -7,6 +7,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
+import { useTranslations } from 'next-intl';
 import { cn } from '@/lib/utils';
 
 // Load the pdf.js worker from the app's OWN origin (a copy of the bundled pdfjs 5.x worker in
@@ -155,6 +156,7 @@ const PdfWithHighlightsInner = function PdfWithHighlights({
     documentId,
     content,
 }: PdfWithHighlightsProps) {
+    const t = useTranslations('documentViewer');
     const selections = useMemo(() => {
         if (insertedSelections?.length && documentId) {
             return insertedSelections
@@ -284,7 +286,7 @@ const PdfWithHighlightsInner = function PdfWithHighlights({
         <div
             ref={containerRef}
             onMouseUp={handleMouseUp}
-            className={cn('flex flex-col overflow-auto bg-[#d1d5db]', className)}
+            className={cn('flex flex-col overflow-auto bg-gray-300 dark:bg-gray-50', className)}
             data-pdf-highlights
         >
             <style>{`
@@ -301,20 +303,20 @@ const PdfWithHighlightsInner = function PdfWithHighlights({
                 onLoadError={(err) => console.error('[PDF] document load error:', err)}
                 onSourceError={(err) => console.error('[PDF] document source error:', err)}
                 loading={
-                    <div className="flex items-center justify-center py-12 text-gray-500 text-sm">Loading PDF…</div>
+                    <div className="flex items-center justify-center py-12 text-gray-500 text-sm">{t('loadingPdf')}</div>
                 }
                 error={
                     <div className="flex items-center justify-center py-12 text-red-500 text-sm">
-                        Failed to load PDF.
+                        {t('pdfFailed')}
                     </div>
                 }
             >
                 {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
                     <div key={pageNum} data-pdf-page-container={pageNum} className="mb-10 flex flex-col items-center">
                         <div className="mb-2 self-start text-xs font-medium text-gray-500">
-                            Page {pageNum} of {numPages}
+                            {t('pageOf', { page: pageNum, total: numPages })}
                         </div>
-                        <div className="rounded-sm bg-white shadow-md overflow-hidden">
+                        <div className="vaf-doc-paper rounded-sm bg-white shadow-md overflow-hidden">
                             <Page
                                 pageNumber={pageNum}
                                 width={containerWidth}

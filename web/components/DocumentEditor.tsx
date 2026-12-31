@@ -13,7 +13,7 @@ import { markdownFramePolicy, renderMarkdownForEditor } from '@/lib/markdownImag
 import { downloadText } from '@/lib/download';
 import { sanitizeDocumentCopy } from '@/lib/sanitize';
 import { CHIP_BG_CLASSES, INSERTION_COLOR_CLASSES } from '@/components/DocumentViewer';
-import NativeDocxEditor from '@/components/NativeDocxEditor';
+import NativeDocxEditor, { TOOLBAR_TOOLS } from '@/components/NativeDocxEditor';
 import SpreadsheetEditor from '@/components/SpreadsheetEditor';
 import { isSpreadsheetFile } from '@/lib/workbookGrid';
 import { saveFailureKey, type SheetDraft } from '@/lib/workbookEdit';
@@ -353,6 +353,7 @@ function injectHighlightsInBody(body: HTMLElement, segments: { start: number; en
 }
 
 export default function DocumentEditor(props: DocumentEditorProps) {
+    const t = useTranslations('documentEditor');
     if (isSpreadsheetFile(props.filePath || '')) {
         // A workbook is edited cell by cell in the grid; its save keeps everything else. A
         // closed editor draws nothing (the grid has no closed state of its own).
@@ -388,7 +389,7 @@ export default function DocumentEditor(props: DocumentEditorProps) {
                 onClose={props.onClose}
                 canClose={props.canClose}
                 filePath={props.filePath || ''}
-                title={props.title || 'Document Editor'}
+                title={props.title || t('title')}
                 initialModel={props.initialDocxModel}
                 onModelChange={props.onDocxModelChange}
                 onInsertSelection={
@@ -420,7 +421,7 @@ function LegacyDocumentEditor({
     onClose,
     canClose = true,
     filePath = '',
-    title = 'Document Editor',
+    title: titleProp,
     initialContent = '',
     onContentChange,
     initialDocxModel,
@@ -448,6 +449,13 @@ function LegacyDocumentEditor({
 }: DocumentEditorProps) {
     const tc = useTranslations('common');
     const tf = useTranslations('editorFile');
+    const t = useTranslations('documentEditor');
+    const tw = useTranslations('wordEditor');
+    const tv = useTranslations('documentViewer');
+    const ts = useTranslations('spreadsheet');
+    const tFile = useTranslations('fileViewer');
+    const tMain = useTranslations('main');
+    const title = titleProp || t('title');
     const shortcuts = useEditShortcuts(tc('ctrlKey'));
     const [content, setContent] = useState<string>(initialContent);
     /**
@@ -544,7 +552,7 @@ function LegacyDocumentEditor({
             onClose();
             return;
         }
-        const message = 'Do you really want to close the document editor? Unsaved changes may be lost.';
+        const message = t('closeConfirm');
         if (window.confirm(message)) {
             onClose();
         }
@@ -565,7 +573,7 @@ function LegacyDocumentEditor({
             : statusLower.includes('saving') || statusLower.includes('loading')
                 ? 'online'
                 : 'idle';
-    const presenceLabel = inferredPresence === 'online' ? 'Active' : inferredPresence === 'error' ? 'Error' : 'Ready';
+    const presenceLabel = inferredPresence === 'online' ? t('active') : inferredPresence === 'error' ? tv('indexError') : tw('ready');
     const presenceTone = inferredPresence === 'online'
         ? 'bg-emerald-500'
         : inferredPresence === 'error'
@@ -580,7 +588,7 @@ function LegacyDocumentEditor({
     const attachmentDisplayContent = selectedAttachment?.content ?? '';
     const isAttachmentImage = selectedAttachment?.mimeType?.startsWith('image/');
     const attachmentContentWithHighlights = useMemo(() => {
-        const text = attachmentDisplayContent || '(No text content)';
+        const text = attachmentDisplayContent || tv('noText');
         const rangesForDoc = insertedSelections
             .map((s, i) => ({ start: s.start, end: s.end, colorIndex: i, documentId: s.documentId }))
             .filter((s) => s.documentId === selectedAttachment?.id)
@@ -601,7 +609,7 @@ function LegacyDocumentEditor({
         }
         if (lastEnd < text.length) parts.push(text.slice(lastEnd));
         return parts;
-    }, [attachmentDisplayContent, selectedAttachment?.id, insertedSelections]);
+    }, [attachmentDisplayContent, selectedAttachment?.id, insertedSelections, tv]);
 
     const handleAttachmentsContentMouseUp = () => {
         if (!onInsertSelection || !selectedAttachment) return;
@@ -831,7 +839,8 @@ function LegacyDocumentEditor({
             const url = isOfficePath(filePath)
                 ? `${base}/api/file/as-html?path=${encodeURIComponent(pathForUrl)}`
                 : `${base}/api/file?path=${encodeURIComponent(pathForUrl)}`;
-            const response = await fetch(url);
+            const response = await fetch(url).catch(() => null);
+            if (!response) throw new Error(tw('loadError'));
             let text = await response.text();
             if (!response.ok) {
                 // The server's own sentence, never its raw JSON body. A load route's `detail` is
@@ -844,7 +853,7 @@ function LegacyDocumentEditor({
                 } catch {
                     detail = text;
                 }
-                throw new Error(detail || response.statusText || 'Failed to load document');
+                throw new Error(detail || tw('loadError'));
             }
             const info = fileInfoFromResponse(response);
             if (isMarkdownPath(filePath)) {
@@ -864,7 +873,7 @@ function LegacyDocumentEditor({
             setSaveError(null);
             onExternalChangeHandled?.();
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to load document');
+            setError(e instanceof Error ? e.message : tw('loadError'));
         } finally {
             setIsLoading(false);
         }
@@ -895,7 +904,7 @@ function LegacyDocumentEditor({
                 // Worded by its code where the document reader refused; the table's other
                 // sentences speak of a workbook.
                 const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
-                throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || 'Failed to save document'));
+                throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || tw('saveError')));
             }
             setConflict(null);
             const info: EditorFileInfo = { revision: outcome.revision, loss: [], editCopy: null };
@@ -920,11 +929,11 @@ function LegacyDocumentEditor({
                 setFileInfo(next);
                 onFileInfo?.(next);
             }
-            setSaveMessage(outcome.path || filePath || 'Saved.');
+            setSaveMessage(outcome.path || filePath || tw('saved'));
             setTimeout(() => setSaveMessage(null), 5000);
         } catch (e) {
             // A notice above the editor, never the load-error view: the draft stays mounted.
-            setSaveError(e instanceof Error ? e.message : 'Failed to save document');
+            setSaveError(e instanceof Error ? e.message : tw('saveError'));
         } finally {
             setIsSaving(false);
         }
@@ -1059,7 +1068,7 @@ function LegacyDocumentEditor({
                 wrapper.remove();
             }
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'PDF-Export fehlgeschlagen');
+            setError(e instanceof Error ? tw('printErrorReason', { reason: e.message }) : tw('printError'));
         } finally {
             setIsExportingPdf(false);
         }
@@ -1113,69 +1122,70 @@ function LegacyDocumentEditor({
             {/* Undo / Redo are the browser's history of the editable body, driven through the
                 same execCommand lane as the formatting; Ctrl+Z / Ctrl+Y inside the sheet do
                 the same. Greyed out from queryCommandEnabled, refreshed on every input. */}
-            <button type="button" onClick={() => execEditorCommand('undo')} disabled={!selectionFormat.canUndo} className="p-1.5 rounded hover:bg-gray-200 disabled:opacity-40 disabled:hover:bg-transparent" title={tc('undoWithShortcut', { shortcut: shortcuts.undo })} aria-label={tc('undo')}><Undo2 size={16} /></button>
-            <button type="button" onClick={() => execEditorCommand('redo')} disabled={!selectionFormat.canRedo} className="p-1.5 rounded hover:bg-gray-200 disabled:opacity-40 disabled:hover:bg-transparent" title={tc('redoWithShortcut', { shortcut: shortcuts.redo })} aria-label={tc('redo')}><Redo2 size={16} /></button>
+            <div className={TOOLBAR_TOOLS}>
+            <button type="button" onClick={() => execEditorCommand('undo')} disabled={!selectionFormat.canUndo} className="touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200 disabled:opacity-40 disabled:hover:bg-transparent" title={tc('undoWithShortcut', { shortcut: shortcuts.undo })} aria-label={tc('undo')}><Undo2 size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('redo')} disabled={!selectionFormat.canRedo} className="touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200 disabled:opacity-40 disabled:hover:bg-transparent" title={tc('redoWithShortcut', { shortcut: shortcuts.redo })} aria-label={tc('redo')}><Redo2 size={16} /></button>
             <span className="w-px h-5 bg-gray-300 mx-0.5" />
-            <button type="button" onClick={() => execEditorCommand('bold')} className={cn("p-1.5 rounded hover:bg-gray-200", selectionFormat.bold && "bg-gray-300")} title="Bold"><Bold size={16} /></button>
-            <button type="button" onClick={() => execEditorCommand('italic')} className={cn("p-1.5 rounded hover:bg-gray-200", selectionFormat.italic && "bg-gray-300")} title="Italic"><Italic size={16} /></button>
-            <button type="button" onClick={() => execEditorCommand('underline')} className={cn("p-1.5 rounded hover:bg-gray-200", selectionFormat.underline && "bg-gray-300")} title="Underline"><Underline size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('bold')} className={cn("touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200", selectionFormat.bold && "bg-gray-300")} title={tw('bold')}><Bold size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('italic')} className={cn("touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200", selectionFormat.italic && "bg-gray-300")} title={tw('italic')}><Italic size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('underline')} className={cn("touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200", selectionFormat.underline && "bg-gray-300")} title={tw('underline')}><Underline size={16} /></button>
             <span className="w-px h-5 bg-gray-300 mx-0.5" />
             <select
-                className="text-xs border border-gray-300 rounded px-1.5 py-1 bg-white min-w-[4rem]"
+                className="touch-height text-xs border border-gray-300 rounded px-1.5 py-1 bg-white min-w-[4rem]"
                 value={selectionFormat.fontSize}
                 onChange={(e) => execEditorCommand('fontSize', e.target.value)}
                 onMouseDown={saveSelectionFromIframe}
-                title="Font size"
+                title={tw('fontSize')}
             >
                 {FONT_SIZES.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
             </select>
             <select
-                className="text-xs border border-gray-300 rounded px-1.5 py-1 bg-white min-w-[7rem]"
+                className="touch-height text-xs border border-gray-300 rounded px-1.5 py-1 bg-white min-w-[7rem]"
                 value={selectionFormat.fontName}
                 onChange={(e) => execEditorCommand('fontName', e.target.value)}
                 onMouseDown={saveSelectionFromIframe}
-                title="Font family"
+                title={tw('fontFamily')}
             >
                 {FONT_FAMILIES.map((f) => <option key={f} value={f}>{f}</option>)}
             </select>
             <span className="w-px h-5 bg-gray-300 mx-0.5" />
             <input
                 type="color"
-                className="w-7 h-7 cursor-pointer border border-gray-300 rounded p-0.5 bg-white"
+                className="touch-target w-7 h-7 shrink-0 cursor-pointer border border-gray-300 rounded p-0.5 bg-white"
                 value={selectionFormat.foreColor}
                 onMouseDown={saveSelectionFromIframe}
                 onChange={(e) => execEditorCommand('foreColor', e.target.value)}
-                title="Font color"
+                title={t('fontColor')}
             />
-            <button type="button" onClick={() => execEditorCommand('backColor', '#ffff00')} className="p-1.5 rounded hover:bg-gray-200" title="Highlight"><Highlighter size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('backColor', '#ffff00')} className="touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200" title={t('highlight')}><Highlighter size={16} /></button>
             <span className="w-px h-5 bg-gray-300 mx-0.5" />
-            <button type="button" onClick={() => execEditorCommand('justifyLeft')} className={cn("p-1.5 rounded hover:bg-gray-200", selectionFormat.justifyLeft && "bg-gray-300")} title="Align left"><AlignLeft size={16} /></button>
-            <button type="button" onClick={() => execEditorCommand('justifyCenter')} className={cn("p-1.5 rounded hover:bg-gray-200", selectionFormat.justifyCenter && "bg-gray-300")} title="Center"><AlignCenter size={16} /></button>
-            <button type="button" onClick={() => execEditorCommand('justifyRight')} className={cn("p-1.5 rounded hover:bg-gray-200", selectionFormat.justifyRight && "bg-gray-300")} title="Align right"><AlignRight size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('justifyLeft')} className={cn("touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200", selectionFormat.justifyLeft && "bg-gray-300")} title={tw('alignLeft')}><AlignLeft size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('justifyCenter')} className={cn("touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200", selectionFormat.justifyCenter && "bg-gray-300")} title={tw('alignCenter')}><AlignCenter size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('justifyRight')} className={cn("touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200", selectionFormat.justifyRight && "bg-gray-300")} title={tw('alignRight')}><AlignRight size={16} /></button>
             <span className="w-px h-5 bg-gray-300 mx-0.5" />
-            <button type="button" onClick={() => execEditorCommand('insertUnorderedList')} className="p-1.5 rounded hover:bg-gray-200" title="Bulleted list"><List size={16} /></button>
-            <button type="button" onClick={() => execEditorCommand('insertOrderedList')} className="p-1.5 rounded hover:bg-gray-200" title="Numbered list"><ListOrdered size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('insertUnorderedList')} className="touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200" title={tw('bulletedList')}><List size={16} /></button>
+            <button type="button" onClick={() => execEditorCommand('insertOrderedList')} className="touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200" title={tw('numberedList')}><ListOrdered size={16} /></button>
             <span className="w-px h-5 bg-gray-300 mx-0.5" />
-            <button type="button" onClick={() => execEditorCommand('removeFormat')} className="p-1.5 rounded hover:bg-gray-200" title="Clear formatting"><Eraser size={16} /></button>
-            <span className="w-px h-5 bg-gray-300 mx-0.5" />
-            <button type="button" onClick={() => void saveDocument()} disabled={isSaving} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100 disabled:opacity-50" title="Save">
-                {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                Save
+            <button type="button" onClick={() => execEditorCommand('removeFormat')} className="touch-target [&>svg]:mx-auto p-1.5 rounded hover:bg-gray-200" title={t('clearFormatting')}><Eraser size={16} /></button>
+            </div>
+            <span className="w-px h-5 bg-gray-300 mx-0.5 max-md:hidden" />
+            <button type="button" onClick={() => void saveDocument()} disabled={isSaving} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100 disabled:opacity-50" title={tc('save')}>
+                {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{tc('save')}
             </button>
-            <button type="button" onClick={openPrintDialog} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title="Print (browser dialog)">
+            <button type="button" onClick={openPrintDialog} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title={t('printTitle')}>
                 <Printer size={14} />
-                Print
+                {tw('print')}
             </button>
-            <button type="button" onClick={exportAsPDF} disabled={isExportingPdf} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" title="Download as PDF file">
+            <button type="button" onClick={exportAsPDF} disabled={isExportingPdf} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" title={tw('saveAsPdf')}>
                 {isExportingPdf ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
                 PDF
             </button>
-            <button type="button" onClick={downloadHTML} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title="Download as HTML">
+            <button type="button" onClick={downloadHTML} className="touch-target flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title={t('downloadHtml')}>
                 <Download size={14} />
-                Download
+                {ts('download')}
             </button>
             {saveMessage && (
-                <span className="text-[10px] text-emerald-600 font-mono ml-1 truncate max-w-[200px]" title={saveMessage}>Saved: {saveMessage}</span>
+                <span className="text-[10px] text-emerald-600 font-mono ml-1 truncate max-w-[200px]" title={saveMessage}>{t('savedAs', { path: saveMessage })}</span>
             )}
         </div>
     );
@@ -1201,17 +1211,17 @@ function LegacyDocumentEditor({
                                 <div className="text-xs font-semibold text-gray-900 truncate">{title}</div>
                                 <div className="flex items-center gap-2 text-[10px] text-gray-500">
                                     <span className="h-1.5 w-1.5 rounded-full bg-gray-400 shrink-0" />
-                                    <span className="uppercase">Ready</span>
+                                    <span className="uppercase">{tw('ready')}</span>
                                 </div>
                             </div>
                             <div className="relative flex items-center gap-1">
-                                <span className="text-[10px] text-gray-500 uppercase tracking-wide shrink-0">Attachments</span>
+                                <span className="text-[10px] text-gray-500 uppercase tracking-wide shrink-0">{tMain('attachmentsShort')}</span>
                                 <button
                                     type="button"
                                     onClick={() => setAttachmentsDropdownOpen((o) => !o)}
                                     className="flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 min-w-0 max-w-[180px]"
                                 >
-                                    <span className="truncate">{selectedAttachment?.name ?? 'No document'}</span>
+                                    <span className="truncate">{selectedAttachment?.name ?? tv('noDocument')}</span>
                                     <ChevronDown size={12} className="shrink-0" />
                                 </button>
                                 {attachmentsDropdownOpen && (
@@ -1224,7 +1234,7 @@ function LegacyDocumentEditor({
                                                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-gray-700 hover:bg-blue-50"
                                             >
                                                 <Plus size={14} />
-                                                Add document
+                                                {tv('addDocument')}
                                             </button>
                                             <input
                                                 ref={fileInputRef}
@@ -1254,7 +1264,7 @@ function LegacyDocumentEditor({
                                                             type="button"
                                                             onClick={(e) => { e.stopPropagation(); onRemoveDocument(doc.id); if (selectedAttachment?.id === doc.id) setSelectedAttachmentId(documents.filter((d) => d.id !== doc.id)[0]?.id ?? null); }}
                                                             className="rounded p-1 text-gray-400 opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-600"
-                                                            aria-label={`Remove ${doc.name}`}
+                                                            aria-label={tv('removeNamed', { name: doc.name })}
                                                         >
                                                             <Trash2 size={12} />
                                                         </button>
@@ -1268,14 +1278,14 @@ function LegacyDocumentEditor({
                         </div>
                         <button
                             onClick={handleRequestClose}
-                            className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 shrink-0"
-                            aria-label="Close"
+                            className="touch-target [&>svg]:mx-auto rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 shrink-0"
+                            aria-label={tc('close')}
                         >
                             <X size={14} />
                         </button>
                     </div>
                     <div className="flex h-9 items-center gap-2 border-b border-gray-100 bg-white/80 px-4 text-xs text-gray-500 shrink-0">
-                        <span className="truncate font-mono text-[11px]">{selectedAttachment?.name ?? 'No document selected'}</span>
+                        <span className="truncate font-mono text-[11px]">{selectedAttachment?.name ?? tv('noDocument')}</span>
                     </div>
                     <div className="flex-1 min-h-0 min-w-0 overflow-hidden p-4 flex flex-col">
                         <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
@@ -1287,11 +1297,11 @@ function LegacyDocumentEditor({
                                 {!hasDocuments ? (
                                     <div className="flex flex-col items-center justify-center h-full gap-2 text-gray-400 text-sm">
                                         <FileText size={32} className="opacity-50" />
-                                        <p>No documents. Click &quot;Add document&quot; to open attachments.</p>
-                                        <p className="text-xs">The assistant can then respond to their content.</p>
+                                        <p>{tv('emptyTitle')}</p>
+                                        <p className="text-xs">{tv('emptyHint')}</p>
                                     </div>
                                 ) : !selectedAttachment ? (
-                                    <div className="text-gray-400 text-sm">Select a document.</div>
+                                    <div className="text-gray-400 text-sm">{tv('pickDocument')}</div>
                                 ) : isAttachmentImage && selectedAttachment.content?.startsWith('data:') ? (
                                     <img src={selectedAttachment.content} alt={selectedAttachment.name} className="max-w-full h-auto" />
                                 ) : isPdfWithData(selectedAttachment) ? (
@@ -1312,7 +1322,7 @@ function LegacyDocumentEditor({
                                             INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
                                         )}
                                     >
-                                        {attachmentContentWithHighlights ?? (attachmentDisplayContent || '(No text content)')}
+                                        {attachmentContentWithHighlights ?? (attachmentDisplayContent || tv('noText'))}
                                     </pre>
                                 )}
                             </div>
@@ -1336,7 +1346,7 @@ function LegacyDocumentEditor({
                 {hasWorkflow && (
                     <div className="flex w-[36%] min-w-[280px] flex-col border-r border-gray-200 bg-white">
                         <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4">
-                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Document Steps</span>
+                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">{t('steps')}</span>
                         </div>
 
                         <div className="relative flex-1 overflow-y-auto px-4 py-5">
@@ -1390,7 +1400,7 @@ function LegacyDocumentEditor({
                             <div className="min-w-0 flex-1 flex flex-col">
                                 <div className="flex items-center gap-2 text-xs min-w-0">
                                     <span className="font-semibold text-gray-900 shrink-0">{displayFile || title}</span>
-                                    <span className="text-gray-400 truncate font-mono text-[11px]" title={filePath || undefined}>{filePath || 'No file selected'}</span>
+                                    <span className="text-gray-400 truncate font-mono text-[11px]" title={filePath || undefined}>{filePath || t('noFile')}</span>
                                 </div>
                                 <div className="flex items-center gap-2 text-[10px] text-gray-500">
                                     <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", presenceTone)} />
@@ -1410,13 +1420,13 @@ function LegacyDocumentEditor({
                                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-md transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                 >
                                     <Download size={14} />
-                                    Download
+                                    {ts('download')}
                                 </a>
                             )}
                             <button
                                 onClick={handleRequestClose}
-                                className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-                                aria-label="Close"
+                                className="touch-target [&>svg]:mx-auto rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
+                                aria-label={tc('close')}
                             >
                                 <X size={14} />
                             </button>
@@ -1441,13 +1451,13 @@ function LegacyDocumentEditor({
                                     className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-lg transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                 >
                                     <Download size={16} />
-                                    Download file
+                                    {tFile('downloadFile')}
                                 </a>
                             </div>
                         ) : isLoading ? (
                             <div className="flex flex-1 items-center justify-center gap-2 text-gray-300 bg-white">
                                 <Loader2 size={14} className="animate-spin opacity-50" />
-                                <span className="text-xs">Loading document...</span>
+                                <span className="text-xs">{tv('loadingDocument')}</span>
                             </div>
                         ) : error ? (
                             <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
@@ -1471,7 +1481,7 @@ function LegacyDocumentEditor({
                                         <iframe
                                             ref={attachFrame}
                                             className="w-full min-h-[297mm] border-0 block bg-[#e5e7eb]"
-                                            title="Document Editor"
+                                            title={t('title')}
                                             sandbox={EDITOR_FRAME_SANDBOX}
                                             allow="microphone 'none'; camera 'none'"
                                         />

@@ -66,7 +66,7 @@ export default function EditorFileBanner({
     unsaved?: boolean;
 }) {
     const t = useTranslations('editorFile');
-    const btn = 'px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
+    const btn = 'touch-target px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
     const quiet = `${btn} border-amber-300 bg-white text-amber-800 hover:bg-amber-100`;
     const loud = `${btn} border-amber-600 bg-amber-600 text-white hover:bg-amber-700`;
     const named = (codes: string[] = []) => codes.map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));

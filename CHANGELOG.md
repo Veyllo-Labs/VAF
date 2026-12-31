@@ -195,6 +195,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   be renamed or deleted. Before, nothing happened on screen.
 - Word editor: text in tables is readable in the dark design, the buttons and hints are in your
   language, and on a phone the whole page fits the screen; a button switches to the original size.
+- Word editor: tracked changes in a header or footer are now named before you save, and the save goes to
+  a copy. Before, saving removed them without a word. The same holds for headers and footers that only
+  the first page or the even pages have.
+- A save that failed is now said in every editor, also while another notice about the file is showing.
 
 ### Security
 

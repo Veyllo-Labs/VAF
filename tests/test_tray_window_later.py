@@ -16,6 +16,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -576,8 +577,18 @@ def test_a_request_leaves_the_port_free_for_the_next_start(monkeypatch, stays):
     hanging.join(_LONG)
     caller.close()
     srv.close()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as again:
-        again.bind(("127.0.0.1", port))
+    # The last packets of a close may still be under way when close() returns, so the port gets a
+    # moment. TIME_WAIT lasts at least half a minute and stays red.
+    deadline = time.monotonic() + 5
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as again:
+            try:
+                again.bind(("127.0.0.1", port))
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+        time.sleep(0.05)
 
 
 def test_the_listener_outlives_every_error_but_its_own_end(monkeypatch):

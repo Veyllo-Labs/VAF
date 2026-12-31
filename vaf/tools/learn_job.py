@@ -161,8 +161,13 @@ class LearnOutcome:
         if self.status == "refused":
             return self.error
         if self.status == "failed":
-            base = (f'Learning "{t}" failed at batch {self.batches_done + 1} of '
-                    f"{self.batches_total}: {self.error} ")
+            if not self.batches_total:
+                where = "before the first batch"
+            elif self.batches_done < self.batches_total:
+                where = f"at batch {self.batches_done + 1} of {self.batches_total}"
+            else:
+                where = f"while finishing, after all {self.batches_total} batches"
+            base = f'Learning "{t}" failed {where}: {self.error} '
             if self.sections_stored:
                 base += (f"{self.sections_stored} section(s) covering ~{self.pages_learned} "
                          f"page(s) are already stored and will be kept - ")
@@ -283,6 +288,18 @@ async def _collect_section_titles(db, doc_tag: str, user_scope_id) -> List[str]:
     return titles
 
 
+def _count(outcome: LearnOutcome, ledger: LearnLedger) -> None:
+    """What the ledger holds now, into the outcome: batches of earlier runs included."""
+    done = [b for b in ledger.batches if b.status == "done"]
+    outcome.total_pages = ledger.total_pages
+    outcome.batches_done = len(done)
+    outcome.batches_total = ledger.total_batches
+    outcome.sections_stored = ledger.section_count
+    outcome.pages_learned = sum(b.pages for b in done)
+    outcome.empty_page_ranges = [list(r) for r in ledger.empty_page_ranges]
+    outcome.sections_skipped_toc = ledger.toc_skipped
+
+
 def _learn_batches(
     spec: LearnJobSpec,
     *,
@@ -355,6 +372,7 @@ async def _learn_batches_async(
 
     outcome = LearnOutcome(status="failed", doc_tag=doc_tag, doc_title=doc_title)
     outcome._path_hint = str(path)
+    ledger = None
     try:
         # Before the ledger and before force_relearn removes anything: a refused document
         # changes nothing of what is stored.
@@ -444,7 +462,6 @@ async def _learn_batches_async(
             ledger.last_error = None
             ledger.save()
 
-        outcome.total_pages = ledger.total_pages
         done_set = ledger.done_batch_indices()
 
         # ── The batch loop ──────────────────────────────────────────────────
@@ -507,12 +524,7 @@ async def _learn_batches_async(
             outcome.status = "complete"
 
         # ── Finalize / report ──────────────────────────────────────────────
-        outcome.batches_done = len(done_set)
-        outcome.batches_total = ledger.total_batches
-        outcome.sections_stored = ledger.section_count
-        outcome.pages_learned = sum(b.pages for b in ledger.batches if b.status == "done")
-        outcome.empty_page_ranges = [list(r) for r in ledger.empty_page_ranges]
-        outcome.sections_skipped_toc = ledger.toc_skipped
+        _count(outcome, ledger)
 
         if outcome.status == "complete":
             await _finalize_root(
@@ -534,12 +546,14 @@ async def _learn_batches_async(
     except Exception as e:  # never raises - the outcome carries the failure
         outcome.status = "failed"
         outcome.error = f"{e.__class__.__name__}: {e}"
-        try:
-            ledger.status = "failed"
-            ledger.last_error = outcome.error
-            ledger.save()
-        except Exception:
-            pass
+        if ledger is not None:
+            _count(outcome, ledger)
+            try:
+                ledger.status = "failed"
+                ledger.last_error = outcome.error
+                ledger.save()
+            except Exception:
+                pass
         return outcome
 
 

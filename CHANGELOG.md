@@ -153,6 +153,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A message to the Veyllo App arrives even when its file is too large.
 - What the agent learns from a chat's attachments at the request of the Veyllo App's agent is marked
   as such, as with other documents.
+- When learning a document breaks off, the message names the right batch and what is already learned.
 
 ### Security
 

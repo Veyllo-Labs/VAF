@@ -209,6 +209,60 @@ def test_crash_at_batch_three_keeps_the_first_two(pdf, rig, monkeypatch):
     assert "resume" in out.message()
 
 
+def _fails_from_call(first_failing):
+    """An ingest that stores three sections per batch and raises from that call on."""
+    calls = {"n": 0}
+
+    async def ingest(db, **kw):
+        calls["n"] += 1
+        if calls["n"] >= first_failing:
+            raise RuntimeError("db died")
+        return {"created": 3, "sections_skipped_toc": 0}
+    return ingest
+
+
+def test_a_failed_learn_names_its_batch_and_what_is_stored(pdf, rig, monkeypatch):
+    """Batch 3 of 10 fails after two were stored, then a second run fails at once: both messages
+    name that batch and count both stored ones. MUTATION: no `_count` in the except branch of the
+    job - red; count the batches of this run only - red (the second half)."""
+    monkeypatch.setattr("vaf.tools.learn_document.ingest_document_knowledge", _fails_from_call(3))
+    first = _learn_batches(_spec(pdf), generate_fn=lambda p: "x", user_scope_id=None, session_id="s1")
+    monkeypatch.setattr("vaf.tools.learn_document.ingest_document_knowledge", _fails_from_call(1))
+    second = _learn_batches(_spec(pdf), generate_fn=lambda p: "x", user_scope_id=None, session_id="s1")
+    for out in (first, second):
+        assert out.status == "failed"
+        assert (out.batches_done, out.batches_total, out.total_pages) == (2, 10, 100)
+        assert out.message() == (
+            'Learning "Book" failed at batch 3 of 10: RuntimeError: db died 6 section(s) covering '
+            f'~20 page(s) are already stored and will be kept - resume with learn_document(path="{pdf}").')
+
+
+def test_a_learn_that_fails_before_its_first_batch_says_so(pdf, rig):
+    """The document cannot be read at all, so there is no ledger and no batch to name.
+    MUTATION: leave out the opening for no batches in `LearnOutcome.message` - red; do not bind
+    `ledger` before the job's `try` - red (UnboundLocalError)."""
+    def gone(_path):
+        raise OSError("disk gone")
+    out = _learn_batches(_spec(pdf), generate_fn=lambda p: "x", user_scope_id=None,
+                         session_id="s1", open_document=gone)
+    assert out.status == "failed"
+    assert out.message() == ('Learning "Book" failed before the first batch: OSError: disk gone '
+                             f'resume with learn_document(path="{pdf}").')
+
+
+def test_a_learn_that_fails_while_finishing_names_no_batch(pdf, rig, monkeypatch):
+    """Every batch is stored and the closing step fails. MUTATION: leave out the opening for all
+    batches done in `LearnOutcome.message` - red ("batch 11 of 10")."""
+    async def _boom(**_kw):
+        raise RuntimeError("db died")
+    monkeypatch.setattr(lj, "_finalize_root", _boom)
+    out = _learn_batches(_spec(pdf), generate_fn=lambda p: "x", user_scope_id=None, session_id="s1")
+    assert out.status == "failed"
+    assert out.message().startswith(
+        'Learning "Book" failed while finishing, after all 10 batches: RuntimeError: db died '
+        "30 section(s) covering ~100 page(s) are already stored")
+
+
 def test_resume_skips_done_batches_and_cuts_orphans(pdf, rig):
     from vaf.core.learn_ledger import LearnBatch, file_sha256
     led = LearnLedger(doc_tag="doc-book", source_path=str(pdf),

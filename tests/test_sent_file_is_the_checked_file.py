@@ -322,8 +322,9 @@ def test_every_swap_says_whether_the_file_is_open():
     "text" in the test above, or no `_needs_open_files_to_move()` in the next one - red."""
     import ast
     with open(__file__, encoding="utf-8") as f:
-        tests = [n for n in ast.parse(f.read()).body if n.__class__ is ast.FunctionDef
-                 and n.name.startswith("test_") and "_swap(" in ast.unparse(n).split("\n", 1)[1]]
+        tests = [n for n in ast.parse(f.read()).body if isinstance(n, ast.FunctionDef)
+                 and n.name.startswith("test_") and any(
+                     isinstance(c, ast.Call) and ast.unparse(c.func) == "_swap" for c in ast.walk(n))]
     silent = [n.name for n in tests if not any(
         said in ast.unparse(n) for said in ("_needs_open_files_to_move()", "os.name", "plan['judged']"))]
     assert len(tests) >= 4 and silent == []

@@ -748,7 +748,7 @@ _HARDCODED_COPY_DEBT = {
     "web/components/NativeDocxEditor.tsx": 0,
     "web/components/NotificationsModal.tsx": 8,
     "web/components/PdfWithHighlights.tsx": 0,
-    "web/components/SettingsModal.tsx": 29,
+    "web/components/SettingsModal.tsx": 27,
     "web/components/SubAgentWindow.tsx": 45,
     "web/components/TrainingDashboard.tsx": 6,
     "web/components/connections/CalendarSetupWizard.tsx": 4,

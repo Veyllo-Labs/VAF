@@ -47,6 +47,9 @@ import SandboxSection from './settings/SandboxSection';
 import RemoteAccessSection from './settings/RemoteAccessSection';
 import CertificateSection from './settings/CertificateSection';
 import StandingGrantsSection from './settings/StandingGrantsSection';
+import DeleteUserDialog from './settings/DeleteUserDialog';
+import KeptAccountsSection from './settings/KeptAccountsSection';
+import { SilentKeyringDialog } from './settings/AccountLeftovers';
 import { Input, NumberInput, Select } from './settings/SettingsFields';
 import LocalEngineSection from './settings/LocalEngineSection';
 import { PickerSelect } from '@/components/ui/PickerDialog';
@@ -1824,6 +1827,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     // so custom tools are covered automatically. 'custom' reveals the granular grids.
     const [accessPreset, setAccessPreset] = useState<'standard' | 'full' | 'readonly' | 'custom'>('standard');
     const [showNewUserPassword, setShowNewUserPassword] = useState(false);
+    // The account whose deletion is being asked about, the count of deletions so far (the list of
+    // kept data below the table reads itself again), and a name an old connection still blocks.
+    const [deletingUser, setDeletingUser] = useState<any>(null);
+    const [endedVersion, setEndedVersion] = useState(0);
+    const [silentKeyring, setSilentKeyring] = useState<{ entry?: string; entries?: string[] } | null>(null);
     // Shown once, right after creation, when the server generated the password: it exists
     // nowhere else afterwards (only its hash is stored) and there is no mail delivery.
     const [createdUserCreds, setCreatedUserCreds] = useState<{ username: string; password: string } | null>(null);
@@ -2844,6 +2852,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 setShowNewUserPassword(false);
             } else {
                 const err = await res.json().catch(() => ({}));
+                // Its own dialog: the way out is an old connection that is removed right there.
+                if (err?.code === 'keyring_silent') { setSilentKeyring(err); return; }
                 alert(passwordRefusal(err) || storeRefusal(err) || `Failed to create user: ${err.detail || 'Unknown error'}`);
             }
         } catch (error) {
@@ -2890,14 +2900,12 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         return '';
     };
 
-    // A stored file VAF cannot read, or a keyring that does not answer, keeps it from creating or
-    // deleting an account (vaf/auth/user_admin.py _unreadable, _name_refusal); '' for any other
-    // refusal.
-    const storeRefusal = (err: { code?: string; file?: string; entry?: string }): string => {
-        const values = { file: err?.file || '', entry: err?.entry || '' };
+    // A stored file VAF cannot read keeps it from creating an account (vaf/auth/user_admin.py
+    // _unreadable); '' for any other refusal.
+    const storeRefusal = (err: { code?: string; file?: string }): string => {
+        const values = { file: err?.file || '' };
         if (err?.code === 'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', values);
         if (err?.code === 'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', values);
-        if (err?.code === 'keyring_silent') return tModals('addUser.errKeyringSilent', values);
         return '';
     };
 
@@ -2954,26 +2962,10 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         }
     };
 
-    const handleDeleteUser = async () => {
-        if (!editingUser) return;
-        if (!confirm(`Are you sure you want to delete user ${editingUser.username}?`)) return;
-
-        try {
-            const res = await fetch(`/api/users/${editingUser.id}`, {
-                method: 'DELETE'
-            });
-
-            if (res.ok) {
-                setEditingUser(null);
-                loadUsers();
-            } else {
-                const err = await res.json().catch(() => ({}));
-                alert(storeRefusal(err) || `Failed to delete user: ${err.detail || 'Unknown error'}`);
-            }
-        } catch (error) {
-            console.error('Error deleting user:', error);
-            alert('Error deleting user');
-        }
+    const accountsChanged = () => {
+        setEditingUser(null);
+        loadUsers();
+        setEndedVersion(v => v + 1);
     };
 
     // ── The choice behind each "who does what" row ─────────────────────────────────────────
@@ -5493,8 +5485,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                 </button>
                                             </div>
 
-                                            {/* Table */}
-                                            <div className="bg-white border border-gray-200 rounded-lg overflow-hidden shadow-sm">
+                                            {/* Table; on a phone it scrolls sideways, or the actions are cut off */}
+                                            <div className="bg-white border border-gray-200 rounded-lg overflow-hidden max-md:overflow-x-auto shadow-sm">
                                                 <table className="w-full text-sm text-left">
                                                     <thead className="bg-gray-50 text-gray-500 font-medium border-b border-gray-200">
                                                         <tr>
@@ -5550,17 +5542,21 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                                     )}
                                                                 </td>
                                                                 <td className="px-4 py-3 text-center">
-                                                                    <div className="flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                                    <div className="flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100 transition-opacity">
                                                                         <button 
                                                                             onClick={() => openUserEditor(user)}
                                                                             className="p-1.5 text-gray-500 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors"
-                                                                            title="Edit User"
+                                                                            title={tModals('editUser.title')}
+                                                                            aria-label={`${tModals('editUser.title')}${tCommon('labelSeparator')}${user.username}`}
                                                                         >
                                                                             <Edit size={16} />
                                                                         </button>
                                                                         <button 
-                                                                            className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                                                            title="Delete User"
+                                                                            onClick={() => setDeletingUser(user)}
+                                                                            disabled={String(user.id) === currentUser?.id}
+                                                                            className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                                                                            title={tModals('editUser.deleteUser')}
+                                                                            aria-label={`${tModals('editUser.deleteUser')}${tCommon('labelSeparator')}${user.username}`}
                                                                         >
                                                                             <Trash2 size={16} />
                                                                         </button>
@@ -5581,6 +5577,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                     </div>
                                                 )}
                                             </div>
+                                            <KeptAccountsSection version={endedVersion} />
                                         </div>
                                     </Section>
 
@@ -8595,7 +8592,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         </div>
 
                         <div className="flex items-center justify-between p-6 border-t border-gray-100 bg-gray-50/50 rounded-b-2xl shrink-0">
-                            <button onClick={handleDeleteUser} className="px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2">
+                            <button onClick={() => setDeletingUser(editingUser)} disabled={editingUser.id === currentUser?.id} className="px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none">
                                 <Trash2 size={16} /> {tModals('editUser.deleteUser')}
                             </button>
                             <div className="flex gap-3">
@@ -8610,6 +8607,13 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                     </div>
                 </div>
             )}
+
+            {deletingUser && (
+                <DeleteUserDialog key={deletingUser.id} user={deletingUser}
+                    onClose={() => setDeletingUser(null)} onChanged={accountsChanged} />
+            )}
+            <SilentKeyringDialog refusal={silentKeyring} onClose={() => setSilentKeyring(null)}
+                onRemoved={() => setEndedVersion(v => v + 1)} />
 
             {/* The generated password, shown once. Deliberately a blocking dialog rather than a
                 toast: it cannot be retrieved again, only replaced by a password reset. */}

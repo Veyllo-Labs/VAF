@@ -76,11 +76,13 @@ def test_the_page_says_which_stored_file_cannot_be_read():
     assert "'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', values)" in refusal
     assert "'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', values)" in refusal
     assert "storeRefusal(err) || `Failed to create user:" in src
-    assert "storeRefusal(err) || `Failed to delete user:" in src
+    # Deleting says it in its own dialog (tests/test_account_end_web.py).
+    leftovers = (ROOT / "web" / "components" / "settings" / "AccountLeftovers.tsx").read_text(encoding="utf-8")
+    assert "'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', { file })" in leftovers
+    assert "'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', { file })" in leftovers
     server = (ROOT / "vaf" / "auth" / "user_admin.py").read_text(encoding="utf-8")
     assert '"passwords_unreadable"' in server and '"ended_accounts_unreadable"' in server
-    assert "'keyring_silent') return tModals('addUser.errKeyringSilent', values)" in refusal
-    assert "entry: err?.entry" in refusal and '"keyring_silent"' in server
+    assert "tModals('addUser.errKeyringSilent', { entry:" in leftovers and '"keyring_silent"' in server
     said = {}
     for locale in sorted(p.stem for p in (ROOT / "web" / "messages").glob("*.json")):
         texts = json.loads((ROOT / "web" / "messages" / f"{locale}.json").read_bytes())["modals"]["addUser"]

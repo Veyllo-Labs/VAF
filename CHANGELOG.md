@@ -235,10 +235,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   run sends itself, for example with `vaf prompt`, no longer counts as your answer.
 - VAF releases the memory of finished automations and thinking runs that run in the background with an
   API provider.
-- For applications built on VAF: an agent built with `run_kind="automation"`, and every agent in a
-  program that an automation of VAF started, asks nobody and needs no plan, also without
-  `VAF_NONINTERACTIVE`. In a program that an automation or a thinking run started, no prompt counts as
-  the user's answer, also with `run_kind="chat"`.
+- For applications built on VAF: an agent built with `run_kind="automation"` asks nobody and needs no
+  plan, also without `VAF_NONINTERACTIVE`. In a program that an automation of VAF started, no agent
+  needs a plan or uses the store of open questions, also with `VAF_NONINTERACTIVE=0`; a confirmation
+  responder you registered is still asked there for an agent built with `run_kind="chat"`, and for no
+  other. In a program that an automation or a thinking run started, no prompt counts as the user's
+  answer, also with `run_kind="chat"`. A password in a background run's own prompt is hidden in its
+  events, like one a person typed.
 - PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`
   instead of an error.
 - In the terminal with its own agent (`vaf run` without the VAF service, or `vaf run --local`) a switch

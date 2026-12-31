@@ -358,6 +358,32 @@ def test_the_kind_alone_is_enough(no_variable):
                      run_kind="automation")._noninteractive is True
 
 
+@pytest.mark.parametrize("kind, has_responder, asked", [
+    ("chat", True, ["responder"]), ("chat", False, []), (None, True, []), ("automation", True, [])])
+def test_who_is_asked_in_a_program_an_automation_started(iso, monkeypatch, kind,  # noqa: F811
+                                                         has_responder, asked):
+    """The store of open questions is closed there, also with `VAF_NONINTERACTIVE=0`; a responder
+    the application registered on a chat's agent is asked. MUTATIONS: open the store for a
+    noninteractive agent; ask no responder in a noninteractive agent - each red."""
+    from vaf.core import confirmation_store
+    monkeypatch.setenv("VAF_NONINTERACTIVE", "0")
+    heard = []
+    monkeypatch.setattr(confirmation_store, "wait_for_confirmation",
+                        lambda *a, **k: heard.append("store") or "cancel")
+
+    def _call():
+        set_current_background_run(BackgroundRun("automation"))
+        agent = RealAgent(backend=ScriptedBackend(["ok"]), register_signals=False, run_kind=kind)
+        agent.current_session_id = "green123456"
+        if has_responder:
+            agent.set_confirmation_responder(
+                lambda tool_name, reason, **k: heard.append("responder") or "cancel")
+        return agent.execute_tool("python_exec", {"code": "print(1)"})
+
+    contextvars.copy_context().run(_call)
+    assert heard == asked
+
+
 def test_the_variable_still_speaks_for_every_agent(monkeypatch):
     """`vaf prompt` and an embedder set it. MUTATION: read only the run kind - red."""
     monkeypatch.setenv("VAF_NONINTERACTIVE", "1")

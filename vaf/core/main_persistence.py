@@ -359,8 +359,10 @@ class MainPersistenceManager:
 
     def forget(self, env: Dict[str, str]) -> None:
         """Replace forgotten credentials in every file of this chat's persistence - the stored
-        intent, working memory, team state and validation state (forget_secrets)."""
+        intent, working memory, team state and validation state (forget_secrets) - and in the
+        goal of a run's turn, which is only in memory (`set_run_goal`)."""
         from vaf.core import forget_secrets
+        self._run_goal = forget_secrets.scrub_text(self._run_goal, env)
         try:
             files = [p for p in self.context_dir.iterdir() if p.is_file()]
         except OSError:
@@ -370,7 +372,7 @@ class MainPersistenceManager:
 
     # --- USER INTENT ---
     def set_run_goal(self, text: Optional[str]) -> None:
-        """The goal of a turn whose prompt a background run wrote, or None for any other turn.
+        """The goal of a turn whose prompt a background run wrote, or None once a turn is no run's.
         `get_user_intent` answers it while it is set, so the prompt's <user_intent> block, the
         check of the final answer and the reminders speak of the run's task. Only in memory: the
         stored goal is a person's and stays for their next turn."""

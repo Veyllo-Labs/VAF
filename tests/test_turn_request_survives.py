@@ -39,10 +39,10 @@ def make_agent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
 
-    def _make(**overrides):
+    def _make(run_kind="chat", **overrides):
         from vaf.core.agent import Agent
         # A scripted model: each round asks the turn's `_Model` (set by `_turn`).
-        a = Agent(register_signals=False, run_kind="chat", config_overrides=overrides or None,
+        a = Agent(register_signals=False, run_kind=run_kind, config_overrides=overrides or None,
                   backend=ScriptedBackend(lambda request: a.model(request), aside="ok"))
         a.current_session_id = SESSION
         a._current_chat_source = "web"
@@ -133,6 +133,99 @@ def test_a_runs_prompt_is_judged_by_itself_and_leaves_the_persons_goal(make_agen
     agent._turn_is_human = False
     seen = _turn(agent, "Background command finished", _Model()).seen[0]
     assert _intent_block(seen) == "Deploy website"
+
+
+def test_a_runs_goal_ends_with_the_run(make_agent):
+    """A turn without an input (a drain) of the same agent: inside the run it goes on with the
+    run's goal, after it the chat's goal is back, for the answer check too. MUTATION: change the
+    goal only in a turn with an input - red."""
+    agent = make_agent()
+    _turn(agent, "Deploy website", _Model())
+
+    def _the_run():
+        _turn(agent, "Confirm the backup task completed", _Model())
+        inside = _StatusReply()
+        _turn(agent, None, inside)
+        assert inside.main == 1 and agent.main_persistence.get_user_intent() \
+            == "Confirm the backup task completed"
+
+    _in_a_run(_the_run)
+    after = _StatusReply()
+    _turn(agent, None, after)
+    assert agent.main_persistence.get_user_intent() == "Deploy website"
+    assert after.main == 2 and "Deploy website" in str(after.seen[1][-2:])
+
+
+def test_every_reader_of_the_goal_reads_the_store_the_run_set(make_agent, monkeypatch):
+    """The prompt block reads `prompt_manager.mpm`, the answer check and the reminders read
+    `main_persistence`: one object, for an agent with a chat and for one without. An automation
+    started from a chat in its own process has two (its context names the chat, its agent is bound
+    to none), and both are told. MUTATION: tell only `main_persistence` - red."""
+    agent = make_agent()
+    alone = make_agent()
+    alone.current_session_id = None
+    alone.main_persistence = MainPersistenceManager()
+    alone.init_chat()
+    _turn(agent, "Deploy website", _Model())
+    started_from_the_chat = make_agent(run_kind="automation")
+    started_from_the_chat.main_persistence = MainPersistenceManager()
+    started_from_the_chat.prompt_manager.mpm = MainPersistenceManager(session_id=SESSION)
+    for a in (agent, alone, started_from_the_chat):
+        model = _StatusReply()
+        _in_a_run(lambda: _turn(a, "Confirm the backup task completed", model))
+        assert (a.prompt_manager.mpm is a.main_persistence) is (a is not started_from_the_chat)
+        assert model.main == 1
+        assert _intent_block(model.seen[0]) == "Confirm the backup task completed"
+        assert a._resolve_user_intent() == "Confirm the backup task completed"
+
+
+def test_an_agent_built_for_an_automation_is_judged_by_its_own_prompt(make_agent):
+    """An application's own scheduler: `run_kind="automation"` and no run declared around it.
+    MUTATION: drop `runs_in_background` from `_is_of_a_background_run` - red."""
+    _turn(make_agent(), "Deploy website", _Model())
+    model = _StatusReply()
+    _turn(make_agent(run_kind="automation"), "Confirm the backup task completed", model)
+    assert model.main == 1, model.seen[-1][-1]
+    assert _intent_block(model.seen[0]) == "Confirm the backup task completed"
+    assert MainPersistenceManager(session_id=SESSION).get_user_intent() == "Deploy website"
+
+
+@pytest.mark.parametrize("goal_before", ["Deploy website", ""])
+@pytest.mark.parametrize("thinking", [False, True])
+def test_a_runs_prompt_stays_out_of_the_delegation_record(make_agent, monkeypatch, goal_before,
+                                                          thinking):
+    """The record is a file of the store the run shares with the person, and the workflow check
+    of a later turn reads its request first. MUTATIONS in `execute_tool`: write the current goal;
+    keep the fallback to the last user message - each red."""
+    agent = make_agent()
+    if goal_before:
+        _turn(agent, goal_before, _Model())
+    ran = []
+    monkeypatch.setattr(agent.tools["research_agent"], "run", lambda **kw: ran.append(kw) or "found")
+
+    class _Delegates(_Model):
+        def __call__(self, request):
+            self.main += 1
+            return "Fertig." if self.main > 1 else ScriptedBackend.tool_call(
+                "research_agent", {"topic": "find the log folder"}, text="Ich schaue nach.")
+
+    _in_a_run(lambda: _turn(agent, "Rotate the logs", _Delegates(), thinking_mode=thinking),
+              "thinking" if thinking else "automation")
+    assert ran, "premise: the run delegated"
+    note = MainPersistenceManager(session_id=SESSION).get_subagent_delegation_intent("research_agent")
+    assert (note["intent"], note["goal"]) == ("", "find the log folder")
+    _turn(agent, "Paint the fence", _Model())
+    assert agent._resolve_user_intent() == "Paint the fence"
+
+
+def test_a_persons_delegation_keeps_the_request(make_agent):
+    """MUTATION: write no request for anybody - red."""
+    agent = make_agent()
+    _turn(agent, "Deploy website", _Model())
+    agent.tools["research_agent"].run = lambda **kw: "found"
+    agent.execute_tool("research_agent", {"topic": "find the config"})
+    assert agent.main_persistence.get_subagent_delegation_intent("research_agent")["intent"] \
+        == "Deploy website"
 
 
 def test_a_persons_status_reply_is_still_sent_back(make_agent):

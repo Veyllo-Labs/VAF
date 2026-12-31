@@ -135,27 +135,61 @@ def _turn(agent, model, text=REQUEST):
     agent.chat_step(user_input=text, stream_callback=lambda t: None)
 
 
-@pytest.mark.parametrize("wrote_it", ["a run", "a timer"])
-def test_a_password_in_a_prompt_nobody_typed_is_hidden_from_observers(agent, monkeypatch, wrote_it):
-    """`vaf prompt` in a script an automation runs, and a timer's task. The turn is no person's,
-    and its events reach the same observers. MUTATION: hold only for a person's turn in
-    `_forget_at_turn_boundary` - red."""
+@pytest.mark.parametrize("wrote_it", ["a person", "a run", "a delivered result", "a timer"])
+def test_whose_passwords_are_held_for_the_observers(agent, monkeypatch, wrote_it):
+    """A person's message and the prompt of `vaf prompt` in a script an automation runs are held.
+    A turn VAF writes itself in the chat is not: a helper's test login stays readable, and the
+    result cannot push out what the person typed. MUTATIONS in `_forget_at_turn_boundary`: hold
+    only for a person's turn; hold for every turn with an input; drop the
+    `_synthetic_drain_turn` clause - each red."""
     from vaf.core import subagent_ipc
     heard = _hear_everything(agent, monkeypatch)
     text, value = "Sync the site, the password is Vv7#lantern-Quay42", "Vv7#lantern-Quay42"
     monkeypatch.setattr(agent, "_turn_is_human", wrote_it != "a timer", raising=False)
+    monkeypatch.setattr(agent, "_synthetic_drain_turn", wrote_it == "a delivered result",
+                        raising=False)
+    hidden = wrote_it in ("a person", "a run")
 
     def _call():
         if wrote_it == "a run":
             subagent_ipc.set_current_background_run(subagent_ipc.BackgroundRun("automation"))
-        assert agent._turn_is_from_a_person(text) is False, "premise"
+        assert agent._turn_is_from_a_person(text) is (wrote_it == "a person"), "premise"
         _turn(agent, _Answer(echo=value), text)
 
     agent.tools[_EchoTool.name] = _EchoTool()
     contextvars.copy_context().run(_call)
     assert any(_EchoTool.name in e[2] for e in heard), "the premise: the model repeated it in a call"
-    assert [e[:2] for e in heard if value in e[2]] == []
+    assert any(value in e[2] for e in heard) is not hidden
+    assert (value in fs.held_values(SESSION)) is hidden
     assert any(value in str(m.get("content")) for m in agent.history), "the chat keeps the text"
+
+
+def test_a_delivered_result_inside_a_run_is_not_held(agent):
+    """The run's own prompt is held, a result handed to its agent is not."""
+    agent._background_run = agent._synthetic_drain_turn = True
+    _turn(agent, _Answer(), "Result: the test login's password is Vv7#lantern-Quay42")
+    assert fs.held_values(SESSION) == []
+
+
+def test_a_stored_credential_leaves_the_goal_of_a_runs_turn(agent):
+    """The prompt of a run is its goal in memory, and the reminders and the answer check send the
+    goal to the model again. So does the prompt's own store, where it is another object.
+    MUTATIONS: scrub only the files in `MainPersistenceManager.forget`; leave the prompt's store
+    out of `forget` - each red."""
+    from vaf.core.main_persistence import MainPersistenceManager
+    agent._background_run = True
+    agent.prompt_manager.mpm = MainPersistenceManager(session_id="red654321")
+    seen = []
+    model = _Model()
+
+    def _model(request):
+        seen.append(agent.main_persistence.get_user_intent()
+                    + agent.prompt_manager.mpm.get_user_intent())
+        return model(request)
+
+    _turn(agent, _model)
+    assert seen[0].count(VALUE) == 2, "premise: the run's goal carried it, in both"
+    assert seen[1] and VALUE not in seen[1] and "[VAF_SECRET_FTP_PASS]" in seen[1]
 
 
 def _blob(obj):

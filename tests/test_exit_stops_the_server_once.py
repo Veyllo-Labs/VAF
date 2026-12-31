@@ -313,11 +313,13 @@ def test_the_agent_of_a_scheduled_run_registers_no_signal_and_is_freed(ending):
     thread of their own, where Python refuses a handler. The handlers of the process stay, and
     none of them holds the agent. MUTATION: keep every agent on the list - red."""
     before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
-    gone = []
+    gone, console = [], []
 
     def _run():
         agent = agent_module.Agent(backend=vaf.ScriptedBackend(["ok"]), run_kind="automation")
         gone.append(weakref.ref(agent))
+        # Windows: its console handler is registered after the signals, so it is not reached.
+        console.append(hasattr(agent, "_win_handler_ref"))
         agent.shutdown()
 
     run = threading.Thread(target=_run)
@@ -325,6 +327,7 @@ def test_the_agent_of_a_scheduled_run_registers_no_signal_and_is_freed(ending):
     run.join(120)
     gc.collect()
     assert gone and gone[0]() is None
+    assert console == [False]
     assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)] == before
 
 

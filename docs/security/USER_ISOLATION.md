@@ -1124,7 +1124,7 @@ record (`vaf/harness/live_view.py`), that person's channel store and word-sugges
 (`vaf/core/forget_secrets.py`). A named limit: what already reached the Veyllo App (a line the
 person wrote in the Veyllo App room, a reply, a message) stays on the device, because VAF has no
 message that takes a delivered line back; the stored copies on VAF are scrubbed as above.
-Before it is stored, a value in a credential phrase of a turn's input, whoever wrote it, is held for THAT chat's observers
+Before it is stored, a value in a credential phrase of a person's message or of a background run's own prompt is held for THAT chat's observers
 only (`forget_secrets.hold_typed`, keyed by the session): every event of the agent's port, the
 chat's reply frames, the last-interaction preview shown in the person's other chats (written
 when the message arrives, so it holds the message itself) and a cross-chat excerpt of that chat

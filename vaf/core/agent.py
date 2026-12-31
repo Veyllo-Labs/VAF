@@ -11119,6 +11119,12 @@ class Agent:
         from vaf.core.subagent_ipc import get_current_background_run
         return get_current_background_run() is None
 
+    def _is_of_a_background_run(self) -> bool:
+        """Is this agent a background run's: by itself (`agent_events.runs_in_background`), or
+        because this context or this process belongs to one (a `vaf prompt` a run starts)?"""
+        from vaf.core.subagent_ipc import get_current_background_run
+        return agent_events.runs_in_background(self) or get_current_background_run() is not None
+
     def _turn_is_from_the_user(self, user_input, skip_input: bool = False) -> bool:
         """Is this turn the user speaking to the agent in their own chat?
 
@@ -11629,16 +11635,21 @@ class Agent:
         # A background run's prompt is judged by itself, not by the goal a person left in the same
         # store, which stays as it is (`set_run_goal`); the other turns nobody typed keep the
         # chat's goal. A thinking pass keeps it in its prompt too, for its long prompt would stand
-        # there twice; only the check of its answer reads the prompt (below).
-        if user_input and not skip_input and getattr(self, "main_persistence", None):
-            from vaf.core.subagent_ipc import get_current_background_run
-            _of_a_run = (agent_events.runs_in_background(self)
-                         or get_current_background_run() is not None)
-            try:
-                self.main_persistence.set_run_goal(
-                    (raw_user_input or user_input) if _of_a_run and not thinking_mode else None)
-            except Exception:
-                pass
+        # there twice; only the check of its answer reads the prompt (below). The goal ends with
+        # the run: a turn without an input goes on with it inside the run and drops it outside.
+        # Said to both stores: the prompt block reads the prompt's own, which is another object in an
+        # automation started from a chat in its own process (the context names the chat, the agent
+        # is bound to none).
+        try:
+            _of_a_run = self._is_of_a_background_run()
+            if not _of_a_run or (user_input and not skip_input):
+                _run_goal = (raw_user_input or user_input) if _of_a_run and not thinking_mode else None
+                for _store in (getattr(self, "main_persistence", None),
+                               getattr(getattr(self, "prompt_manager", None), "mpm", None)):
+                    if _store is not None:
+                        _store.set_run_goal(_run_goal)
+        except Exception:
+            pass
         if (not thinking_mode and getattr(self, "main_persistence", None)
                 and self._turn_is_from_a_person(user_input, skip_input)):
             try:
@@ -15193,10 +15204,13 @@ class Agent:
         blocks that still carry it (forget_secrets.forget_in_history).
 
         Then hold the credential values the turn's input hands over (forget_secrets.hold_typed),
-        whoever wrote it, because a run's prompt can carry a password as well: before the intent
-        lock, the prompt build and the first context_status, so no observer of the turn gets
-        them, while the chat and the model keep the text as typed until a tool such as
-        store_credential declares it secret."""
+        when a person wrote it or it is a background run's own prompt: before the intent lock,
+        the prompt build and the first context_status, so no observer of the turn gets them,
+        while the chat and the model keep the text as typed until a tool such as
+        store_credential declares it secret. Not for a turn VAF writes itself in a chat (a
+        delivered sub-agent result, a wake): such a text is long and full of lines that look
+        like credentials, it would push what the person typed out of the chat's bounded list
+        and hide a test login a helper generated for them."""
         session_id = getattr(self, "current_session_id", None)
         try:
             from vaf.core import forget_secrets
@@ -15204,7 +15218,9 @@ class Agent:
         except Exception as e:
             append_domain_log("backend", f"forget_secrets at turn boundary failed: {e}")
         try:
-            if user_input and not skip_input:
+            if self._turn_is_from_a_person(user_input, skip_input) or (
+                    user_input and not skip_input and self._is_of_a_background_run()
+                    and not getattr(self, "_synthetic_drain_turn", False)):
                 from vaf.core import forget_secrets
                 forget_secrets.hold_typed(session_id, raw_user_input or user_input, agent=self)
         except Exception as e:
@@ -15533,12 +15549,17 @@ class Agent:
             except Exception:
                 _subagent_dup_msg = None
         if name in SUBAGENT_TOOLS and _subagent_dup_msg is None and hasattr(self, "main_persistence") and self.main_persistence:
+            # A background run leaves no request here: the record stays in the store, where a
+            # person's later turn would read the run's prompt as its own request. The goal a
+            # person left is no measure for the run's helper either; without a request its result
+            # is not judged against one (`_validate_subagent_result_with_llm`).
             intent = ""
+            _of_a_run = self._is_of_a_background_run()
             try:
-                intent = self.main_persistence.get_user_intent() or ""
+                intent = "" if _of_a_run else self.main_persistence.get_user_intent() or ""
             except Exception:
                 pass
-            if not intent and self.history:
+            if not intent and self.history and not _of_a_run:
                 for msg in reversed(self.history):
                     if isinstance(msg, dict) and msg.get("role") == "user":
                         intent = msg.get("content", "") or ""

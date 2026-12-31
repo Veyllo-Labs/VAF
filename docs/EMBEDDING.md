@@ -1045,6 +1045,9 @@ responder on the agent (next section): an agent with one asks it, whatever
 ask: it only lets an agent that is bound to a saved conversation
 (`Agent(session=...)`) put its questions on the store of open questions, where
 they wait up to five minutes for an answer through `vaf.answer_confirmation`.
+It does not open that store for an agent built with `run_kind="automation"`, nor for any agent
+in a program that one of VAF's automations started. In such a program a registered responder is
+asked only for an agent built with `run_kind="chat"`: one built without a kind belongs to the run.
 An agent with neither a responder nor a conversation refuses gated calls at once
 and never prompts a terminal.
 
@@ -1256,8 +1259,8 @@ vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
   that opened or answered, outside the store's lock; an exception is swallowed.
 
 **Who is asked, and who never is.** The agent's own responder first; without one, an
-agent bound to a saved conversation that is not `VAF_NONINTERACTIVE` uses the store
-(`vaf.wait_for_confirmation`); any other agent refuses at once with
+agent bound to a saved conversation that is neither `VAF_NONINTERACTIVE` nor in a program one of
+VAF's automations started uses the store (`vaf.wait_for_confirmation`); any other agent refuses at once with
 `[ERROR] Tool '<name>' requires confirmation`. Never asked, responder or not: a
 background run (`run_kind="thinking"` or `"automation"`) and a turn another agent asked
 for. A question nobody is asked opens nothing and reaches no listener.
@@ -3843,6 +3846,10 @@ is found when the turn starts, before its first event, and shows as `[redacted]`
 the agent stored (`store_credential`) shows as its name, `[VAF_SECRET_FTP_PASS]`. An
 agent without a session keeps those values on itself, so `vaf.Agent` gets the same. The
 chat and the model keep what the person wrote; only the copies observers get are masked.
+The prompt of a background run (`run_kind="automation"` or `"thinking"`, or a program that one of
+VAF's own runs started) is read the same way. A turn VAF writes itself in a chat is not: a password in a
+sub-agent's delivered result or in the text of a timer is in the events, unless the chat already
+holds it or the agent stored it.
 A held value of letters only is replaced as a whole word, and never in a dict key or in
 an event's `type`, `role` or `subType`, so a word mistaken for a credential cannot change an
 event's shape. Three kinds of value are recognised only when the agent stores them, and the

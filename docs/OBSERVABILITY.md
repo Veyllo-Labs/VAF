@@ -13,7 +13,7 @@ non-Python integrations.
 The sink is one slot per agent and the first of that agent's subscribers: it gets
 each event's original dict before any listener, and it never receives a UI event.
 The one exception to "original": while the chat holds a credential (one the person
-typed in a credential phrase, or one the agent stored), the sink and every listener get
+typed or a background run's prompt gives in a credential phrase, or one the agent stored), the sink and every listener get
 a copy with it hidden, `[redacted]` or `[VAF_SECRET_<NAME>]`
 ([EMBEDDING.md](EMBEDDING.md), "A chat's credentials are hidden in every event").
 `set_event_sink`/`on_event` and `vaf prompt --output-format stream-json` therefore

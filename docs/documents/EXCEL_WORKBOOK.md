@@ -255,9 +255,10 @@ runner (Python 3.10 to 3.13), with the deadline switched off at a 1 s timeout, o
 60,000-row test sheet: a `read` came back whole on all four legs, after 4.4 to 6.3 s; an
 `edit` came back whole on one leg (5.05 s) and was refused for time on the other three.
 With the deadline off that refusal can only come from the job's count, so those three were
-presumably ended by the job. Presumably the other loads were done before Windows looked again:
-in the logs of the same runner the end of a process that spins against a 0.5 s limit also came
-seconds after the limit. On Linux the same loads are 98 to 99 % user time (2.9 s user against
+presumably ended by the job. Presumably the other loads were done before Windows looked again.
+The run time of `tests/test_win_job.py` on the same runner fits: its process that spins against
+a 0.5 s limit seems to end seconds late too. That is inferred from the time of the whole file;
+no process was timed. On Linux the same loads are 98 to 99 % user time (2.9 s user against
 0.05 s system for the read). Every Windows run of the suite prints the wall, user and kernel
 time of one such load and one such process (`tests/test_workbook_worker.py`,
 `tests/test_win_job.py`). A load the job does not end is ended by the deadline, with the same

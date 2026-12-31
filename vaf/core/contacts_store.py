@@ -1391,51 +1391,93 @@ def learn_whatsapp_lid(lid: str, phone: str, user_scope_id: Optional[str]) -> bo
     of an account whose role cannot be read) into their own (`whatsapp_lid_map` says why).
 
     An admin can have learned pairs in its own map as well, from before it became one or from a
-    moment its role could not be read, and for that account they win over the shared map: the same
-    write takes out this LID and any other of this number, so the new pair is the one its sends use.
+    moment its role could not be read (`share_whatsapp_lid` says what happens to them).
 
-    A pair that already is the newest of its number there writes nothing: this runs for every
-    message from a LID."""
+    A pair that already is the newest of its number there writes nothing and takes no lock: this
+    runs for every message from a LID."""
     from vaf.core.config import Config, is_admin_account
     lid, number = whatsapp_lid_key(lid), whatsapp_store_key(phone)
     if not lid or not number or lid == f"{number[1:]}@lid":
         return False
-
-    def known(lid_map: Dict[str, Any]) -> bool:
-        return lid_map.get(lid) == number and newest_lid_for_digits(number[1:], lid_map) == lid
     scope = str(user_scope_id or "").strip()
-    if known(whatsapp_lid_map(scope)) and lid not in _lid_map_of(
-            Config.get("whatsapp_config") or {}, "lid_learned_by_scope", scope):
+    known = Config.get("whatsapp_config")
+    known = known if isinstance(known, dict) else {}
+    # The shared map says it. Not so when a map of the account's own does: an admin's pair is still
+    # to be shared then, and an assignment is not what WhatsApp said.
+    if (_is_newest_lid(whatsapp_lid_map(scope), lid, number)
+            and not any(lid in _lid_map_of(known, key, scope)
+                        for key in ("lid_learned_by_scope", "lid_to_e164_by_scope"))):
         return False
     shared = is_admin_account(scope)
     if not shared and not scope:
         return False
+
+    def learned(wc: Dict[str, Any]) -> Dict[str, Any]:
+        if shared:
+            return share_whatsapp_lid(wc, lid, number, scope)
+        own = _lid_map_of(wc, "lid_learned_by_scope", scope)
+        if _is_newest_lid(own, lid, number):
+            return wc
+        return _with_own_lids(wc, "lid_learned_by_scope", scope, bind_whatsapp_lid(own, lid, number))
+
+    if learned(known) is known:
+        return False
     with Config._locked():
         config = Config.load()
-        wc = config.get("whatsapp_config") or {}
-        wc = dict(wc) if isinstance(wc, dict) else {}
-        learned = _lid_map_of(wc, "lid_learned_by_scope", scope)
-        kept = {k: v for k, v in learned.items() if k != lid and v != number}
-        if shared:
-            stored = wc.get("lid_to_e164")
-            stored = stored if isinstance(stored, dict) else {}
-        else:
-            stored, kept = learned, learned
-        if known(stored) and kept == learned:
+        stored = config.get("whatsapp_config")
+        stored = stored if isinstance(stored, dict) else {}
+        changed = learned(stored)
+        if changed is stored:
             return False
-        bound = bind_whatsapp_lid(stored, lid, number)
-        if shared:
-            wc["lid_to_e164"] = bound
-        else:
-            for oldest in list(bound)[:max(0, len(bound) - LEARNED_LIDS_PER_ACCOUNT)]:
-                del bound[oldest]
-            kept = bound
-        if not shared or kept != learned:      # a new order is equal to `!=`
-            by_scope = wc.get("lid_learned_by_scope")
-            wc["lid_learned_by_scope"] = {**(by_scope if isinstance(by_scope, dict) else {}), scope: kept}
-        config["whatsapp_config"] = wc
+        config["whatsapp_config"] = changed
         Config.save(config)
     return True
+
+
+def share_whatsapp_lid(whatsapp_config: Dict[str, Any], lid: str, number: str,
+                       user_scope_id: Optional[str], *, assigned: bool = False) -> Dict[str, Any]:
+    """`whatsapp_config` with a pair an admin heard (or `assigned` by hand) as the newest of its
+    number in the shared map, for every account and for the admin itself; the same object when
+    nothing changes. The caller holds the config lock from its load to its save.
+
+    The admin may hold a map of its own from before it became one, and for its own lane that map
+    outranks the shared one. This LID leaves it, whatever number it stood for there. The other LIDs
+    of the number stay, because messages are stored under them and belong in the person's chat;
+    since one of those would then be the one a send picks, the pair goes in behind them as well.
+    They are not moved to the shared map: they are one account's word from a time it could only
+    speak for itself, and must not act on anybody else. An assignment by hand goes through the
+    account's earlier assignments too, which outrank everything it heard."""
+    out = dict(whatsapp_config)
+    shared = whatsapp_config.get("lid_to_e164")
+    changed = not _is_newest_lid(shared, lid, number)
+    if changed:
+        out["lid_to_e164"] = bind_whatsapp_lid(shared, lid, number)
+    scope = str(user_scope_id or "").strip()
+    keys = ("lid_learned_by_scope", "lid_to_e164_by_scope") if assigned else ("lid_learned_by_scope",)
+    for key in keys:
+        own = _lid_map_of(whatsapp_config, key, scope)
+        kept = {k: v for k, v in own.items() if k != lid}
+        if newest_lid_for_digits(number[1:], kept):
+            kept = own if _is_newest_lid(own, lid, number) else bind_whatsapp_lid(kept, lid, number)
+        if list(kept.items()) != list(own.items()):     # a new order is equal to `!=` on dicts
+            out, changed = _with_own_lids(out, key, scope, kept), True
+    return out if changed else whatsapp_config
+
+
+def _with_own_lids(whatsapp_config: Dict[str, Any], key: str, scope: str,
+                   own: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of `whatsapp_config` with one account's own map under `key` replaced. Of what a
+    bridge learned the oldest goes at the limit, an assignment never."""
+    if key == "lid_learned_by_scope":
+        own = dict(list(own.items())[max(0, len(own) - LEARNED_LIDS_PER_ACCOUNT):])
+    by_scope = whatsapp_config.get(key)
+    return {**whatsapp_config, key: {**(by_scope if isinstance(by_scope, dict) else {}), scope: own}}
+
+
+def _is_newest_lid(lid_map: Any, lid: str, number: str) -> bool:
+    """Whether the map says `lid` is `number`, and has no newer LID for it."""
+    return (isinstance(lid_map, dict) and lid_map.get(lid) == number
+            and newest_lid_for_digits(number[1:], lid_map) == lid)
 
 
 def bind_whatsapp_lid(lid_map: Any, lid: str, phone: str) -> Dict[str, Any]:

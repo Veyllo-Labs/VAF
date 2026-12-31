@@ -260,9 +260,15 @@ Office. So who may write one is a security question, and the answer depends on w
   reads. WhatsApp also passes on what the account's phone has in its address book, so such a
   pair is that account's word like an assignment: in the shared map it would decide where the
   other accounts' sends go and whose chat a message is shown in. At most 1000 per account; the
-  oldest learned pair goes first, an assignment never. When such an account becomes an admin, each
-  pair its WhatsApp names from then on goes to the shared map, and what it had learned before about
-  that LID or that number leaves its own map in the same write.
+  oldest learned pair goes first, an assignment never.
+- **When such an account becomes an admin,** each pair its WhatsApp names or it assigns from then on
+  goes to the shared map (`contacts_store.share_whatsapp_lid`). Its own maps from before still
+  outrank the shared one on its own lane, so the same write takes this LID out of them, whatever
+  number it stood for there. Earlier LIDs of the same number stay in them, because messages are
+  stored under them and belong in that person's chat; the new pair is then added behind them, so a
+  send goes to it. The earlier pairs are not moved to the shared map: they are one account's word
+  from a time it spoke for itself only. A LID an older version dropped from the chat comes back when
+  WhatsApp names it again or with **Assign number**.
 - **Bindings made before this rule, and pairs a bridge learned before it,** stay in the shared
   map and keep applying to every
   account: nothing recorded who wrote an entry, so a migration could only guess. The security

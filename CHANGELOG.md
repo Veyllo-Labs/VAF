@@ -160,6 +160,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   configuration is damaged. Register your number again then.
 - On Linux, WhatsApp no longer runs twice for one account when a second login folder has the
   account's name in other letter case.
+- WhatsApp messages from a person's earlier IDs stay in that person's chat when your account becomes
+  an admin. A chat you then assign to a number counts for your own account too.
 - When a long Telegram message with a file breaks off, VAF tells you up to where it arrived, and the
   chat history holds only what arrived. A large file after a long text no longer runs into the time
   limit of 120 seconds.

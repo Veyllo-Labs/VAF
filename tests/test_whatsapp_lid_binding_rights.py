@@ -652,8 +652,8 @@ def test_the_oldest_learned_pair_goes_at_the_limit_and_an_assignment_never(cfg, 
 def test_what_an_admin_hears_now_wins_over_what_it_learned_before(cfg, monkeypatch):
     """Bob's own map holds pairs from before he was an admin, or from while his role could not be
     read. What WhatsApp tells him now goes to the shared map, and his sends use it. MUTATION:
-    leave his own map alone; take out the LID only; stop at a pair the shared map or his own
-    already says - red."""
+    leave his own map alone; take out the LID and bind nothing; stop at a pair the shared map or
+    his own already says - red."""
     cs, role = contacts_store, {"admin": False}
     monkeypatch.setattr("vaf.core.config.is_admin_account", lambda scope: scope == ADMIN_SCOPE or role["admin"])
     third, other = "888000111222333@lid", "+491700000077"
@@ -663,25 +663,137 @@ def test_what_an_admin_hears_now_wins_over_what_it_learned_before(cfg, monkeypat
     role["admin"] = True
     # OTHER_LID is somebody else now, and the number's newest LID is no longer `third`.
     assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE)
-    assert own() == {LID: other} and cfg["whatsapp_config"]["lid_to_e164"] == {OTHER_LID: CONTACT}
+    assert list(own().items()) == [(third, CONTACT), (LID, other), (OTHER_LID, CONTACT)]
+    assert cfg["whatsapp_config"]["lid_to_e164"] == {OTHER_LID: CONTACT}
     assert cs.whatsapp_lid_map(BOB_SCOPE)[OTHER_LID] == CONTACT and cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == OTHER_LID
     assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE) is False
     # The shared map already says it (another admin's WhatsApp), his own map still says otherwise.
     cfg["whatsapp_config"]["lid_learned_by_scope"][BOB_SCOPE] = {third: CONTACT, LID: other}
     assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE) is True
-    assert own() == {LID: other} and cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == OTHER_LID
+    assert own() == {third: CONTACT, LID: other, OTHER_LID: CONTACT}
+    assert cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == OTHER_LID
     # The same pair again: his own map knows it, the shared one does not yet.
     assert cs.learn_whatsapp_lid(LID, other, BOB_SCOPE) is True
-    assert own() == {} and cs.whatsapp_lid_map(ALICE_SCOPE)[LID] == other
+    assert own() == {third: CONTACT, OTHER_LID: CONTACT} and cs.whatsapp_lid_map(ALICE_SCOPE)[LID] == other
     # His own assignment stays first.
     cfg["whatsapp_config"]["lid_to_e164_by_scope"] = {BOB_SCOPE: {third: CONTACT}}
     assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE) is False
     assert cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == third
 
 
+@pytest.fixture
+def bob_turns_admin(cfg, monkeypatch):
+    """A function that makes Bob an admin (or, with False, an ordinary account again)."""
+    role = {"admin": False}
+    monkeypatch.setattr("vaf.core.config.is_admin_account", lambda scope: scope == ADMIN_SCOPE or role["admin"])
+    monkeypatch.setattr(routes, "caller_is_admin", lambda request: request.state.user["user_scope_id"] == ADMIN_SCOPE
+                        or (request.state.user["user_scope_id"] == BOB_SCOPE and role["admin"]))
+    return lambda now=True: role.update(admin=now)
+
+
+@pytest.mark.parametrize("before", [1, 2], ids=["two_lids", "three_lids"])
+def test_the_earlier_lids_stay_in_the_chat_when_an_account_becomes_an_admin(cfg, monkeypatch, bob_turns_admin, before):
+    """Messages stand under the LID they came from. The chat keeps every one of them, a send goes
+    to the newest, and the pairs of the ordinary account act on nobody else. MUTATIONS: `and v !=
+    number` back in `kept`; no pair bound behind them; the older ones moved to the shared map; the
+    order not compared; each red."""
+    saves = []
+    real = Config.save
+    monkeypatch.setattr(Config, "save", classmethod(lambda cls, c: (saves.append(1), real(c))[1]))
+    old = [f"11100011122233{i}@lid" for i in range(before)]
+    new = "999000111222333@lid"
+    for lid in old:
+        contacts_store.learn_whatsapp_lid(lid, CONTACT, BOB_SCOPE)
+        store.append_message("bob", lid, f"from {lid}", direction="in", message_id=lid, user_scope_id=BOB_SCOPE)
+    bob_turns_admin()
+
+    def holds(newest):
+        assert set(contacts_store.whatsapp_chat_keys(CONTACT, BOB_SCOPE)) == {CONTACT, *old, new}
+        assert contacts_store.whatsapp_send_jid(CONTACT, BOB_SCOPE) == newest
+        assert contacts_store.whatsapp_send_jid(CONTACT, ALICE_SCOPE) == newest
+        assert {r["body"] for r in store.get_chat_messages("bob", CONTACT, user_scope_id=BOB_SCOPE)} == {
+            f"from {lid}" for lid in old}
+        saves.clear()
+        assert contacts_store.learn_whatsapp_lid(newest, CONTACT, BOB_SCOPE) is False and saves == []
+
+    assert contacts_store.learn_whatsapp_lid(new, CONTACT, BOB_SCOPE) is True and saves.pop() == 1
+    assert cfg["whatsapp_config"]["lid_to_e164"] == {new: CONTACT}
+    holds(new)
+    # WhatsApp names an older one again, then the new one: each is the newest at once.
+    for lid in (old[0], new, old[0]):
+        assert contacts_store.learn_whatsapp_lid(lid, CONTACT, BOB_SCOPE) is True
+        holds(lid)
+    assert set(cfg["whatsapp_config"]["lid_to_e164"]) == {old[0], new}, "only what an admin heard"
+
+
+def test_an_admins_assignment_acts_on_its_own_lane_too(cfg, bob_turns_admin):
+    """What Bob's phone said and what he assigned before he became an admin outranks the shared
+    map on his lane: an assignment he makes now went to every account but his own. MUTATION: write
+    the shared map only; go through what he heard but not through what he assigned - red."""
+    first, second, other = "111000111222330@lid", "111000111222331@lid", "+491700000077"
+    contacts_store.learn_whatsapp_lid(first, CONTACT, BOB_SCOPE)
+    contacts_store.learn_whatsapp_lid(LID, CONTACT, BOB_SCOPE)
+    _assign(BOB, lid=second, phone=CONTACT)
+    bob_turns_admin()
+    _assign(BOB, lid=LID, phone=other)
+    assert contacts_store.whatsapp_lid_map(BOB_SCOPE)[LID] == contacts_store.whatsapp_lid_map(ALICE_SCOPE)[LID] == other
+    _assign(BOB, lid=OTHER_LID, phone=CONTACT)
+    assert contacts_store.whatsapp_send_jid(CONTACT, BOB_SCOPE) == OTHER_LID
+    assert set(contacts_store.whatsapp_chat_keys(CONTACT, BOB_SCOPE)) == {CONTACT, first, second, OTHER_LID}
+    assert contacts_store.whatsapp_chat_keys(CONTACT, ALICE_SCOPE) == [CONTACT, OTHER_LID]
+
+
+def _lid_sequences(cfg, bob_turns_admin, draws, seed=9070):
+    """Random sequences of what Bob hears, what he assigns and what his role is. The oracle is two
+    ordered maps, his assignments before everything else he was told. No LID of a number is lost
+    to him, the send picks the newest, and Alice sees only what he said as an admin."""
+    rng = random.Random(seed)
+    lids = [f"55500011122200{i}@lid" for i in range(6)]
+    numbers = [f"+49170000010{i}" for i in range(3)]
+    for draw in range(draws):
+        cfg["whatsapp_config"] = {}
+        admin, heard, assigned, shared = False, {}, {}, {}
+        bob_turns_admin(False)
+        for step in range(rng.randint(3, 25)):
+            lid, number, what = rng.choice(lids), rng.choice(numbers), rng.random()
+            if what < 0.2:
+                admin = not admin
+                bob_turns_admin(admin)
+                continue
+            if what < 0.75:
+                contacts_store.learn_whatsapp_lid(lid, number, BOB_SCOPE)
+                told = [heard]
+            else:
+                _assign(BOB, lid=lid, phone=number)
+                told = [heard, assigned] if admin else [assigned]
+                if admin:
+                    assigned.pop(lid, None)
+                    if number not in assigned.values():
+                        told = [heard]
+            for pairs in told + ([shared] if admin else []):
+                pairs.pop(lid, None)
+                pairs[lid] = number
+            where = (seed, draw, step)
+            merged = {**heard, **assigned}
+            assert contacts_store.whatsapp_lid_map(BOB_SCOPE) == merged, where
+            assert contacts_store.whatsapp_lid_map(ALICE_SCOPE) == shared, where
+            for n in numbers:
+                newest = [k for k, v in assigned.items() if v == n] or [
+                    k for k, v in heard.items() if v == n and k not in assigned]
+                want = newest[-1] if newest else f"{n[1:]}@s.whatsapp.net"
+                assert contacts_store.whatsapp_send_jid(n, BOB_SCOPE) == want, where
+            if admin or what < 0.75:
+                assert contacts_store.learn_whatsapp_lid(lid, number, BOB_SCOPE) is False, where
+
+
+def test_fuzz_no_lid_is_lost_and_the_newest_one_receives(cfg, bob_turns_admin):
+    _lid_sequences(cfg, bob_turns_admin, 200)
+
+
 def test_a_pair_that_is_known_writes_nothing(cfg, monkeypatch):
-    """One message from a LID after the other: the config is written once. MUTATION: no `known`
-    check before the write - red."""
+    """One message from a LID after the other: the config is written once, and a pair that is known
+    does not take the lock every other writer needs. MUTATION: no check for the newest before the
+    write; or only behind the lock - red."""
     saves = []
     real = Config.save
     monkeypatch.setattr(Config, "save", classmethod(lambda cls, c: (saves.append(1), real(c))[1]))
@@ -690,6 +802,11 @@ def test_a_pair_that_is_known_writes_nothing(cfg, monkeypatch):
         learn = lambda lid: contacts_store.learn_whatsapp_lid(lid, CONTACT if scope == ALICE_SCOPE else ADMIN_PHONE, scope)
         assert [learn(CONTACT_LID), learn(CONTACT_LID), learn(OTHER_LID), learn(CONTACT_LID)] == [True, False, True, True]
         assert len(saves) == 3
+        locks = []
+        real_lock = Config._locked
+        with monkeypatch.context() as m:
+            m.setattr(Config, "_locked", classmethod(lambda cls: (locks.append(1), real_lock())[1]))
+            assert learn(CONTACT_LID) is False and locks == []
     # Nor does a pair the shared map already says, for an account that is not an admin.
     assert contacts_store.learn_whatsapp_lid(OTHER_LID, ADMIN_PHONE, BOB_SCOPE) is True
     assert contacts_store.learn_whatsapp_lid(CONTACT_LID, ADMIN_PHONE, ALICE_SCOPE) is True

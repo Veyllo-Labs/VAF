@@ -1625,7 +1625,7 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
     The LID must be digits and ``@lid``, the number 7 to 15 digits in the form every send
     uses (`whatsapp_store_key`), and the two must differ: a LID whose digits are the number's
     is not a LID (the bridge refuses to learn one too)."""
-    from vaf.core.contacts_store import bind_whatsapp_lid, whatsapp_store_key
+    from vaf.core.contacts_store import bind_whatsapp_lid, share_whatsapp_lid, whatsapp_store_key
     from vaf.core.shown_text import phone_digits
 
     lid_jid = (body.lid_jid or "").strip()
@@ -1650,7 +1650,9 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
         if scope is None:
             shared = wc.get("lid_to_e164") if isinstance(wc.get("lid_to_e164"), dict) else {}
             previous = str(shared.get(lid_jid) or "").strip()
-            wc["lid_to_e164"] = bind_whatsapp_lid(shared, lid_jid, phone)
+            # With the admin's own scope: a map of its own from before it became an admin outranks
+            # the shared one on its lane, and would keep the old answer there.
+            wc = share_whatsapp_lid(wc, lid_jid, phone, who.get("user_scope_id"), assigned=True)
         else:
             by_scope = dict(wc.get("lid_to_e164_by_scope") or {}) if isinstance(wc.get("lid_to_e164_by_scope"), dict) else {}
             own = dict(by_scope.get(scope) or {}) if isinstance(by_scope.get(scope), dict) else {}

@@ -28,7 +28,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +37,7 @@ from typer.testing import CliRunner
 
 from test_a2a_cli import _guest, _lines, rooms  # noqa: F401 - fixture
 from test_tui_app_smoke import smoke_app  # noqa: F401 - fixture
+from timing import pilot_wait_until as _settle
 from vaf.core.terminal_text import TerminalConsole, terminal_json, terminal_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -459,16 +459,6 @@ def test_the_console_still_takes_the_rich_console_arguments():
 
 
 # ── the full-screen app ─────────────────────────────────────────────────────
-
-async def _settle(pilot, pred, timeout=30.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        await pilot.pause()
-        if pred():
-            return True
-        await asyncio.sleep(0.05)
-    return False
-
 
 def test_the_app_shows_no_control_character_in_any_widget_toast_or_overlay(smoke_app):
     """Every transcript widget, a toast and a modal, with the probe text as message, speaker,

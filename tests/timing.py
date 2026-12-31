@@ -63,6 +63,25 @@ async def async_wait_until(predicate, timeout: float = 10.0, interval: float = 0
         await _async_sleep(interval)
 
 
+async def pilot_wait_until(pilot, predicate, timeout: float = 30.0) -> bool:
+    """`async_wait_until` for a Textual app under test, with the window on top built as well.
+
+    `push_screen` puts a window on the stack at once and builds it with a later message, so
+    ``isinstance(app.screen, X)`` is true while its rows are still empty. A slow runner shows a
+    test that moment, a fast one never does."""
+    async def met() -> bool:
+        await pilot.pause()
+        stack = pilot.app.screen_stack
+        return bool(predicate()) and (not stack or stack[-1].is_mounted)
+
+    deadline = _monotonic() + timeout
+    while not await met():
+        if _monotonic() >= deadline:
+            return False
+        await _async_sleep(0.05)
+    return True
+
+
 def settle(seconds: float) -> None:
     """A fixed wait before asserting an ABSENCE (nothing more was sent). Never to order a
     presence: that is `wait_until`."""

@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from attach_harness import FakeService, Recorder
+from timing import pilot_wait_until as _settle
 
 ROOT = Path(__file__).resolve().parents[1]
 CHAT = "web_chat-attached-0001"
@@ -592,17 +593,6 @@ def _run(app, drive, size=(110, 32), limit=300):
         async with app.run_test(size=size) as pilot:
             await asyncio.wait_for(drive(pilot), limit)
     asyncio.run(_go())
-
-
-async def _settle(pilot, pred, timeout=30.0):
-    import asyncio
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        await pilot.pause()
-        if pred():
-            return True
-        await asyncio.sleep(0.05)
-    return pred()
 
 
 def _notes(app):

@@ -13,12 +13,12 @@ is the test that goes red.
 """
 import asyncio
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 
 from attach_harness import arm, press
+from timing import pilot_wait_until as _settle
 from vaf.cli.tui_app.agent_bridge import AgentBridge
 from vaf.cli.tui_app.app import TuiEvents, VafApp
 from vaf.cli.tui_app.screens import GateScreen, PaletteScreen, SettingsScreen
@@ -111,16 +111,6 @@ def smoke_app(monkeypatch, tmp_path):
     yield SimpleNamespace(app=app, bridge=bridge, resolved=resolved)
     confirmation_store.remove_confirmation_listener(_heard)
     confirmation_store.cancel_gate("sess-smoke-1")
-
-
-async def _settle(pilot, pred, timeout=30.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        await pilot.pause()
-        if pred():
-            return True
-        await asyncio.sleep(0.05)
-    return False
 
 
 async def _lane_done(pilot, bridge):

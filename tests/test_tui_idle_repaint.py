@@ -25,6 +25,7 @@ Reflows are counted on `Transcript.arrange`: every full reflow arranges each
 container once, and an idle app does no scroll-only reflow.
 """
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from textual.app import App, ComposeResult
@@ -33,9 +34,10 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from test_tui_avatar_timer import DEADLINE, _Census, _run_until
-from timing import async_wait_until
+from timing import async_wait_until, pilot_wait_until
 from vaf.cli.tui_app import widgets as W
 from vaf.cli.tui_app.app import VafApp
+from vaf.cli.tui_app.screens import ConfirmScreen
 from vaf.cli.tui_app.theme_bridge import css_variables_for
 
 REPLIES = 40
@@ -43,6 +45,7 @@ AVATAR_TICKS = 30
 SPINNER_TICKS = 30
 PULSE_TICKS = 5
 QUIET_TICKS = 15
+SETTLE_ROUNDS = 5
 ANSWER = "A short answer with a list:\n\n- one\n- two\n\nand a `code` span."
 
 
@@ -120,6 +123,12 @@ def test_idle_app_does_not_reflow_the_transcript(arranges) -> None:
             async with app.run_test(size=(140, 45)) as pilot:
                 msgs = _fill(app, REPLIES)
                 await pilot.pause()
+                for _ in range(SETTLE_ROUNDS):      # a slow runner is still laying out the replies
+                    census.reset()
+                    arranges["n"] = 0
+                    await _run_until(census, msgs[-1], QUIET_TICKS)
+                    if not arranges["n"]:
+                        break
                 census.reset()
                 arranges["n"] = 0
                 reached = await _run_until(census, msgs[-1], AVATAR_TICKS)
@@ -446,5 +455,26 @@ def test_tasks_line_set_before_mount(updates) -> None:
             updates.clear()
             line.set_tasks([row])
             assert _of(updates, line) == [], "the same board was drawn again"
+
+    asyncio.run(_drive())
+
+
+def test_the_wait_for_a_window_ends_when_it_is_built() -> None:
+    """`push_screen` puts the window on the stack before it is composed; a runner slower than
+    the pilot's pause shows a test that moment. Here the pause does not wait at all, so every
+    machine meets it. MUTATION: ask the predicate alone in `pilot_wait_until` - red."""
+    async def no_wait():
+        pass
+
+    async def _drive():
+        app = _Probe()
+        async with app.run_test(size=(140, 45)):
+            slow = SimpleNamespace(app=app, pause=no_wait)
+            window = ConfirmScreen("Switch anyway?", enter_yes=False)
+            app.push_screen(window)
+            assert app.screen is window and not str(window._keys.render())
+            assert await pilot_wait_until(slow, lambda: app.screen is window)
+            assert "n / enter / esc no" in str(window._keys.render())
+            assert not await pilot_wait_until(slow, lambda: False, timeout=0.1)
 
     asyncio.run(_drive())

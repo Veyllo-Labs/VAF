@@ -4753,10 +4753,10 @@ async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Reques
 
 class _OpenFile:
     """An open file where `FileResponse` takes a path. It is opened once per answer, and
-    Python's ``open`` takes an integer file descriptor there as well: it gets one of its own on this file, at the first byte, and closes it. A thread
-    may still ask for one while a cancelled answer closes the file, and the number of a closed
-    file is given to the next one opened: one lock keeps the two apart, and a closed file is an
-    error.
+    Python's ``open`` takes an integer file descriptor there as well: it gets one of its own on
+    this file, at the first byte, and closes it. A thread may still ask for one while a
+    cancelled answer closes the file, and the number of a closed file is given to the next one
+    opened: one lock keeps the two apart, and a closed file is an error.
 
     On Windows one ``open`` asks twice, first whether the number is a console, and closes only
     the one it gets last: a descriptor handed out is handed out again while it is open on this

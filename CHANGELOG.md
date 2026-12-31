@@ -92,6 +92,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   list is refused as source or target; give it read permission. A move to another disk that breaks off,
   for example because the disk is full, leaves the original whole and no half copy.
 - A room's shared folder stays in its place; the files and folders in it can be moved as before.
+- A coder run that only returns content answers with its file when that lies in the run's own folder. A
+  file written elsewhere is named in the summary, with its text left out.
 - `write_file` and `edit_file` keep the permissions of a file they change, for example the execute
   bit of a script.
 - Word and PowerPoint files are read in a separate process with a memory and time limit, as Excel

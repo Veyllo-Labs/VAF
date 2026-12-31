@@ -29,10 +29,13 @@ MUTATIONS, each turns the named test red:
   branch without `not _gfailed` -> test_the_guard_books_only_what_the_helper_calls_done;
 - `_project_read_path` returning the path unchanged, or not called for read_file
   -> test_a_relative_read_is_the_projects_file;
-- `_live_view_target` without its `is_safe_path` or its `jail_allows` question, or the
-  mirror opening its own spelling -> test_the_live_view_opens_only_what_the_read_screen_allows;
-- `_preview_old_lines` without its `is_safe_path` or its `jail_allows` question, or the
-  preview opening the path itself -> test_the_write_preview_never_opens_a_refused_file;
+- `_caller_text` without `user_jail`, or the mirror opening a file itself
+  -> test_the_live_view_opens_only_what_the_read_screen_allows;
+- `_caller_text` without its write screen, or the preview opening the path itself
+  -> test_the_write_preview_never_opens_a_refused_file;
+- in `_caller_text` ``open(path)`` for the judged entry; the project folder resolved again, or
+  only links left out, in `_project_walk`; ``open`` back at a finished file's return, one each
+  -> test_the_coder_shows_the_file_that_was_judged;
 - the duplicate-write shortcut without the dispatch refusal in front of it
   -> test_the_duplicate_write_shortcut_asks_the_dispatch_first;
 - ReadFileTool answering a read the OS refused with the bare exception text again, or
@@ -47,9 +50,9 @@ MUTATIONS, each turns the named test red:
   `.startswith("error")`, `and not is_error_result` dropped from the mirror, or the refusal
   cause line dropped from the stop message -> test_the_loop_books_through_the_one_classifier;
 - the old guard comment restored -> test_the_guard_comment_no_longer_claims_refusals_stay_out;
-- `_identical_rewrite` without its `is_safe_path` question
+- `_caller_text` without its write screen
   -> test_identical_rewrite_never_answers_for_a_refused_path;
-- without its `jail_allows` question
+- without `user_jail`
   -> test_identical_rewrite_never_opens_a_file_outside_the_jail;
 - `scope`/`role` given defaults, or the call site without them
   -> test_identical_rewrite_takes_the_caller_by_keyword.
@@ -115,6 +118,18 @@ def world(tmp_path, monkeypatch):
     yield w
     set_account_allowlist_resolver(None)
     fs._shared_room_roots_cache.clear()
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """The path of every file that is opened, by `open` or for a judged entry."""
+    from vaf.core import path_jail
+    seen, real_open, real_judged = [], builtins.open, path_jail.open_for_read
+    monkeypatch.setattr(builtins, "open", lambda file, *a, **k: (
+        seen.append(os.path.abspath(str(file))), real_open(file, *a, **k))[1])
+    monkeypatch.setattr(path_jail, "open_for_read", lambda file, **k: (
+        seen.append(os.path.abspath(str(file))), real_judged(file, **k))[1])
+    return seen
 
 
 def _failed(world, name, result):
@@ -268,24 +283,15 @@ def test_identical_rewrite_never_answers_for_a_refused_path(world):
                               scope=None, role=None) == str(p / "index.html")
 
 
-def test_identical_rewrite_never_opens_a_file_outside_the_jail(world, monkeypatch):
+def test_identical_rewrite_never_opens_a_file_outside_the_jail(world, opened):
     from vaf.tools.coder import _identical_rewrite
     target = str(world.b_proj / "secret.txt")
-    opened = []
-    real_open = builtins.open
-
-    def recording_open(file, *a, **k):
-        if os.path.abspath(str(file)) == target:
-            opened.append(file)
-        return real_open(file, *a, **k)
-
-    monkeypatch.setattr(builtins, "open", recording_open)
     assert _identical_rewrite(target, "B-SECRET", str(world.proj), scope=A, role="user") is None
-    assert opened == [], opened
+    assert target not in opened, opened
     # Without an account (a direct consumer) the jail does not apply, so the file is read.
     assert _identical_rewrite(target, "B-SECRET", str(world.proj),
                               scope=None, role=None) == target
-    assert opened, "the unjailed caller should have read the file"
+    assert target in opened, "the unjailed caller should have read the file"
 
 
 def test_identical_rewrite_takes_the_caller_by_keyword():
@@ -438,33 +444,28 @@ def test_the_live_view_opens_only_what_the_read_screen_allows(linked):
                               (str(p / "notes.txt"), None, None),
                               (str(w.b_proj / "secret.txt"), A, "user")):
         assert _live_view_target(path, scope=scope, role=role) is None, path
-    assert _live_view_target(str(p / "index.html"), scope=A, role="user") == str(p / "index.html")
-    assert _live_view_target(str(w.b_proj / "secret.txt"), scope=None, role=None) == str(
-        w.b_proj / "secret.txt")
+    assert _live_view_target(str(p / "index.html"), scope=A, role="user") == (
+        "index.html", "<p>old</p>\n")
+    assert _live_view_target(str(w.b_proj / "secret.txt"), scope=None, role=None) == (
+        "secret.txt", "B-SECRET\n")
     src = _run_source()
     mirror = src[src.index('if fn_name == "read_file" and not is_error_result:'):
                  src.index("# Track created files")]
     assert "_live_view_target(" in mirror
-    assert "os.path.join(base_dir" not in mirror
+    assert "open(" not in mirror and "os.path.join(base_dir" not in mirror
 
 
-def test_the_write_preview_never_opens_a_refused_file(world, monkeypatch):
+def test_the_write_preview_never_opens_a_refused_file(world, opened):
     from vaf.tools.coder import _preview_old_lines
     p = world.proj
     refused = {str(p / ".env"), str(world.b_proj / "secret.txt"), str(p / ".vaf" / "codex.md")}
-    opened = []
-    real_open = builtins.open
-
-    def recording_open(file, *a, **k):
-        if os.path.abspath(str(file)) in refused:
-            opened.append(file)
-        return real_open(file, *a, **k)
-
-    monkeypatch.setattr(builtins, "open", recording_open)
     assert _preview_old_lines(str(p / ".env"), scope=None, role=None) is None
     assert _preview_old_lines(str(p / ".vaf" / "codex.md"), scope=None, role=None) is None
     assert _preview_old_lines(str(world.b_proj / "secret.txt"), scope=A, role="user") is None
-    assert opened == [], opened
+    assert not refused & set(opened), opened
+    (p / "lines.txt").write_bytes("a\x0bb\u2028c\r\nd".encode())
+    assert _preview_old_lines(str(p / "lines.txt"), scope=A, role="user") == [
+        "a\x0bb\u2028c\n", "d"]
     assert _preview_old_lines(str(p / "index.html"), scope=A, role="user") == ["<p>old</p>\n"]
     assert _preview_old_lines(str(p / "new.html"), scope=None, role=None) is None
     src = _run_source()
@@ -472,6 +473,132 @@ def test_the_write_preview_never_opens_a_refused_file(world, monkeypatch):
     block = src[start:src.index("tui.set_code_preview(fname, preview_content", start)]
     assert "_preview_old_lines(path, scope=caller_scope" in block
     assert "open(" not in block
+
+
+def _shown_text(look, proj, scope, role):
+    from vaf.tools import coder
+    page, caller = str(proj / "index.html"), {"scope": scope, "role": role}
+    if look == "live view":
+        return coder._live_view_target(page, **caller)
+    if look == "preview":
+        return coder._preview_old_lines(page, **caller)
+    if look == "same content":
+        return coder._identical_rewrite(page, "B-SECRET", str(proj), **caller)
+    if look == "orientation":
+        return coder._build_orientation_summary(str(proj))
+    if look == "file list":
+        return [f.real for f in coder._project_files(str(proj))]
+    try:
+        return coder._read_project_text(str(proj), page if look == "finished file" else "README.md",
+                                        errors="strict")
+    except (OSError, ValueError):
+        return None
+
+
+ONE_FILE, IN_THE_PROJECT = (("live view", "preview", "same content"),
+                            ("orientation", "file list", "project text", "finished file"))
+
+
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("replaced", ["folder", "file"])
+@pytest.mark.parametrize("look", ONE_FILE + IN_THE_PROJECT)
+def test_the_coder_shows_the_file_that_was_judged(world, monkeypatch, look, replaced, role):
+    """The project folder, or the file, leads to another account's by the time it is read: right
+    after the judgement for one file, during the run for a look at the project."""
+    from vaf.core import path_jail
+    for name in ("index.html", "README.md", "B-NAME.md"):
+        (world.b_proj / name).write_text("B-SECRET", encoding="utf-8")
+    (world.proj / "README.md").write_text("mine", encoding="utf-8")
+    before = _shown_text(look, world.proj, A, role)
+    assert before or look == "same content"
+
+    def swap():
+        names = [world.proj] if replaced == "folder" else [
+            world.proj / "index.html", world.proj / "README.md"]
+        for path in names:
+            if not path.is_symlink():
+                path.rename(path.with_name(path.name + "-old"))
+                try:
+                    path.symlink_to(world.b_proj if path == world.proj else world.b_proj / path.name)
+                except (OSError, NotImplementedError):
+                    pytest.skip("symbolic links are not available here")
+    if look in ONE_FILE:
+        real = path_jail.JudgedEntry.open
+        monkeypatch.setattr(path_jail.JudgedEntry, "open", lambda self: (swap(), real(self))[1])
+    else:
+        swap()
+    shown = _shown_text(look, world.proj, A, role)
+    assert (world.proj if replaced == "folder" else world.proj / "index.html").is_symlink()
+    assert "B-SECRET" not in str(shown) and "B-NAME" not in str(shown)
+    assert str(world.b_proj) not in str(shown)
+    if look in ONE_FILE:
+        assert shown is None
+
+
+def test_a_file_that_may_only_be_read_is_no_file_to_write(world, monkeypatch):
+    """The home folder's configuration is read and not written by the file tools, so the live view
+    shows it and the two looks before a write do not, also when it was behind the name only while
+    the file was judged. MUTATION, one each - red: no write screen; none for the judged file."""
+    from vaf.tools import coder
+    rc, page = world.home / ".bashrc", world.proj / "index.html"
+    rc.write_text("alias x=y\n", encoding="utf-8")
+    nobody = {"scope": None, "role": None}
+    assert coder._live_view_target(str(rc), **nobody) == (".bashrc", "alias x=y\n")
+    assert coder._preview_old_lines(str(rc), **nobody) is None
+    assert coder._identical_rewrite(str(rc), "alias x=y", str(world.proj), **nobody) is None
+
+    page.unlink()
+    try:
+        page.symlink_to(rc)
+    except (OSError, NotImplementedError):
+        return
+    real = fs.walk_allowed
+
+    def judged_then_ordinary(path, **how):
+        walk = real(path, **how)
+        entry = walk.start()
+        page.unlink()
+        page.write_text("mine", encoding="utf-8")
+        walk.start = lambda: entry
+        return walk
+    monkeypatch.setattr(fs, "walk_allowed", judged_then_ordinary)
+    assert coder._preview_old_lines(str(page), **nobody) is None
+
+
+def test_a_mark_at_the_start_of_a_file_is_no_other_content(world):
+    from vaf.tools.coder import _identical_rewrite
+    page = world.proj / "index.html"
+    page.write_bytes(b"\xef\xbb\xbf<p>old</p>\n")
+    assert _identical_rewrite("index.html", "<p>old</p>", str(world.proj), scope=A,
+                              role="user") == str(page)
+
+
+def test_a_look_at_the_project_reads_what_lies_in_it(world):
+    """A full path in the project, a folder in it, and a link that stays in it count; a file that is
+    no text is no finished text."""
+    from vaf.tools import coder
+    p = world.proj
+    (p / "sub").mkdir()
+    (p / "sub" / "a.txt").write_text("a", encoding="utf-8")
+    (p / "raw").write_bytes(b"\xff\xfe\x00")
+    for rel in ("sub/a.txt", str(p / "sub" / "a.txt")):
+        assert coder._read_project_text(str(p), rel) == "a"
+    with pytest.raises(ValueError):
+        coder._read_project_text(str(p), str(world.b_proj / "secret.txt"))
+    with pytest.raises(UnicodeDecodeError):
+        coder._read_project_text(str(p), "raw", errors="strict")
+    try:
+        (p / "again.txt").symlink_to(p / "sub" / "a.txt")
+    except (OSError, NotImplementedError):
+        return
+    assert coder._read_project_text(str(p), "again.txt") == "a"
+
+
+def test_a_finished_file_is_returned_as_a_file_of_the_project():
+    """Three places of the run answer with a content-only run's file."""
+    src = _run_source()
+    assert src.count('content = _read_project_text(base_dir, main_file, errors="strict")') == 3
+    assert "open(full_path" not in src
 
 
 def test_the_duplicate_write_shortcut_asks_the_dispatch_first(world):
@@ -534,7 +661,8 @@ def test_the_live_view_shows_only_small_text_files(world):
     assert _live_view_target(str(big), scope=None, role=None) is None
     fits = p / "fits.txt"
     fits.write_bytes(b"a" * _LIVE_VIEW_MAX_BYTES)
-    assert _live_view_target(str(fits), scope=None, role=None) == str(fits)
+    assert _live_view_target(str(fits), scope=None, role=None) == (
+        "fits.txt", "a" * _LIVE_VIEW_MAX_BYTES)
     picture = p / "logo.png"
     picture.write_bytes(b"\x89PNG\r\n\x1a\n")
     assert _live_view_target(str(picture), scope=None, role=None) is None

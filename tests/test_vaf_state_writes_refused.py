@@ -290,8 +290,6 @@ READ_ONLY_CALLERS = {
     ("vaf/core/project_context.py", "_own_file", "True"):
         "where a VAF.md that is a link leads, whose text goes into the prompt",
     ("vaf/tools/codesearch.py", "CodeSearchTool.run", "True"): "searches",
-    ("vaf/tools/coder.py", "_live_view_target", "True"):
-        "the live editor shows a file the read tool just read",
     ("vaf/tools/environments.py", "SandboxTransferTool.run", "action == 'copy_in'"):
         "copy_in reads host_path, copy_out writes it",
     ("vaf/tools/filesystem.py", "FinderTool.run", "True"): "finds files",

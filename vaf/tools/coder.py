@@ -24,7 +24,7 @@ import threading
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Optional, List, Dict, Any, NamedTuple
+from typing import Optional, List, Dict, Any, NamedTuple, Tuple
 from dataclasses import asdict
 
 from vaf.core import agent_events
@@ -309,15 +309,19 @@ _RECONNECT_BUDGET = 90.0
 _LLM_READ_TIMEOUT = 300
 
 
-def _project_walk(base_dir: str, **how):
+def _project_walk(base_dir: str, *, within: Optional[str] = None, **how):
     """`walk_allowed` over a coder project, for what VAF itself looks at in one: nothing a file
-    tool would refuse, and no link that leads out of the project. Its code can create such a
-    link, and what is read here goes into a prompt."""
+    tool would refuse, and nothing that lies outside the project. Its code can create a link that
+    leads out, and what is read here goes into a prompt.
+
+    The project is the REAL path the run started with (`_settled`), compared as text and never
+    resolved again: a project folder that is a link by now, or one on the way to it, has nothing
+    of this project in it. ``within`` is that path when ``base_dir`` lies inside the project."""
     from vaf.tools.filesystem import walk_allowed
-    base = os.path.realpath(base_dir)
+    base = os.path.abspath(within or base_dir)
     for here, dirs, files in walk_allowed(str(base_dir), **how):
         for entries in (dirs, files):
-            entries[:] = [e for e in entries if not e.is_link or _lies_in(e.real, base)]
+            entries[:] = [e for e in entries if _lies_in(e.real, base)]
         yield here, dirs, files
 
 
@@ -332,15 +336,15 @@ def _project_files(base_dir: str) -> list:
     return []
 
 
-def _read_project_text(base_dir: str, rel: str, chars: int = -1) -> str:
-    """The first ``chars`` characters of one project file, judged like `_project_walk`."""
+def _read_project_text(base_dir: str, rel: str, chars: int = -1, *, errors: str = "replace") -> str:
+    """The first ``chars`` characters of one project file, judged like `_project_walk`. ``rel`` may
+    be a full path too, as long as the file lies in the project."""
     import io
     from vaf.core.path_jail import PathEscape
-    for _here, _dirs, files in _project_walk(os.path.join(base_dir, rel)):
+    for _here, _dirs, files in _project_walk(os.path.join(base_dir, rel), within=base_dir):
         for entry in files:
-            if _lies_in(entry.real, os.path.realpath(base_dir)):
-                with io.TextIOWrapper(entry.open(), encoding="utf-8", errors="replace") as fh:
-                    return fh.read(chars)
+            with io.TextIOWrapper(entry.open(), encoding="utf-8", errors=errors) as fh:
+                return fh.read(chars)
     raise PathEscape(f"{rel} is not a file of this project")
 
 
@@ -3405,49 +3409,55 @@ _LIVE_VIEW_BINARY_SUFFIXES = frozenset({
 _LIVE_VIEW_MAX_BYTES = 400_000
 
 
-def _live_view_target(path: str, *, scope, role) -> Optional[str]:
-    """The file the live editor may show after a successful read of ``path``, or None.
+def _caller_text(path: str, *, scope, role, mode: str, encoding: str = "utf-8",
+                 errors: str = "strict", limit: Optional[int] = None) -> Optional[str]:
+    """The text of ``path`` when this caller's own file tools would open it, or None.
 
-    The mirror opens the file with the process's own rights, after the tool, so it asks the
-    same questions the read tool asked: the read screen (`is_safe_path(read_only=True)`,
-    which resolves aliases and ``~`` the way the tool does) and the caller's jail in read
-    mode, and it opens the path that screen answered, never a spelling of its own. A text
-    file of at most `_LIVE_VIEW_MAX_BYTES`."""
-    from vaf.tools.filesystem import is_safe_path, jail_allows
+    The loop looks at files outside a tool, with the process's own rights. So it asks what the
+    tools ask, in the caller's file jail: the read screen (`walk_allowed`), whose answer names the
+    file without a link, and with ``mode="write"`` the write screen for that file too. That one is
+    opened; when it or its folder is a link by then, it is refused and not followed. ``limit`` is
+    the most bytes the file may have, measured on the open file. Any refusal or error is None."""
+    import io
+    from vaf.tools.filesystem import is_safe_path, user_jail, walk_allowed
     try:
-        ok, res = is_safe_path(str(path or ""), read_only=True)
-        if not ok or not path:
-            return None
-        if not jail_allows(res, user_scope_id=scope, user_role=role, mode="read"):
-            return None
-        if os.path.splitext(res)[1].lower() in _LIVE_VIEW_BINARY_SUFFIXES:
-            return None
-        if not os.path.isfile(res) or os.path.getsize(res) > _LIVE_VIEW_MAX_BYTES:
-            return None
-        return res
+        with user_jail(scope, role, mode=mode):
+            entry = walk_allowed(path).start()
+            if not entry.is_file:
+                return None
+            if mode == "write" and not (is_safe_path(path)[0] and is_safe_path(entry.real)[0]):
+                return None
+            with io.TextIOWrapper(entry.open(), encoding=encoding, errors=errors) as f:
+                if limit is not None and os.fstat(f.fileno()).st_size > limit:
+                    return None
+                return f.read()
     except Exception:
         return None
+
+
+def _live_view_target(path: str, *, scope, role) -> Optional[Tuple[str, str]]:
+    """``(name, text)`` the live editor may show after a successful read of ``path``, or None: a
+    text file of at most `_LIVE_VIEW_MAX_BYTES` that the caller may read (`_caller_text`). The
+    mirror gets the text and opens nothing itself."""
+    name = os.path.basename(str(path or ""))
+    if not name or os.path.splitext(name)[1].lower() in _LIVE_VIEW_BINARY_SUFFIXES:
+        return None
+    text = _caller_text(str(path), scope=scope, role=role, mode="read", errors="replace",
+                        limit=_LIVE_VIEW_MAX_BYTES)
+    return None if text is None else (name, text)
 
 
 def _preview_old_lines(path: str, *, scope, role) -> Optional[List[str]]:
     """The current lines of ``path`` for the write preview's diff, or None (a new file, an
     unreadable one, or one the write would be refused for).
 
-    The preview runs before the write tool and opens the file with the process's own rights,
-    so it asks the write screen (`is_safe_path`) and the caller's jail in write mode first: a
+    The preview runs before the write tool, so it asks the write's questions (`_caller_text`): a
     file the write is refused for (a project's .env, VAF's own data, another account's file)
     is never opened for a diff."""
-    from vaf.tools.filesystem import is_safe_path, jail_allows
-    try:
-        ok, res = is_safe_path(str(path or ""))
-        if not ok or not jail_allows(res, user_scope_id=scope, user_role=role, mode="write"):
-            return None
-        if not os.path.isfile(res):
-            return None
-        with open(res, 'r', encoding='utf-8') as f:
-            return f.readlines()
-    except Exception:
-        return None
+    import io
+    text = _caller_text(str(path or ""), scope=scope, role=role, mode="write") if path else None
+    # Not `splitlines`, which also splits at characters that end no line in a file.
+    return None if text is None else io.StringIO(text).readlines()
 
 
 def _identical_rewrite(path: str, content: str, base_dir: str, *, scope, role) -> Optional[str]:
@@ -3456,28 +3466,17 @@ def _identical_rewrite(path: str, content: str, base_dir: str, *, scope, role) -
 
     A share or device path is answered None from its text, with no disk call: the write then
     continues to the dispatch, where `_remote_path_refusal` answers it. A path the file
-    tools' screen or the caller's jail refuses is answered None before the file is opened:
-    "identical" would record it as written and confirm a guessed content of a file the
+    tools' screen or the caller's jail refuses is answered None before the file is opened
+    (`_caller_text`): "identical" would record it as written and confirm a guessed content of a file the
     caller may not touch; the dispatch then answers the refusal. ``scope`` and ``role`` have
     no defaults, so a forgotten identity cannot mean "no jail"."""
     from vaf.core.path_jail import is_remote_path
     if is_remote_path(str(path or "")):
         return None
     full_path = path if os.path.isabs(path) else os.path.join(base_dir, path)
-    from vaf.tools.filesystem import is_safe_path, jail_allows
-    try:
-        if not is_safe_path(full_path)[0]:
-            return None
-        if not jail_allows(full_path, user_scope_id=scope, user_role=role, mode="write"):
-            return None
-    except Exception:
-        return None
-    try:
-        if not os.path.exists(full_path):
-            return None
-        with open(full_path, 'r', encoding='utf-8-sig') as f:  # Handle BOM
-            existing_content = f.read()
-    except (OSError, ValueError):
+    existing_content = _caller_text(full_path, scope=scope, role=role, mode="write",
+                                    encoding="utf-8-sig")       # a BOM is no content
+    if existing_content is None:
         return None
     return full_path if content.strip() == existing_content.strip() else None
 
@@ -9218,14 +9217,11 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                         
                         if main_file:
                             try:
-                                full_path = main_file if os.path.isabs(main_file) else os.path.join(base_dir, main_file)
-                                if os.path.exists(full_path):
-                                    with open(full_path, 'r', encoding='utf-8') as f:
-                                        content = f.read()
-                                    # Clean up ONLY a real CONTENT_ONLY temp dir (an
-                                    # injected project_path is the user's workspace!)
-                                    _cleanup_content_only_dir(base_dir)
-                                    return content
+                                content = _read_project_text(base_dir, main_file, errors="strict")
+                                # Clean up ONLY a real CONTENT_ONLY temp dir (an
+                                # injected project_path is the user's workspace!)
+                                _cleanup_content_only_dir(base_dir)
+                                return content
                             except Exception:
                                 pass  # Fallback to summary
                     
@@ -9922,14 +9918,11 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
 
                                 if main_file:
                                     try:
-                                        full_path = main_file if os.path.isabs(main_file) else os.path.join(base_dir, main_file)
-                                        if os.path.exists(full_path):
-                                            with open(full_path, 'r', encoding='utf-8') as f:
-                                                content = f.read()
-                                            # Clean up ONLY a real CONTENT_ONLY temp dir (an
-                                            # injected project_path is the user's workspace!)
-                                            _cleanup_content_only_dir(base_dir)
-                                            return content
+                                        content = _read_project_text(base_dir, main_file, errors="strict")
+                                        # Clean up ONLY a real CONTENT_ONLY temp dir (an
+                                        # injected project_path is the user's workspace!)
+                                        _cleanup_content_only_dir(base_dir)
+                                        return content
                                     except Exception:
                                         pass  # Fallback to summary
 
@@ -10823,13 +10816,12 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                         # stuck on "Waiting for code…". Text files only, size-bounded.
                         if fn_name == "read_file" and not is_error_result:
                             try:
-                                # The path the read screen and the jail answered, never a
-                                # spelling of the loop's own (_live_view_target).
-                                _rp_abs = _live_view_target(fn_args.get("path", "") or "",
-                                                            scope=caller_scope, role=caller_role)
-                                if _rp_abs:
-                                    with open(_rp_abs, "r", encoding="utf-8", errors="replace") as _rf:
-                                        _emit_live_code(os.path.basename(_rp_abs), _rf.read(), force=True)
+                                # The text comes from the file the read screen and the jail
+                                # answered for; nothing is opened here (_live_view_target).
+                                _shown = _live_view_target(fn_args.get("path", "") or "",
+                                                           scope=caller_scope, role=caller_role)
+                                if _shown:
+                                    _emit_live_code(*_shown, force=True)
                             except Exception:
                                 pass
 
@@ -11411,16 +11403,11 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                 # Read and return the content
                 if main_file:
                     try:
-                        full_path = main_file if os.path.isabs(main_file) else os.path.join(base_dir, main_file)
-                        if os.path.exists(full_path):
-                            with open(full_path, 'r', encoding='utf-8') as f:
-                                content = f.read()
-                            
-                            # Clean up ONLY a real CONTENT_ONLY temp dir (an injected
-                            # project_path is the user's per-chat workspace!)
-                            _cleanup_content_only_dir(base_dir)
-
-                            return content
+                        content = _read_project_text(base_dir, main_file, errors="strict")
+                        # Clean up ONLY a real CONTENT_ONLY temp dir (an injected
+                        # project_path is the user's per-chat workspace!)
+                        _cleanup_content_only_dir(base_dir)
+                        return content
                     except Exception as e:
                         # Fallback to summary if reading fails
                         pass

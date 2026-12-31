@@ -4310,11 +4310,14 @@ vaf.resume_account_ends()                        # once, when your application s
   folder alone that another account opens as well. Without it your directory resolver
   (`set_account_directory_resolver`) is asked, and while that answers nothing, what lies under
   the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`, with `"file"` in
-  a row when a stored file could not be read. A step that fails is in `left` and does not raise.
+  a row when a stored file could not be read, and `"entries"` (places in the settings, as
+  `github_config_by_user > alice`) when the system's keyring does not answer and may hold the keys
+  of the connections listed there. A step that fails is in `left` and does not raise.
   An account that still stands does (`AccountEndError`), and then nothing was changed: it is not
   revoked either.
 - **`resume_account_ends()`** finishes what a crash or a failed step left, and withdraws a record
-  whose account still stands. It returns how many are still unfinished. It needs the directory
+  whose account still stands once the process that began it is gone. While that process runs, the
+  account row may still go, so the record stays and counts as unfinished. It returns how many are still unfinished. It needs the directory
   resolver.
 - **`add_account_end_step(name, fn)`** adds what only your application knows, as
   `fn(user_scope_id, username, delete_data)`; `delete_data` is `False` when the data is kept.

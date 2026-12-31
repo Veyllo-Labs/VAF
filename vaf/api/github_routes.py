@@ -43,6 +43,8 @@ from vaf.github.activity import get_github_activity
 from vaf.api.oauth_session_binding import (
     enforce_callback_actor_binding,
     require_oauth_actor_in_network_mode,
+    undo_if_account_gone,
+    without_account,
 )
 
 logger = logging.getLogger("vaf.api.github")
@@ -277,6 +279,11 @@ async def oauth_callback(
         gc["accounts"] = accounts
         _save_github_config(gc, username)
 
+        def forget() -> None:
+            without_account(_get_github_config(username), account_id,
+                            lambda c: _save_github_config(c, username))
+            delete_github_credentials(account_id, username=cred_username, user_scope_id=cred_scope)
+        await undo_if_account_gone(state_scope, forget)
         return _redirect_success(account_id, redirect_base)
     except ValueError as exc:
         logger.warning("GitHub OAuth callback error: %s", exc)

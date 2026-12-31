@@ -77,8 +77,8 @@ def _back(outcome: str, server: str = "") -> RedirectResponse:
 
 @router.get("/oauth/callback")
 async def oauth_callback(request: Request, code: str = "", state: str = "", error: str = ""):
-    from vaf.api.oauth_session_binding import enforce_callback_actor_binding
-    from vaf.core.mcp_oauth import finish_sign_in, pending_owner
+    from vaf.api.oauth_session_binding import enforce_callback_actor_binding, undo_if_account_gone
+    from vaf.core.mcp_oauth import finish_sign_in, pending_owner, sign_out
     owner = pending_owner(state)
     if owner is None:
         return _back("expired")
@@ -86,6 +86,8 @@ async def oauth_callback(request: Request, code: str = "", state: str = "", erro
                             owner["user_scope_id"])
     result = await asyncio.to_thread(finish_sign_in, state, code, error)
     if result.get("ok"):
+        await undo_if_account_gone(owner["user_scope_id"], lambda: sign_out(
+            result["server"], user_scope_id=owner["user_scope_id"]))
         _load_tools_if_missing(result["server"])
     else:
         logger.info("MCP sign-in to %s did not finish: %s", result.get("server"), result.get("error"))

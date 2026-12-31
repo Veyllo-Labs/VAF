@@ -13,13 +13,13 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 from vaf.core.path_jail import describe_error
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log_always
-from vaf.core.secure_store import SecureBlobStore, keyring_available
+from vaf.core.secure_store import SecureBlobStore, keyring_available, keyring_was_used
 
 logger = logging.getLogger("vaf.core.credential_store")
 
@@ -347,26 +347,38 @@ def _identity_prefix(identity: str, by_name: bool, key: str) -> str:
 class CredentialsLeft(RuntimeError):
     """Credentials of an ended account that could not be removed. ``spaces`` are the namespaces
     ("email", "cloud", "github") whose connection lists are still needed to find them; ``file``
-    is the store that cannot be read, when that is the reason."""
+    is the store that cannot be read, when that is the reason; ``silent`` are the namespaces
+    whose keyring does not answer and may hold some."""
 
-    def __init__(self, reason: str, spaces: Set[str], file: str = ""):
+    def __init__(self, reason: str, spaces: Set[str], file: str = "",
+                 silent: FrozenSet[str] = frozenset()):
         super().__init__(reason)
         self.spaces = spaces
         self.file = file
+        self.silent = silent
 
 
 def forget_identity(user_scope_id: str, username: str,
                     connected: Set[Tuple[str, FrozenSet[str]]], *,
-                    keep: List[Tuple[str, str]]) -> None:
+                    keep: List[Tuple[str, str]],
+                    in_files: Optional[Dict[str, List[str]]] = None,
+                    note: Callable[[Dict[str, List[str]]], None] = lambda _keys: None) -> None:
     """Remove every credential stored for one account that ends (`vaf.core.account_end`): the
     keys with its scope and, when `username` is not empty, the older ones with its name.
     ``connected`` are its connections, as (namespace, the ids of one): an encrypted store can be
     searched, an operating system's keyring only be asked for a key. ``keep`` are the accounts
     that stand, as (scope, name): a key that is as much one of theirs stays.
 
+    A run can end between the keys and the lists that name them, and the next one must be able
+    to tell a connection whose key this removed from one whose key was never in a file. So
+    ``note`` gets every key found in a file, per namespace, before the first is removed (what it
+    raises, this raises, with nothing removed), and ``in_files`` is what an earlier run noted.
+
     Raises `CredentialsLeft` when a store cannot be read, a keyring entry is still there
-    afterwards, or a connection has its key in no store while no keyring answers; what could be
-    removed is removed either way."""
+    afterwards, or no keyring answers and one may hold the key of a listed connection: its key
+    was in no file, or this installation has had a keyring (`secure_store.keyring_was_used`),
+    where an older key can lie beside the one in the file. What could be removed is removed
+    either way."""
     from vaf.cloud import credential_cloud
     from vaf.core import user_secrets
     from vaf.github import credential_github
@@ -381,26 +393,38 @@ def forget_identity(user_scope_id: str, username: str,
         return bool(mine) and all(owned_by(s, n, key) < mine for s, n in keep)
 
     errors: List[CredentialsLeft] = []
-    in_file: Dict[str, Set[str]] = {}
+    found: Dict[str, List[str]] = {}
 
     def unreadable(space: str, path: Path, e: BaseException) -> None:
         # With the file's name: creating an account waits until somebody looks at that file.
         reason = describe_error(e) or "it cannot be decrypted"
         errors.append(CredentialsLeft(f"{path.name}: {reason}", {space}, path.name))
 
-    for space, store in (("email", _store()), ("cloud", credential_cloud._store()),
-                         ("secret", user_secrets._store())):
+    def forget_in(store: SecureBlobStore) -> Callable[[List[str]], Any]:
+        return lambda keys: store.update(lambda d: [d.pop(k, None) for k in keys], strict=True)
+
+    # Per namespace: the file, how to find the keys in it, how to drop them.
+    files: Dict[str, Tuple[Path, Callable[[], List[str]], Callable[[List[str]], Any]]] = {
+        space: (store.enc_path, lambda s=store: [k for k in s.load_strict() if ends(k)],
+                forget_in(store))
+        for space, store in (("email", _store()), ("cloud", credential_cloud._store()),
+                             ("secret", user_secrets._store()))}
+    files["github"] = (credential_github._get_fallback_path(),
+                       lambda: credential_github.keys_in_file(ends), credential_github.forget_keys)
+    for space, (path, find, _drop) in files.items():
         try:
-            keys = [k for k in store.load_strict() if ends(k)]
-            if keys:
-                store.update(lambda d, drop=keys: [d.pop(k, None) for k in drop], strict=True)
-            in_file[space] = set(keys)
+            found[space] = find()
         except Exception as e:                                            # noqa: BLE001
-            unreadable(space, store.enc_path, e)
-    try:
-        in_file["github"] = set(credential_github.forget_keys(ends))
-    except Exception as e:                                                # noqa: BLE001
-        unreadable("github", credential_github._get_fallback_path(), e)
+            unreadable(space, path, e)
+    if any(found.values()):
+        note({space: keys for space, keys in found.items() if keys})
+    for space, keys in found.items():
+        path, _find, drop = files[space]
+        try:
+            if keys:
+                drop(keys)
+        except Exception as e:                                            # noqa: BLE001
+            unreadable(space, path, e)
 
     for space, service, providers, answers in (
             ("email", SERVICE_NAME, _EMAIL_PROVIDERS, keyring_available),
@@ -417,22 +441,28 @@ def forget_identity(user_scope_id: str, username: str,
                     for who in ({"user_scope_id": user_scope_id}, {"username": username})
                     if any(who.values()) and ends(key := build_credential_key(
                         account_id, namespace=space, provider=provider, **who))}))
+        # What an earlier run noted is tried again as well: with `ends`, because an account of
+        # this name may stand by now.
+        filed = {*found.get(space, ()), *(k for k in (in_files or {}).get(space, ()) if ends(k))}
         if answers():
             import keyring
-            for key in sorted(in_file.get(space, set()).union(*(keys for _ids, keys in listed))):
+            for key in sorted(filed.union(*(keys for _ids, keys in listed))):
                 try:
                     if keyring.get_password(service, key) is not None:
                         keyring.delete_password(service, key)
                 except Exception as e:                                    # noqa: BLE001
                     errors.append(CredentialsLeft(describe_error(e), {space}))
-        elif space in in_file and any(
-                keys and not any(k.endswith(f":{i}") for k in in_file[space] for i in spelled)
+        elif space in found and any(
+                keys and (keyring_was_used()
+                          or not any(k.endswith(f":{i}") for k in filed for i in spelled))
                 for spelled, keys in listed):
             errors.append(CredentialsLeft(
-                "the keyring of this system does not answer, and it may hold them", {space}))
+                "the keyring of this system does not answer, and it may hold them", {space},
+                silent=frozenset({space})))
     if errors:
         raise CredentialsLeft(str(errors[0]), set().union(*(e.spaces for e in errors)),
-                              next((e.file for e in errors if e.file), ""))
+                              next((e.file for e in errors if e.file), ""),
+                              frozenset().union(*(e.silent for e in errors)))
 
 
 def _mask(s: str) -> str:

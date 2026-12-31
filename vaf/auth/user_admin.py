@@ -104,12 +104,14 @@ class UserAdminError(Exception):
     code. Neither re-derives the rule.
     """
 
-    def __init__(self, code: str, message: str, http_status: int = 400, *, file: str = ""):
+    def __init__(self, code: str, message: str, http_status: int = 400, *, file: str = "",
+                 entry: str = ""):
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = http_status
         self.file = file                # the stored file that could not be read, if that is it
+        self.entry = entry              # the places in config.json that name old connections
 
 
 _RECORD_FILE = "ended_accounts.json"
@@ -131,6 +133,88 @@ def _unreadable(file: str, before: str = "") -> UserAdminError:
         "earlier account left under this user name could still be in it. Restore the file or its "
         "key from a backup, or move the file away. Everything stored in it then has to be "
         "entered again, for every account.", 500, file=file)
+
+
+_OWNERS_NAME = "This user name is reserved for this machine's owner. Choose another user name."
+_NAME_TAKEN = ("This user name is already taken; names that differ only in capitals, accents or "
+               "similar letters count as the same. Choose another user name.")
+
+
+def _name_refusal(e: Exception) -> UserAdminError:
+    """What `account_end` says about a new account's name, in the words of this module."""
+    from vaf.core.account_end import NameReserved, NameStands, NameTaken
+    if isinstance(e, NameReserved):
+        return UserAdminError("username_reserved",
+                              "This user name belongs to the kept data of a deleted account. "
+                              "Choose another user name.", 409)
+    if isinstance(e, NameStands):
+        return UserAdminError("username_reserved", _OWNERS_NAME, 409) if e.owner \
+            else UserAdminError("username_taken", _NAME_TAKEN, 409)
+    if isinstance(e, NameTaken):
+        return UserAdminError(
+            "username_taken",
+            "This user name is too close to the name of another account, or of a deleted one "
+            "whose data is kept: names that differ only in dots, spaces or other signs share "
+            "some files. Choose another user name.", 409)
+    if getattr(e, "file", ""):
+        return _unreadable(e.file)
+    if getattr(e, "entries", ()):
+        entry = ", ".join(sorted(set(e.entries)))
+        return UserAdminError(
+            "keyring_silent",
+            "The keyring of this computer does not answer, and it may still hold passwords and "
+            "sign-ins of an earlier account with this user name. Start VAF where the keyring is "
+            "unlocked and create the account again. If that keyring is gone for good, quit VAF "
+            f"and remove this entry from config.json: {entry}. Or choose another user name.", 500,
+            entry=entry)
+    return UserAdminError(
+        "login_leftover",
+        "What an earlier account left under this user name could not be set aside "
+        f"({describe_error(e)}). Choose another user name, or ask whoever runs this "
+        "server to check the folder permissions.", 500)
+
+
+class _NamesHeld:
+    """`account_end.names_held` around steps that alternate between the disk and the event loop's
+    database session. The lock belongs to a thread, so one thread takes it, runs every disk step
+    (`run`) and gives it back; the loop never waits on it. A caller that is cancelled gives it
+    back after the step that is still running."""
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from vaf.core.account_end import names_held
+        self._thread = ThreadPoolExecutor(1, thread_name_prefix="account-names")
+        self._lock = names_held()
+        self._held = False
+
+    def _take(self) -> None:
+        self._lock.__enter__()
+        self._held = True
+
+    def _give_back(self) -> None:
+        if self._held:
+            self._lock.__exit__(None, None, None)
+
+    def _close(self) -> None:
+        self._thread.submit(self._give_back)
+        self._thread.shutdown(wait=False)
+
+    async def run(self, fn, *args):
+        import asyncio
+        import contextvars
+        return await asyncio.get_running_loop().run_in_executor(
+            self._thread, contextvars.copy_context().run, fn, *args)
+
+    async def __aenter__(self) -> "_NamesHeld":
+        try:
+            await self.run(self._take)
+        except BaseException:
+            self._close()
+            raise
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        self._close()
 
 
 def validate_username(username: str) -> str:
@@ -227,8 +311,11 @@ async def create_local_user(
     refused a name `config.is_local_admin_name` holds ("admin" or the owner's name, in any
     case or Unicode form), and starts empty: what an earlier account left under its name is set
     aside before the row exists (`account_end.free_the_name`), so nothing resolves the name to
-    the new account while the old data is in place. The first admin keeps its folder: the owner
-    set up again after a lost database is the same person.
+    the new account while the old data is in place. The last look at the names, that step and the
+    commit are one: nobody else's new name or deletion comes between them, or it would look at
+    the folders without knowing this account. The password is hashed before, because that takes
+    long. The first admin keeps its folder: the owner set up again after a lost database is the
+    same person.
 
     The mirror runs AFTER the commit, which is a deliberate change from the
     order bootstrap used. Mirroring first meant a failed insert could leave the
@@ -249,37 +336,9 @@ async def create_local_user(
     if not first_admin:
         from vaf.core.config import is_local_admin_name
         if is_local_admin_name(cleaned):
-            raise UserAdminError("username_reserved",
-                                 "This user name is reserved for this machine's owner. "
-                                 "Choose another user name.", 409)
+            raise UserAdminError("username_reserved", _OWNERS_NAME, 409)
     if await username_taken(db, cleaned):
-        raise UserAdminError(
-            "username_taken",
-            "This user name is already taken; names that differ only in capitals, accents or "
-            "similar letters count as the same. Choose another user name.", 409)
-    if not first_admin:
-        import asyncio
-        from vaf.core.account_end import AccountEndError, NameReserved, NameTaken, free_the_name
-        try:
-            await asyncio.to_thread(free_the_name, cleaned, await _names_and_scopes(db))
-        except NameReserved as e:
-            raise UserAdminError("username_reserved",
-                                 "This user name belongs to the kept data of a deleted account. "
-                                 "Choose another user name.", 409) from e
-        except NameTaken as e:
-            raise UserAdminError(
-                "username_taken",
-                "This user name is too close to the name of another account, or of a deleted one "
-                "whose data is kept: names that differ only in dots, spaces or other signs share "
-                "some files. Choose another user name.", 409) from e
-        except (AccountEndError, OSError) as e:
-            if getattr(e, "file", ""):
-                raise _unreadable(e.file) from e
-            raise UserAdminError(
-                "login_leftover",
-                "What an earlier account left under this user name could not be set aside "
-                f"({describe_error(e)}). Choose another user name, or ask whoever runs this "
-                "server to check the folder permissions.", 500) from e
+        raise UserAdminError("username_taken", _NAME_TAKEN, 409)
 
     password_hash = await hash_password_async(password)
     user = LocalUser(
@@ -292,8 +351,23 @@ async def create_local_user(
         user.permissions = permissions
     if user_scope_id is not None:
         user.user_scope_id = user_scope_id
-    db.add(user)
-    await db.commit()
+    if first_admin:
+        db.add(user)
+        await db.commit()
+    else:
+        from vaf.core.account_end import AccountEndError, free_the_name
+        try:
+            async with _NamesHeld() as held:
+                # Read again: the name can have been given since. `free_the_name` compares it.
+                standing = await _names_and_scopes(db)
+                try:
+                    await held.run(free_the_name, cleaned, standing)
+                except OSError as e:
+                    raise _name_refusal(e) from e
+                db.add(user)
+                await db.commit()
+        except AccountEndError as e:
+            raise _name_refusal(e) from e
     await db.refresh(user)
 
     # Only the machine owner's password opens the terminal door; a second admin
@@ -354,14 +428,17 @@ async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]
         logger.error("The running work of a deleted account could not be stopped: %s",
                      describe_error(e))
     try:
-        accounts: Optional[List[Tuple[str, str]]] = await _names_and_scopes(db)
-    except Exception as e:                                                # noqa: BLE001
-        # `finish` asks the directory itself then; while that is silent too, only the access
-        # ends, and what lies under the name waits for the next start.
-        logger.warning("The accounts could not be read after a deletion: %s", describe_error(e))
-        accounts = None
-    try:
-        report = await asyncio.to_thread(end.finish, accounts)
+        # Read while no account can be created, so that none is missing in the list.
+        async with _NamesHeld() as held:
+            try:
+                accounts: Optional[List[Tuple[str, str]]] = await _names_and_scopes(db)
+            except Exception as e:                                        # noqa: BLE001
+                # `finish` asks the directory itself then; while that is silent too, only the
+                # access ends, and what lies under the name waits for the next start.
+                logger.warning("The accounts could not be read after a deletion: %s",
+                               describe_error(e))
+                accounts = None
+            report = await held.run(end.finish, accounts)
     except Exception as e:                                                # noqa: BLE001
         logger.error("The end of a deleted account is not finished: %s", describe_error(e))
         report = {"data": "kept", "left": [

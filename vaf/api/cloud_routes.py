@@ -46,6 +46,8 @@ from vaf.cloud.base import SYNC_FOLDER_NAME
 from vaf.api.oauth_session_binding import (
     enforce_callback_actor_binding,
     require_oauth_actor_in_network_mode,
+    undo_if_account_gone,
+    without_account,
 )
 from vaf import describe_error
 
@@ -285,6 +287,12 @@ async def oauth_callback(
         cc["accounts"] = accounts
         _save_cloud_config(cc, username)
 
+        def forget() -> None:
+            without_account(_get_cloud_config(username), account_id,
+                            lambda c: _save_cloud_config(c, username))
+            delete_cloud_credentials(account_id, provider, username=cred_username,
+                                     user_scope_id=state_scope)
+        await undo_if_account_gone(state_scope, forget)
         return _redirect_success(account_id, provider, redirect_base)
     except ValueError as exc:
         logger.warning("Cloud OAuth callback error: %s", exc)

@@ -8,7 +8,8 @@ local callback it is the only proof there is. The credentials it brings are stor
 account's name and scope, where the end of the account has just removed them.
 
 THE RULE: every callback asks whether the state's account stands before it exchanges the code,
-with the network switched on or off. No network and no real store.
+with the network switched on or off, and again when it has stored what it brought: the exchange
+takes a while. No network and no real store.
 """
 import asyncio
 import inspect
@@ -75,6 +76,69 @@ def test_a_callback_for_a_deleted_account_is_refused(callbacks, monkeypatch, whi
     with pytest.raises(HTTPException) as refused:
         _call(callbacks[which])
     assert refused.value.status_code == 403 and refused.value.detail == oauth_session_binding.ACCOUNT_GONE
+
+
+@pytest.mark.parametrize("ends", [True, False])
+@pytest.mark.parametrize("which", ["mail", "github", "cloud", "tool server"])
+def test_an_account_that_ends_during_the_exchange_keeps_nothing(callbacks, monkeypatch, tmp_path, which, ends):
+    """The end cleans up before the tokens come. Neither they nor the entry in the list of
+    connections stay; other connections do. MUTATION: do not ask again - red; ask before the entry
+    is written, or remove only one of the two - red; remove it for an account that stands - red."""
+    from vaf.cloud import credential_cloud
+    from vaf.core import credential_store
+    from vaf.core.platform import Platform
+    from vaf.github import credential_github
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    for module in (credential_store, credential_cloud):
+        monkeypatch.setattr(module, "_store_singleton", None)
+        monkeypatch.setattr(module, "keyring_available", lambda: False)
+    monkeypatch.setattr(credential_github, "_keyring_available", lambda: False)
+    other = {"account_id": "other@example.com"}
+    lists = {"mail": ("email_config_by_scope", SCOPE), "github": ("github_config_by_user", "alice"),
+             "cloud": ("cloud_config_by_user", "alice")}
+    if which in lists:
+        key, who = lists[which]
+        Config.save({**Config.load(), "local_admin_username": "olga", key: {who: {"accounts": [other]}}})
+    rows = [{"username": "alice", "user_scope_id": SCOPE, "active": True, "role": "user"}]
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: rows)
+    here, signed_out = "alice@example.com", []
+    store = {
+        "mail": lambda: credential_store.set_email_oauth_tokens(
+            here, "gmail", "t", "r", None, username="alice", user_scope_id=SCOPE),
+        "github": lambda: credential_github.set_github_oauth_tokens(
+            here, "t", username="alice", user_scope_id=SCOPE),
+        "cloud": lambda: credential_cloud.set_cloud_oauth_tokens(
+            here, "dropbox", "t", "r", None, "alice", user_scope_id=SCOPE),
+        "tool server": lambda: None}
+    stored = {
+        "mail": lambda: credential_store._store().load(), "cloud": lambda: credential_cloud._store().load(),
+        "github": credential_github._load_fallback_data, "tool server": lambda: {}}
+
+    def exchange(*_a, **_k):
+        store[which]()
+        assert which == "tool server" or len(stored[which]()) == 1
+        if ends:
+            rows[0] = {**rows[0], "username": "bob", "user_scope_id": SCOPE[:-1] + "2"}
+        return {"account_id": here, "username": "alice", "user_scope_id": SCOPE, "ok": True, "server": "s"}
+    monkeypatch.setattr(callbacks[which], "exchange_code_for_tokens", exchange, raising=False)
+    monkeypatch.setattr(mcp_oauth, "finish_sign_in", exchange)
+    monkeypatch.setattr(mcp_oauth, "sign_out", lambda server, *, user_scope_id: signed_out.append(
+        (server, user_scope_id)))
+    monkeypatch.setattr(mcp_routes, "_load_tools_if_missing", lambda server: None)
+    if ends:
+        with pytest.raises(HTTPException) as refused:
+            _call(callbacks[which])
+        assert refused.value.status_code == 403 and refused.value.detail == oauth_session_binding.ACCOUNT_GONE
+    else:
+        _call(callbacks[which])
+    if which == "tool server":
+        assert signed_out == ([("s", SCOPE)] if ends else [])
+        return
+    assert len(stored[which]()) == (0 if ends else 1)
+    listed = [a["account_id"] for a in Config.get(key)[who]["accounts"]]
+    assert listed == ["other@example.com"] + ([] if ends else [here])
 
 
 def test_every_callback_route_asks():

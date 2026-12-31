@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Optional
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request
 
@@ -45,6 +46,29 @@ def require_oauth_actor_in_network_mode(request: Request) -> dict:
     if network_on and not isinstance(user, dict):
         raise HTTPException(status_code=401, detail="Login required before starting OAuth in network mode")
     return user if isinstance(user, dict) else {}
+
+
+async def undo_if_account_gone(state_scope_id: Optional[str], forget: Callable[[], Any]) -> None:
+    """Asked again when a callback has stored everything: getting the tokens takes a while, and an
+    account that ended meanwhile was cleaned up before they came. ``forget`` removes what the
+    callback stored. An account that ends after this question takes it along itself."""
+    from vaf.core.revocation import account_stands
+    if await asyncio.to_thread(account_stands, state_scope_id):
+        return
+    try:
+        await asyncio.to_thread(forget)
+    except Exception as e:                                                # noqa: BLE001
+        logger.error("The sign-in of an account that is gone could not be removed: %s", e)
+    raise HTTPException(status_code=403, detail=ACCOUNT_GONE)
+
+
+def without_account(config: Dict[str, Any], account_id: str,
+                    save: Callable[[Dict[str, Any]], Any]) -> None:
+    """Take one connection out of a list of connections, and save it when it was there."""
+    accounts = list(config.get("accounts") or [])
+    kept = [a for a in accounts if a.get("account_id") != account_id]
+    if len(kept) != len(accounts):
+        save({**config, "accounts": kept})
 
 
 def enforce_callback_actor_binding(

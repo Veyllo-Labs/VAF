@@ -2870,12 +2870,14 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         return '';
     };
 
-    // A stored file VAF cannot read keeps it from creating or deleting an account
-    // (vaf/auth/user_admin.py _unreadable); '' for any other refusal.
-    const storeRefusal = (err: { code?: string; file?: string }): string => {
-        const values = { file: err?.file || '' };
+    // A stored file VAF cannot read, or a keyring that does not answer, keeps it from creating or
+    // deleting an account (vaf/auth/user_admin.py _unreadable, _name_refusal); '' for any other
+    // refusal.
+    const storeRefusal = (err: { code?: string; file?: string; entry?: string }): string => {
+        const values = { file: err?.file || '', entry: err?.entry || '' };
         if (err?.code === 'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', values);
         if (err?.code === 'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', values);
+        if (err?.code === 'keyring_silent') return tModals('addUser.errKeyringSilent', values);
         return '';
     };
 

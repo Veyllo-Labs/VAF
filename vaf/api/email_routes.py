@@ -27,7 +27,7 @@ from vaf.core.email_accounts import (
     save_email_config,
     test_imap_login,
 )
-from vaf.core.credential_store import get_email_credentials, set_email_imap_password
+from vaf.core.credential_store import delete_email_credentials, get_email_credentials, set_email_imap_password
 from vaf.core.email_transport import (
     _mask_account,
 )
@@ -42,6 +42,8 @@ from vaf.core.oauth_pkce import (
 from vaf.api.oauth_session_binding import (
     enforce_callback_actor_binding,
     require_oauth_actor_in_network_mode,
+    undo_if_account_gone,
+    without_account,
 )
 from vaf.network.binding import assert_safe_remote_host
 
@@ -242,6 +244,13 @@ async def oauth_callback(
         _add_account(account_id, _cfg_provider, account_id if "@" in account_id else account_id,
                      enabled=True, username=_username, user_scope_id=_user_scope_id,
                      imap_ready=True if _got_imap else None)
+
+        def forget() -> None:
+            without_account(
+                _get_email_config(_username, user_scope_id=_user_scope_id), account_id,
+                lambda c: _save_email_config(c, _username, user_scope_id=_user_scope_id))
+            delete_email_credentials(account_id, provider, _username, _user_scope_id)
+        await undo_if_account_gone(state_scope, forget)
         # account_id is the user's email (PII) → mask it in logs.
         masked_account = _mask_account(account_id) if account_id else "unknown"
         logger.info("email oauth callback: account added account_id=%s provider=%s", masked_account, provider)

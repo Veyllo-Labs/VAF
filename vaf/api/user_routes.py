@@ -684,9 +684,11 @@ _deletions: set = set()
 
 def _refusal(e: user_admin.UserAdminError) -> JSONResponse:
     """The code travels with the sentence, so the page can say it in the admin's language; with
-    the name of the stored file that could not be read, when that is the reason."""
+    the name of the stored file that could not be read, or the entry in config.json that names
+    old connections, when that is the reason."""
     return JSONResponse(status_code=e.http_status, content={
-        "detail": e.message, "code": e.code, **({"file": e.file} if e.file else {})})
+        "detail": e.message, "code": e.code, **({"file": e.file} if e.file else {}),
+        **({"entry": e.entry} if e.entry else {})})
 
 
 @router.delete("/{user_id}")

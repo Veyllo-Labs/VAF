@@ -461,15 +461,19 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   registered numbers, stored passwords and keys are removed when the account is deleted; its data
   is kept, and now also the files of its messages that were still waiting to be sent.
   Folders from earlier deletions are set aside when the name is used again.
-  A new user name has at most 50 characters and must differ from every other account's, and from a
-  deleted one's whose data is kept, in more than dots, spaces or other signs (`al.ice`, `alice`).
+  The deleted account's own name can be used again. Otherwise a new user name has at most 50
+  characters and must differ from every other account's, and from a deleted one's whose data is
+  kept, in more than dots, spaces or other signs (`al.ice`, `alice`).
   Accounts that exist keep their names. While a file of stored passwords or the list of deleted
   accounts cannot be read, no account can be created; the message names the file and what to do.
+  The same holds for one name while the computer's keyring does not answer and may still hold
+  passwords of an earlier account with it.
   A sign-in at a mail, cloud, GitHub or tool server that comes back after its account was deleted
-  or switched off is refused.
+  or switched off is refused, and nothing of it is kept when that happens while VAF gets the tokens.
   `DELETE /api/users/{id}` now also answers `data`, `left` (what could not be ended yet) and
-  `kept_id`, and a refusal carries `code`. An application built on VAF does the same with `vaf.begin_account_end`; see "When an
-  account is deleted" in `docs/EMBEDDING.md`. Restart a running VAF.
+  `kept_id`. When the end of the account cannot be written down, nothing is deleted and the answer
+  carries `code`. An application built on VAF does the same with `vaf.begin_account_end`; see "When
+  an account is deleted" in `docs/EMBEDDING.md`. Restart a running VAF.
 
 ## [0.1.0a39] - 2026-12-29
 

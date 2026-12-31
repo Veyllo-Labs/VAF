@@ -279,8 +279,10 @@ def test_deleting_an_account_revokes_it(monkeypatch, tmp_path):
     `finish` repeats it for a turn that began in between. MUTATION: delete first - red."""
     import vaf.api.user_routes as ur
     from vaf.core import account_end
+    from vaf.core.config import Config
     from vaf.core.platform import Platform
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path / "app")
     calls = _fake_user_route(monkeypatch)
     real = account_end.begin_account_end
     monkeypatch.setattr(account_end, "begin_account_end",

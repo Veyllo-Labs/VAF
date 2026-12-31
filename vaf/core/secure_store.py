@@ -331,10 +331,36 @@ def keyring_available() -> bool:
                 keyring.get_password("vaf", "__vaf_probe__")
                 keyring.delete_password("vaf", "__vaf_probe__")
                 _KEYRING_AVAILABLE = True
+                note_keyring()
             except Exception as e:
                 logger.info("Keyring unavailable, using encrypted file fallback: %s", e)
                 _KEYRING_AVAILABLE = False
         return _KEYRING_AVAILABLE
+
+
+def _keyring_note_path() -> Path:
+    from vaf.core.platform import Platform
+    return Platform.data_dir() / "keyring_used"
+
+
+def note_keyring() -> None:
+    """Remember that the keyring of this system has answered this installation once: a
+    credential may be in it, also while a file holds one of the same key (written when the
+    keyring was out of reach). The file's existence is all it says."""
+    path = _keyring_note_path()
+    try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("The keyring of this system has held credentials of VAF.\n",
+                            encoding="utf-8")
+    except OSError as e:
+        logger.warning("That the keyring answers could not be noted: %s", e)
+
+
+def keyring_was_used() -> bool:
+    """Whether the keyring has ever answered this installation (`note_keyring`). A machine
+    that never had one, a server without a desktop, says no."""
+    return _keyring_note_path().exists()
 
 
 # ---------------------------------------------------------------------------

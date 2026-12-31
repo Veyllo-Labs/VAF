@@ -2888,7 +2888,8 @@ async def _init_auth_db(spawn_retry: bool) -> None:
 async def _resume_account_ends() -> None:
     """Finish deletions of accounts that a crash cut short (vaf/core/account_end.py). Tried a
     few times: the account store can still be starting, and while it answers nothing nothing is
-    decided."""
+    decided. A try that raises (the lock is busy, the record is refused for a moment) is a try
+    like one that found nothing."""
     import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
     from vaf import resume_account_ends
     for wait in (0, 30, 120, 600):
@@ -2897,9 +2898,18 @@ async def _resume_account_ends() -> None:
             if not await asyncio.to_thread(resume_account_ends):
                 return
         except Exception as e:
-            log("WebServer", f"Unfinished account deletions not resumed: {e}")
-            return
+            log("WebServer", f"Unfinished account deletions not resumed yet: {e}")
     log("WebServer", "An account deletion is still not finished; the next start tries again")
+
+
+def _spawn_account_ends() -> None:
+    """One recovery per process, but a living one: a task that a stopped loop (a tray restart)
+    left behind, or that was cancelled, is replaced, like the auth database's retry."""
+    global _account_end_task
+    with _auth_db_init_gate:
+        t = _account_end_task
+        if t is None or t.cancelled() or not (t.done() or t.get_loop().is_running()):
+            _account_end_task = asyncio.create_task(_resume_account_ends())
 
 
 async def _claim_for_the_owner(move_login: bool) -> None:
@@ -2929,11 +2939,12 @@ async def _claim_for_the_owner(move_login: bool) -> None:
 async def _run_one_time_repairs() -> None:
     """The repairs that run once per process: a tray restart runs a new lifespan in the same
     process, and `start_maintenance_broadcast` starts a new thread on every call."""
-    global _legacy_claim_done, _account_end_task
+    global _legacy_claim_done
     with _auth_db_init_gate:
         run_claim = not _legacy_claim_done
         _legacy_claim_done = True
     if not run_claim:
+        _spawn_account_ends()
         return
     # The bridges start later, so nothing writes into the WhatsApp login yet.
     await _claim_for_the_owner(move_login=True)
@@ -2955,7 +2966,7 @@ async def _run_one_time_repairs() -> None:
         ensure_embedding_model_current()
     except Exception as e:
         log("WebServer", f"Embedding-model reconcile skipped: {e}")
-    _account_end_task = asyncio.create_task(_resume_account_ends())
+    _spawn_account_ends()
     # Progress lane for machine-level maintenance jobs (re-embed today):
     # polls the shared state, frames go out only while a job is active.
     try:

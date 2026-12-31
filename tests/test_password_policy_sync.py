@@ -79,12 +79,16 @@ def test_the_page_says_which_stored_file_cannot_be_read():
     assert "storeRefusal(err) || `Failed to delete user:" in src
     server = (ROOT / "vaf" / "auth" / "user_admin.py").read_text(encoding="utf-8")
     assert '"passwords_unreadable"' in server and '"ended_accounts_unreadable"' in server
+    assert "'keyring_silent') return tModals('addUser.errKeyringSilent', values)" in refusal
+    assert "entry: err?.entry" in refusal and '"keyring_silent"' in server
     said = {}
     for locale in sorted(p.stem for p in (ROOT / "web" / "messages").glob("*.json")):
         texts = json.loads((ROOT / "web" / "messages" / f"{locale}.json").read_bytes())["modals"]["addUser"]
         for key in ("errPasswordsUnreadable", "errRecordUnreadable"):
             assert "{file}" in texts[key], (locale, key)
             said.setdefault(key, set()).add(texts[key])
+        assert "{entry}" in texts["errKeyringSilent"] and "config.json" in texts["errKeyringSilent"], locale
+        said.setdefault("errKeyringSilent", set()).add(texts["errKeyringSilent"])
     assert all(len(texts) == 7 for texts in said.values()), "a language repeats another's text"
 
 

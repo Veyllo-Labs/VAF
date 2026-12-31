@@ -15,7 +15,7 @@ import logging
 import secrets
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Collection, Dict, List, Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -45,6 +45,8 @@ def _keyring_available() -> bool:
                 keyring.get_password(SERVICE_NAME, "__vaf_probe__")
                 keyring.delete_password(SERVICE_NAME, "__vaf_probe__")
                 _KEYRING_AVAILABLE = True
+                from vaf.core.secure_store import note_keyring
+                note_keyring()
             except Exception as e:
                 logger.info("Keyring unavailable for GitHub, using encrypted file: %s", e)
                 _KEYRING_AVAILABLE = False
@@ -288,11 +290,14 @@ def delete_github_credentials(
     _save_fallback_data(data)
 
 
-def forget_keys(ends: Callable[[str], bool]) -> List[str]:
-    """Drop every stored token whose key `ends` answers True for from the fallback file and
-    return those keys. A file that cannot be read raises, and nothing is written."""
+def keys_in_file(ends: Callable[[str], bool]) -> List[str]:
+    """The keys `ends` answers True for in the fallback file. One that cannot be read raises."""
+    return [key for key in _load_fallback_data(strict=True) if ends(key)]
+
+
+def forget_keys(gone: Collection[str]) -> None:
+    """Drop these keys from the fallback file. One that cannot be read raises, and nothing is
+    written."""
     data = _load_fallback_data(strict=True)
-    gone = [key for key in data if ends(key)]
-    if gone:
+    if any(key in data for key in gone):
         _save_fallback_data({k: v for k, v in data.items() if k not in gone})
-    return gone

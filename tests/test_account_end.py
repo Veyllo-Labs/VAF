@@ -27,6 +27,7 @@ import unicodedata
 from pathlib import Path
 
 import pytest
+import timing
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -41,6 +42,7 @@ from vaf.core.config import Config
 from vaf.core.path_jail import portable_name_key
 from vaf.core.platform import Platform
 from vaf.core.verified_download import remove_tree_or_link
+from vaf.github.credential_github import _keyring_available as github_probe
 
 PASSWORD = "correct-horse-battery-9"
 GOOGLE = "alice@example.com"
@@ -451,8 +453,11 @@ def test_a_name_that_stands_without_a_scope_is_protected(world):
     _save_chat("whatsapp_alice_1", "", "alice", "hers")
     accounts = [("carl", "")]
     for name in ("carl", "ca.rl"):
-        with pytest.raises(account_end.NameTaken):
+        with pytest.raises(account_end.NameTaken) as refused:
             account_end.free_the_name(name, accounts)
+        said = user_admin._name_refusal(refused.value)
+        assert (said.code, "machine's owner" in said.message, "too close" in said.message) == (
+            ("username_reserved", True, False) if name == "carl" else ("username_taken", False, True))
     alice = world.add("alice")
     end = account_end.begin_account_end(alice, "alice")
     world.drop_row("alice")
@@ -479,6 +484,44 @@ def test_a_folder_another_account_is_linked_to_stays(world):
     os.symlink(world.app_users / "alice", world.app_users / "bob")
     world.delete("alice")
     assert (world.app_users / "bob" / "soul.md").read_text("utf-8") == "both"
+
+
+@posix_only
+@pytest.mark.parametrize("way", ["into it", "through another link", "through a folder that is a link",
+                                 "into a link"])
+def test_a_folder_somebodys_link_leads_into_stays(world, tmp_path, way):
+    """bob's folder is a link to one inside alice's. MUTATION: ask only whether both are the same
+    folder - red; compare only the last step - red; follow the links of bob's own folder alone and
+    not those on the way - red."""
+    world.add("alice")
+    users = world.app_users
+    if way == "into a link":
+        _put(tmp_path / "disk", "alice/sub", "his")
+        users.mkdir(parents=True, exist_ok=True)
+        os.symlink(tmp_path / "disk" / "alice", users / "alice")
+    else:
+        _put(users, "alice/sub", "his")
+    target = "alice/sub"
+    if way == "through another link":
+        os.symlink(users / "alice" / "sub", tmp_path / "between")
+        target = tmp_path / "between"
+    elif way == "through a folder that is a link":
+        os.symlink(".vaf/users/alice", world.home / "documents")
+        target = "../../documents/sub/../sub"
+    os.symlink(target, users / "bob")
+    assert (users / "bob" / "soul.md").read_text("utf-8") == "his"
+    assert "another account uses this folder" in {r["why"] for r in world.delete("alice")["left"]}
+    assert (users / "bob" / "soul.md").read_text("utf-8") == "his"
+
+
+@posix_only
+def test_a_link_in_a_circle_holds_nothing(world):
+    """It opens nothing. MUTATION: take it for one that leads through - red."""
+    world.add("alice")
+    _put(world.app_users, "alice", "hers")
+    os.symlink("bob", world.app_users / "bob")
+    world.delete("alice")
+    assert not (world.app_users / "alice").exists()
 
 
 @posix_only
@@ -584,7 +627,8 @@ def test_a_name_that_opens_another_folder_is_refused_and_moves_nothing(world, na
 def test_registrations_and_logins_go(world):
     """Nothing of the ended account is left in the config, the stored addresses, the credential
     stores, the keyring or the folders of its keys; bob's are unchanged. MUTATION: remove the
-    config lists before the credentials - the keyring half is red; any one remover less - red."""
+    config lists before the credentials - the keyring half is red; any one remover less, the
+    grants of a running chat among them - red."""
     bob, alice = world.scope("bob"), world.add("alice")
     _fill(world, "bob", bob, phone="4917000077")
     _fill(world, "alice", alice)
@@ -613,7 +657,11 @@ def test_registrations_and_logins_go(world):
 
     before = state(bob, "bob")
     assert len(before[1]) >= 8 and len(before[2]) == 4
+    # Until the chat ends; in no file.
+    trust.grant_tool_for_chat("host_bash", alice, "cedar-alice")
+    assert trust.has_chat_grant("host_bash", alice, "cedar-alice")
     assert world.delete("alice")["left"] == []
+    assert not trust.has_chat_grant("host_bash", alice, "cedar-alice")
     entries, keys, folders = state(alice, "alice")
     assert not any(any(counts) for counts in entries.values()), entries
     assert keys == set() and folders == set()
@@ -703,6 +751,138 @@ def test_a_keyring_that_does_not_answer_keeps_the_lists(world, monkeypatch):
     assert account_end.resume_account_ends() == 0
     assert not any(alice in key for _service, key in world.keyring)
     assert not any("alice" in (Config.get(k) or {}) for k in account_end.CONFIG_BY_NAME)
+
+
+def _github_list(name="alice"):
+    _edit_config(lambda c: c.__setitem__(
+        "github_config_by_user", {name: {"accounts": [{"account_id": "alice-gh"}]}}))
+
+
+def test_a_key_in_a_file_does_not_hide_one_in_the_keyring(world, monkeypatch):
+    """The keyring held the older key; while it was out of reach, a newer one went into the file.
+    On a machine that never had a keyring the same file ends the account. MUTATION: do not ask
+    `keyring_was_used` - red; note nothing when a keyring answers - red; note it and go on
+    anyway - red (the machine without one)."""
+    import keyring
+    from vaf.core import secure_store
+    from vaf.github import credential_github as gh
+    alice = world.add("alice")
+    monkeypatch.setattr(keyring, "get_keyring", lambda: None)
+    for probe, module in ((secure_store.keyring_available, secure_store), (github_probe, gh)):
+        monkeypatch.setattr(module, "_KEYRING_AVAILABLE", None)
+        assert not secure_store.keyring_was_used()
+        assert probe()
+        assert secure_store.keyring_was_used()
+        secure_store._keyring_note_path().unlink()
+    secure_store.note_keyring()
+    gh.set_github_oauth_tokens("alice-gh", "old", username="alice", user_scope_id=alice)
+    assert any(alice in key for _service, key in world.keyring)
+    _github_list()
+    with monkeypatch.context() as m:
+        _no_keyring(m)
+        gh.set_github_oauth_tokens("alice-gh", "new", username="alice", user_scope_id=alice)
+        (row,) = world.delete("alice")["left"]
+        assert "keyring" in row["why"] and row["entries"] == ["github_config_by_user > alice"]
+        assert account_end.resume_account_ends() == 1
+    assert account_end.resume_account_ends() == 0
+    assert not any(alice in key for _service, key in world.keyring)
+    assert not Config.get("github_config_by_user")
+
+    secure_store._keyring_note_path().unlink()
+    _no_keyring(monkeypatch)
+    alice = world.add("alice")
+    gh.set_github_oauth_tokens("alice-gh", "only", username="alice", user_scope_id=alice)
+    _github_list()
+    assert world.delete("alice")["left"] == []
+
+
+def test_every_store_asks_its_own_keyring(world, monkeypatch):
+    """GitHub's tokens have a probe of their own: the common one can say no while it says yes, and
+    the other way round. MUTATION: ask `keyring_available` for all three - red."""
+    from vaf.github import credential_github
+    alice = world.add("alice")
+    key = ("vaf-github", f"github:{alice}:alice-gh")
+    with monkeypatch.context() as m:
+        _no_keyring(m)
+        m.setattr(credential_github, "_keyring_available", lambda: True)
+        world.keyring[key] = "t"
+        _github_list()
+        assert world.delete("alice")["left"] == [] and key not in world.keyring
+    alice = world.add("alice")
+    world.keyring[("vaf-github", f"github:{alice}:alice-gh")] = "t"
+    _github_list()
+    monkeypatch.setattr(credential_github, "_keyring_available", lambda: False)
+    (row,) = world.delete("alice")["left"]
+    assert row["entries"] == ["github_config_by_user > alice"]
+
+
+@pytest.mark.parametrize("ended", ["deleted", "gone without a record"])
+def test_a_config_that_cannot_be_written_once(world, monkeypatch, ended):
+    """No keyring, and the disk is full while the lists are taken out: their keys are gone from
+    the file by then. MUTATION: take a listed connection without a key for one whose key is in the
+    keyring - red."""
+    _no_keyring(monkeypatch)
+    alice = world.add("alice")
+    _fill(world, "alice", alice)
+    world.keyring.clear()
+    broken, real = [1], account_end._forget_config
+
+    def full(whose, needed):
+        if broken:
+            broken.clear()
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(whose, needed)
+    monkeypatch.setattr(account_end, "_forget_config", full)
+    if ended == "deleted":
+        assert [r["what"] for r in world.delete("alice")["left"]] == ["the connections in the settings"]
+        _new_process()
+    else:
+        world.drop_row("alice")
+        with pytest.raises(UserAdminError):
+            world.create("alice")
+        _put(world.app_users, "alice", "of the one before")         # nothing under the name is freed yet
+    assert account_end.resume_account_ends() == 0
+    assert not any("alice" in (Config.get(k) or {}) for k in account_end.CONFIG_BY_NAME)
+    world.create("alice")
+
+
+def test_no_note_no_removal(world, monkeypatch):
+    """The keys that are about to go cannot be written down: they stay, and so do the lists.
+    MUTATION: remove first and write then - red."""
+    _no_keyring(monkeypatch)
+    alice = world.add("alice")
+    _fill(world, "alice", alice)
+    real = account_end._put
+
+    def full(entry):
+        if entry.get("keys"):
+            raise account_end.AccountEndError("the list of deleted accounts cannot be written")
+        real(entry)
+    with monkeypatch.context() as m:
+        m.setattr(account_end, "_put", full)
+        assert world.delete("alice")["left"][0]["what"] == "stored passwords and keys"
+    assert any(alice in key for key in credential_store._store().load())
+    assert "alice" in Config.get("email_config_by_user")
+    assert account_end.resume_account_ends() == 0
+    assert not any(alice in key for key in credential_store._store().load())
+
+
+def test_a_name_that_waits_for_the_keyring_says_so(world, monkeypatch):
+    """Other folder permissions do not help there. MUTATION: answer `login_leftover` - red; do not
+    name the entry - red."""
+    _no_keyring(monkeypatch)
+    _github_list()
+    for _ in range(2):
+        with pytest.raises(UserAdminError) as refused:
+            world.create("alice")
+        assert refused.value.code == "keyring_silent" and "keyring" in refused.value.message
+        assert refused.value.entry == "github_config_by_user > alice"
+        assert refused.value.entry in refused.value.message
+        assert account_end.ended_accounts() == [], "a name that was only tried leaves no record"
+    from vaf.api.user_routes import _refusal
+    assert json.loads(_refusal(refused.value).body)["entry"] == refused.value.entry
+    _edit_config(lambda c: c.__setitem__("github_config_by_user", {}))      # the way out it names
+    world.create("alice")
 
 
 def test_a_machine_without_a_keyring_ends_an_account_completely(world, monkeypatch):
@@ -821,6 +1001,43 @@ def test_a_moved_chat_leaves_no_turn_count(world):
     assert json.loads(state.read_text("utf-8")) == {"whatsapp_bob_1": 30}
 
 
+def test_a_turn_count_that_cannot_be_removed_stops_nothing(world, monkeypatch):
+    """MUTATION: let the error through - red."""
+    from vaf.core.session import default_sessions_dir
+    from vaf.memory import rag
+
+    def broken(_ids):
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(rag, "forget_compaction_state", broken)
+    alice = world.add("alice")
+    _fill(world, "alice", alice)
+    assert world.delete("alice")["left"] == []
+    assert not list(default_sessions_dir().glob("whatsapp_alice*.json"))
+    assert (default_sessions_dir() / "archive" / alice / "whatsapp_alice_4917000001.json").exists()
+    assert not (world.app_users / "alice").exists()
+
+
+def test_a_chat_the_machine_owner_was_given(world):
+    """Every start of the server writes the machine owner into the chats without an owner. One with
+    the ended account's name in it and in its id is still that account's; one sign alone is not
+    enough. MUTATION: leave everything the machine owner has - red; go by one of the two names -
+    red; put it into the machine owner's archive - red."""
+    from vaf.core.config import get_local_admin_scope_id
+    from vaf.core.session import SessionManager, default_sessions_dir
+    base, owner = default_sessions_dir(), str(get_local_admin_scope_id())
+    alice = world.add("alice")
+    world.add("alice_b")
+    for sid, name in (("whatsapp_alice_2", "alice"), ("whatsapp_alice_3", "olga"),
+                      ("telegram_77", "alice"), ("whatsapp_alice_b_1", "alice")):
+        _save_chat(sid, "", name, sid)
+    assert SessionManager(str(base)).claim_unscoped(owner) == 4
+    world.delete("alice")
+    assert {p.stem for p in base.glob("*.json")} == {
+        "whatsapp_alice_3", "telegram_77", "whatsapp_alice_b_1"}
+    assert [p.relative_to(base).parts for p in (base / "archive").rglob("*.json")] == [
+        ("archive", alice, "no-owner", "whatsapp_alice_2.json")]
+
+
 @pytest.mark.parametrize("ended", ["deleted", "gone without a record"])
 def test_a_chat_that_names_no_owner(world, ended):
     """Older lanes saved a chat without a scope. The name written in it decides, then the name in
@@ -910,20 +1127,32 @@ def _crash_after(monkeypatch, where, name):
     return done
 
 
+def _new_process():
+    """Whoever began an end before this has died."""
+    account_end._begun.clear()
+
+
+@pytest.mark.parametrize("keyring", ["a keyring", "no keyring"])
 @pytest.mark.parametrize("then", ["start", "the name again"])
 @pytest.mark.parametrize("step", STEPS)
-def test_a_crash_after_each_step(world, monkeypatch, step, then):
+def test_a_crash_after_each_step(world, monkeypatch, step, then, keyring):
     """The account stands with everything it has, or cannot sign in and the next start finishes
     its end; a new account of the name reads nothing in between. MUTATION: delete the row last -
     red; do not ask the directory in the resume - red ("the record"); do not look for a folder
-    moved before the crash (`_adopt_moved`) - red."""
+    moved before the crash (`_adopt_moved`) - red; do not note which keys were in a file, or
+    forget the note - red ("the credentials" without a keyring)."""
+    if keyring == "no keyring":
+        _no_keyring(monkeypatch)
     alice = world.add("alice")
     _fill(world, "alice", alice)
+    if keyring == "no keyring":
+        world.keyring.clear()
     before = _hashes(world.home)
     done = _crash_after(monkeypatch, *STEPS[step])
     with pytest.raises(Crash):
         world.delete("alice")
     assert done
+    _new_process()
     if world.row("alice") is not None:
         assert step == "the record"
         assert account_end.resume_account_ends() == 0
@@ -940,6 +1169,7 @@ def test_a_crash_after_each_step(world, monkeypatch, step, then):
     assert account_end.resume_account_ends() == 0
     (entry,) = account_end.ended_accounts()
     assert entry["state"] == "kept" and entry["left"] == [] and len(entry["folders"]) == 2
+    assert not {"keys", "by"} & {k for e in account_end._load() for k in e}
     if then == "the name again":
         assert UserWorkspace("alice").get_soul() == "soul of the new one"
         assert "alice" in Config.get("cloud_config_by_user"), "the new account's own list"
@@ -1022,13 +1252,18 @@ def test_the_revocation_does_not_wait_for_the_end(world, monkeypatch):
 
 @pytest.mark.parametrize("scope", ["../sessions", "a/b", ".."])
 def test_a_scope_that_is_no_folder_name_removes_nothing(world, scope):
-    """An embedder names its scopes itself. MUTATION: no `safe_entry_name` in `_end_access` - red."""
+    """An embedder names its scopes itself. MUTATION: no `safe_entry_name` in `_end_access` - red;
+    take the tool grants before that look - red."""
     _save_chat("cedar-1", world.scope("bob"), "bob", "bob's")
     _put(world.vaf / "ssh" / "a", "b", "somebody's", file="key")
-    before = {root: _hashes(world.vaf / root) for root in ("sessions", "ssh")}
+    # Where the grants of such a scope would be read and written.
+    grants = Platform.config_dir() / "trust" / f"{scope}.json"
+    grants.parent.mkdir(parents=True, exist_ok=True)
+    grants.write_text(json.dumps({"tool_policies": {"host_bash": "allow"}}), encoding="utf-8")
+    before = {root: _hashes(world.home / root) for root in (".vaf/sessions", ".vaf/ssh", "config")}
     end = account_end.begin_account_end(scope, "zed")
     report = end.finish([("bob", world.scope("bob"))])
-    assert {root: _hashes(world.vaf / root) for root in before} == before
+    assert {root: _hashes(world.home / root) for root in before} == before
     assert "its folder cannot be told from another account's" in {r["why"] for r in report["left"]}
 
 
@@ -1043,7 +1278,7 @@ def test_the_machine_owners_other_scope_name_ends_nothing(world):
 
 def test_two_processes_do_not_end_accounts_at_the_same_time(world, monkeypatch):
     """The lock of another process holds a deletion and a creation back, and both say so.
-    MUTATION: no file lock in `_locked` - red."""
+    MUTATION: no file lock in `names_held` - red."""
     from vaf.core.secure_store import _get_filelock_cls
     cls = _get_filelock_cls()
     assert cls is not None
@@ -1136,6 +1371,200 @@ def test_a_full_disk_in_the_middle_loses_nothing(world, monkeypatch):
     broken.clear()
     assert account_end.resume_account_ends() == 0
     assert _hashes(next(world.app_users.glob("alice.ended-*"))) == files
+
+
+def test_a_name_without_a_record_that_is_freed_halfway(world, monkeypatch):
+    """The first folder moves, the second cannot. The start goes on. MUTATION: call the entry kept -
+    red; withdraw it - red."""
+    _put(world.app_users, "alice", "old")
+    _put(world.data_users, "alice", "old too")
+    from vaf.core import secure_store
+    real, broken = secure_store.set_aside, [1]
+
+    def full(path, why):
+        if broken and Path(path).parent == world.data_users:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, why)
+    monkeypatch.setattr(secure_store, "set_aside", full)
+    for _ in range(2):
+        with pytest.raises(UserAdminError) as refused:
+            world.create("alice")
+        assert refused.value.code == "login_leftover"
+        (entry,) = account_end.ended_accounts()
+        assert entry["state"] == "ending" and len(entry["folders"]) == 1
+        assert [row["what"] for row in entry["left"]] == ["the folder users/alice"]
+    broken.clear()
+    assert account_end.resume_account_ends() == 0
+    (entry,) = account_end.ended_accounts()
+    assert entry["state"] == "kept" and len(entry["folders"]) == 2 and entry["left"] == []
+    world.create("alice")
+    assert len(account_end.ended_accounts()) == 1
+
+
+def test_the_name_again_finishes_one_that_was_freed_halfway(world, monkeypatch):
+    """Without a start in between. MUTATION: leave the entry `ending` - red."""
+    _put(world.app_users, "alice", "old")
+    real, broken = account_end._move_folder, [1]
+
+    def full(*a):
+        if broken:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(*a)
+    monkeypatch.setattr(account_end, "_move_folder", full)
+    with pytest.raises(UserAdminError):
+        world.create("alice")
+    assert [e["state"] for e in account_end.ended_accounts()] == ["ending"]
+    broken.clear()
+    world.create("alice")
+    assert [e["state"] for e in account_end.ended_accounts()] == ["kept"]
+
+
+@pytest.mark.parametrize("who", ["this process", "another process", "a dead process"])
+def test_a_deletion_that_is_still_running_keeps_its_record(world, who):
+    """Between the record and the row another process starts and looks. If it took the record away
+    and the deleting process died after the row was gone, nothing would finish the end. MUTATION:
+    withdraw whenever the account stands - red; never withdraw - red ("a dead process"); do not
+    look whether the process lives - red."""
+    import subprocess
+    from vaf.core.browser_jar import _process_started
+    alice = world.add("alice")
+    end = account_end.begin_account_end(alice, "alice")
+    if who != "this process":
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            (entry,) = account_end._load()
+            entry["by"] = {"pid": other.pid, "started": _process_started(other.pid)}
+            account_end._save([entry])
+            if who == "another process":
+                assert account_end.resume_account_ends() == 1
+        finally:
+            other.kill()
+            other.wait()
+    if who == "a dead process":
+        assert account_end.resume_account_ends() == 0 and account_end.ended_accounts() == []
+        return
+    if who == "this process":
+        assert account_end.resume_account_ends() == 1
+    (entry,) = account_end.ended_accounts()
+    assert entry["state"] == "ending"
+    world.drop_row("alice")
+    assert end.finish()["left"] == [] and account_end.resume_account_ends() == 0
+    assert end.id not in account_end._begun
+
+
+def test_a_look_during_the_deletion_itself(world, monkeypatch):
+    """The admin's route, stopped between the record and the commit. MUTATION: withdraw whenever the
+    account stands - red."""
+    world.add("alice")
+    real, seen = AsyncSessionShim.commit, []
+
+    async def commit(self):
+        seen.append(await asyncio.to_thread(account_end.resume_account_ends))
+        seen.append([e["state"] for e in account_end.ended_accounts()])
+        await real(self)
+    monkeypatch.setattr(AsyncSessionShim, "commit", commit)
+    world.delete("alice")
+    assert seen == [1, ["ending"]]
+
+
+def test_a_new_account_and_its_name_are_one_step(world, monkeypatch):
+    """While "alice" is being stored, another process frees a name or ends an account: it waits, and
+    then knows alice. MUTATION: give the lock back after `free_the_name` - red; do not read the
+    names again under it - red."""
+    import threading
+    waited, results = [], {}
+
+    def other():
+        try:
+            account_end.free_the_name("al.ice", [(r["username"], r["user_scope_id"])
+                                                 for r in _directory(world.h.engine)])
+            results["al.ice"] = "free"
+        except account_end.NameTaken:
+            results["al.ice"] = "taken"
+    real = AsyncSessionShim.commit
+
+    async def commit(self):
+        thread = threading.Thread(target=other)
+        thread.start()
+        await asyncio.to_thread(thread.join, 0.5)
+        waited.append(thread.is_alive())
+        await real(self)
+        threads.append(thread)
+    threads = []
+    monkeypatch.setattr(AsyncSessionShim, "commit", commit)
+    world.create("alice")
+    threads[0].join(20)
+    assert waited == [True] and results == {"al.ice": "taken"}
+
+
+def test_a_name_given_while_the_password_was_hashed(world, monkeypatch):
+    """The account directory is silent, so only the creation's own look can tell. MUTATION: look at
+    the names only before the hashing - red; hash inside the lock - red."""
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: [])
+    async def slow(p):
+        assert not account_end._holds, "nobody else waits for a hash"
+        world.add("Alice")
+        return "hash"
+    monkeypatch.setattr(user_admin, "hash_password_async", slow)
+    with pytest.raises(UserAdminError) as refused:
+        world.create("alice")
+    assert refused.value.code == "username_taken" and "capitals" in refused.value.message
+    assert world.row("alice") is None
+
+
+@pytest.mark.parametrize("when", ["waiting for the lock", "in a step", "in the database"])
+def test_a_cancelled_creation_gives_the_lock_back(world, monkeypatch, when):
+    """MUTATION: do not give it back after a cancelled wait - red; end the thread without giving it
+    back - red."""
+    import threading
+    inside, go_on = threading.Event(), threading.Event()
+    locks, real = [], account_end.names_held            # kept, so no garbage collection gives one back
+    monkeypatch.setattr(account_end, "names_held", lambda: locks.append(real()) or locks[-1])
+
+    def step(*_a):
+        inside.set()
+        go_on.wait(10)
+    if when == "in a step":
+        monkeypatch.setattr(account_end, "free_the_name", step)
+
+    async def main():
+        from vaf.auth import database
+        async with database.get_auth_db() as db:
+            if when == "in the database":
+                async def hang():
+                    inside.set()
+                    await asyncio.sleep(30)
+                monkeypatch.setattr(db, "commit", hang, raising=False)
+            held = threading.Thread(target=lambda: _hold(inside, go_on))
+            if when == "waiting for the lock":
+                held.start()
+                await asyncio.to_thread(inside.wait, 10)
+            task = asyncio.create_task(user_admin.create_local_user(
+                db, username="alice", password=PASSWORD))
+            assert await asyncio.to_thread(inside.wait, 10)
+            if when == "waiting for the lock":
+                assert await timing.async_wait_until(lambda: len(locks) == 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            go_on.set()
+    asyncio.run(main())
+    monkeypatch.setattr(account_end, "_LOCK_SECONDS", 5)
+    done = []
+
+    def later():
+        with account_end.names_held():
+            done.append(1)
+    thread = threading.Thread(target=later)
+    thread.start()
+    thread.join(10)
+    assert done == [1]
+
+
+def _hold(inside, go_on):
+    with account_end.names_held():
+        inside.set()
+        go_on.wait(10)
 
 
 def test_a_row_that_cannot_be_deleted_withdraws_the_record(world, monkeypatch):
@@ -1260,7 +1689,44 @@ def test_the_server_finishes_it_at_the_start(world, monkeypatch):
     world.drop_row("alice")
     asyncio.run(web_server._resume_account_ends())
     assert not (world.app_users / "alice").exists()
-    assert "_resume_account_ends()" in inspect.getsource(web_server._run_one_time_repairs)
+    assert "_resume_account_ends()" in inspect.getsource(web_server._spawn_account_ends)
+    assert "_spawn_account_ends()" in inspect.getsource(web_server._run_one_time_repairs)
+
+
+def test_the_server_tries_again_after_an_error(world, monkeypatch):
+    """The first look meets a busy lock. MUTATION: give up on an error - red."""
+    import vaf
+    from vaf.harness import web_server
+    tries = []
+
+    def busy():
+        tries.append(1)
+        if len(tries) < 3:
+            raise account_end.AccountEndError("another account is being deleted right now")
+        return 0
+    monkeypatch.setitem(vars(vaf), "resume_account_ends", busy)
+
+    async def no_wait(_seconds):
+        return None
+    monkeypatch.setattr(web_server.asyncio, "sleep", no_wait)
+    asyncio.run(web_server._resume_account_ends())
+    assert len(tries) == 3
+
+
+def test_a_revocation_that_fails_does_not_stop_the_end(world, monkeypatch):
+    """MUTATION: let the error of the first revocation through - red."""
+    alice = world.add("alice")
+    _fill(world, "alice", alice)
+    real, calls = revocation.revoke_account, []
+
+    def broken(scope):
+        calls.append(scope)
+        if len(calls) == 1:
+            raise RuntimeError("a listener broke")
+        return real(scope)
+    monkeypatch.setattr(revocation, "revoke_account", broken)
+    assert world.delete("alice")["left"] == []
+    assert calls == [alice, alice] and not (world.app_users / "alice").exists()
 
 
 def test_the_engine_asks_nothing_of_the_product():
@@ -1320,6 +1786,10 @@ def _fuzz_world(rng, tmp, monkeypatch):
         link = users / a
         if sys.platform != "win32" and "/" not in a + b and a.strip(". ") and not os.path.lexists(link):
             users.mkdir(parents=True, exist_ok=True)
+            if rng.random() < 0.4 and (users / b).is_dir() and b.strip(". "):
+                (users / b / "sub").mkdir(exist_ok=True)
+                (users / b / "sub" / "soul.md").write_text(f"<{a}, inside {b}>", encoding="utf-8")
+                b = f"{b}/sub"
             os.symlink(b, link)
     return accounts
 

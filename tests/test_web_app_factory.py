@@ -201,7 +201,9 @@ def test_one_time_repairs_run_once_per_process(monkeypatch):
     """A tray restart runs a new services lifespan in the same process; the claim of the
     unscoped chats and the maintenance broadcast (a new thread per call) must not run again.
     The real repairs step, with what it reaches stubbed.
-    MUTATION: remove the `_legacy_claim_done` check - red."""
+    The recovery of unfinished account deletions is a task of the loop, so it does start again
+    when the loop it ran on has ended. MUTATION: remove the `_legacy_claim_done` check - red;
+    return at that check before the recovery - red."""
     import vaf.core.at_rest_migration as at_rest
     import vaf.harness.web_interface as web_interface
     import vaf.memory.reembed as reembed
@@ -219,9 +221,47 @@ def test_one_time_repairs_run_once_per_process(monkeypatch):
     monkeypatch.setattr(web_interface, "start_maintenance_broadcast",
                         lambda: calls.append("broadcast"))
 
+    ends = []
+
+    async def account_ends():
+        ends.append("started")
+        if len(ends) == 1:
+            await asyncio.sleep(3600)           # unfinished when the tray stops this loop
+    monkeypatch.setattr(ws, "_resume_account_ends", account_ends)
+    monkeypatch.setattr(ws, "_account_end_task", None)
+
     _run_lifespans(ws.create_app())
     _run_lifespans(ws.create_app())
     assert calls == ["claim", "run_once", "reembed", "broadcast"]
+    assert ends == ["started", "started"], "the recovery of the stopped loop is replaced"
+    _run_lifespans(ws.create_app())
+    assert ends == ["started", "started"], "one that has finished is not"
+
+
+def test_a_recovery_on_a_stopped_loop_is_replaced(monkeypatch):
+    """The tray stops a loop without cancelling its tasks; such a task never ends. MUTATION: count
+    it as running - red; start one beside a living one - red."""
+    started = []
+
+    async def account_ends():
+        started.append(1)
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(ws, "_resume_account_ends", account_ends)
+    monkeypatch.setattr(ws, "_account_end_task", None)
+    stopped = asyncio.new_event_loop()
+
+    async def once():
+        ws._spawn_account_ends()
+        ws._spawn_account_ends()
+        await asyncio.sleep(0)
+    stopped.run_until_complete(once())
+    assert len(started) == 1
+    asyncio.run(once())
+    assert len(started) == 2
+    for task in asyncio.all_tasks(stopped):
+        task.cancel()
+    stopped.run_until_complete(asyncio.sleep(0))
+    stopped.close()
 
 
 @pytest.fixture

@@ -59,12 +59,33 @@ def test_the_admin_door_words_the_rule():
     refusal = src[src.index("const passwordRefusal"):].split("};", 1)[0]
     assert "'password_too_short') return t('account.tooShort', { n: MIN_PASSWORD_LEN })" in refusal
     assert "'password_common') return t('account.errCommonPassword')" in refusal
-    assert "alert(passwordRefusal(err) || `Failed to create user:" in src
+    assert "alert(passwordRefusal(err) || storeRefusal(err) || `Failed to create user:" in src
     assert "alert(passwordRefusal(err)\n                    || `${tModals('editUser.resetPasswordFailed')}" in src
     assert "{tModals('addUser.passwordRule', { n: MIN_PASSWORD_LEN })}" in src
     for locale in sorted(p.stem for p in (ROOT / "web" / "messages").glob("*.json")):
         rule = json.loads((ROOT / "web" / "messages" / f"{locale}.json").read_bytes())["modals"]["addUser"]["passwordRule"]
         assert "{n}" in rule and not re.search(r"\d", rule), (locale, rule)
+
+
+def test_the_page_says_which_stored_file_cannot_be_read():
+    """Creating and deleting an account can wait for a file that cannot be read; the page names
+    it, the way back and what is lost, in every language. MUTATION: drop one `storeRefusal` from
+    an alert, or one language's sentence - red."""
+    src = (ROOT / "web" / "components" / "SettingsModal.tsx").read_text(encoding="utf-8")
+    refusal = src[src.index("const storeRefusal"):].split("return '';", 1)[0]
+    assert "'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', values)" in refusal
+    assert "'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', values)" in refusal
+    assert "storeRefusal(err) || `Failed to create user:" in src
+    assert "storeRefusal(err) || `Failed to delete user:" in src
+    server = (ROOT / "vaf" / "auth" / "user_admin.py").read_text(encoding="utf-8")
+    assert '"passwords_unreadable"' in server and '"ended_accounts_unreadable"' in server
+    said = {}
+    for locale in sorted(p.stem for p in (ROOT / "web" / "messages").glob("*.json")):
+        texts = json.loads((ROOT / "web" / "messages" / f"{locale}.json").read_bytes())["modals"]["addUser"]
+        for key in ("errPasswordsUnreadable", "errRecordUnreadable"):
+            assert "{file}" in texts[key], (locale, key)
+            said.setdefault(key, set()).add(texts[key])
+    assert all(len(texts) == 7 for texts in said.values()), "a language repeats another's text"
 
 
 def test_the_wizard_names_both_halves_of_the_rule():

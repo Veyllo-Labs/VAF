@@ -82,7 +82,8 @@ async def oauth_callback(request: Request, code: str = "", state: str = "", erro
     owner = pending_owner(state)
     if owner is None:
         return _back("expired")
-    enforce_callback_actor_binding(request, owner["username"], owner["user_scope_id"])
+    await asyncio.to_thread(enforce_callback_actor_binding, request, owner["username"],
+                            owner["user_scope_id"])
     result = await asyncio.to_thread(finish_sign_in, state, code, error)
     if result.get("ok"):
         _load_tools_if_missing(result["server"])

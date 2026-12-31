@@ -8,6 +8,7 @@ Credentials stored via vaf.github.credential_github; config holds only
 account metadata (github_config for local admin, github_config_by_user for others).
 """
 
+import asyncio
 import html
 import logging
 from typing import Any, Dict, Optional
@@ -237,7 +238,7 @@ async def oauth_callback(
     try:
         # Prefer user from state (set at start) so we attribute to the right user after redirect
         state_username, state_scope = get_state_user(state)
-        enforce_callback_actor_binding(request, state_username, state_scope)
+        await asyncio.to_thread(enforce_callback_actor_binding, request, state_username, state_scope)
         user = get_current_user_or_local_admin(request)
         username = state_username or user.get("username", "admin")
         user_scope_id = state_scope or user.get("user_scope_id")

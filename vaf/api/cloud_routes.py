@@ -243,7 +243,7 @@ async def oauth_callback(
             return _redirect_error("Invalid or expired state. Please start the login again.", redirect_base)
         state_scope = get_state_user_scope_id(state)
         state_username = get_state_username(state)
-        enforce_callback_actor_binding(request, state_username, state_scope)
+        await asyncio.to_thread(enforce_callback_actor_binding, request, state_username, state_scope)
 
         # Use username from OAuth state for strict user isolation.
         username = state_username or _get_current_username(request)

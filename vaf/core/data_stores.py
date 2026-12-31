@@ -167,7 +167,8 @@ STORES: Tuple[Store, ...] = (
     _s("app", "tmp", DERIVED, "vaf/tools/search.py", account="ages"),
     # ── vaf: Platform.vaf_dir() ──────────────────────────────────────────────────
     _s("vaf", "sessions", DATA, "vaf/core/session.py", "the chats, encrypted",
-       sealed=("sessions/*.json", "sessions/archive/*/*.json"), account="chats"),
+       sealed=("sessions/*.json", "sessions/archive/*/*.json",
+               "sessions/archive/*/*/*.json"), account="chats"),
     _s("vaf", "context_archive", DERIVED, "vaf/core/context.py", "removed after 14 days",
        sealed=("context_archive/context_*.json",), account="chats"),
     _s("vaf", "handoff_bundles", RUNTIME, "vaf/core/handoff_bundle.py", "kept 7 days",

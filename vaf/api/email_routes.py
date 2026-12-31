@@ -226,7 +226,7 @@ async def oauth_callback(
         if not provider:
             return _redirect_error("Invalid or expired state. Please start the login again.")
         state_username, state_scope = get_state_user(state)
-        enforce_callback_actor_binding(request, state_username, state_scope)
+        await asyncio.to_thread(enforce_callback_actor_binding, request, state_username, state_scope)
         # to_thread: token exchange + provider userinfo are blocking requests.post/get.
         data = await asyncio.to_thread(exchange_code_for_tokens, provider, code, state, redirect_uri)
         account_id = data.get("account_id") or "unknown"

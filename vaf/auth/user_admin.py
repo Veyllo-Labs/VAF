@@ -36,14 +36,16 @@ forced change of an older password. A missing list file logs ERROR once and skip
 check, the length still applies: a packaging error must not block every password change,
 and tests/test_wheel_ships_runtime_assets.py catches the error before a release.
 
-ONE NAME, ONE ACCOUNT. A new name is refused when an existing account's name, "admin" or
+A name has 2 to 50 characters. ONE NAME, ONE ACCOUNT. A new name is refused when an existing account's name, "admin" or
 the local admin's name has the same `path_jail.portable_name_key` (NFC, casefolded, NFC
 again): the per-account folder `users/<name>/` and the WhatsApp login inside it are keyed by
 the name, and Windows and macOS open "Straße" and "strasse", or a composed and a decomposed
 "josé", as one folder. Only the first admin may carry "admin" or the owner's name. Before an
 ordinary account exists, everything an earlier account left under its name is set aside
 (`account_end.free_the_name`): folders, connections, chat addresses, messenger chats. Deleting
-one (`delete_account`) does the same at once. Named boundary: accounts created before this rule keep their
+one (`delete_account`) does the same at once. A name that differs from another account's, or
+from a deleted one's whose data is kept, only in signs that file names leave out ("al.ice",
+"alice") is refused too: both would open one `front_office.json` and one `contacts.json`. Named boundary: accounts created before this rule keep their
 names and still sign in (login compares `lower()`), twins included; only a NEW name that
 collides with one of them is refused.
 
@@ -86,6 +88,7 @@ from vaf.core.path_jail import describe_error
 logger = logging.getLogger(__name__)
 
 MIN_USERNAME_LEN = 2
+MAX_USERNAME_LEN = 50       # the column's width (vaf/auth/models.py)
 MIN_PASSWORD_LEN = 12
 
 _COMMON_PASSWORDS_FILE = Path(__file__).resolve().parent / "data" / "common_passwords.txt"
@@ -101,11 +104,33 @@ class UserAdminError(Exception):
     code. Neither re-derives the rule.
     """
 
-    def __init__(self, code: str, message: str, http_status: int = 400):
+    def __init__(self, code: str, message: str, http_status: int = 400, *, file: str = ""):
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = http_status
+        self.file = file                # the stored file that could not be read, if that is it
+
+
+_RECORD_FILE = "ended_accounts.json"
+
+
+def _unreadable(file: str, before: str = "") -> UserAdminError:
+    """The refusal for a stored file that is there and cannot be read: another name or other
+    folder permissions do not help, so the text says what does and what it costs."""
+    if file == _RECORD_FILE:
+        return UserAdminError(
+            "ended_accounts_unreadable",
+            f"{before}VAF cannot read {file}, the list of deleted accounts whose data is kept. "
+            "Until it can, no account is created or deleted. Restore the file or its key from a "
+            "backup, or move the file away. The kept data then stays, but VAF no longer knows "
+            "which accounts it belongs to.", 500, file=file)
+    return UserAdminError(
+        "passwords_unreadable",
+        f"{before}VAF cannot read {file}, a file with stored passwords and sign-ins, so what an "
+        "earlier account left under this user name could still be in it. Restore the file or its "
+        "key from a backup, or move the file away. Everything stored in it then has to be "
+        "entered again, for every account.", 500, file=file)
 
 
 def validate_username(username: str) -> str:
@@ -115,6 +140,12 @@ def validate_username(username: str) -> str:
         raise UserAdminError(
             "username_invalid",
             f"Username must be at least {MIN_USERNAME_LEN} characters",
+            400,
+        )
+    if len(cleaned) > MAX_USERNAME_LEN:
+        raise UserAdminError(
+            "username_invalid",
+            f"Username must be at most {MAX_USERNAME_LEN} characters",
             400,
         )
     return cleaned
@@ -228,14 +259,22 @@ async def create_local_user(
             "similar letters count as the same. Choose another user name.", 409)
     if not first_admin:
         import asyncio
-        from vaf.core.account_end import AccountEndError, NameReserved, free_the_name
+        from vaf.core.account_end import AccountEndError, NameReserved, NameTaken, free_the_name
         try:
             await asyncio.to_thread(free_the_name, cleaned, await _names_and_scopes(db))
         except NameReserved as e:
             raise UserAdminError("username_reserved",
                                  "This user name belongs to the kept data of a deleted account. "
                                  "Choose another user name.", 409) from e
+        except NameTaken as e:
+            raise UserAdminError(
+                "username_taken",
+                "This user name is too close to the name of another account, or of a deleted one "
+                "whose data is kept: names that differ only in dots, spaces or other signs share "
+                "some files. Choose another user name.", 409) from e
         except (AccountEndError, OSError) as e:
+            if getattr(e, "file", ""):
+                raise _unreadable(e.file) from e
             raise UserAdminError(
                 "login_leftover",
                 "What an earlier account left under this user name could not be set aside "
@@ -285,6 +324,8 @@ async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]
     try:
         end = await asyncio.to_thread(begin_account_end, scope, username)
     except (AccountEndError, OSError) as e:
+        if getattr(e, "file", ""):
+            raise _unreadable(e.file, "The account was not deleted. ") from e
         raise UserAdminError(
             "end_not_recorded",
             f"The account was not deleted: {describe_error(e)}. Try again, or ask whoever runs "
@@ -303,10 +344,24 @@ async def delete_account(db, user: LocalUser, *, by: str = "") -> Dict[str, Any]
                            describe_error(e))
         raise
     from vaf.auth.permissions import invalidate_permissions_cache
+    from vaf.core import revocation
     # After the commit: before it, a lookup could cache the old answer again.
     invalidate_permissions_cache(scope)
+    # On its own and first: whatever fails below, what the account has running stops now.
     try:
-        report = await asyncio.to_thread(end.finish, await _names_and_scopes(db))
+        await asyncio.to_thread(revocation.revoke_account, scope)
+    except Exception as e:                                                # noqa: BLE001
+        logger.error("The running work of a deleted account could not be stopped: %s",
+                     describe_error(e))
+    try:
+        accounts: Optional[List[Tuple[str, str]]] = await _names_and_scopes(db)
+    except Exception as e:                                                # noqa: BLE001
+        # `finish` asks the directory itself then; while that is silent too, only the access
+        # ends, and what lies under the name waits for the next start.
+        logger.warning("The accounts could not be read after a deletion: %s", describe_error(e))
+        accounts = None
+    try:
+        report = await asyncio.to_thread(end.finish, accounts)
     except Exception as e:                                                # noqa: BLE001
         logger.error("The end of a deleted account is not finished: %s", describe_error(e))
         report = {"data": "kept", "left": [

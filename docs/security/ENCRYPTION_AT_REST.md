@@ -210,7 +210,7 @@ reason to skip the backup - losing the keys is the unrecoverable direction.
 
 | Store | Location | State |
 |---|---|---|
-| Chat sessions, and the archived ones | `~/.vaf/sessions/*.json`, `~/.vaf/sessions/archive/<scope>/*.json` | AES-256-GCM |
+| Chat sessions, and the archived ones | `~/.vaf/sessions/*.json`, `~/.vaf/sessions/archive/<scope>/*.json`, and one numbered folder deeper | AES-256-GCM |
 | Context archives (pre-compression snapshots) | `~/.vaf/context_archive/` | AES-256-GCM |
 | Handoff bundles | `~/.vaf/handoff_bundles/<scope>/` | AES-256-GCM |
 | Sub-agent queue and task payloads | `~/.vaf/subagent_queue/` | AES-256-GCM |

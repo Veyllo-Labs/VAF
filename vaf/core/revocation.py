@@ -71,10 +71,11 @@ def account_stands(user_scope_id) -> bool:
 
     No: revoked in this process, or the application's account directory
     (``tool_dispatch.set_account_directory_resolver``) names the account inactive or no
-    longer names it at all (deleted). Yes: no scope or the machine owner's (neither is an
-    account that can be taken away), or a directory that is empty - nothing registered, or a
-    store that cannot be reached, which is the desktop default the permission lookup keeps
-    too. A directory lookup is a store query, so it is asked after the cheap answers."""
+    longer names it at all (deleted), or it is empty and the record of ended accounts has the
+    scope (`vaf.core.account_end`). Yes: no scope or the machine owner's (neither is an account
+    that can be taken away), or an empty directory otherwise - nothing registered, or a store
+    that cannot be reached, which is the desktop default the permission lookup keeps too. A
+    directory lookup is a store query, so it is asked after the cheap answers."""
     key = _key(user_scope_id)
     if not key:
         return True
@@ -92,7 +93,11 @@ def account_stands(user_scope_id) -> bool:
     except Exception:
         return True
     if not rows:
-        return True
+        try:
+            from vaf.core.account_end import ended_scopes
+            return key.casefold() not in ended_scopes()
+        except Exception:
+            return True             # the record cannot be read: as for an unreachable store
     for row in rows:
         if _scope_key(row["user_scope_id"]) == canonical:
             return bool(row.get("active", True))

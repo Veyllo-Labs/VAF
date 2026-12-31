@@ -2824,7 +2824,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 setShowNewUserPassword(false);
             } else {
                 const err = await res.json().catch(() => ({}));
-                alert(passwordRefusal(err) || `Failed to create user: ${err.detail || 'Unknown error'}`);
+                alert(passwordRefusal(err) || storeRefusal(err) || `Failed to create user: ${err.detail || 'Unknown error'}`);
             }
         } catch (error) {
             console.error('Error creating user:', error);
@@ -2867,6 +2867,15 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const passwordRefusal = (err: { code?: string }): string => {
         if (err?.code === 'password_too_short') return t('account.tooShort', { n: MIN_PASSWORD_LEN });
         if (err?.code === 'password_common') return t('account.errCommonPassword');
+        return '';
+    };
+
+    // A stored file VAF cannot read keeps it from creating or deleting an account
+    // (vaf/auth/user_admin.py _unreadable); '' for any other refusal.
+    const storeRefusal = (err: { code?: string; file?: string }): string => {
+        const values = { file: err?.file || '' };
+        if (err?.code === 'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', values);
+        if (err?.code === 'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', values);
         return '';
     };
 
@@ -2936,8 +2945,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 setEditingUser(null);
                 loadUsers();
             } else {
-                const err = await res.json();
-                alert(`Failed to delete user: ${err.detail || 'Unknown error'}`);
+                const err = await res.json().catch(() => ({}));
+                alert(storeRefusal(err) || `Failed to delete user: ${err.detail || 'Unknown error'}`);
             }
         } catch (error) {
             console.error('Error deleting user:', error);

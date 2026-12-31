@@ -13,7 +13,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 from vaf.core.path_jail import describe_error
@@ -344,16 +344,29 @@ def _identity_prefix(identity: str, by_name: bool, key: str) -> str:
     return ":".join([*head, identity, ""])
 
 
-def forget_identity(user_scope_id: str, username: str, connected: Set[Tuple[str, str]], *,
+class CredentialsLeft(RuntimeError):
+    """Credentials of an ended account that could not be removed. ``spaces`` are the namespaces
+    ("email", "cloud", "github") whose connection lists are still needed to find them; ``file``
+    is the store that cannot be read, when that is the reason."""
+
+    def __init__(self, reason: str, spaces: Set[str], file: str = ""):
+        super().__init__(reason)
+        self.spaces = spaces
+        self.file = file
+
+
+def forget_identity(user_scope_id: str, username: str,
+                    connected: Set[Tuple[str, FrozenSet[str]]], *,
                     keep: List[Tuple[str, str]]) -> None:
     """Remove every credential stored for one account that ends (`vaf.core.account_end`): the
     keys with its scope and, when `username` is not empty, the older ones with its name.
-    ``connected`` are the accounts it had connected, as (namespace, account id): an encrypted
-    store can be searched, an operating system's keyring only be asked for a key. ``keep`` are
-    the accounts that stand, as (scope, name): a key that is as much one of theirs stays.
+    ``connected`` are its connections, as (namespace, the ids of one): an encrypted store can be
+    searched, an operating system's keyring only be asked for a key. ``keep`` are the accounts
+    that stand, as (scope, name): a key that is as much one of theirs stays.
 
-    Raises when a store cannot be read or a keyring entry is still there afterwards; what could
-    be removed is removed either way."""
+    Raises `CredentialsLeft` when a store cannot be read, a keyring entry is still there
+    afterwards, or a connection has its key in no store while no keyring answers; what could be
+    removed is removed either way."""
     from vaf.cloud import credential_cloud
     from vaf.core import user_secrets
     from vaf.github import credential_github
@@ -367,55 +380,59 @@ def forget_identity(user_scope_id: str, username: str, connected: Set[Tuple[str,
         mine = owned_by(user_scope_id, username, key)
         return bool(mine) and all(owned_by(s, n, key) < mine for s, n in keep)
 
-    errors: List[BaseException] = []
-    gone: Dict[str, Set[str]] = {}
+    errors: List[CredentialsLeft] = []
+    in_file: Dict[str, Set[str]] = {}
 
-    def unreadable(path: Path, e: BaseException) -> None:
+    def unreadable(space: str, path: Path, e: BaseException) -> None:
         # With the file's name: creating an account waits until somebody looks at that file.
         reason = describe_error(e) or "it cannot be decrypted"
-        errors.append(RuntimeError(f"{path.name}: {reason}"))
+        errors.append(CredentialsLeft(f"{path.name}: {reason}", {space}, path.name))
 
-    for service, store in ((SERVICE_NAME, _store()),
-                           (credential_cloud.SERVICE_NAME, credential_cloud._store()),
-                           ("", user_secrets._store())):
+    for space, store in (("email", _store()), ("cloud", credential_cloud._store()),
+                         ("secret", user_secrets._store())):
         try:
             keys = [k for k in store.load_strict() if ends(k)]
             if keys:
                 store.update(lambda d, drop=keys: [d.pop(k, None) for k in drop], strict=True)
-                gone[service] = set(keys)
+            in_file[space] = set(keys)
         except Exception as e:                                            # noqa: BLE001
-            unreadable(store.enc_path, e)
+            unreadable(space, store.enc_path, e)
     try:
-        gone[credential_github.SERVICE_NAME] = set(credential_github.forget_keys(ends))
+        in_file["github"] = set(credential_github.forget_keys(ends))
     except Exception as e:                                                # noqa: BLE001
-        unreadable(credential_github._get_fallback_path(), e)
+        unreadable("github", credential_github._get_fallback_path(), e)
 
-    for namespace, service, providers in (
-            ("email", SERVICE_NAME, _EMAIL_PROVIDERS),
-            ("cloud", credential_cloud.SERVICE_NAME, _CLOUD_PROVIDERS),
-            ("github", credential_github.SERVICE_NAME, (None,))):
-        for space, account_id in connected:
-            if space != namespace:
-                continue
-            for spelled in credential_cloud._normalize_google_email(account_id):
-                for provider in providers:
-                    for who in ({"user_scope_id": user_scope_id}, {"username": username}):
-                        if any(who.values()):
-                            key = build_credential_key(spelled, namespace=namespace,
-                                                       provider=provider, **who)
-                            if ends(key):
-                                gone.setdefault(service, set()).add(key)
-    if keyring_available():
-        import keyring
-        for service, keys in gone.items():
-            for key in sorted(keys) if service else ():
+    for space, service, providers, answers in (
+            ("email", SERVICE_NAME, _EMAIL_PROVIDERS, keyring_available),
+            ("cloud", credential_cloud.SERVICE_NAME, _CLOUD_PROVIDERS,
+             credential_cloud.keyring_available),
+            ("github", credential_github.SERVICE_NAME, (None,),
+             credential_github._keyring_available)):
+        listed = []                 # per connection: its ids as they are spelled, its keys
+        for of, ids in connected:
+            if of == space:
+                spelled = {s for i in ids for s in credential_cloud._normalize_google_email(i)}
+                listed.append((spelled, {
+                    key for account_id in spelled for provider in providers
+                    for who in ({"user_scope_id": user_scope_id}, {"username": username})
+                    if any(who.values()) and ends(key := build_credential_key(
+                        account_id, namespace=space, provider=provider, **who))}))
+        if answers():
+            import keyring
+            for key in sorted(in_file.get(space, set()).union(*(keys for _ids, keys in listed))):
                 try:
                     if keyring.get_password(service, key) is not None:
                         keyring.delete_password(service, key)
                 except Exception as e:                                    # noqa: BLE001
-                    errors.append(e)
+                    errors.append(CredentialsLeft(describe_error(e), {space}))
+        elif space in in_file and any(
+                keys and not any(k.endswith(f":{i}") for k in in_file[space] for i in spelled)
+                for spelled, keys in listed):
+            errors.append(CredentialsLeft(
+                "the keyring of this system does not answer, and it may hold them", {space}))
     if errors:
-        raise errors[0]
+        raise CredentialsLeft(str(errors[0]), set().union(*(e.spaces for e in errors)),
+                              next((e.file for e in errors if e.file), ""))
 
 
 def _mask(s: str) -> str:

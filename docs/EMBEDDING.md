@@ -4301,15 +4301,18 @@ vaf.resume_account_ends()                        # once, when your application s
 ```
 
 - **`begin_account_end(user_scope_id, username)`** raises `vaf.AccountEndError` when the record
-  cannot be written or read, or the config cannot be read. Delete nothing then.
+  cannot be written or read (its `file` names a file that cannot be read), or the config cannot
+  be read. Delete nothing then. The scope `"default"` is refused: it stands for the machine owner.
 - **`finish(accounts=None)`** revokes the account, removes its logins, stored passwords, keys,
   tool grants, paired devices and registered numbers, and sets aside what lies under its name
   (`alice.ended-<UTC time>`). Its data is kept, and no later account opens it. `accounts` are the
   accounts that still stand, as `(username, user_scope_id)` pairs; VAF needs them to leave a
   folder alone that another account opens as well. Without it your directory resolver
   (`set_account_directory_resolver`) is asked, and while that answers nothing, what lies under
-  the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`. A step that fails
-  is in `left` and does not raise; an account that still stands does (`AccountEndError`).
+  the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`, with `"file"` in
+  a row when a stored file could not be read. A step that fails is in `left` and does not raise.
+  An account that still stands does (`AccountEndError`), and then nothing was changed: it is not
+  revoked either.
 - **`resume_account_ends()`** finishes what a crash or a failed step left, and withdraws a record
   whose account still stands. It returns how many are still unfinished. It needs the directory
   resolver.
@@ -4320,6 +4323,12 @@ vaf.resume_account_ends()                        # once, when your application s
 - **`ended_accounts()`** lists the entries: `id`, `name`, `user_scope_id`, `at`, `state`
   (`"ending"` or `"kept"`), `folders`, `left`. The scope is in it, so show the list to an
   administrator only.
+
+Your own account names have rules VAF cannot check for you. Two stores look a file up under a
+form of the name without dots, spaces and other signs, so `al.ice` and `alice` share
+`front_office.json` and `contacts.json`; refuse a new name that differs from another only in
+such signs, from that of an ended account too. And keep names to 50 characters, or a folder set
+aside may have no room for its suffix.
 
 VAF does not decide who may delete an account, and the account of the machine owner is special:
 its data is the machine's own, so `finish` moves nothing of it. The table of what is kept and what

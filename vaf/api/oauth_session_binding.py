@@ -15,6 +15,9 @@ from vaf.core.config import Config
 logger = logging.getLogger("vaf.api.oauth_binding")
 
 
+ACCOUNT_GONE = "The account that started this sign-in no longer exists or is switched off"
+
+
 def _real_client_ip(request: Request) -> str:
     """The true remote peer IP, accounting for the integrated HTTPS proxy.
 
@@ -50,7 +53,13 @@ def enforce_callback_actor_binding(
     state_scope_id: Optional[str],
 ) -> None:
     """
-    In network mode, ensure callback actor matches the user encoded in OAuth state.
+    Refuse a sign-in whose account is gone, and in network mode ensure the callback actor matches
+    the user encoded in OAuth state.
+
+    The state outlives the account: it is valid for minutes, and the credentials it brings are
+    stored under the account's name and scope, where the end of the account has just removed
+    them. Asked first, because the state alone is trusted below. The answer can be a database
+    query, so a callback calls this off the event loop.
 
     Loopback exception (desktop): when the OAuth provider redirects the user's SYSTEM browser to the
     callback, that browser is a different context than the Qt desktop window and carries no vaf_token
@@ -60,6 +69,10 @@ def enforce_callback_actor_binding(
     PKCE-bound, and already carrying the initiating user set at the authenticated /oauth/start). LAN
     callers are unaffected and still require a matching session actor.
     """
+    from vaf.core.revocation import account_stands
+    if not account_stands(state_scope_id):
+        raise HTTPException(status_code=403, detail=ACCOUNT_GONE)
+
     if not bool(Config.get("local_network_enabled", False)):
         return
 

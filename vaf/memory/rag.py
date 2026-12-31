@@ -1616,6 +1616,15 @@ def _save_compaction_state(state: Dict[str, int]) -> None:
         logger.warning("Failed to save compaction state: %s", e)
 
 
+def forget_compaction_state(session_ids: List[str]) -> None:
+    """These chats are gone from their place: a new chat that gets such an id counts its turns
+    from the start, and the old number would keep it from being summarized until it passed it."""
+    state = _load_compaction_state()
+    kept = {sid: turn for sid, turn in state.items() if sid not in set(session_ids)}
+    if len(kept) != len(state):
+        _save_compaction_state(kept)
+
+
 def _compaction_log(message: str, session_id: str = "", **kwargs: Any) -> None:
     """Append one line to memory.log with [COMPACTION] prefix."""
     extra = " ".join(f"{k}={v}" for k, v in kwargs.items())

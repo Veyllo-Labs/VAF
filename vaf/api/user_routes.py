@@ -353,8 +353,7 @@ async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admi
             except UserAdminError as e:
                 # The code travels with the sentence, so the user editor can say a refused
                 # password (`password_too_short`, `password_common`) in the admin's language.
-                return JSONResponse(status_code=e.http_status,
-                                    content={"detail": e.message, "code": e.code})
+                return _refusal(e)
 
             return {
                 "id": str(user.id),
@@ -683,6 +682,13 @@ async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
 _deletions: set = set()
 
 
+def _refusal(e: user_admin.UserAdminError) -> JSONResponse:
+    """The code travels with the sentence, so the page can say it in the admin's language; with
+    the name of the stored file that could not be read, when that is the reason."""
+    return JSONResponse(status_code=e.http_status, content={
+        "detail": e.message, "code": e.code, **({"file": e.file} if e.file else {})})
+
+
 @router.delete("/{user_id}")
 async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admin)):
     """Delete a user account (admin only). Its logins, passwords, keys and registered numbers go
@@ -736,7 +742,7 @@ async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admi
     except HTTPException:
         raise
     except user_admin.UserAdminError as e:
-        raise HTTPException(status_code=e.http_status, detail=e.message)
+        return _refusal(e)
     except Exception as e:
         logger.error(f"Failed to delete user: {e}")
         raise HTTPException(

@@ -1752,6 +1752,9 @@ def test_the_job_branch_against_a_fake_kernel32(tmp_path, monkeypatch):
             self._handle = 4242
 
     monkeypatch.setattr(workbook_pool.subprocess, "Popen", HandlePopen)
+    guards, options = [], workbook_pool._process_options
+    monkeypatch.setattr(workbook_pool, "_process_options",
+                        lambda guard: guards.append(guard) or options(guard))
     monkeypatch.setattr(win_job, "resume", lambda proc: log.append(("resume", (proc.pid,))))
     real_send = workbook_pool._send_package
     monkeypatch.setattr(workbook_pool, "_send_package",
@@ -1763,7 +1766,7 @@ def test_the_job_branch_against_a_fake_kernel32(tmp_path, monkeypatch):
     assert names[:2] == ["CreateJobObjectW", "SetInformationJobObject"]
     assert names[2] == "AssignProcessToJobObject" and log[2][1] == (77, 4242)
     worker = workers.started[0]
-    assert log[3] == ("resume", (worker.proc.pid,))
+    assert log[3] == ("resume", (worker.proc.pid,)) and guards == ["job"]
     rest = 4
     if worker._watched.pid != worker.proc.pid:
         # Behind a launcher (the venv-launcher axis): the reader is asked for and put in the
@@ -2355,13 +2358,36 @@ def test_a_slow_assignment_still_holds_the_reader(tmp_path, monkeypatch):
     monkeypatch.setattr(win_job, "contains_pid",
                         lambda job, pid: inside.append(contains(job, pid)) or inside[-1])
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
-    assert False not in inside
+    assert inside == ([True] if sys.prefix != sys.base_prefix else [])
+
+
+def test_a_worker_whose_watch_cannot_start_is_ended(monkeypatch):
+    """MUTATION: start the watch before the block that ends a failed start - red."""
+    started, popen = [], subprocess.Popen
+
+    class Popen(popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    class NoThread(threading.Thread):
+        def start(self):
+            if self.name == "workbook-worker-watch":
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(workbook_pool.subprocess, "Popen", Popen)
+    monkeypatch.setattr(workbook_pool.threading, "Thread", NoThread)
+    settings = {"memory_mb": 256, "timeout_s": 30}
+    with pytest.raises(workbook_pool.ReaderUnavailable):
+        workbook_pool._Worker(settings, cpu_s=30)
+    assert len(started) == 1 and started[0].poll() is not None
 
 
 @pytest.mark.parametrize("assigned", [1, 0])
 def test_a_reader_behind_a_launcher_is_put_in_the_job(monkeypatch, assigned):
-    """On Windows a venv's python.exe starts the interpreter as its child: only the launcher
-    was assigned to the job, so the reader the handshake names is checked and assigned
+    """On Windows a venv's python.exe starts the interpreter as its child, in the launcher's
+    job. The reader the handshake names is checked all the same, and one outside is assigned
     itself before any limit counts on it, or the worker does not run. Here this test's own
     process plays the reader and its parent the launcher. MUTATION: skip the reader's
     assignment - red."""

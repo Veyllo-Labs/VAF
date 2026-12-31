@@ -495,6 +495,26 @@ def test_an_open_that_asks_twice_leaves_no_file_open(tmp_path, monkeypatch, aske
     path.unlink()
 
 
+def test_a_number_that_names_another_file_by_now_is_not_handed_out(tmp_path):
+    """`open` closed the descriptor, and the next file opened got its number. MUTATION: hand
+    out a number without asking which file it is open on - red."""
+    path, later = tmp_path / "f.txt", tmp_path / "later.txt"
+    path.write_text(MINE)
+    later.write_text(OTHER)
+    with open(path, "rb") as fh:
+        answer = ws._OpenFileResponse(fh, media_type="a/b")
+        number = operator.index(answer.path)
+        other = os.open(later, os.O_RDONLY)
+        os.dup2(other, number)                  # closes ours; the number is the other file's
+        os.close(other)
+        try:
+            with open(answer.path, "rb") as copy:
+                assert copy.fileno() != number
+                assert copy.read() == MINE.encode()
+        finally:
+            os.close(number)
+
+
 @pytest.mark.parametrize("opens", [open, _open_asking_twice], ids=["asks", "asks twice"])
 def test_an_answer_that_ends_waits_for_a_thread_that_opens_its_file(tmp_path, monkeypatch, opens):
     """The answer ends between the question for the file's number and the copy of that number,

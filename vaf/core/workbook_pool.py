@@ -509,10 +509,10 @@ class _Worker:
         except Exception as e:
             self._remove_home()
             raise self._not_started() from e
-        self._arm()
-        threading.Thread(target=self._watch, name="workbook-worker-watch",
-                         daemon=True).start()
         try:
+            self._arm()
+            threading.Thread(target=self._watch, name="workbook-worker-watch",
+                             daemon=True).start()
             if self.guard == "job":
                 from vaf.core import win_job
                 self.job = win_job.create_job(kill_on_close=True,

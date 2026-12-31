@@ -84,7 +84,8 @@ job's accounting (`win_job.limit_terminations`): Windows documents no exit statu
 end, and the time is the only limit of this job that ends a process (past the memory limit
 a commit fails instead). On Windows the deadline is the bound of a request, not the job's
 time. It is armed once for each phase: the start, each request and its answer (`ask`), and
-each raw frame after it (`raw_frame`), so an ``edit_workbook`` can run for about two timeouts.
+each raw frame after it (`raw_frame`), so an ``edit_workbook`` can run for about two timeouts
+once its worker has started.
 The job counts user-mode time only and checks it periodically, at an interval Windows does not
 document. Measured on the Windows CI runner with the deadline off at a 1 s timeout, a read came
 back whole on four of four legs and an edit on one of four, after 4.4 to 6.3 s; the other three

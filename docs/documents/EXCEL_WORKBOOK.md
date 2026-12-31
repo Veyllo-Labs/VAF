@@ -248,7 +248,7 @@ two clocks would still race at the margin, and POSIX counts the start alike.
 On Windows the deadline is the bound of a request, not the job's time (a named boundary).
 The deadline is armed once for each phase: the start, each request and its answer, and each
 raw frame after it. So an `edit_workbook`, whose saved file comes back as such a frame, can run
-for about two timeouts.
+for about two timeouts once its worker has started.
 `RLIMIT_CPU` counts user and system time. The job counts user-mode time only and checks it
 "periodically", at an interval Windows does not document. Measured on the Windows CI
 runner (Python 3.10 to 3.13), with the deadline switched off at a 1 s timeout, on the

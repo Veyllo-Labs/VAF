@@ -430,7 +430,7 @@ def safe_entry_name(name: str, *, allow_hidden: bool = False) -> str:
 # Windows device names. A file or folder named one of these, with or without an extension
 # ("CON.txt"), opens the device instead; the superscript digits count as digits there.
 _WINDOWS_DEVICES = frozenset(
-    ["con", "prn", "aux", "nul"]
+    ["con", "prn", "aux", "nul", "conin$", "conout$"]
     + [f"{dev}{digit}" for dev in ("com", "lpt") for digit in "0123456789\u00b9\u00b2\u00b3"])
 # Characters Windows refuses in a file name (the separators are refused already).
 _WINDOWS_FORBIDDEN = frozenset('<>:"|?*')
@@ -443,8 +443,8 @@ def portable_entry_name(name: str, *, allow_hidden: bool = False) -> str:
 
     `safe_entry_name` first, then what the other two file systems do to a name that Linux
     keeps apart. Windows drops a trailing dot ("alice." opens "alice"), maps the device
-    names CON, PRN, AUX, NUL, COM0-9 and LPT0-9 (also with an extension, and with a
-    superscript digit) to devices, and refuses `<>:"|?*`. macOS compares names in one
+    names CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-9 and LPT0-9 (also with an extension, and
+    with a superscript digit) to devices, and refuses `<>:"|?*`. macOS compares names in one
     Unicode form, so only the composed form (NFC) is taken: a decomposed "josé" is the
     same folder as the composed one there and a different one on Linux. Format characters
     (Unicode category Cf: zero-width spaces, byte-order marks, direction overrides) are

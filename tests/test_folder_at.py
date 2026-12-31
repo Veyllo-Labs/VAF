@@ -409,6 +409,8 @@ def test_a_link_to_a_folder_is_refused_and_removed_not_followed(host):
     fd = host.folder(work)
     for how in _OPENINGS.values():
         _is_refused_link(host, lambda: folder_at.open_at(fd, "link", **how))
+    _is_refused_link(host, lambda: folder_at.open_folder_path(os.fsencode(work / "link"),
+                                                              follow=False))
     for ending in ("", os.sep, os.sep + ".", os.sep * 2):
         _is_refused_link(host, lambda: folder_at.open_folder_path(str(work / "link") + ending,
                                                                   follow=False))
@@ -495,7 +497,7 @@ def test_a_junction_at_the_target_stays(host):
 # ---- names -----------------------------------------------------------------------------------
 
 @_windows_half
-@pytest.mark.parametrize("name", ["a.", "a ", "NUL", "con.txt", "nul .txt", "Com\u00b9"])
+@pytest.mark.parametrize("name", ["a.", "a ", "NUL", "con.txt", "nul .txt", "Com\u00b9", "conin$"])
 def test_names_windows_would_change_are_refused(host, name):
     """NT would make each of these literally, and nothing else on Windows could open or delete
     it. MUTATION: drop the check - red."""
@@ -724,6 +726,17 @@ def test_the_folder_itself_and_the_one_above(host):
         folder_at.open_at(fd, "a.txt", os.O_WRONLY | os.O_TRUNC)
 
 
+@_windows_half
+def test_a_flag_that_would_do_nothing_is_refused(host):
+    """MUTATION: let every flag through - red."""
+    (host.root / "work").mkdir()
+    fd = host.folder(host.root / "work")
+    with pytest.raises(ValueError):
+        folder_at.open_at(fd, "a.txt", os.O_WRONLY | os.O_CREAT
+                          | getattr(os, "O_TEMPORARY", os.O_SYNC if hasattr(os, "O_SYNC") else 0))
+    assert os.listdir(host.root / "work") == []
+
+
 @_fake_only
 def test_a_long_path_is_named_whole(host):
     """MUTATION: one buffer size only - red."""
@@ -738,11 +751,12 @@ def test_a_long_path_is_named_whole(host):
     ("C:\\nullable\\com", "C:\\nullable\\com"), ("C:\\" + "a" * 256, "C:\\" + "a" * 256),
     ("C:\\work.\\secret", None), ("C:\\work \\secret", None), ("C:\\work\\x.", None),
     ("C:\\work\\nul", None), ("C:\\Aux.d\\secret", None), ("UNC\\server\\share\\a.\\b", None),
-    ("C:\\" + "a" * 257, None)])
+    ("C:\\" + "a" * 257, None), ("C:\\work\\CONIN$", None), ("Volume{0-1}\\x", None),
+    ("GLOBALROOT\\Device\\x", None)])
 def test_a_path_is_shortened_only_when_it_names_the_same(kernel, usual):
     """Without ``\\\\?\\`` Windows drops a dot or a space at the end of a part, opens a device for
     its name, and takes 259 characters. MUTATION: always take the prefix away - red; ask about
-    the last part alone - red; leave the UNC prefix - red."""
+    the last part alone - red; leave the UNC prefix - red; take it from a volume - red."""
     kernel = "\\\\?\\" + kernel
     assert folder_at._usual_spelling(kernel) == (kernel if usual is None else usual)
 

@@ -52,6 +52,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import functools
+import operator
 import os
 import stat
 import struct
@@ -354,7 +355,7 @@ def open_folder_path(path, follow: bool = True) -> int:
     """The folder at ``path``, open. Without ``follow`` a link as its last part is ``ELOOP``
     (``ENOTDIR`` on some systems), also when a separator follows it; an entry that is no folder
     is ``ENOTDIR``."""
-    path = os.fspath(path) if follow else _to_the_entry(os.fspath(path))
+    path = os.fspath(path) if follow else _to_the_entry(os.fsdecode(path))
     if not _WINDOWS:
         return os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
                        | (0 if follow else os.O_NOFOLLOW))
@@ -373,11 +374,18 @@ def open_folder_path(path, follow: bool = True) -> int:
     return fd
 
 
+# What `open_at` carries out on Windows, or what holds for every descriptor it hands out there.
+_WINDOWS_FLAGS = functools.reduce(operator.or_, (getattr(os, flag, 0) for flag in (
+    "O_WRONLY", "O_RDWR", "O_CREAT", "O_EXCL", "O_APPEND", "O_BINARY", "O_NOINHERIT",
+    "O_CLOEXEC", "O_NOFOLLOW")))
+
+
 def open_at(fd: int, name: str, flags: int = os.O_RDONLY, perm: int = 0o666,
             folder: bool = False) -> int:
     """The entry ``name`` of the folder ``fd``, open; with ``folder`` it must be one. ``flags``
     are those of `os.open`; ``O_CREAT`` makes a missing file with ``perm``, never a folder
-    (`mkdir_at`). ``O_TRUNC`` is a ``ValueError``: `os.ftruncate` does it, after the checks."""
+    (`mkdir_at`). ``O_TRUNC`` is a ``ValueError``: `os.ftruncate` does it, after the checks. So
+    is, on Windows, a flag this does not carry out there (``O_TEMPORARY``, ``O_TEXT``)."""
     if flags & os.O_TRUNC:
         raise ValueError("open_at does not truncate; os.ftruncate does, after the checks")
     if folder and flags & os.O_CREAT:
@@ -387,6 +395,8 @@ def open_at(fd: int, name: str, flags: int = os.O_RDONLY, perm: int = 0o666,
     if not _WINDOWS:
         return os.open(name, flags | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
                        | (os.O_DIRECTORY if folder else 0), perm, dir_fd=fd)
+    if flags & ~_WINDOWS_FLAGS:
+        raise ValueError(f"open_at does not carry out the flags {flags & ~_WINDOWS_FLAGS:#x}")
     if name == "..":
         return open_folder_path(os.path.dirname(_kernel_path(fd)), follow=False)
     creating = bool(flags & os.O_CREAT)
@@ -598,7 +608,8 @@ def _usual_spelling(path: str) -> str:
     or a device, or be longer than Windows takes without the prefix."""
     if path.startswith("\\\\?\\UNC\\"):
         usual = "\\\\" + path[8:]
-    elif path.startswith("\\\\?\\"):
+    elif (path.startswith("\\\\?\\")        # what a volume without a drive letter is called stays
+          and not path[4:].casefold().startswith(("volume{", "globalroot\\"))):
         usual = path[4:]
     else:
         return path

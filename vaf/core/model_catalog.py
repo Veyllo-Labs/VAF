@@ -156,6 +156,14 @@ _OPENAI = ProviderCatalog(
                    vision=True, legacy=True),
         ModelEntry("gpt-5.5", 5.00, 30.00, 0.50, 272_000, 10.00, 45.00,
                    vision=True, legacy=True),
+        # Never offered; priced because a person can type them in and they cost more than the
+        # unknown-model rate the spend cap would use. No cached rate is published, so cached
+        # tokens pay full input.
+        ModelEntry("gpt-5.5-pro", 30.00, 180.00, 30.00, 272_000, 60.00, 270.00,
+                   vision=True, legacy=True),
+        ModelEntry("gpt-5.4-pro", 30.00, 180.00, 30.00, 272_000, 60.00, 270.00,
+                   vision=True, legacy=True),
+        ModelEntry("gpt-5.2-pro", 21.00, 168.00, 21.00, vision=True, legacy=True),
         ModelEntry("gpt-5.4", 2.50, 15.00, 0.25, 272_000, 5.00, 22.50,
                    vision=True, legacy=True),
         ModelEntry("gpt-5.4-mini", 0.75, 4.50, 0.075, vision=True, legacy=True),

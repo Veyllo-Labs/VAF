@@ -134,6 +134,10 @@ _PRICES = {
     "gpt-5.6-terra": (2, 12, 0.20, _L, 4, 18),
     "gpt-5.6-luna": (0.20, 1.20, 0.02, _L, 0.40, 1.80),
     "gpt-5.5": (5, 30, 0.50, _L, 10, 45),
+    # No cached rate on the page: the full input price.
+    "gpt-5.5-pro": (30, 180, 30, _L, 60, 270),
+    "gpt-5.4-pro": (30, 180, 30, _L, 60, 270),
+    "gpt-5.2-pro": (21, 168, 21, None, None, None),
     "gpt-5.4": (2.50, 15, 0.25, _L, 5, 22.50),
     "gpt-5.4-mini": (0.75, 4.50, 0.075, None, None, None),
     "gpt-5.4-nano": (0.20, 1.25, 0.02, None, None, None),
@@ -191,6 +195,45 @@ def test_prices_are_the_ones_on_the_providers_page(model):
     assert e.id == model
     assert (e.input, e.output, e.cached_input,
             e.long_context_from, e.long_input, e.long_output) == _PRICES[model]
+
+
+# The day each provider switches a model off and what VAF uses instead, typed from the
+# providers' own pages on 2026-12-31.
+_SHUTDOWNS = {
+    "gpt-4-turbo": ("2026-10-23", "gpt-5.6-sol"),
+    "o3": ("2026-12-11", "gpt-5.6-terra"),
+    "gpt-4o": ("2027-01-14", "gpt-5.6-terra"),
+    "gpt-4o-mini": ("2027-01-14", "gpt-5.6-luna"),
+    "gpt-4.1": ("2027-01-14", "gpt-5.6-terra"),
+    "gpt-4.1-mini": ("2027-01-14", "gpt-5.6-luna"),
+    "gpt-5.1": ("2027-04-01", "gpt-5.6-terra"),
+    "gpt-5.4-nano": ("2027-04-01", "gpt-5.6-luna"),
+    "claude-opus-4-1": ("2026-08-05", "claude-opus-4-8"),
+    "claude-sonnet-4-5": ("2026-11-30", "claude-sonnet-4-6"),
+    "claude-opus-4-5": ("2027-01-22", "claude-opus-4-8"),
+    "deepseek-v4-flash": ("2026-09-10", "deepseek-flash"),
+    "gemini-3.5-flash": ("2026-10-29", "gemini-3.6-flash"),
+    "gemini-3.7-flash": ("2026-10-29", "gemini-3.8-flash"),
+    "gemini-2.5-flash": ("2026-12-01", "gemini-3.5-flash-lite"),
+    "gemini-2.5-pro": ("2026-12-01", "gemini-3.8-flash"),
+    "gemini-4-argon": ("2026-12-15", "gemini-4-carbon"),
+}
+# Gone already and without a price of their own, so they move on every day.
+_MOVED = {
+    "openai": {"gpt-5": "gpt-5.6-terra", "gpt-5-pro": "gpt-5.6-terra",
+               "gpt-5-mini": "gpt-5.6-luna", "gpt-5-nano": "gpt-5.6-luna"},
+    "deepseek": {"deepseek-chat": "deepseek-flash", "deepseek-coder": "deepseek-flash",
+                 "deepseek-reasoner": "deepseek-flash", "deepseek-r1": "deepseek-flash"},
+    "openrouter": {"google/gemini-2.5-flash": "google/gemini-3.5-flash-lite"},
+}
+
+
+def test_shutdown_days_and_successors_are_the_ones_on_the_providers_pages():
+    """MUTATION: remove the date of gpt-5.4-nano, or o3 back to gpt-5.6-sol."""
+    rows = {e.id: (e.shutdown_on, e.replaced_by) for p in mc.CATALOG.values() for e in p.models
+            if e.shutdown_on or e.replaced_by}
+    assert rows == _SHUTDOWNS
+    assert {p.name: dict(p.migrations) for p in mc.CATALOG.values() if p.migrations} == _MOVED
 
 
 def test_every_priced_id_still_sold_is_in_the_pinned_table():

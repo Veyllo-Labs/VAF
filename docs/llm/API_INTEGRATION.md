@@ -6,11 +6,11 @@ VAF now supports multiple AI providers through API integration, allowing you to 
 
 - **Local** - llama-server (default, runs locally)
 - **Veyllo** - First-party Veyllo API. `veyllo-chat` is multimodal, a single model for both text chat and image input (vision); the same key also serves speech-to-text via `veyllo-transcribe` (set `speech_stt_provider = veyllo`), which becomes the default STT lane the first time a Veyllo key is added, at onboarding or later, when no STT provider was chosen (local fallback always applies)
-- **OpenAI** - GPT-4, GPT-4o, GPT-3.5-turbo
+- **OpenAI** - GPT-5.6 Terra, GPT-5.6 Luna, GPT-5.6 Sol
 - **Anthropic** - Claude Sonnet 4.6, Claude Opus 4.8, Claude Haiku 4.5 (native Messages API: tool use, streaming, adaptive thinking, prompt caching)
-- **DeepSeek** - DeepSeek V4 Flash, DeepSeek V4 Pro
+- **DeepSeek** - DeepSeek Flash, DeepSeek V4 Pro
 - **Google AI Studio** - Gemini 3.5 Flash-Lite, Gemini 3.8 Flash (native google-genai SDK: tool use, streaming, thinking)
-- **OpenRouter** - Multi-provider access (Claude, GPT-4, Llama, etc.)
+- **OpenRouter** - Multi-provider access (Claude, Gemini, DeepSeek, Llama, etc.)
 
 ## Configuration
 
@@ -427,10 +427,12 @@ refuses the next request when it is missing. VAF keeps the signature and Google'
 the call, as `_google` in the chat history and the stored session, and sends both back on the
 same call; the results of one answer go back together, in the order of the calls. A call without
 a signature (a chat from before, a call another provider made) carries the stand-in value Google
-documents for that case. `_google` is sent to Google only: it is taken off before a request to
+documents for that case, also for a switched-off id that Google answers with a newer model. `_google` is sent to Google only: it is taken off before a request to
 another provider, and off exports and handoff bundles
-(`tool_call_recovery.without_private_keys`). When a credential is forgotten, the signature of a
-call that carried it is dropped as well. The coder talks to Google's OpenAI-compatible endpoint
+(`tool_call_recovery.without_private_keys`). When a credential is forgotten and one call of
+an answer carried it, the signature of that answer is dropped as well.
+A frame of tool calls is checked before any of it is used: of a malformed one nothing is run, and
+arguments that are no string are passed on as JSON text. The coder talks to Google's OpenAI-compatible endpoint
 and returns every field of a tool call it does not know unchanged. A signature on a plain text
 answer is not kept: Google recommends returning it and does not check it.
 

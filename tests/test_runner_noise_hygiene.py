@@ -300,7 +300,6 @@ _WALL_GATES = {
     ("tests/test_llama_server_pin.py", "test_a_chain_past_the_kernels_hop_limit_is_refused"): 1,
     ("tests/test_llama_server_pin.py", "test_an_archive_with_too_many_links_is_refused_before_unpacking"): 1,
     ("tests/test_local_engine_apply.py", "test_support_class_does_not_queue_callers_behind_a_running_probe"): 1,
-    ("tests/test_marked_reasoning_only.py", "test_redacted_strip_is_linear"): 1,
     ("tests/test_marked_reasoning_only.py", "test_strip_think_blocks_is_linear"): 1,
     ("tests/test_mcp_oauth.py", "test_a_sign_in_started_and_abandoned_changes_nothing"): 1,
     ("tests/test_mcp_oauth.py", "test_a_sign_in_the_service_revoked_asks_to_sign_in_again_at_once"): 1,

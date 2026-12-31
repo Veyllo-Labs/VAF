@@ -928,7 +928,8 @@ def test_a_deep_tree_is_moved_whole_or_not_at_all(lab, monkeypatch):
         path_jail.make_folder(str(top) + "/d" * levels)
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        used = max(int(fd) for fd in os.listdir("/dev/fd"))
+        used = os.open(os.devnull, os.O_RDONLY)   # the next free number
+        os.close(used)
         resource.setrlimit(resource.RLIMIT_NOFILE, (min(used + 200, hard), hard))
         try:
             said = _move(top, lab.two / "top", "admin")

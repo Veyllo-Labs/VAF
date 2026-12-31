@@ -374,7 +374,7 @@ def _leads_through(link: Path, entry: Path) -> bool:
     ahead, links = [os.path.basename(link)], 0
     while ahead:
         part = ahead.pop(0)
-        if part in ("", os.curdir):
+        if part in ("", "."):
             continue
         if part == os.pardir:
             here = os.path.dirname(here)

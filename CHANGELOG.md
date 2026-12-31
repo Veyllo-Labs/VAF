@@ -197,10 +197,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   an admin. A chat you then assign to a number counts for your own account too.
 - The workspace window, the document viewer and the file viewers and editors are in your language
   throughout. Some buttons, hints and messages were in English in every language.
+- The buttons, hints and messages of the workspace window, the document viewer and the file viewers
+  and editors are in your language. Many were in English in every language.
 - When a file cannot be loaded or saved because VAF does not answer, the message is in your
   language too.
-- In the dark theme the space around the pages in the document viewer is dark; the pages stay
-  white.
+- In the dark theme the space around a page is dark in the document viewer, the Word editor and the
+  document editor, and so is the space around a picture. The pages stay white.
 - On a phone or tablet the buttons of the workspace window and of the document editors are large
   enough for a finger. On a phone the format tools are one row you can scroll sideways, and Save,
   Print and PDF stay in view.

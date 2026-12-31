@@ -288,7 +288,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   return (
     <div className="flex flex-col h-full w-full bg-[#1e1e1e] text-white overflow-hidden">
       {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="flex items-center gap-2 px-3 py-2 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0 max-lg:pl-12">
+      <div className="flex items-center gap-2 max-md:gap-1 px-3 py-2 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0 max-lg:pl-12">
         {/* Language icon / badge */}
         {/* Always-dark viewer shell: gray text pinned to literal hex so the folding
             dark-mode text ramp (text-gray-400/500 -> dim) cannot change it — the
@@ -319,7 +319,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         {isMarkdown && (
           <button
             onClick={() => setMdPreview((v) => !v)}
-            className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors shrink-0"
+            className="touch-target flex items-center justify-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors shrink-0"
             title={mdPreview ? tv('showSource') : tv('showPreview')}
             aria-label={mdPreview ? tv('source') : tv('preview')}
           >
@@ -360,7 +360,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         <button
           onClick={() => void handleSave()}
           disabled={!isDirty || isSaving}
-          className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
+          className="touch-target flex items-center justify-center gap-1 text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
           title={ts('saveTitle', { shortcut: `${tc('ctrlKey')}+S` })}
           aria-label={tc('save')}
         >
@@ -384,7 +384,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
             URL.revokeObjectURL(url);
           }}
           disabled={!content}
-          className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          className="touch-target flex items-center justify-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
           title={tv('downloadFile')}
           aria-label={ts('download')}
         >
@@ -405,7 +405,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         {/* Close button */}
         <button
           onClick={onClose}
-          className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 transition-colors shrink-0"
+          className="touch-target [&>svg]:mx-auto p-1 rounded hover:bg-[#3e3e3e] text-[#9ca3af] hover:text-gray-200 transition-colors shrink-0"
           title={tc('close')}
           aria-label={tc('close')}
         >

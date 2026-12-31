@@ -51,6 +51,43 @@ def test_the_workspace_window_has_no_words_of_its_own():
     assert left == []
 
 
+def test_a_long_folder_name_is_shortened_in_the_path_bar():
+    """MUTATION: `shrink-0` on the root button, which cuts the name off without an ellipsis."""
+    window = _window()
+    root = window[window.index("onClick={() => navigateWorkspace('')}"):]
+    root = root[:root.index("</button>")]
+    assert "cn('truncate " in root and "title={workspaceInfo.name}" in root
+
+
+def test_the_clear_button_does_not_cover_the_search_text():
+    """44 px wide and 8 px from the edge on a touch screen. MUTATION: `pr-8` alone."""
+    window = _window()
+    field = window[window.index("placeholder={tWorkspace('searchPlaceholder')}"):]
+    assert "[@media(pointer:coarse)]:pr-[52px]" in field[:field.index("/>")]
+    clear = field[field.index("setWorkspaceSearch('')"):]
+    assert "touch-target" in clear[:200] and "right-2" in clear[:200]
+
+
+def test_the_page_label_is_no_part_of_the_documents_text():
+    """A marked passage is kept as offsets into the text, and a label's length changes with the
+    language. MUTATION: write the label between the tags."""
+    wrap = _src("components/DocumentViewer.tsx")
+    wrap = wrap[wrap.index("function wrapDocxAsDocument("):]
+    wrap = wrap[:wrap.index("\n}\n")]
+    assert ".docx-page-label::before{content:attr(data-label);}" in wrap
+    labels = re.findall(r'<span class="docx-page-label"([^>]*)>(.*?)</span>', wrap)
+    assert [text for _, text in labels] == ["", ""]
+    assert all(" data-label=" in attrs for attrs, _ in labels)
+
+
+def test_the_close_question_follows_the_language():
+    """MUTATION: drop `t` from the callback's dependencies."""
+    src = _src("components/DocumentEditor.tsx")
+    close = src[src.index("const handleRequestClose = useCallback("):]
+    close = close[close.index("closeConfirm"):]
+    assert "t" in re.split(r"\W+", re.search(r"\}, \[([^\]]*)\]\);", close).group(1))
+
+
 def test_the_workspace_window_carries_no_long_dash():
     shown = strip_js_comments(_window())
     assert "\u2014" not in shown and "\u2013" not in shown
@@ -89,6 +126,60 @@ def test_the_space_around_a_page_follows_the_theme_and_the_page_does_not():
     assert "pages ? 'bg-gray-300 dark:bg-gray-50' : 'rounded vaf-doc-paper bg-white'" in frame
     assert "background:transparent !important" in viewer[viewer.index("function wrapDocxAsDocument"):]
     assert "pages={!doc.htmlContent}" in viewer
+
+
+@pytest.mark.parametrize("name, light, places", [
+    ("NativeDocxEditor", "bg-gray-200", 1), ("DocumentEditor", "bg-gray-200", 2),
+    ("ImageViewer", "bg-[#EEF0F3]", 1)])
+def test_the_space_around_a_sheet_or_picture_follows_the_theme(name, light, places):
+    """MUTATIONS: drop `dark:bg-gray-50` in one of them; put the fixed gray back."""
+    src = _src(f"components/{name}.tsx")
+    around = re.findall(r'"[^"\n]*(?:overflow-auto|min-h-\[297mm\])[^"\n]*\bbg-[^"\n]*"', src)
+    around = [c for c in around if light in c.split() or "[#e5e7eb]" in c]
+    assert len(around) == places
+    assert all(light in c.strip('"').split() and "dark:bg-gray-50" in c.split('"')[1].split() for c in around)
+
+
+def test_the_a4_sheet_stays_white_on_a_transparent_page():
+    """The frame shows its own background around the sheet. MUTATIONS: paint `html` gray again, or plain `transparent`; leave
+    a block the file brought along in place; take `[color-scheme:light]` off the frame."""
+    src = _src("components/DocumentEditor.tsx")
+    style = src[src.index("const A4_EDITOR_STYLE = `"):]
+    style = style[:style.index("`;")]
+    screen, printed = style.split("@media print {")
+    page = screen[screen.index("html { width"):]
+    page = page[:page.index("}")]
+    # A plain `transparent` lets the body's white spread over the whole frame.
+    assert "background: linear-gradient(transparent, transparent) !important" in page and "color-scheme: light !important" in page
+    assert "background: #ffffff !important" in screen[screen.index("html body {"):]
+    assert "html { background: #ffffff !important; }" in printed
+    ensure = src[src.index("function ensureA4EditorStyles("):]
+    ensure = ensure[:ensure.index("\n}\n")]
+    assert "doc.querySelectorAll('style[data-a4]').forEach((old) => old.remove());" in ensure
+    assert "return;" not in ensure
+    frame = src[src.index("ref={attachFrame}"):]
+    assert "[color-scheme:light]" in frame[:frame.index("/>")]
+
+
+def test_a_transparent_picture_is_backed_with_white():
+    """`bg-white` folds to a dark tone. MUTATION: take the backing off, or write `dark:bg-white`."""
+    src = _src("components/ImageViewer.tsx")
+    picture = src[src.index("<img"):]
+    assert "dark:bg-[#fff]" in picture[:picture.index("/>")]
+
+
+@pytest.mark.parametrize("name, load, reason", [
+    ("NativeDocxEditor", "const loadModel = useCallback(",
+     "throw new Error(refusalText(false, payload, t('loadError'))"),
+    ("DocumentEditor", "const loadDocument = async", "throw new Error(detail || tw('loadError'));")])
+def test_a_refused_load_shows_the_servers_reason(name, load, reason):
+    """MUTATION: throw the general sentence alone."""
+    src = _src(f"components/{name}.tsx")
+    body = src[src.index(load):]
+    body = body[:body.index("finally")]
+    assert reason in body
+    if name == "DocumentEditor":
+        assert "if (typeof parsed?.detail === 'string') detail = parsed.detail;" in body
 
 
 def test_the_word_editors_box_has_one_frame():
@@ -146,14 +237,17 @@ def test_every_control_of_an_editors_toolbar_is_a_touch_target(name, start, end)
 @pytest.mark.parametrize("name, end, count", [
     ("CodeViewer", "<EditorFileBanner", 7), ("HtmlViewer", "{/* ── Content area", 4)])
 def test_the_dark_viewers_header_buttons_are_44_px_high(name, end, count):
-    """High, not wide: at 390 px the file name needs the width (docs/web-ui/MOBILE_UI.md).
-    MUTATION: take `touch-height` off one button; draw the Download
-    label on a phone."""
+    """And the main ones 44 px wide; Undo, Redo and Reload leave the width to the file name
+    (docs/web-ui/MOBILE_UI.md). MUTATIONS: take the class off one button; make Save or Close
+    `touch-height`; draw the Download label on a phone."""
     src = _src(f"components/{name}.tsx")
     header = src[src.index("{/* ── Header"):]
     header = header[:header.index(end)]
     tags = [t for t, _ in _buttons(header)]
-    assert len(tags) == count and [t for t in tags if "touch-height" not in t] == []
+    assert len(tags) == count and [t for t in tags if not re.search("touch-(height|target)", t)] == []
+    wide = [t + inner for t, inner in _buttons(header) if "touch-target" in t]
+    for main in (["handleSave()"] if name == "CodeViewer" else []) + ["ts('download')", "onClick={onClose}"]:
+        assert [w for w in wide if main in w], main
     # A longer word than `Download` (German has 13 letters) would leave the name 35 px.
     download = next(t + inner for t, inner in _buttons(header) if "ts('download')" in t + inner)
     assert "<span className=\"max-md:hidden\">{ts('download')}</span>" in download

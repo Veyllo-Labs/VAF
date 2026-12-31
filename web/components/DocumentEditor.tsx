@@ -196,9 +196,13 @@ const A4_EDITOR_STYLE = `
                 html, body, body * { box-sizing: border-box !important; }
                 html, body { scrollbar-width: none !important; -ms-overflow-style: none !important; }
                 html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; }
-                html { width: 100% !important; margin: 0 !important; padding: 0 !important; background: #e5e7eb !important; }
+                /* Transparent as an image: with no image and a transparent colour the browser takes the
+                   body's white for the whole frame. */
+                html { width: 100% !important; margin: 0 !important; padding: 0 !important;
+                    background: linear-gradient(transparent, transparent) !important; color-scheme: light !important; }
 
-                /* body IS the continuous A4-width sheet, centered on a gray canvas. */
+                /* body IS the continuous A4-width sheet, centered on the frame's own background, which
+                   follows the theme. */
                 html body {
                     width: 210mm !important; max-width: 210mm !important;
                     margin: 16px auto !important; padding: 25mm !important;
@@ -243,7 +247,8 @@ function resizeEditorIframe(iframe: HTMLIFrameElement | null): void {
 }
 
 function ensureA4EditorStyles(doc: Document): void {
-    if (doc.querySelector('style[data-a4]')) return;
+    // A file can bring the block along from an earlier version, whose surround was a fixed gray.
+    doc.querySelectorAll('style[data-a4]').forEach((old) => old.remove());
     const style = doc.createElement('style');
     style.setAttribute('data-a4', '1');
     style.textContent = A4_EDITOR_STYLE;
@@ -556,7 +561,7 @@ function LegacyDocumentEditor({
         if (window.confirm(message)) {
             onClose();
         }
-    }, [onClose]);
+    }, [onClose, t]);
     /** Saved selection when user clicks toolbar (so we can restore and execCommand). */
     const savedSelectionRef = useRef<{ doc: Document; range: Range } | null>(null);
     const [selectedAttachmentId, setSelectedAttachmentId] = useState<string | null>(null);
@@ -1477,10 +1482,12 @@ function LegacyDocumentEditor({
                                 {toolbar}
                                 {fileBanner}
                                 <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-                                    <div className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#e5e7eb] w-full scrollbar-hide">
+                                    <div className="flex-1 min-h-0 min-w-0 overflow-auto bg-gray-200 dark:bg-gray-50 w-full scrollbar-hide">
                                         <iframe
                                             ref={attachFrame}
-                                            className="w-full min-h-[297mm] border-0 block bg-[#e5e7eb]"
+                                            // Light on both sides, or the frame paints an opaque white canvas
+                                            // over the surround (see the document viewer's frame).
+                                            className="w-full min-h-[297mm] border-0 block bg-gray-200 dark:bg-gray-50 [color-scheme:light]"
                                             title={t('title')}
                                             sandbox={EDITOR_FRAME_SANDBOX}
                                             allow="microphone 'none'; camera 'none'"

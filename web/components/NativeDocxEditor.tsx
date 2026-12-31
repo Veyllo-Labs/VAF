@@ -1421,7 +1421,7 @@ export default function NativeDocxEditor({
       )}
 
       {/* Document area -- full width, A4 pages on the same gray canvas as the A4 editor */}
-      <div ref={setScrollArea} className="min-h-0 flex-1 overflow-auto bg-[#e5e7eb] p-4 max-md:p-2" onClick={(e) => { if (e.target === e.currentTarget) setSelectedBlock(null); }}>
+      <div ref={setScrollArea} className="min-h-0 flex-1 overflow-auto bg-gray-200 dark:bg-gray-50 p-4 max-md:p-2" onClick={(e) => { if (e.target === e.currentTarget) setSelectedBlock(null); }}>
         <div ref={previewRef} className="mx-auto flex w-[210mm] flex-col gap-6" style={pageZoom === null ? undefined : { zoom: pageZoom }}>
           {allPages.map((page, pageIdx) => {
             const { sectionIndex: si, section, pageIndexInSection, totalPagesInSection, globalPageNumber, blocks: pageBlocks } = page;

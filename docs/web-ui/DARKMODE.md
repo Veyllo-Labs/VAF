@@ -180,6 +180,12 @@ These deliberately keep their light appearance:
   frame has `[color-scheme:light]`, because a frame whose colour scheme differs from its
   document's gets an opaque white canvas. A document without pages of its own, such as the reason
   shown instead of a preview, is one white page.
+  The Word editor, the A4 editor and the image viewer do the same with their own light colour
+  (`bg-gray-200` or `#EEF0F3`, then `dark:bg-gray-50`). The A4 editor's sheet lies in a frame too,
+  so its `html` is transparent on screen and white in print (transparent as a gradient: with a
+  plain transparent colour the browser spreads the body's white over the whole frame); a style
+  block a file brings along from an earlier version is replaced. The image viewer backs a picture with the literal `#fff` in
+  dark, because black lines on a transparent picture would be gone on the dark backdrop.
   The spreadsheet viewer's paper (formula bar,
   grid, sheet tabs) carries it too; its cells draw the workbook's own colours, and its dark
   header stays dark in both themes, like the HTML Viewer's.

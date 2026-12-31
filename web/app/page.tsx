@@ -13213,7 +13213,7 @@ function VAFDashboardContent() {
                                             value={workspaceSearch}
                                             onChange={e => setWorkspaceSearch(e.target.value)}
                                             placeholder={tWorkspace('searchPlaceholder')}
-                                            className="touch-height w-full rounded-lg border border-gray-200 bg-white py-2 pl-8 pr-8 text-sm font-normal text-gray-800 placeholder:text-gray-400 focus:border-violet-300 focus:outline-none"
+                                            className="touch-height w-full rounded-lg border border-gray-200 bg-white py-2 pl-8 pr-8 [@media(pointer:coarse)]:pr-[52px] text-sm font-normal text-gray-800 placeholder:text-gray-400 focus:border-violet-300 focus:outline-none"
                                         />
                                         {workspaceSearch && (
                                             <button onClick={() => setWorkspaceSearch('')} className="touch-target [&>svg]:mx-auto absolute right-2 rounded p-1 text-gray-400 hover:text-gray-700" title={tWorkspace('clearSearch')} aria-label={tWorkspace('clearSearch')}><X size={14} /></button>
@@ -13274,7 +13274,8 @@ function VAFDashboardContent() {
                                 <Folder size={12} className="shrink-0 text-amber-400" />
                                 <button
                                     onClick={() => navigateWorkspace('')}
-                                    className={cn('shrink-0 rounded px-1 py-0.5 hover:bg-violet-100 hover:text-violet-700', !workspaceInfo.subpath && 'font-semibold text-gray-700')}
+                                    title={workspaceInfo.name}
+                                    className={cn('truncate rounded px-1 py-0.5 hover:bg-violet-100 hover:text-violet-700', !workspaceInfo.subpath && 'font-semibold text-gray-700')}
                                 >
                                     {workspaceInfo.name}
                                 </button>

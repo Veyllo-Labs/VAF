@@ -532,6 +532,7 @@ function wrapDocxAsDocument(bodyHtml: string, pageLabel: (page: number, total: n
         .docx-page-wrap{display:flex;flex-direction:column;align-items:flex-start;width:210mm;}
         .docx-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,0.12);padding:25mm;}
         .docx-page-label{font-size:11px;color:#6b7280;margin-bottom:6px;}
+        .docx-page-label::before{content:attr(data-label);}
         h1{font-size:18pt;margin:0 0 12pt;font-weight:bold;}
         h2,h3{font-size:12pt;margin:12pt 0 6pt;font-weight:bold;}
         p{margin:0 0 6pt;}
@@ -540,14 +541,14 @@ function wrapDocxAsDocument(bodyHtml: string, pageLabel: (page: number, total: n
         .docx-page u,.docx-placeholder{text-decoration:underline;text-underline-offset:1px;}
     `;
     if (blocks.length === 0) {
-        return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>${style}</style></head><body><div class="docx-doc"><div class="docx-page-wrap"><span class="docx-page-label">${pageLabel(1, 1)}</span><div class="docx-page"><p></p></div></div></div></body></html>`;
+        return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>${style}</style></head><body><div class="docx-doc"><div class="docx-page-wrap"><span class="docx-page-label" data-label="${pageLabel(1, 1)}"></span><div class="docx-page"><p></p></div></div></div></body></html>`;
     }
     const pageCount = Math.max(1, Math.ceil(blocks.length / DOCX_BLOCKS_PER_PAGE));
     const pages: string[] = [];
     for (let p = 0; p < pageCount; p++) {
         let chunk = blocks.slice(p * DOCX_BLOCKS_PER_PAGE, (p + 1) * DOCX_BLOCKS_PER_PAGE).join('');
         chunk = chunk.replace(/\[([^\]]+)\]/g, '<u class="docx-placeholder">[$1]</u>');
-        pages.push(`<div class="docx-page-wrap"><span class="docx-page-label">${pageLabel(p + 1, pageCount)}</span><div class="docx-page">${chunk}</div></div>`);
+        pages.push(`<div class="docx-page-wrap"><span class="docx-page-label" data-label="${pageLabel(p + 1, pageCount)}"></span><div class="docx-page">${chunk}</div></div>`);
     }
     return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>${style}</style></head><body><div class="docx-doc">${pages.join('')}</div></body></html>`;
 }

@@ -115,7 +115,7 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
         <button
           onClick={handleDownload}
           disabled={!content}
-          className="touch-height flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          className="touch-target flex items-center justify-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
           title={tv('downloadHtml')}
           aria-label={ts('download')}
         >
@@ -130,7 +130,7 @@ export default function HtmlViewer({ isOpen, filePath, title, initialContent, on
         {/* Close button */}
         <button
           onClick={onClose}
-          className="touch-height p-1 rounded hover:bg-[#3e3e3e] text-gray-400 hover:text-gray-200 transition-colors shrink-0"
+          className="touch-target [&>svg]:mx-auto p-1 rounded hover:bg-[#3e3e3e] text-gray-400 hover:text-gray-200 transition-colors shrink-0"
           title={tc('close')}
           aria-label={tc('close')}
         >

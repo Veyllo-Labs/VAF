@@ -231,14 +231,16 @@ export default function ImageViewer({
         )}
 
         {/* Body — the image (with the marking overlay) on a neutral backdrop */}
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#EEF0F3] p-4">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#EEF0F3] p-4 dark:bg-gray-50">
           {src ? (
             <div ref={boxRef} className="relative inline-block max-h-full max-w-full leading-none">
               <img
                 ref={imgRef}
                 src={src}
                 alt={fileName}
-                className="block max-h-full max-w-full rounded object-contain shadow-sm"
+                // White by its literal value, which does not fold: black lines on a transparent
+                // picture would be gone on the dark backdrop.
+                className="block max-h-full max-w-full rounded object-contain shadow-sm dark:bg-[#fff]"
                 draggable={false}
               />
               {(markMode || rect) && (

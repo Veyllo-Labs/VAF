@@ -110,7 +110,7 @@ width like the token field under Account, and the two cards of the first step st
 Below `lg` (1024 px) the dock (coder, research, browser, the viewers) does not sit beside the
 chat: a pill above the composer ("Open", `lg:hidden`) opens it as a full-screen sheet
 (`max-lg:fixed max-lg:inset-0 max-lg:z-[70]`, `subAgentSheetOpen` in `page.tsx`). Its back
-chevron (`aria-label="Back to chat"`, `top-2 left-2`) sits exactly over the header's Menu
+chevron (its label is the translated `common.back`, `top-2 left-2`) sits exactly over the header's Menu
 button, so the sheet must be easy to leave. Two ways close it, and both close only the sheet:
 the window keeps its state and the pill opens the same window again.
 
@@ -202,14 +202,15 @@ sheet's back chevron covered the badge. Now:
   `Download file`, the toggle's two, all from the `fileViewer` and `spreadsheet` catalogues) stay as the hover hint.
 - **LIVE** and **Saved** keep their words: a pulsing dot alone does not say what it means.
   Undo, Redo, Reload and Close stay as they are, because a phone without a keyboard needs them.
-- No button in the header carries `.touch-target`: on a touch screen six buttons 44 px wide would
-  take back the room this frees. They carry `.touch-height`, so they are 44 px high and stay 22 to
-  28 px wide. The HTML viewer's four header buttons
-  do the same, and its Download is the icon alone below `md`.
+- On a touch screen every button in the header is 44 px high. The Markdown toggle, Save, Download
+  and Close are 44 px wide as well (`.touch-target`); Undo, Redo and Reload carry `.touch-height`
+  and stay 22 px wide, because with all of them at 44 px the name would keep under 10 px with
+  LIVE on. Below `md` the header's gap is `max-md:gap-1`, which gives the name 28 px more. In the
+  HTML viewer Download and Close are 44 px wide too, the
+  Preview and Source halves are wider by their words, and Download is the icon alone below `md`.
 
-Measured in headless Chromium at 390x844, the file name is now 138 px for `demo.py` (the whole
-name), 160 px for a Markdown file in preview and about 100 px (99.6) with LIVE on, and the header
-does not overflow. Below `md`
+Measured in headless Chromium with touch at 390x844 and LIVE on, the file name has 73 px
+(`demo.py` is whole) and 77 px for a Markdown file in preview, and the header does not overflow. Below `md`
 the save state is shown by the Save icon's opacity (dimmed while nothing is unsaved) and the
 footer's "Unsaved changes".
 

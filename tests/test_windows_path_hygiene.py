@@ -3324,14 +3324,14 @@ _TYPED_VAF = re.compile(r"vaf (start|stop|tray|update)\b")
 
 def _one_systems_command_expected(tree) -> list:
     """Lines that compare with a text beginning with `vaf start` and its kind, or look it up in a
-    list, in a test that sets no system: neither `uc.os` nor the `typed_vaf` fixture. A text the
-    test itself hands in is the same everywhere."""
+    list, in a test that is not given its system (`os_name`). A text the test itself hands in is
+    the same everywhere."""
     def texts(node):
         return [n for n in ast.walk(node) if isinstance(n, ast.Constant)
                 and isinstance(n.value, str) and _TYPED_VAF.match(n.value)]
     hits = []
     for fn in _functions_run_on_windows(tree):
-        if any(a.arg in ("typed_vaf", "os_name") for a in fn.args.args):
+        if any(a.arg == "os_name" for a in fn.args.args):
             continue
         expected = [n for node in ast.walk(fn) if isinstance(node, ast.Compare)
                     or isinstance(node, ast.Call) and _call_name(node) == "index"
@@ -3346,7 +3346,7 @@ def test_no_update_test_expects_one_systems_command():
     read = lambda source: _one_systems_command_expected(ast.parse(source))  # noqa: E731
     assert read("def test_x(c):\n    assert c == ['vaf update --recover']\n") == [2]
     assert read("def test_x(c):\n    c.index('vaf start')\n") == [2]
-    assert read("def test_x(c, typed_vaf):\n    assert c == ['vaf start']\n") == []
+    assert read("def test_x(c, typed_vaf):\n    assert c == [f'{typed_vaf} start']\n") == []
     assert read("def test_x():\n    given = ['vaf start']\n    assert f(given) == ['vaf start']\n") == []
     assert read("def test_x(c):\n    '''`vaf update`'''\n    assert c\n") == []
     hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention=r"(?m)^\s*(from|import) .*update_check")

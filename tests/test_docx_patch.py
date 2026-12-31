@@ -479,11 +479,68 @@ def test_a_table_whose_cells_changed_is_written_anew_and_counts_as_a_loss(tmp_pa
 
 # ---- what is deleted ---------------------------------------------------------------------
 
+def test_a_row_that_begins_elsewhere_is_a_changed_table(tmp_path):
+    data = _doc(MERGED)
+    model = opened(data, tmp_path)
+    blocks(model)[0]["rows"][-1]["grid_before"] += 1
+    after, lost = save(data, model)
+    assert lost == ("content_left_out",)
+    assert table_shape(blocks(opened(after, tmp_path))[0]) != table_shape(blocks(opened(data, tmp_path))[0])
+
+
+def test_a_cell_still_ends_with_a_paragraph_when_its_last_goes(tmp_path):
+    """Word opens no file with a cell that ends otherwise, here with a table in it."""
+    inner = f"<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{_tc('nested')}</w:tr></w:tbl>"
+    data = _doc(f"<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{_tc('one').replace('</w:tc>', inner)}<w:p>"
+                f"{_r('last')}</w:p></w:tc></w:tr></w:tbl>")
+    model = opened(data, tmp_path)
+    assert text_of(blocks(model)[0]["rows"][0]["cells"][0]["paragraphs"].pop()) == "last"
+    after, _ = save(data, model)
+    assert [e.tag[len(W):] for e in next(body(after)[0].iter(W + "tc"))] == ["tcPr", "p", "tbl", "p"]
+
+
+def test_a_small_model_makes_no_huge_table():
+    """Every row is filled up to the width of the table, so one wide or tall cell would cost its
+    size once for each row."""
+    wide = {"id": "", "column_span": 10 ** 9, "row_span": 10 ** 9, "paragraphs": [new_paragraph("p", "wide")]}
+    rows = [{"id": "", "cells": [wide] * 100}, *([{"id": "", "cells": [], "grid_before": 10 ** 9}] * 99)]
+    document = {"sections": [{"id": "s", "blocks": [{"id": "t", "type": "table", "rows": rows}]}]}
+    after, _ = office_convert.save_word(b"", json.dumps(document).encode())
+    made = list(body(after)[0].iter(W + "tr"))
+    assert len(made) == 100 and shown(made[0]) == "wide" * 100
+    assert max(len(list(row.iter(W + "tc"))) for row in made[1:]) <= 63
+    assert len(list(body(after)[0].iter(W + "gridCol"))) == 63 + 99
+
+
 _BY = 'w:id="3" w:author="Alice"'
 INS = f"<w:ins {_BY}>" + _r("inserted") + "</w:ins>"
 FIELD = f'<w:fldSimple w:instr=" DATE ">{_r("today")}</w:fldSimple>'
 TAGGED = f'<w:smartTag w:element="place">{_r("Berlin")}</w:smartTag>'
 _MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+RETOUCHED = f"<w:r><w:rPr><w:b/><w:rPrChange {_BY}><w:rPr/></w:rPrChange></w:rPr><w:t>new look</w:t></w:r>"
+DRAWN = PICTURE[len("<w:r>"):-len("</w:r>")]
+_WPS = 'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+_WPG = 'xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"'
+
+
+def _drawing(*things: str) -> str:
+    """A drawing of these things, more than one as a group."""
+    held = things[0] if len(things) == 1 else (
+        f"<wpg:wgp {_WPG}><wpg:cNvGrpSpPr/><wpg:grpSpPr/>" + "".join(things) + "</wpg:wgp>")
+    start, end = DRAWN.index("<pic:pic"), DRAWN.index("</a:graphicData>")
+    return DRAWN[:start] + held + DRAWN[end:]
+
+
+PIC = DRAWN[DRAWN.index("<pic:pic"):DRAWN.index("</a:graphicData>")]
+SHAPE = (f"<wps:wsp {_WPS}><wps:txbx><w:txbxContent><w:p><w:r><w:t>BOXED</w:t></w:r></w:p>"
+         "</w:txbxContent></wps:txbx></wps:wsp>")
+
+
+def _versions(*choice: str, fallback: str = "") -> str:
+    return (f"<w:r><mc:AlternateContent {_MC}><mc:Choice Requires=\"wps\">" + "".join(choice)
+            + f"</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent></w:r>")
+
+
 DELETED = {
     "text_box": (TEXT_BOX, "content_left_out"),
     "text_box_of_two_kinds": (f"<w:r><mc:AlternateContent {_MC}><mc:Choice><w:p>{_r('boxed')}</w:p>"
@@ -502,10 +559,36 @@ DELETED = {
     "moved_to": (f"<w:moveTo {_BY}>{_r('is')}</w:moveTo>", "tracked_changes"),
     "another_prefix": (f'<v:ins xmlns:v="{W[1:-1]}" v:id="1" v:author="Alice">{_r("x")}</v:ins>',
                        "tracked_changes"),
+    "format_changed": (RETOUCHED, "tracked_changes"),
+    "numbering_changed": ('<w:r><w:fldChar w:fldCharType="begin"><w:numberingChange w:id="7"/></w:fldChar>'
+                          '<w:fldChar w:fldCharType="separate"/><w:t>1</w:t><w:fldChar '
+                          'w:fldCharType="end"/></w:r>', "tracked_changes"),
+    **{name: (f"<w:{name} w:id='7'/>", "tracked_changes") for name in (
+        "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
+        "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart",
+        "customXmlDelRangeEnd", "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
+        "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd")},
+    "a_later_versions_change": ('<x:conflictIns xmlns:x="http://schemas.microsoft.com/office/word/2010/'
+                                f'wordml" {_BY}>{_r("  ")}</x:conflictIns>', "content_left_out tracked_changes"),
+    # Whatever is not read and is no mark counts, whether it has words or not.
+    "part_of_another_file": ('<w:subDoc r:id="rImg"/>', "content_left_out"),
+    "ink": ('<w:contentPart r:id="rImg"/>', "content_left_out"),
+    "versions_beside_the_text": (f"<mc:AlternateContent {_MC}><mc:Choice/></mc:AlternateContent>",
+                                 "content_left_out"),
+    "empty_formula": ("<m:oMath/>", "content_left_out"),
+    "nobodys": ('<x:ins xmlns:x="urn:other"/>', "content_left_out"),
+    "nobodys_in_a_link": (f'<w:hyperlink r:id="rLink">{_r("x")}<x:y xmlns:x="urn:other"/></w:hyperlink>',
+                          "content_left_out"),
+    "other_direction": (f'<w:bdo w:val="rtl">{_r("turned")}</w:bdo>', "content_left_out"),
+    "group": (f"<w:r>{_drawing(PIC, SHAPE)}</w:r>", "content_left_out"),
+    "linked_picture": (PICTURE.replace("r:embed", "r:link"), "content_left_out"),
     # What the editor showed, the person saw go.
     "link": (LINK, ""), "content_control": (CONTROL, ""), "field": (_field(_r("7")), ""),
     "simple_field": (FIELD, ""), "smart_tag": (TAGGED, ""), "picture": (PICTURE, ""),
-    "nothing": ("", ""), "other_ins": ('<x:ins xmlns:x="urn:other"/>', ""),
+    "nothing": ("", ""),
+    "blank_holders": ('<w:bdo w:val="rtl"/><w:customXml w:element="x"><w:customXmlPr/></w:customXml>'
+                      '<w:permStart w:id="8" w:edGrp="everyone"/><w:permEnd w:id="8"/>', ""),
+    "group_of_pictures": (f"<w:r>{_drawing(PIC, PIC)}</w:r>", ""),
     "written_out": (f"<!-- <w:ins {_BY}/> -->", ""),
     "blank_link": ('<w:hyperlink r:id="rLink"><w:r><w:t> </w:t></w:r></w:hyperlink>', ""),
     "marks_and_breaks": ('<w:bookmarkStart w:id="1" w:name="x"/><w:r><w:noBreakHyphen/><w:tab/><w:br/>'
@@ -522,7 +605,7 @@ def test_what_the_editor_does_not_show_is_named_when_it_is_deleted(tmp_path, ins
     if place == "cell":
         gone = f"<w:tbl><w:tblPr/><w:tblGrid/><w:tr><w:tc><w:tcPr/>{gone}</w:tc></w:tr></w:tbl>"
         # A table shows no pictures.
-        code = "content_left_out" if inside == PICTURE else code
+        code = "content_left_out" if not code and "<pic:pic" in inside else code
     data = _doc("<w:p>" + _r("stays") + "</w:p>", gone)
     model = opened(data, tmp_path)
     type_into(paragraph(model, "stays"), "stays here")
@@ -530,14 +613,16 @@ def test_what_the_editor_does_not_show_is_named_when_it_is_deleted(tmp_path, ins
     assert lost == () and canon(body(after)[1]) == canon(body(data)[1])
     model["sections"][0]["blocks"] = blocks(model)[:1]
     after, lost = save(data, model)
-    assert lost == ((code,) if code else ()) and "goes" not in map(shown, body(after))
+    assert lost == tuple(code.split()) and "goes" not in map(shown, body(after))
 
 
 @pytest.mark.parametrize("hidden", [
     _tc("").replace("<w:p>", "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>" + _tc("nested") + "</w:tr></w:tbl><w:p>"),
     _tc("").replace("<w:p>", f"<w:sdt><w:sdtContent><w:p>{_r('held')}</w:p></w:sdtContent></w:sdt><w:p>"),
     "</w:tr><w:tr>" + _tc("below", ON),
-], ids=["table_in_a_cell", "control_in_a_cell", "text_below_a_merge"])
+    _tc("").replace("<w:p>", '<w:altChunk r:id="rImg"/><w:p>'),
+    _tc("") + '<x:y xmlns:x="urn:other"/>',
+], ids=["table_in_a_cell", "control_in_a_cell", "text_below_a_merge", "file_in_a_cell", "beside_a_cell"])
 def test_what_a_table_hides_is_named_when_it_is_deleted(tmp_path, hidden):
     data = _doc("<w:tbl><w:tblPr/><w:tblGrid/><w:tr>" + (_tc("top", DOWN) if "below" in hidden else "")
                 + hidden + "</w:tr></w:tbl>")
@@ -545,6 +630,98 @@ def test_what_a_table_hides_is_named_when_it_is_deleted(tmp_path, hidden):
     assert not any(word in json.dumps(blocks(model)) for word in ("nested", "held", "below"))
     model["sections"][0]["blocks"] = blocks(model)[1:]
     assert save(data, model)[1] == ("content_left_out",)
+
+
+@pytest.mark.parametrize("table", [
+    "<w:tblPr><w:tblPrChange w:id='7'><w:tblPr/></w:tblPrChange></w:tblPr><w:tblGrid/><w:tr>|</w:tr>",
+    "<w:tblPr/><w:tblGrid><w:tblGridChange w:id='7'/></w:tblGrid><w:tr>|</w:tr>",
+    "<w:tblPr/><w:tblGrid/><w:tr><w:trPr><w:trPrChange w:id='7'><w:trPr/></w:trPrChange></w:trPr>|</w:tr>",
+    "<w:tblPr/><w:tblGrid/><w:tr><w:tblPrEx><w:tblPrExChange w:id='7'/></w:tblPrEx>|</w:tr>",
+    *(f"<w:tblPr/><w:tblGrid/><w:tr>|{_tc('x', mark)}</w:tr>"
+      for mark in ("<w:cellIns w:id='7'/>", "<w:cellDel w:id='7'/>", "<w:cellMerge w:id='7'/>",
+                   "<w:tcPrChange w:id='7'/>")),
+    f"<w:tblPr/><w:tblGrid/><w:tr>{_tc('x')}</w:tr>".replace(
+        "<w:p>", "<w:p><w:pPr><w:pPrChange w:id='7'><w:pPr/></w:pPrChange></w:pPr>"),
+], ids=["table", "grid", "row", "exception", "cellIns", "cellDel", "cellMerge", "cell", "paragraph"])
+def test_a_tracked_change_of_a_table_is_named_when_it_is_deleted(tmp_path, table):
+    """Each kind by its name: a program that leaves the author out still recorded a change."""
+    model = opened(data := _doc(f"<w:tbl>{table.replace('|', _tc('own'))}</w:tbl>"), tmp_path)
+    model["sections"][0]["blocks"] = blocks(model)[1:]
+    assert save(data, model)[1] == ("tracked_changes",)
+
+
+def test_text_beside_a_field_does_not_repeat_a_recorded_change(tmp_path):
+    """It takes the format of the field's text, whose change it is not part of."""
+    data = _doc("<w:p>" + _field(RETOUCHED) + "</w:p>")
+    model = opened(data, tmp_path)
+    type_into(blocks(model)[0], "a new look b")
+    after, _ = save(data, model)
+    line = body(after)[0]
+    assert shown(line) == "a new look b" and len(list(line.iter(W + "rPrChange"))) == 1
+    assert len(list(line.iter(W + "b"))) == 3
+
+
+def test_the_record_of_a_changed_format_stays_when_its_words_are_typed_over(tmp_path):
+    data = _doc("<w:p>" + _r("words ") + RETOUCHED + "</w:p>")
+    model = opened(data, tmp_path)
+    blocks(model)[0]["runs"].pop()
+    after, lost = save(data, model)
+    assert lost == () and shown(body(after)[0]) == "words "
+    assert body(after)[0].find(f".//{W}rPrChange") is not None
+
+
+FILLED = (f'<wps:wsp {_WPS}><wps:spPr><a:blipFill xmlns:a="http://schemas.openxmlformats.org/drawingml/'
+          '2006/main"><a:blip r:embed="rImg"/></a:blipFill></wps:spPr></wps:wsp>')
+OLD_DRAWING = '<w:pict><v:shape><v:imagedata r:id="rImg"/></v:shape></w:pict>'
+
+
+@pytest.mark.parametrize("held, pictures, left", [
+    (f"<w:r>{DRAWN}</w:r>", 1, []), (_versions(DRAWN, fallback=OLD_DRAWING), 1, []),
+    (_versions(DRAWN, DRAWN), 2, ["AlternateContent", "drawing", "pic"]),
+    (_versions(DRAWN, _drawing(SHAPE)), 1, ["AlternateContent", "drawing", "txbxContent"]),
+    (f"<w:r>{_drawing(PIC, SHAPE)}</w:r>", 1, ["drawing", "txbxContent"]),
+    (f"<w:r>{_drawing(PIC, PIC)}</w:r>", 2, ["drawing", "pic"]),
+    (_versions(_drawing(SHAPE.replace("</w:t></w:r>", f"</w:t></w:r><w:r>{DRAWN}</w:r>"))), 1,
+     ["AlternateContent", "drawing", "txbxContent"]),
+    (f"<w:r>{_drawing(FILLED)}</w:r>", 1, ["drawing"]),
+], ids=["alone", "in_two_versions", "beside_a_picture", "beside_a_text_box", "in_a_group",
+        "in_a_group_of_pictures", "in_a_text_box", "as_a_filling"])
+def test_only_the_deleted_picture_goes(tmp_path, held, pictures, left):
+    """What is drawn beside it was not deleted, whether the editor shows it or not."""
+    data = _doc("<w:p>" + _r("words") + held + "</w:p>")
+    model = opened(data, tmp_path)
+    images = [b for b in blocks(model) if b["type"] == "image"]
+    assert len(images) == pictures
+    model["sections"][0]["blocks"] = [b for b in blocks(model) if b is not images[0]]
+    after, lost = save(data, model)
+    (line, *_) = body(after)
+    assert lost == () and shown(line) == "words" + "BOXED" * ("txbxContent" in left)
+    assert [etree.QName(e).localname for e in line.iter("*") if etree.QName(e).localname in (
+        "AlternateContent", "drawing", "pic", "txbxContent")] == left
+    assert len([n for n in parts(after) if "media" in n]) == pictures - 1
+    assert len([b for b in blocks(opened(after, tmp_path)) if b["type"] == "image"]) == pictures - 1
+
+
+@pytest.mark.parametrize("names, goes", [
+    ('<w:pPr><w:jc w:val="center"/></w:pPr>', False), ('<w:subDoc r:id="center"/>', None),
+    ('<w:r><w:pict><v:imagedata xmlns:o="urn:schemas-microsoft-com:office:office" o:relid="center"/>'
+     "</w:pict></w:r>", True), (LINK, True)],
+    ids=["another_value", "the_styles", "an_old_picture", "a_link"])
+def test_a_deleted_paragraph_takes_only_the_parts_that_were_its_own(tmp_path, names, goes):
+    """The names of a file's relations are free: one may read like any other value, and a
+    paragraph may name one of the document's own, such as the styles (``goes`` None)."""
+    doc = docx.Document(io.BytesIO(_doc("<w:p>" + _r("stays") + "</w:p>", f"<w:p>{names}{_r('goes')}</w:p>")))
+    rels = doc.part.rels
+    kind = RT.STYLES if goes is None else RT.IMAGE
+    rel = rels.pop(next(rel_id for rel_id, rel in rels.items() if rel.reltype == kind))
+    rels.add_relationship(kind, rel.target_part, "center")
+    data = _bytes(doc)
+    model = opened(data, tmp_path)
+    model["sections"][0]["blocks"] = [b for b in blocks(model) if not text_of(b).endswith("goes")]
+    after, _ = save(data, model)
+    assert "goes" not in "".join(map(shown, body(after))) and parts(after)["word/styles.xml"]
+    named = b'"rLink"' if names == LINK else b'"center"'
+    assert (named in parts(after)["word/_rels/document.xml.rels"]) is not bool(goes)
 
 
 @pytest.mark.parametrize("place", ["body", "cell", "header"])
@@ -799,6 +976,31 @@ def test_a_continued_header_is_one_header(tmp_path, edited):
         "New Header"] * 3
 
 
+def _own_section(index: int, header: str) -> dict:
+    return {"id": f"section-{index}", "header": {"paragraphs": [new_paragraph("h", header)] if header else []},
+            "footer": {"paragraphs": [new_paragraph("f", header)] if header else []},
+            "blocks": [new_paragraph(f"b{index}", f"text {index}")]}
+
+
+@pytest.mark.parametrize("opened_file", [False, True])
+@pytest.mark.parametrize("headers", ["AB", "A ", " B", "AAB", "AB ", "ABA"])
+def test_each_section_has_the_header_its_model_names(tmp_path, headers, opened_file):
+    """In a new document, and in one that had none: a section without a header of its own shows
+    the one before, so what is written into it would stand there too."""
+    names = [name.strip() for name in headers]
+    source = b""
+    if opened_file:
+        doc = docx.Document()
+        for _ in names[1:]:
+            doc.add_section(WD_SECTION.NEW_PAGE)
+        source = _bytes(doc)
+    after, lost = office_convert.save_word(source, json.dumps(
+        {"sections": [_own_section(i, name) for i, name in enumerate(names)]}).encode())
+    sections = docx.Document(io.BytesIO(after)).sections
+    assert lost == () and [[p.text for p in s.header.paragraphs] for s in sections] == [[n] for n in names] \
+        and [[p.text for p in s.footer.paragraphs] for s in sections] == [[n] for n in names]
+
+
 def test_a_first_header_is_made_where_there_was_none(tmp_path):
     data = _doc("<w:p>" + _r("a") + "</w:p>")
     model = opened(data, tmp_path)
@@ -886,7 +1088,23 @@ def test_a_save_that_could_not_be_opened_again_is_refused(tmp_path, monkeypatch)
     data = _letter()
     model = opened(data, tmp_path)
     type_into(paragraph(model, "Dear"), "Dear " + random.Random(1).randbytes(9_000).hex())
-    monkeypatch.setattr(office_package, "OFFICE_OPEN_MAX_BYTES", len(data) + 1_000)
+    monkeypatch.setitem(office_package.checked_office_bytes.__kwdefaults__, "max_bytes", len(data) + 1_000)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        save(data, model)
+    assert refused.value.reason == "too_large"
+
+
+def test_a_save_that_unpacks_to_more_than_is_opened_is_refused(tmp_path, monkeypatch):
+    """What the editor does not show stays in the file, so the draft alone does not say how large
+    it becomes. The file it was made of may still be opened."""
+    data = _letter()
+    model = opened(data, tmp_path)
+    room = sum(map(len, parts(data).values())) + 5_000
+    limits = office_package.checked_office_bytes.__kwdefaults__
+    monkeypatch.setitem(limits, "max_unpacked_bytes", room)
+    type_into(paragraph(model, "Dear"), "Dear Bob")
+    assert save(data, model)[1] == ()
+    type_into(paragraph(model, "Dear"), "Dear " + "Bob" * 5_000)
     with pytest.raises(OfficeFileUnreadable) as refused:
         save(data, model)
     assert refused.value.reason == "too_large"
@@ -928,7 +1146,16 @@ HIDDEN = {
     "math": ("<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>", "content_left_out"),
     "empty field": (_field("", "DATE"), "content_left_out"), "comment": (COMMENTED, "comments"),
     "deleted": ('<w:del w:id="4" w:author="Bob"><w:r><w:delText>gone</w:delText></w:r></w:del>',
-                "tracked_changes"), "inserted": (INS, "tracked_changes")}
+                "tracked_changes"), "inserted": (INS, "tracked_changes"),
+    "new look": (RETOUCHED, "tracked_changes"), "field of a new look": (_field(RETOUCHED), "tracked_changes"),
+    "begin of a move": ('<w:moveFromRangeStart w:id="5" w:author="Bob" w:name="m"/>', "tracked_changes"),
+    "end of a move": ('<w:moveFromRangeEnd w:id="5"/>', "tracked_changes"),
+    **{name: DELETED[name] for name in ("part_of_another_file", "ink", "versions_beside_the_text",
+                                        "nobodys", "other_direction")}}
+PICTURES = {"alone": (PICTURE, ""), "two in one": (_versions(DRAWN, DRAWN), "content_left_out"),
+            "beside a box": (_versions(DRAWN, _drawing(SHAPE), fallback=OLD_DRAWING), "content_left_out"),
+            "in a box": (f"<w:r>{_drawing(SHAPE.replace('</w:t></w:r>', f'</w:t></w:r><w:r>{DRAWN}</w:r>'))}</w:r>",
+                         "content_left_out")}
 SHOWN = {"link": LINK, "control": CONTROL, "field": _field(_r("12")),
          "in one run": '<w:r><w:t>p</w:t><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE'
                        '</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>9</w:t><w:fldChar '
@@ -941,7 +1168,8 @@ _WORDS = ("one", "two", " ", ", ", "drei", "é", "\u65e5", "&", "<b>", "1", ".",
 _MARKS = tuple(W + name for name in (
     "footnoteReference", "fldChar", "instrText", "fldSimple", "hyperlink", "sdt", "tag", "del", "ins",
     "commentRangeStart", "commentRangeEnd", "commentReference", "bookmarkStart", "bookmarkEnd",
-    "proofErr", "pict", "drawing", "delText")) + ("{http://schemas.openxmlformats.org/officeDocument"
+    "proofErr", "drawing", "delText", "rPrChange", "moveFromRangeStart", "moveFromRangeEnd", "subDoc",
+    "contentPart", "altChunk", "bdo", "txbxContent")) + ("{http://schemas.openxmlformats.org/officeDocument"
                                                   "/2006/math}t",)
 
 
@@ -963,7 +1191,9 @@ def _drawn_line(rng, codes: set, pictures: bool = True, props: str = "") -> str:
             pieces.append(HIDDEN[name][0])
             codes.add(HIDDEN[name][1])
         elif pictures:
-            pieces.append(PICTURE)
+            piece, code = PICTURES[rng.choice(list(PICTURES))]
+            pieces.append(piece)
+            codes.update(code.split())
     return f"<w:p>{props}" + "".join(pieces) + "</w:p>"
 
 
@@ -984,8 +1214,10 @@ def _drawn_document(rng) -> tuple:
             rows = ""
             columns = rng.randint(1, 3)
             for row in range(rng.randint(1, 3)):
+                chunk = "" if rng.random() < 0.9 else '<w:altChunk r:id="rImg"/>'
+                held.update(["content_left_out"] * bool(chunk))
                 rows += "<w:tr>" + "".join(
-                    "<w:tc><w:tcPr/>" + "".join(_drawn_line(rng, held, pictures=False)
+                    "<w:tc><w:tcPr/>" + chunk + "".join(_drawn_line(rng, held, pictures=False)
                                                 for _ in range(rng.randint(1, 2))) + "</w:tc>"
                     for _ in range(columns)) + "</w:tr>"
             out.append(f"<w:tbl><w:tblPr/><w:tblGrid/>{rows}</w:tbl>" if draw < 0.8 else MERGED)

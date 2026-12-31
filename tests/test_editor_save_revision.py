@@ -171,7 +171,16 @@ def test_a_deleted_note_goes_to_one_copy_and_an_undo_brings_it_back(tree):
     # The copy has a name of its own in the editor's request: the original is a third file's.
     detail = _conflict(_module().save_file_as_docx_native, _module().FileSaveDocxNativeRequest,
                        path=str(path), document={**model, "sections": []}, base_revision=base)
-    assert detail["code"] == "copy_exists"
+    assert detail["code"] == "copy_exists" and detail["lost"] == ["content_left_out"]
+    assert detail["path"] == str(copy) and path.read_bytes() == before
+    # A copy the person asked for is refused for its name alone.
+    detail = _conflict(_module().save_file_as_docx_native, _module().FileSaveDocxNativeRequest,
+                       path=str(path), document={**model, "sections": []}, base_revision=base, as_copy=True)
+    assert detail["code"] == "copy_exists" and "lost" not in detail
+    # Undone, the save goes into the file, though the copy is there.
+    _type(model, "Dear Carol")
+    assert _save_letter(path, model, base)["path"] == str(path)
+    assert _texts(path) == ["Dear Carol", "with a note"]
 
 
 def _module():
@@ -203,8 +212,9 @@ def test_a_word_document_changed_meanwhile_is_kept_until_the_person_decides(tree
 
 
 def test_a_model_without_the_opened_file_never_replaces_one(tree):
-    """An interface that knows nothing of ``source`` keeps working: a new document is written,
-    one that is there goes to a copy, and the copy is saved in place."""
+    """An interface that does not send ``source`` back can write a new document. One that is
+    there goes to a copy, the copy of another included: what it holds beyond the model is not
+    known. MUTATION: let it write over the copy - red."""
     path, model, base = _letter(tree)
     before = path.read_bytes()
     del model["source"], model["source_revision"]
@@ -213,8 +223,10 @@ def test_a_model_without_the_opened_file_never_replaces_one(tree):
     assert out["path"] == str(copy) and out["lost"] == ["content_left_out"]
     assert path.read_bytes() == before and _texts(copy) == ["Dear Alice", "with a note"]
     _type(model, "Dear Bob")
-    assert _save_letter(copy, model, out["revision"])["path"] == str(copy)
-    assert _texts(copy) == ["Dear Bob", "with a note"]
+    held = copy.read_bytes()
+    second = _save_letter(copy, model, out["revision"])
+    assert second["redirected"] is True and _texts(second["path"]) == ["Dear Bob", "with a note"]
+    assert copy.read_bytes() == held and path.read_bytes() == before
     new = path.with_name("new.docx")
     out = _save_letter(new, {"title": "new", "sections": model["sections"]}, None)
     assert out["path"] == str(new) and out["redirected"] is False and _texts(new)[0] == "Dear Bob"
@@ -272,7 +284,12 @@ def test_the_server_process_parses_nothing_of_the_opened_file(tree, monkeypatch)
     monkeypatch.setattr(docx, "Document", lambda *a: pytest.fail("opened here"))
     _type(model, "Dear Bob")
     assert _save_letter(path, model, base)["redirected"] is False
+    # Nor is a new document written here: a small model can name a large one.
+    monkeypatch.setattr("vaf.core.docx_export.render_native_docx", lambda *a: pytest.fail("written here"))
+    new = path.with_name("new.docx")
+    assert _save_letter(new, {"sections": model["sections"]}, None)["path"] == str(new)
     monkeypatch.undo()
+    assert _texts(new) == ["Dear Bob", "with a note"]
     assert _texts(path) == ["Dear Bob", "with a note"]
 
 
@@ -640,6 +657,35 @@ def test_the_save_notice_gives_way_to_the_file_state_notices():
     assert banner.index("} else if (externalChange) {") < banner.index("} else if (saveError) {")
     load = _function(_src("web/components/DocumentEditor.tsx"), "const loadDocument = async")
     assert load.index("setSaveError(null);") > load.index("setContent(text);")
+
+
+def test_a_save_refused_for_the_copy_says_what_would_have_been_lost():
+    """Nothing was saved, and the way back is to undo the deletion. Opening the copy discards the
+    draft, which every such notice says. MUTATIONS: the plain text for a loss, the loud button, a
+    language without the words, the answer's reasons dropped on the way - red."""
+    banner = _src("web/components/EditorFileBanner.tsx")
+    branch = banner[banner.index("conflict?.code === 'copy_exists'"):banner.index("} else if (conflict) {")]
+    assert "title = lost ? t('saveFailedTitle')" in branch and "primary: !lost" in branch
+    assert "t('copyExistsLostBody', { file: fileName(currentPath || ''), reasons: named(conflict.lost)" in branch
+    assert "lost: Array.isArray(d.lost) ? d.lost.map(String) : []," in _src("web/lib/editorFile.ts")
+    for lang in ("en", "de", "ja", "ko", "th", "tr", "zh"):
+        words = json.loads(_src(f"web/messages/{lang}.json"))["editorFile"]
+        assert all("{%s}" % name in words["copyExistsLostBody"] for name in ("file", "reasons", "copy")), lang
+        assert words["copyExistsBody"].count("{copy}") == 1, lang
+    said = json.loads(_src("web/messages/en.json"))["editorFile"]
+    assert all("discards your unsaved changes" in said[key] for key in ("copyExistsBody", "copyExistsLostBody"))
+
+
+def test_a_document_the_save_refuses_is_worded_for_a_document():
+    """MUTATION: show the server's English sentence - red."""
+    src = _src("web/components/NativeDocxEditor.tsx")
+    table = re.search(r"const REFUSED_SAVE: Record<string, string> = \{(.*?)\};", src, re.S)[1]
+    keys = dict(re.findall(r"(\w+): '(\w+)'", table))
+    from vaf.core.office_package import OfficeFileUnreadable
+    assert set(keys) >= {"too_large", "invalid", "encrypted"} and set(keys) <= set(OfficeFileUnreadable.REASONS)
+    assert "const own = REFUSED_SAVE[outcome.refusal?.code ?? ''];" in src and ": own ? tf(own) :" in src
+    for lang in ("en", "de", "ja", "ko", "th", "tr", "zh"):
+        assert set(keys.values()) <= set(json.loads(_src(f"web/messages/{lang}.json"))["editorFile"]), lang
 
 
 def test_a_failed_save_is_said_under_every_notice_that_comes_first():

@@ -712,6 +712,10 @@ function withEditedText(source: NativeDocxParagraph, edited: NativeDocxParagraph
   };
 }
 
+// The words for a refused save, by the code of `saveFailureKey` whose sentence speaks of a workbook.
+const REFUSED_SAVE: Record<string, string> = {
+  too_large: 'documentTooLargeSave', invalid: 'documentUnreadableSave', encrypted: 'documentUnreadableSave',
+};
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 
 // The document is shown in a clean serif (like the Document Viewer / a real Word print);
@@ -1026,7 +1030,8 @@ export default function NativeDocxEditor({
         // Worded by its code where the document reader refused; the table's other sentences
         // speak of a workbook.
         const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
-        throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || t('saveError')));
+        const own = REFUSED_SAVE[outcome.refusal?.code ?? ''];
+        throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : own ? tf(own) : (outcome.error || t('saveError')));
       }
       setConflict(null);
       const info: EditorFileInfo = { revision: outcome.revision, loss: [], editCopy: null };
@@ -1571,7 +1576,7 @@ function InlineTableEditor({ table, onChange, onDelete, onInsertToChat }: {
         {rows.map((cells, ri) => cells.map(({ cell, column }, ci) => (
           <div key={cell.id} className="flex min-w-0 flex-col gap-1" style={{ gridColumn: `${column + 1} / span ${Math.max(1, cell.column_span)}`, gridRow: `${ri + 1} / span ${Math.max(1, cell.row_span)}` }}>
             {cell.paragraphs.map((p, pi) => (
-              <textarea key={p.id} value={flattenParagraphText(p)} onChange={(e) => updateParagraph(ri, ci, pi, e.target.value)} className={cn('flex-1 resize-y rounded border border-gray-200 bg-gray-50 p-2 text-xs text-gray-800 focus:border-blue-400 focus:outline-none', cell.paragraphs.length > 1 ? 'min-h-9' : 'min-h-16')} rows={1} />
+              <textarea key={p.id} value={flattenParagraphText(p)} onChange={(e) => updateParagraph(ri, ci, pi, e.target.value)} className={cn('flex-auto resize-y [field-sizing:content] rounded border border-gray-200 bg-gray-50 p-2 text-xs text-gray-800 focus:border-blue-400 focus:outline-none', cell.paragraphs.length > 1 ? 'min-h-9' : 'min-h-16')} rows={2} />
             ))}
           </div>
         )))}

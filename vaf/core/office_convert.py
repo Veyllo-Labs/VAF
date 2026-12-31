@@ -34,8 +34,8 @@ Public: `document_text` (``vaf.document_text``). NAMED BOUNDARIES:
   upload preview; the text had two copies in the tree and is what an agent's tool needs.
 - The upload preview's own check (`web_server._preview_refusal`) runs `checked_office_bytes`
   in the server: one pass over the parts, 0.35 s for 212 MB, that holds the file and no more.
-- Saving a deck from the slide editor, and a document that has no file yet, builds a new file
-  from the request in the server process and opens none.
+- Saving a deck from the slide editor builds a new file from the request in the server process
+  and opens none.
 - A finished result is held in the calling process until it was sent, a model at most 484 MB
   (its pictures, and the file it was made of), and that memory is not part of the admission.
 - One person may hold every running slot, as with workbooks (vaf/core/fair_queue.py).
@@ -157,8 +157,10 @@ def save_word(source: bytes, model: bytes, *, queue_key=None) -> tuple:
     bytes, a tuple of loss codes). ``model`` is the JSON of the model that `convert` made of
     those same bytes, as edited. Without a difference the bytes are ``source``. The codes name
     what was deleted with a paragraph, table or cell and was not shown in the editor
-    (`LOSS_CODES`): with any, the document must not replace the one it was made from. Blocking
-    and raising as `convert` does; the calling process parses neither."""
+    (`LOSS_CODES`): with any, the document must not replace the one it was made from. An empty
+    ``source`` is a document that has no file yet: it is written from ``model`` alone. Blocking
+    and raising as `convert` does; the calling process parses neither, and a small model of a
+    huge table costs the worker its time and memory, not this process."""
     import_library("word")
     from vaf.core import workbook_pool
     from vaf.core.office_package import OFFICE_OPEN_MAX_BYTES, OfficeFileUnreadable
@@ -220,23 +222,28 @@ def _save_word_local(held: list, models: list) -> tuple:
     """`save_word` itself, on the document in ``held`` and the model in ``models``, both taken
     out so that they are freed early: (the loss codes, the saved bytes, empty when nothing
     differs)."""
-    from vaf.core.docx_export import patch_native_docx
+    from vaf.core.docx_export import patch_native_docx, render_native_docx
     from vaf.core.docx_native_model import NativeDocxDocument
-    from vaf.core.office_package import OFFICE_OPEN_MAX_BYTES, OfficeFileUnreadable
+    from vaf.core.office_package import checked_office_bytes
     with _readable("word", "saved"):
         # The model comes from outside: whatever is wrong with it is a refusal too.
         draft = NativeDocxDocument.from_dict(json.loads(models.pop()))
-        doc = _open_word(io.BytesIO(held.pop()))
-        lost = patch_native_docx(doc, draft)
-        if lost is None:
-            return [], b""
+        source = held.pop()
+        if source:
+            doc = _open_word(io.BytesIO(source))
+            del source
+            lost = patch_native_docx(doc, draft)
+            if lost is None:
+                return [], b""
+            saved = io.BytesIO()
+            doc.save(saved)
+            del doc
+        else:
+            lost, saved = (), io.BytesIO(render_native_docx(draft))
         del draft
-        saved = io.BytesIO()
-        doc.save(saved)
-        # What is over this could not be opened again.
-        if saved.tell() > OFFICE_OPEN_MAX_BYTES:
-            raise OfficeFileUnreadable("too large to save here", "too_large")
-        return sorted(lost), saved.getvalue()
+        # A file the checks of opening refuse, by what it unpacks to for one, would be lost to
+        # the editor: the person keeps the draft instead.
+        return sorted(lost), checked_office_bytes(saved, "Word").getvalue()
 
 
 @contextlib.contextmanager

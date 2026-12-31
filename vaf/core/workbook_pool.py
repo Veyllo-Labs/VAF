@@ -1202,7 +1202,8 @@ def patch_package(source: bytes, model: bytes, *, queue_key=None) -> tuple:
 
     def after(worker: _Worker, patched: dict):
         data = worker.raw_frame(OFFICE_OPEN_MAX_BYTES)
-        if len(data) != patched["size"] or not data.startswith(b"PK\x03\x04"[:len(data)]):
+        if len(data) != patched["size"] or (
+                data and not data.startswith(b"PK\x03\x04")):
             raise worker.out_of_protocol()
         return patched["losses"], data
 

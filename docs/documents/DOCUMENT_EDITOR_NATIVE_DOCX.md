@@ -142,13 +142,19 @@ keeps its page setup when its last paragraph is deleted.
 
 **What still counts as a loss.** Only what goes with something the person deleted, and only when
 the editor did not show it: a text box, footnote mark, formula or symbol (`content_left_out`), a
-comment (`comments`), a tracked change (`tracked_changes`), or a block shown as "unsupported"
-(`unsupported_block`). A table whose rows or cells were changed by another interface is written
+comment (`comments`), a tracked change of text, format or cells (`tracked_changes`), or a block
+shown as "unsupported" (`unsupported_block`). The rule is general: whatever the import does not read
+counts, unless it is on the short list of marks without content (`_HARMLESS` in `docx_export.py`,
+for example a bookmark). A table whose rows or cells were changed by another interface is written
 anew and counts as `content_left_out` too. Such a save goes to one copy, `<name> (bearbeitet).docx`,
 the answer names the reasons (`lost`), the banner says them, and the editor works on in the copy
-(see "A save never overwrites silently" in [WEB_UI.md](../web-ui/WEB_UI.md)). Undoing the deletion
-and saving brings the block back with everything in it, because `source` still holds it. A link, a
-page number or a picture that was shown is deleted like any other text and is no loss.
+(see "A save never overwrites silently" in [WEB_UI.md](../web-ui/WEB_UI.md)). Until that save,
+undoing the deletion brings the block back with everything in it, because `source` still holds it.
+Afterwards the editor shows the copy, with no steps to undo: open the original, which still has
+everything. When the copy exists already, nothing is saved (409 `copy_exists`), the draft stays, and
+with the deletion undone the save goes into the file. A link, a page number or a picture that was
+shown is deleted like any other text and is no loss. With a picture only that picture goes, not what
+is drawn beside it.
 
 **Merged cells.** The model shows a merged cell once, in its first place, with `column_span` and
 `row_span`; `grid_before` of a row is the number of columns left free before it. The merge itself is
@@ -156,10 +162,14 @@ a property of the file and stays. The same reading (`shown_cells` in `vaf/core/d
 gives the agent's text and the simple preview.
 
 **Without `source`.** A model that has no `source` is a new document and is written into a new
-file. Over a file that is already there it goes to the copy, because what the file holds beyond
-the model is not known.
+file. Over a file that is already there, also over a copy, it goes to that file's copy, because what
+the file holds beyond the model is not known. It is written in the reader's worker too, so a small
+model of a huge table costs neither the server's memory nor its time. A row is filled up to the 63
+columns Word knows.
 
-**Limits.** A document over 100 MB is not opened and not saved. The model and the file travel
+**Limits.** A document over 100 MB is not opened and not saved. A saved document passes the checks of
+opening before anything is written, because what the editor does not show counts towards its size;
+one that could not be opened again is refused, and the draft stays. The model and the file travel
 together, so a document with pictures is sent twice. Named boundaries: text boxes, formulas,
 footnote marks and tables within cells stay in the file and are not shown; a paragraph with a
 numbering but no bullet style is shown as "1."; a block another interface puts between a paragraph

@@ -172,7 +172,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
         // revision on disk NOW, so "Overwrite" names it even after a further change.
         setConflict(prev => (prev && (prev.code !== 'conflict' || prev.currentRevision === revision))
           ? prev
-          : { code: 'conflict', path: filePath, currentRevision: revision });
+          : { code: 'conflict', path: filePath, currentRevision: revision, lost: [] });
       }
     } catch (err) {
       if (!silent) setLoadError(String(err));

@@ -447,7 +447,15 @@ export function replaceTextInNativeDocx(
 ): NativeDocxDocument {
   const next = cloneNativeDocx(document);
   let left = newText;
-  const touched = collectBlockRanges(document).filter((range) => end > range.start && start < range.end);
+  const inside = collectBlockRanges(document).filter((range) => end > range.start && start < range.end);
+  // A header that later sections continue stands in the text once per section and is one
+  // paragraph: it is changed at its first place, or where the range names nothing else.
+  const idOf = ({ part, sectionIndex, paragraphIndex }: (typeof inside)[number]) =>
+    part === 'body' ? null : document.sections[sectionIndex][part].paragraphs[paragraphIndex ?? 0].id;
+  const continued = (range: (typeof inside)[number]) => range.part !== 'body'
+    && document.sections.slice(0, range.sectionIndex).some((section) => section[range.part as 'header' | 'footer'].paragraphs.some((p) => p.id === idOf(range)));
+  const own = inside.filter((range) => !continued(range));
+  const touched = own.length > 0 ? own : inside.filter((range, i) => inside.findIndex((other) => idOf(other) === idOf(range)) === i);
   touched.forEach((range) => {
     const localStart = Math.max(0, start - range.start);
     const localEnd = Math.min(range.end - range.start, end - range.start);

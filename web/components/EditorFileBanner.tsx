@@ -63,7 +63,8 @@ export default function EditorFileBanner({
     const btn = 'px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
     const quiet = `${btn} border-amber-300 bg-white text-amber-800 hover:bg-amber-100`;
     const loud = `${btn} border-amber-600 bg-amber-600 text-white hover:bg-amber-700`;
-    const reasons = (info?.loss || []).map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
+    const named = (codes: string[] = []) => codes.map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
+    const reasons = named(info?.loss);
     const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
     // A notice about the file itself comes first; a save that failed meanwhile is said below it.
@@ -76,9 +77,14 @@ export default function EditorFileBanner({
         body = t('loadFailedBody');
         if (onReload) actions.push({ label: t('reload'), onClick: onReload });
     } else if (conflict?.code === 'copy_exists') {
-        title = t('copyExistsTitle');
-        body = t('copyExistsBody', { copy: fileName(conflict.path) });
-        if (onOpenCopy) actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(conflict.path), primary: true });
+        // Refused for what was deleted: the way back is Undo, so opening the copy is not the loud
+        // choice. Either way the text says that opening it discards the draft.
+        const lost = conflict.lost.length > 0;
+        title = lost ? t('saveFailedTitle') : t('copyExistsTitle');
+        body = lost
+            ? t('copyExistsLostBody', { file: fileName(currentPath || ''), reasons: named(conflict.lost), copy: fileName(conflict.path) })
+            : t('copyExistsBody', { copy: fileName(conflict.path) });
+        if (onOpenCopy) actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(conflict.path), primary: !lost });
     } else if (conflict) {
         title = t('conflictTitle');
         body = conflictNote ? `${t('conflictBody')}\n${conflictNote}` : t('conflictBody');
@@ -120,7 +126,7 @@ export default function EditorFileBanner({
             // A copy the person asked for (Keep mine as a copy): nothing was going to be lost.
             title = t('copySavedPlain', { copy, file });
         } else {
-            const lost = (info.savedFrom.lost || []).map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
+            const lost = named(info.savedFrom.lost);
             title = t('copySavedTitle');
             body = t('copySavedBody', { file, reasons: lost, copy });
         }

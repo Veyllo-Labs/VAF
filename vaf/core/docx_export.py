@@ -8,13 +8,14 @@ else: page numbers, links, merged cells, comments, styles and everything the edi
 stay because nobody touches them. What was edited is found by comparing the model that comes back
 with one read anew from the same document, by the ids both carry. So the only thing a save can
 lose is what a DELETED paragraph, table or cell held and the editor did not show: that is what the
-returned loss codes name (`LOSS_CODES`), and the caller then keeps the original.
+returned loss codes name (`office_convert.LOSS_CODES`), and the caller then keeps the original.
 
 `render_native_docx` writes a model that has no document yet into a new one.
 
 NAMED BOUNDARIES: a block that another interface puts between a paragraph and the picture or page
 break of the same paragraph stands behind them afterwards. A table whose rows or cells changed is
-written anew from the model, and counts as a loss. A picture's size and place are not changed."""
+written anew from the model, and counts as a loss. A picture's size and place are not changed.
+How something shown is formatted (a picture's crop or the link on it) goes with it unnamed."""
 from __future__ import annotations
 
 import base64
@@ -41,7 +42,6 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from vaf.core.docx_import import (
-    SPAN_MAX,
     ParagraphPlace,
     PicturePlace,
     TablePlace,
@@ -54,7 +54,6 @@ from vaf.core.docx_import import (
     table_grid,
 )
 from vaf.core.docx_native_model import (
-    DocxHeaderFooter,
     DocxImage,
     DocxPageBreak,
     DocxParagraph,
@@ -63,9 +62,6 @@ from vaf.core.docx_native_model import (
     DocxUnsupportedBlock,
     NativeDocxDocument,
 )
-
-# What a save can lose, each only with the paragraph, table or cell that was deleted.
-LOSS_CODES = ("comments", "content_left_out", "tracked_changes", "unsupported_block")
 
 _ALIGNMENT_MAP = {
     "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -90,17 +86,16 @@ def render_native_docx(document_model: NativeDocxDocument) -> bytes:
     writer = _Writer(doc)
     _apply_title(doc, document_model.title)
 
-    if document_model.sections:
-        _apply_section_properties(doc.sections[0], document_model.sections[0].properties)
-        writer.new_header_footer(doc.sections[0].header, document_model.sections[0].header)
-        writer.new_header_footer(doc.sections[0].footer, document_model.sections[0].footer)
-
+    given: dict = {"header": [], "footer": []}
     for section_index, section in enumerate(document_model.sections):
-        if section_index > 0:
-            new_section = doc.add_section(_SECTION_START_MAP.get(section.properties.start_type, WD_SECTION_START.NEW_PAGE))
-            _apply_section_properties(new_section, section.properties)
-            writer.new_header_footer(new_section.header, section.header)
-            writer.new_header_footer(new_section.footer, section.footer)
+        new_section = doc.sections[0] if not section_index else doc.add_section(
+            _SECTION_START_MAP.get(section.properties.start_type, WD_SECTION_START.NEW_PAGE))
+        _apply_section_properties(new_section, section.properties)
+        for kind in given:
+            paragraphs = getattr(section, kind).paragraphs
+            if paragraphs != given[kind]:
+                writer.new_header_footer(getattr(new_section, kind), paragraphs)
+                given[kind] = paragraphs
         last = doc.element.body.sectPr
         for block in section.blocks:
             last.addprevious(writer.new_block(block))
@@ -179,13 +174,14 @@ class _Writer:
                 change_run_text(run, "", _one_kind_of_break(run_model.text))
         return element
 
-    def new_header_footer(self, container, header_footer: DocxHeaderFooter) -> None:
-        if not header_footer.paragraphs:
-            return
+    def new_header_footer(self, container, paragraphs: list) -> None:
+        """Give a section a header or footer of its own. Without one it continues the section
+        before, whose text python-docx would hand out here."""
+        container.is_linked_to_previous = False
         element = container._element
         for paragraph in list(element):
             element.remove(paragraph)
-        for paragraph in header_footer.paragraphs:
+        for paragraph in paragraphs or [DocxParagraph(id="")]:
             element.append(self.new_paragraph(paragraph))
 
     def _add_picture(self, paragraph: Paragraph, model: DocxImage) -> None:
@@ -210,7 +206,7 @@ class _Writer:
         for cells in rows or [[]]:
             row = OxmlElement("w:tr")
             for cell, span, down in [*cells, *([(None, 1, None)] * (
-                    columns - sum(span for _, span, _ in cells)))]:
+                    min(columns, _MAX_COLUMNS) - sum(span for _, span, _ in cells)))]:
                 element = CT_Tc.new()
                 element.width = Length(width // columns * span)
                 if span > 1:
@@ -373,8 +369,14 @@ def _set_run_format(run: Run, model, opened) -> None:
             run.font.color.rgb = RGBColor.from_string(cleaned.upper())
 
 
+# A table of Word has at most this many columns.
+_MAX_COLUMNS = 63
+
+
 def _grid_of(model: DocxTable) -> list:
-    """The rows of a table model as (cell or None, columns, vertical merge) for each place."""
+    """The rows of a table model as (cell or None, columns, vertical merge) for each place. A cell
+    beyond Word's columns is kept, as one of its own size: only within them is a row filled up
+    and a merge written, so a row costs at most that many places more than the model names."""
     rows, hanging = [], {}
     for index, row in enumerate(model.rows):
         out: list = []
@@ -390,11 +392,11 @@ def _grid_of(model: DocxTable) -> list:
                 column += span
 
         below: dict = {}
-        fill(min(max(row.grid_before, 0), SPAN_MAX))
+        fill(min(max(row.grid_before, 0), _MAX_COLUMNS))
         for cell in row.cells:
             fill()
-            span = min(max(cell.column_span, 1), SPAN_MAX)
-            down = min(max(cell.row_span, 1), len(model.rows) - index)
+            span = max(min(cell.column_span, _MAX_COLUMNS - column), 1)
+            down = 1 if column >= _MAX_COLUMNS else min(max(cell.row_span, 1), len(model.rows) - index)
             if down > 1:
                 below[column] = (down - 1, span)
             out.append((cell, span, "restart" if down > 1 else None))
@@ -580,15 +582,31 @@ def _fields(runs: list) -> tuple:
 
 # ---- what a deleted part held ------------------------------------------------------------
 
-_TRACKED = tuple(W + name for name in ("ins", "del", "moveFrom", "moveTo"))
+# Every mark Word makes while changes are tracked: of text, of a format, of a cell, and the ends of
+# what was moved or put around content.
+_TRACKED = tuple(W + name for name in (
+    "ins", "del", "moveFrom", "moveTo",
+    "rPrChange", "pPrChange", "sectPrChange", "tblPrChange", "tblPrExChange", "tblGridChange",
+    "trPrChange", "tcPrChange", "numberingChange", "cellIns", "cellDel", "cellMerge",
+    *(f"{what}Range{end}" for end in ("Start", "End") for what in (
+        "moveFrom", "moveTo", "customXmlIns", "customXmlDel", "customXmlMoveFrom", "customXmlMoveTo"))))
+# Later versions name others, each with the person who made it.
+_AUTHOR = W + "author"
 _COMMENTED = tuple(W + name for name in ("commentReference", "commentRangeStart", "commentRangeEnd"))
+_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 # What a run may hold and still show nothing. Text is asked for its characters.
 _BLANK_IN_RUN = frozenset(W + name for name in (
     "rPr", "tab", "ptab", "br", "cr", "lastRenderedPageBreak", "softHyphen",
     "commentReference", "annotationRef"))
-_MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
+# What stands beside the text without being content: marks, and how something is set out.
+_HARMLESS = frozenset((*_COMMENTED, *_TRACKED[4:], *(W + name for name in (
+    "bookmarkStart", "bookmarkEnd", "permStart", "permEnd", "proofErr", "pPr", "rPr", "sdtPr",
+    "sdtEndPr", "smartTagPr", "customXmlPr", "tblPr", "tblPrEx", "tblGrid", "trPr", "tcPr"))))
+# What is as empty as what it holds.
+_HOLDERS = frozenset(W + name for name in (
+    "p", "hyperlink", "smartTag", "customXml", "sdt", "sdtContent", "bdo", "dir", "tr", "tc",
+    "ins", "del", "moveFrom", "moveTo"))
 _BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
-_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 
 
 def _losses_of(element, pictures=None) -> set:
@@ -596,20 +614,33 @@ def _losses_of(element, pictures=None) -> set:
     lost = set()
     if next(element.iter(*_COMMENTED), None) is not None:
         lost.add("comments")
-    if next(element.iter(*_TRACKED), None) is not None:
+    if _tracked(element):
         lost.add("tracked_changes")
     if _left_out(element, pictures):
         lost.add("content_left_out")
     return lost
 
 
+def _tracked(element) -> bool:
+    return next(element.iter(*_TRACKED), None) is not None or any(
+        _AUTHOR in e.attrib for e in element.iter("*"))
+
+
 def _shows_something(element) -> bool:
-    """Whether an element the editor does not read holds more than empty paragraphs."""
-    if next(element.iter(W + "tbl", W + "fldSimple", _MATH_TEXT), None) is not None:
-        return True
-    return any((child.text or "").strip() if child.tag == W + "t"
-               else child.tag not in _BLANK_IN_RUN
-               for run in element.iter(W + "r") for child in run.iterchildren("*"))
+    """Whether an element the editor does not read is more than a mark or empty paragraphs. An
+    element nobody thought of is."""
+    waiting = [element]
+    while waiting:
+        element = waiting.pop()
+        if element.tag == W + "r":
+            if any((child.text or "").strip() or len(child) if child.tag == W + "t"
+                   else child.tag not in _BLANK_IN_RUN for child in element.iterchildren("*")):
+                return True
+        elif element.tag in _HOLDERS:
+            waiting.extend(element.iterchildren("*"))
+        elif element.tag not in _HARMLESS:
+            return True
+    return False
 
 
 def _left_out(block, pictures=None) -> bool:
@@ -627,19 +658,16 @@ def _left_out(block, pictures=None) -> bool:
                                                      W + "sdtContent", W + "fldSimple")
                                 if e in read)]:
             for child in holder.iterchildren("*"):
-                if child not in read and child.tag not in _TRACKED and child.tag not in (
-                        W + "pPr", W + "sdtPr") and _shows_something(child):
+                if child not in read and child.tag not in _TRACKED and _shows_something(child):
                     return True
         # A field is shown by the text stored in it; one that goes on elsewhere stays.
         return any(field.last is not None and not field.text for field in _fields(runs)[1]) or any(
             field not in read for field in block.iter(W + "fldSimple"))
-    if any(row.tag != W + "tr" and _shows_something(row) for row in block.iterchildren("*")):
-        return True
-    for row, _, cells in table_grid(block):
-        taken = {cell.element for cell in cells if not cell.merged}
-        for cell in row.iterchildren("*"):
-            for piece in cell.iterchildren("*"):
-                if (_left_out(piece) if cell in taken and piece.tag == W + "p"
+    own = {cell.element for _, _, cells in table_grid(block) for cell in cells if not cell.merged}
+    for row in block.iterchildren("*"):
+        for cell in row.iterchildren("*") if row.tag == W + "tr" else [row]:
+            for piece in cell.iterchildren("*") if cell in own else [cell]:
+                if (_left_out(piece) if cell in own and piece.tag == W + "p"
                         else _shows_something(piece)):
                     return True
     return False
@@ -651,11 +679,38 @@ def _run_child_left_out(piece, pictures) -> bool:
     if piece.tag in _BLANK_IN_RUN or piece.tag in (W + "noBreakHyphen", W + "instrText",
                                                    _FIELD_CHAR):
         return False
-    if not pictures or piece.tag != W + "drawing" or _shows_something(piece):
+    if not pictures or piece.tag != W + "drawing":
         return True
-    # A drawing without a picture is a shape or a chart.
-    embedded = [blip.get(_EMBED) for blip in piece.iter(_BLIP)]
-    return not embedded or any(rel_id not in pictures for rel_id in embedded)
+    # A shape, a chart or a picture that is not in the file is not shown.
+    drawn = _drawn(piece)
+    return not drawn or any(not _is_picture(thing) or not all(
+        blip.get(_EMBED) in pictures for blip in thing.iter(_BLIP)) for thing in drawn)
+
+
+# How a drawing or a group in it is set out.
+_SET_OUT = frozenset(("cNvPr", "cNvGrpSpPr", "nvGrpSpPr", "grpSpPr", "bg", "whole", "extLst"))
+
+
+def _name(element) -> str:
+    return element.tag.rpartition("}")[2]
+
+
+def _is_picture(thing) -> bool:
+    return _name(thing) == "pic" and next(thing.iter(_BLIP), None) is not None
+
+
+def _drawn(drawing) -> list:
+    """What a drawing shows: its pictures, shapes, charts and whatever else, those in groups
+    too."""
+    held = next((e for e in drawing.iter("*") if _name(e) == "graphicData"), None)
+    found, waiting = [], [] if held is None else [held]
+    while waiting:
+        for thing in waiting.pop().iterchildren("*"):
+            if _name(thing) in ("wgp", "grpSp", "wpc"):
+                waiting.append(thing)
+            elif _name(thing) not in _SET_OUT:
+                found.append(thing)
+    return found
 
 
 def _open_field_parts(element):
@@ -684,6 +739,17 @@ def _open_field_parts(element):
             copy.extend(deepcopy(part) for part in parts)
             kept.append(copy)
     return kept
+
+
+# An attribute that names a relation of the part, by its id.
+_RELATION = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_OLD_RELATION = "{urn:schemas-microsoft-com:office:office}relid"
+# What a paragraph or table holds by such an id. The styles, settings and list definitions are the
+# document's own, whatever names them.
+_HELD_BY_TEXT = frozenset((
+    "image", "hyperlink", "chart", "chartEx", "diagramData", "diagramLayout", "diagramQuickStyle",
+    "diagramColors", "oleObject", "package", "control", "aFChunk", "subDocument", "audio", "video",
+    "media"))
 
 
 # ---- the edits, in the opened document -------------------------------------------------------
@@ -842,14 +908,18 @@ class _Patch:
             unit = picture_unit(place.blip)
             if unit is None:
                 return
-            others = [blip for blip in unit.iter(_BLIP) if blip is not place.blip]
-            if others:
-                unit = next(iter(place.blip.xpath("ancestor::*[local-name()='pic'][1]")), place.blip)
-            elif _shows_something(unit):
-                self.lost.add("content_left_out")
-            alternative = next(unit.iterancestors(
-                "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"), None)
-            self._take_out(unit if others or alternative is None else alternative, self.doc.part)
+            picture = next(iter(place.blip.xpath("ancestor::*[local-name()='pic'][1]")), place.blip)
+            if _drawn(unit) != [picture]:
+                # Beside a shape or another picture, or a shape's filling: only the picture goes.
+                self._take_out(picture, self.doc.part)
+                return
+            # Alone in one of several versions of itself, it goes with all of them.
+            choice = unit.getparent()
+            versions = choice.getparent()
+            if versions is not None and _name(versions) == "AlternateContent" and not any(
+                    other is not unit for other in choice.iterchildren("*")):
+                unit = versions
+            self._take_out(unit, self.doc.part)
         elif isinstance(block, DocxPageBreak):
             for run in run_elements(place):
                 for br in page_breaks(run):
@@ -922,8 +992,10 @@ class _Patch:
         self._take_out(element, part)
 
     def _take_out(self, element, part) -> None:
-        named = {value for e in element.iter("*") for value in e.attrib.values()
-                 if value in part.rels}
+        named = {value for e in element.iter("*") for name, value in e.attrib.items()
+                 if name.startswith(_RELATION) or name == _OLD_RELATION}
+        named = {rel_id for rel_id in named if rel_id in part.rels
+                 and part.rels[rel_id].reltype.rpartition("/")[2] in _HELD_BY_TEXT}
         if named:
             self.unlinked.setdefault(part, set()).update(named)
         element.getparent().remove(element)
@@ -945,8 +1017,8 @@ class _Patch:
             return True
 
         def shape(table):
-            return [[(cell.id, cell.column_span, cell.row_span) for cell in row.cells]
-                    for row in table.rows]
+            return [(row.grid_before, [(cell.id, cell.column_span, cell.row_span)
+                                       for cell in row.cells]) for row in table.rows]
 
         if shape(model) != shape(place.opened):
             return False
@@ -984,10 +1056,8 @@ class _Patch:
                 paragraphs = getattr(section, kind).paragraphs
                 if owner is not None:
                     owners[owner][1].append(paragraphs)
-                elif paragraphs and paragraphs != given:
-                    container = getattr(self.sections[index], kind)
-                    container.is_linked_to_previous = False
-                    self.write.new_header_footer(container, getattr(section, kind))
+                elif paragraphs != given:
+                    self.write.new_header_footer(getattr(self.sections[index], kind), paragraphs)
                     given = paragraphs
             for key, (opened, versions) in owners.items():
                 order = [paragraph.id for paragraph in opened]
@@ -1050,9 +1120,10 @@ class _Patch:
             else:
                 number = None
             plan.append(number)
-        for number in range(len(opened)):
+        gone = sorted(set(range(len(opened))) - set(plan))
+        for number in gone:
             run = place.runs[number]
-            if run is not None and number not in plan:
+            if run is not None:
                 self._typed_over(run)
                 change_run_text(run, opened[number].text, "")
 
@@ -1093,9 +1164,9 @@ class _Patch:
             _set_run_format(Run(run, None), model, was)
             behind = after if after is not None else run
 
-        for number in set(range(len(opened))) - set(plan):
+        for number in gone:
             run = place.runs[number]
-            if run is not None and all(child.tag == W + "rPr" for child in run):
+            if run is not None and all(child.tag == W + "rPr" for child in run) and not _tracked(run):
                 run.getparent().remove(run)
         # The one thing a save must never do: lose or double a word.
         if "".join(run.text for run in run_elements(paragraph)) != "".join(
@@ -1108,6 +1179,8 @@ class _Patch:
         new = OxmlElement("w:r")
         if run.rPr is not None:
             new.append(deepcopy(run.rPr))
+            for change in list(new.iter(W + "rPrChange")):
+                change.getparent().remove(change)
         change_run_text(new, "", text)
         _set_run_format(Run(new, None), model, opened)
         return new

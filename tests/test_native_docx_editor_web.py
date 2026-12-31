@@ -364,6 +364,14 @@ def test_an_edit_of_the_agent_is_never_dropped():
     head = _paragraph("section-0-header-paragraph-0", "Report ", "2026")
     doc = _with(words, header=[head], sections=3)
     assert [s[0] for s in _replaced(doc, "2026", "2027", nth=1)] == ["Report 2027"] * 3
+    # MEASURED: over two sections that show it, the second place emptied what the first had got.
+    two = _with(words, header=[head], sections=2)
+    two["sections"][1]["blocks"] = [_paragraph("paragraph-1", "End")]
+    whole = "Report 2026\nPlain, bold and plain.\nReport 2026\nEnd"
+    assert _replaced(two, whole, "All new") == [["All new", [""]], ["All new", [""]]]
+    # One that only runs through a later place leaves the header, which stands before it.
+    assert _replaced(two, "plain.\nReport 2026\nEnd", "end.") == [
+        ["Report 2026", ["Plain, ", "bold", " and end."]], ["Report 2026", [""]]]
     hidden = {"id": "unsupported-1", "type": "unsupported", "label": "Block", "xml_tag": "", "xml_payload": ""}
     assert _replaced(_with(hidden), "[Block]", "words")[0] == ["", ["words"]]
     assert _replaced(_with(hidden, words), "[Block]\nPlain", "Simple")[0] == ["", ["Simple, ", "bold", " and plain."]]
@@ -430,6 +438,8 @@ def test_the_page_its_measure_and_the_cell_boxes_all_show_the_merge():
     assert "<td colSpan={row.grid_before} />" in page
     boxes = _SRC[_SRC.index("function InlineTableEditor("):_SRC.index("function InlineImageEditor(")]
     assert "tableGrid(table)" in boxes and "gridColumn:" in boxes and "gridRow:" in boxes
+    # A box is as high as its text and can be made higher: a flex basis of 0 would undo both.
+    assert "'flex-auto resize-y [field-sizing:content] rounded" in boxes and "flex-1" not in boxes
 
 
 def test_a_box_of_a_cell_edits_its_own_paragraph():

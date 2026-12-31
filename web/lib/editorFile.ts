@@ -38,6 +38,8 @@ export type SaveConflict = {
     code: 'conflict' | 'copy_exists';
     path: string;
     currentRevision: string | null;
+    /** `copy_exists`: what saving into the file itself would have lost, when a Word save says it. */
+    lost: string[];
 };
 
 export type SaveOutcome =
@@ -98,6 +100,7 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
                 code: d.code === 'copy_exists' ? 'copy_exists' : 'conflict',
                 path: String(d.path || ''),
                 currentRevision: d.current_revision ? String(d.current_revision) : null,
+                lost: Array.isArray(d.lost) ? d.lost.map(String) : [],
             },
         };
     }

@@ -5641,7 +5641,8 @@ def _revision_of_judged(path) -> Optional[str]:
 
 
 def _save_editor_file(target, data: bytes, base_revision: Optional[str], request: Request, *,
-                      office: bool, as_copy: bool = False, lossy: Optional[bool] = None) -> dict:
+                      office: bool, as_copy: bool = False, lossy: Optional[bool] = None,
+                      lost: tuple = ()) -> dict:
     """The one way an editor save reaches the disk.
 
     - Only while the file is at the revision the editor loaded (`file_revision`): a change
@@ -5654,6 +5655,7 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
       the person opens it instead.
     - ``lossy``, when given, is that decision as the caller measured it (a workbook's and a
       Word document's save say themselves what they lose), and the loss report is not asked.
+      ``lost`` are its reasons, which a 409 `copy_exists` names: nothing was saved then.
     """
     from vaf.core.file_revision import RevisionConflict, edit_copy_path, write_if_revision
     dest, base, redirected = target, base_revision, False
@@ -5672,7 +5674,8 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
             raise HTTPException(status_code=409, detail={
                 "code": "copy_exists", "path": str(dest),
                 "current_revision": _revision_of_judged(dest),
-                "message": "An edited copy of this file already exists; open it instead."})
+                "message": "An edited copy of this file already exists; open it instead.",
+                **({"lost": list(lost)} if lost and not as_copy else {})})
         if lossy and not as_copy and (base_revision or None) != _revision_of_judged(target):
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "path": str(target),
@@ -5699,12 +5702,12 @@ async def save_file_as_docx_native(body: FileSaveDocxNativeRequest, request: Req
     return await asyncio.to_thread(_save_native_docx, target, body, request)
 
 
-def _opened_docx(document: dict) -> Optional[bytes]:
-    """The file a model says it was opened from, taken out of ``document``; None without one."""
+def _opened_docx(document: dict) -> bytes:
+    """The file a model says it was opened from, taken out of ``document``; empty without one."""
     from vaf.core.office_package import OFFICE_OPEN_MAX_BYTES
     source, revision = document.pop("source", None), document.get("source_revision")
     if not source:
-        return None
+        return b""
 
     def refusal(code: str, message: str) -> HTTPException:
         return HTTPException(status_code=422, detail={"code": code, "message": message})
@@ -5717,7 +5720,7 @@ def _opened_docx(document: dict) -> Optional[bytes]:
         data = base64.b64decode(source, validate=True)
     except ValueError:
         data = None
-    if data is None or hashlib.sha256(data).hexdigest() != revision:
+    if not data or hashlib.sha256(data).hexdigest() != revision:
         raise refusal("invalid", "The document's source is not the file it was opened from.")
     return data
 
@@ -5742,23 +5745,18 @@ def _edited_docx(target, named, request: Request) -> str:
 def _save_native_docx(target, body: FileSaveDocxNativeRequest, request: Request) -> dict:
     """The body of `save_file_as_docx_native`, blocking.
 
-    A file is written in place only when nothing of it is lost: with the ``source`` and no loss,
-    or when it is the edit copy of the opened file, which still holds everything. Everything
+    A file that is there is written in place only by a model with its ``source``: when nothing is
+    lost, or when it is the edit copy of the opened file, which still holds everything. Everything
     else goes to the copy: a deleted paragraph with something the editor did not show, a file
-    that is not the one the model was opened from, and a model without ``source`` over a file
-    that is there, because what it does not know of that file it cannot name."""
+    that is not the one the model was opened from, and any model without ``source``, because what
+    it does not know of the file it cannot name."""
     from vaf import OfficeFileUnreadable
     document = dict(body.document or {})
     source = _opened_docx(document)
     try:
-        if source is None:
-            from vaf.core.docx_export import render_native_docx
-            from vaf.core.docx_native_model import NativeDocxDocument
-            data, lost = render_native_docx(NativeDocxDocument.from_dict(document)), ()
-        else:
-            from vaf.core.office_convert import save_word
-            data, lost = save_word(source, json.dumps(document).encode("utf-8"),
-                                   queue_key=_request_scope(request))
+        from vaf.core.office_convert import save_word
+        data, lost = save_word(source, json.dumps(document).encode("utf-8"),
+                               queue_key=_request_scope(request))
     except _reader_unavailable() as e:
         raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
     except OfficeFileUnreadable as e:
@@ -5769,12 +5767,12 @@ def _save_native_docx(target, body: FileSaveDocxNativeRequest, request: Request)
         raise HTTPException(status_code=500, detail=f"Failed to save native docx: {describe_error(e)}")
     lossy = False
     if target.exists() and not body.as_copy:
-        edited = _edited_docx(target, document.get("path"), request)
-        if edited != "copy" and (source is None or not edited):
+        edited = _edited_docx(target, document.get("path"), request) if source else ""
+        if not edited:
             lost = lost or ("content_left_out",)
         lossy = edited != "copy" and bool(lost)
     result = _save_editor_file(target, data, body.base_revision, request, office=False,
-                               as_copy=body.as_copy, lossy=lossy)
+                               as_copy=body.as_copy, lossy=lossy, lost=lost)
     if lost and result["redirected"]:
         result["lost"] = list(lost)
     return result

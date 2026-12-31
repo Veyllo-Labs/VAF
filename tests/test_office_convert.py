@@ -823,8 +823,8 @@ def _opened(target) -> dict:
 
 
 def test_a_copy_waits_for_the_reader_as_a_save_does(put, down):
-    """It is made of the opened file, which only the reader opens. A document without one is
-    new, and is written. MUTATION: write a copy without what the editor does not show - red."""
+    """It is made of the opened file, which only the reader opens; a new document is written by
+    it too. MUTATION: write a copy without what the editor does not show - red."""
     from fastapi import HTTPException
 
     from vaf.core.file_revision import revision_of
@@ -837,14 +837,12 @@ def test_a_copy_waits_for_the_reader_as_a_save_does(put, down):
             path=str(letter), document=document, base_revision=revision_of(letter),
             as_copy=True), _request(TENANT, path="/api/file/save")))
 
-    with pytest.raises(HTTPException) as refused:
-        copy(_opened(letter))
-    assert (refused.value.status_code, refused.value.detail) == (
-        503, {"code": down[0], "message": down[1]})
-    assert {p: p.read_bytes() for p in letter.parent.iterdir()} == before
-    out = copy({"title": "x", "sections": []})
-    assert Path(out["path"]) != letter and Path(out["path"]).exists()
-    assert letter.read_bytes() == before[letter]
+    for document in (_opened(letter), {"title": "x", "sections": []}):
+        with pytest.raises(HTTPException) as refused:
+            copy(document)
+        assert (refused.value.status_code, refused.value.detail) == (
+            503, {"code": down[0], "message": down[1]})
+        assert {p: p.read_bytes() for p in letter.parent.iterdir()} == before
 
 
 # ---- what a save would lose ------------------------------------------------------------------
@@ -1052,6 +1050,7 @@ _PK = b"PK\x03\x04rest"
     ({"patched": {"losses": [], "size": 9}}, _PK),
     ({"patched": {"losses": [], "size": 8}}, b"<html>.."),
     ({"patched": {"losses": [], "size": 2}}, b"PX"),
+    *(({"patched": {"losses": [], "size": n}}, _PK[:n]) for n in (1, 2, 3)),
     ({"patched": {"losses": ["comments"], "size": 0}}, b""),
     ({"patched": {"losses": ["layout"], "size": 8}}, _PK),
     ({"patched": {"losses": ["unreadable"], "size": 8}}, _PK),
@@ -1064,7 +1063,7 @@ _PK = b"PK\x03\x04rest"
     ({"patched": {"losses": []}}, _PK),
     ({"patched": {"losses": [], "size": 8}, "more": 1}, _PK),
     ({"patched": []}, _PK), ({}, _PK),
-], ids=["size", "no_package", "cut", "loss_of_nothing", "another_kinds_code", "unreadable", "order",
+], ids=["size", "no_package", "cut", "one_byte", "two_bytes", "three_bytes", "loss_of_nothing", "another_kinds_code", "unreadable", "order",
         "twice", "losses_type", "size_type", "size_huge", "extra_field", "no_size", "extra",
         "type", "nothing"])
 def test_a_saved_document_out_of_protocol_is_the_readers_failure(monkeypatch, answer, frame):
@@ -1317,7 +1316,7 @@ def _fuzz_saves(rng, draws: int, monkeypatch) -> tuple:
               and sorted(answer["patched"]) == ["losses", "size"]
               and type(p["size"]) is int and p["size"] == len(frame) and type(p["losses"]) is list
               and p["losses"] == [code for code in known if code in p["losses"]]
-              and (frame[:4] == _PK[:4] or (len(frame) < 4 and _PK[:len(frame)] == frame))
+              and (not frame or frame[:4] == _PK[:4])
               and not (p["losses"] and not frame))
         accepted += ok
         if out != ((p["losses"], frame) if ok else None):

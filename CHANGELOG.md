@@ -20,6 +20,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **A picture given to `CoreAgent.chat_step` by `path` is read only where `read_file` would read it
   for that account, and up to 25 MB.** Affected: an application built on VAF that hands over paths
   outside the account's folders. Such a picture is left out. Pass its bytes in `data` instead.
+- **`POST /api/file/save-docx-native` writes over an existing file only with the opened file in the
+  model.** Affected: an interface that does not send the model of `GET /api/file/docx-model` back as
+  it came. Its save over an existing file now goes to a copy. Keep `source`, `source_revision`, `path`
+  and every `id`, and go on with the file named in `path` when the answer says `redirected`. In VAF's
+  own web interface, reload the tabs that were open during the update.
 - **`CoreAgent.restore_context` reads the stored chat, and `ContextManager.restore_latest`,
   `restore_from_file`, `list_archives` and `archive`, and the class
   `vaf.core.context.ContextSnapshot`, are gone.** Affected: an application built on VAF that uses one

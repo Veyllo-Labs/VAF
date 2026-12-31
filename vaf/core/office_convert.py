@@ -57,7 +57,8 @@ RESULT_LIMITS = {"text": 32 * 1024 * 1024, "html": 32 * 1024 * 1024,
 # What saving from the editor can lose, by kind; ``unreadable`` stands alone and means the
 # file could not be judged, which counts as a loss.
 LOSS_CODES = {"word": ("comments", "content_left_out", "first_or_even_headers",
-                       "image_data_missing", "tracked_changes", "unsupported_block"),
+                       "image_data_missing", "table_layout", "tracked_changes",
+                       "unsupported_block"),
               "powerpoint": ("layout", "non_text_shapes", "too_large")}
 UNREADABLE = "unreadable"
 # What the editor shows of a deck, and therefore all it can write back: the loss report counts
@@ -302,6 +303,8 @@ def _package_losses(source: io.BytesIO, doc) -> set:
         lost.add("tracked_changes")
     if _content_left_out(doc):
         lost.add("content_left_out")
+    if _table_layout_lost(doc.part.element.body):
+        lost.add("table_layout")
     if _own_first_or_even_headers(doc):
         lost.add("first_or_even_headers")
     return lost
@@ -344,6 +347,20 @@ def _content_left_out(doc) -> bool:
                for block in parts[rel_id].element.iterchildren("*"))
 
 
+def _table_layout_lost(body) -> bool:
+    """Whether a table is more than the plain grid of the editor's model. The model reads a
+    merged cell once for each place it covers, so after an edit the old text stands beside the
+    new one, and a row that starts further right moves to the left, under other headings. A row
+    that ends early, or is longer than the grid, keeps its text in its place."""
+    for props in body.iter(_W + "tcPr"):
+        # Not the former properties inside a tracked change.
+        if props.getparent().tag == _W + "tc" and (
+                props.getparent().grid_span > 1
+                or next(props.iterchildren(_W + "vMerge", _W + "hMerge"), None) is not None):
+            return True
+    return any(before.get(_W + "val") != "0" for before in body.iter(_W + "gridBefore"))
+
+
 def _block_left_out(block, pictures=None) -> bool:
     """The same for one paragraph or table. ``pictures`` are the parts a picture can be read
     from, where the model takes pictures at all."""
@@ -371,7 +388,9 @@ def _block_left_out(block, pictures=None) -> bool:
 
 
 def _run_child_left_out(piece, pictures) -> bool:
-    if piece.tag in _BLANK_IN_RUN or piece.tag in (_W + "t", _W + "noBreakHyphen"):
+    if piece.tag == _W + "t":
+        return len(piece) > 0  # read up to the first thing inside it, an XML comment too
+    if piece.tag in _BLANK_IN_RUN or piece.tag == _W + "noBreakHyphen":
         return False
     if not pictures or piece.tag != _W + "drawing" or _shows_something(piece):
         return True

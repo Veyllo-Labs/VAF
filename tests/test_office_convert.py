@@ -677,7 +677,7 @@ def test_the_routes_send_the_result_as_before(put, files):
             _old_model(open_word(letter), real.stem, str(real)))
         assert answer.headers["X-VAF-Revision"]
         assert json.loads(answer.headers["X-VAF-Loss"]) == [
-            "content_left_out", "tracked_changes", "unsupported_block"]
+            "content_left_out", "table_layout", "tracked_changes", "unsupported_block"]
 
 
 def test_a_large_table_opens_in_the_editor_within_the_limits(put, monkeypatch):
@@ -815,7 +815,7 @@ def test_the_loss_report_names_what_is_lost(put, files):
     no_data = rewrite(saved(d), {"word/media/image1.png": lambda data: b""})
     assert _losses(put("picture.docx", no_data)) == "image_data_missing"
     assert _losses(put("letter.docx")) == (
-        "content_left_out,tracked_changes,unsupported_block")
+        "content_left_out,table_layout,tracked_changes,unsupported_block")
     commented = rewrite(files["empty.docx"], {}, add={"word/comments.xml": b"<c/>"})
     assert _losses(put("commented.docx", commented)) == "comments"
     assert _losses(put("broken.docx", b"nothing")) == "unreadable"
@@ -977,6 +977,7 @@ _WORDLESS = {
     "symbol": '<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>',
     "formula": "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>",
     "shape": "<w:r><w:drawing/></w:r>",
+    "cut_text": "<w:r><w:t>a<!-- x -->b</w:t></w:r>",
 }
 _NESTED = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{0}</w:tc></w:tr></w:tbl>"
 
@@ -1030,32 +1031,78 @@ def test_what_the_model_leaves_out_of_a_paragraph_counts_as_lost(place, name):
     {"header": _cell(f"<w:p>{_RUN}</w:p>")}, {"footer": _cell(f"<w:p>{_RUN}</w:p>")},
     {"body": _cell(_cell(f"<w:p>{_RUN}</w:p>"))},
     {"body": _cell(f"<w:p>{_RUN}</w:p>", '<w:gridSpan w:val="0"/>')},
-    {"body": "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>" + "".join(
-        f"<w:tr><w:tc><w:tcPr>{merge}</w:tcPr><w:p>{_RUN}</w:p></w:tc></w:tr>"
-        for merge in ('<w:vMerge w:val="restart"/>', "<w:vMerge/>")) + "</w:tbl>"},
     {"header": f"<w:sdt><w:sdtContent><w:p>{_RUN}</w:p></w:sdtContent></w:sdt>"},
     {"header": f"<w:p>{_picture(1)}</w:p>", "pictures": (1,)},
     {"body": _cell(f"<w:p>{_picture(1)}</w:p>"), "pictures": (1,)},
     {"body": f"<w:p>{_OUTSIDE['link'].format(_picture(1))}</w:p>", "pictures": (1,)},
 ], ids=["table_in_a_header", "table_in_a_footer", "table_in_a_cell", "cell_of_no_width",
-        "below_a_merged_cell", "control_in_a_header", "picture_in_a_header", "picture_in_a_cell", "picture_in_a_link"])
+        "control_in_a_header", "picture_in_a_header", "picture_in_a_cell", "picture_in_a_link"])
 def test_a_table_or_picture_the_model_leaves_out_counts_as_lost(content):
     """MUTATIONS: ask a header for its paragraphs only - red; take a picture anywhere - red."""
     assert _word_losses(_document(**content)) == ["content_left_out"]
 
 
+def _table(*rows: str) -> str:
+    grid = "<w:gridCol/>" * 3
+    return f"<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{''.join(rows)}</w:tbl>"
+
+
+def _row(*props: str, before: str = "") -> str:
+    cells = "".join(f"<w:tc><w:tcPr>{p}</w:tcPr><w:p>{_RUN}</w:p></w:tc>" for p in props)
+    return f"<w:tr><w:trPr>{before}</w:trPr>{cells}</w:tr>"
+
+
+_SPAN, _DOWN = '<w:gridSpan w:val="3"/>', '<w:vMerge w:val="restart"/>'
+
+
+@pytest.mark.parametrize("rows, codes", [
+    ((_row(_SPAN), _row("", "", "")), ["table_layout"]),
+    ((_row(_DOWN, "", ""), _row("", "", "")), ["table_layout"]),
+    ((_row(_DOWN, "", "").replace(_RUN, ""), _row("<w:vMerge/>", "", "").replace(_RUN, "")), ["table_layout"]),
+    ((_row('<w:hMerge w:val="restart"/>', "<w:hMerge/>", ""),), ["table_layout"]),
+    ((_row("", "", before='<w:gridBefore w:val="1"/>'), _row("", "", "")), ["table_layout"]),
+    # What a cell holds below the merge is not shown at all.
+    ((_row(_DOWN, "", ""), _row("<w:vMerge/>", "", "")), ["content_left_out", "table_layout"]),
+    # Each text keeps its place in these, and the former width of a changed cell is no merge.
+    ((_row(""), _row("", "", ""), _row("", "", "", "")), []),
+    ((_row("", "", before='<w:gridAfter w:val="1"/>'), _row("", "", "")), []),
+    ((_row("", "", before='<w:gridBefore w:val="0"/>'),), []),
+    ((_row('<w:gridSpan w:val="1"/><w:tcPrChange w:id="1" w:author="a"><w:tcPr>' + _SPAN
+           + "</w:tcPr></w:tcPrChange>", ""),), []),
+], ids=["across", "down", "down_empty", "across_old", "starts_right", "text_below", "short_rows", "ends_early",
+        "starts_left", "former_width"])
+def test_a_table_that_is_no_plain_grid_counts_as_lost(rows, codes):
+    """MEASURED: a cell merged over three places came back as three cells with its text, and after
+    an edit the new amount stood beside the old one. MUTATIONS: look at one of the four kinds
+    less - red; count the former properties too - red."""
+    assert _word_losses(_document(_table(*rows))) == codes
+
+
+def test_a_merged_cell_edited_in_the_editor_never_reaches_the_original(put):
+    """Through the editor's own load and save routes, the first cell changed as the page does.
+    MUTATION: leave the table check out - red."""
+    from vaf.harness import web_server as ws
+    data = _document(_table(_row(_SPAN), _row("", "", "")))
+    original = put("invoice.docx", data)
+    loaded = asyncio.run(ws.get_file_as_docx_model(_request(TENANT), str(original)))
+    model = json.loads(loaded.body)
+    table = next(b for b in model["sections"][0]["blocks"] if b["type"] == "table")
+    table["rows"][0]["cells"][0]["paragraphs"][0]["runs"][0]["text"] = "Total 2000 EUR"
+    out = asyncio.run(ws.save_file_as_docx_native(ws.FileSaveDocxNativeRequest(
+        path=str(original), document=model, base_revision=loaded.headers["X-VAF-Revision"]),
+        _request(TENANT)))
+    assert out["redirected"] is True and original.read_bytes() == data
+
+
 def test_a_document_the_model_takes_whole_reports_nothing():
-    """Text, tabs, breaks and a hyphen in the text, a cell, the header and the footer, a merged
-    cell, a picture in the text, a bookmark, and an empty link and content control.
+    """Text, tabs, breaks and a hyphen in the text, a cell, the header and the footer, a picture in the text, a bookmark, and an empty link and content control.
     MUTATION: count any element that is not a run - red."""
     full = ('<w:p><w:pPr><w:keepNext/></w:pPr><w:bookmarkStart w:id="1" w:name="x"/><!-- note -->'
             '<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t><w:noBreakHyphen/><w:tab/><w:br/><w:softHyphen/>'
             '<w:lastRenderedPageBreak/></w:r><w:bookmarkEnd w:id="1"/><w:proofErr w:type="spellEnd"/>'
             '<w:hyperlink r:id="rId900"><w:r><w:t> </w:t></w:r></w:hyperlink>'
             "<w:sdt><w:sdtPr/><w:sdtContent/></w:sdt></w:p>")
-    rows = "".join(f'<w:tr><w:tc><w:tcPr><w:vMerge w:val="{merge}"/></w:tcPr>{cell}</w:tc></w:tr>'
-                   for merge, cell in (("restart", full), ("continue", "<w:p/>")))
-    table = f"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}</w:tbl>"
+    table = _table(f"<w:tr><w:tc><w:tcPr/>{full}</w:tc></w:tr>")
     data = _document(f"{full}{table}<w:p>{_picture(1)}</w:p>", full, full, (1,))
     assert _word_losses(data) == []
 
@@ -1078,9 +1125,9 @@ def test_a_save_that_would_drop_text_goes_to_a_copy(put, name):
 
 def _fuzz_words(rng) -> tuple:
     """(a document, the words and pictures drawn into it, whether all stand where the model
-    takes them)."""
+    takes them, whether a table of the text is more than a plain grid)."""
     import base64
-    marks, whole = [], True
+    marks, whole, merged, in_text = [], True, False, True
 
     def word():
         marks.append(f"W{len(marks)}Z")
@@ -1105,20 +1152,23 @@ def _fuzz_words(rng) -> tuple:
         return f"<w:p>{out}</w:p>"
 
     def table(place, depth=0):
-        nonlocal whole
-        rows, above = "", 0
+        nonlocal whole, merged
+        rows, above, merging = "", 0, rng.random() < 0.3
         for _ in range(rng.randrange(1, 4)):
             cells = ""
+            before = 1 if merging and rng.random() < 0.1 else 0
+            merged = merged or bool(before and in_text)
             for _ in range(2):
-                merge = rng.random() < 0.15 and above
-                span = 0 if rng.random() < outside / 4 else 1
+                merge = merging and rng.random() < 0.3 and above
+                span = 0 if rng.random() < outside / 4 else 2 if merging and rng.random() < 0.2 else 1
+                merged = merged or bool(merging and in_text)
                 inner = "<w:p/>" if merge and rng.random() < 0.7 else paragraph("cell")
                 whole = whole and place == "body" and not (inner != "<w:p/>" and (merge or not span))
                 if depth < 2 and rng.random() < outside / 2:
                     whole, inner = False, table("cell", depth + 1) + inner
-                props = "<w:vMerge/>" if merge else '<w:vMerge w:val="restart"/>'
+                props = "<w:vMerge/>" if merge else '<w:vMerge w:val="restart"/>' if merging else ""
                 cells += f'<w:tc><w:tcPr><w:gridSpan w:val="{span}"/>{props}</w:tcPr>{inner}</w:tc>'
-            above, rows = 1, rows + f"<w:tr>{cells}</w:tr>"
+            above, rows = 1, rows + f'<w:tr><w:trPr><w:gridBefore w:val="{before}"/></w:trPr>{cells}</w:tr>'
         grid = "<w:gridCol/><w:gridCol/>"
         return f"<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"
 
@@ -1126,31 +1176,34 @@ def _fuzz_words(rng) -> tuple:
     pictures = [_png(seed) for seed in (1, 2, 3)]
     body = "".join(paragraph("body") if rng.random() < 0.7 else table("body")
                    for _ in range(rng.randrange(1, 5)))
+    in_text = False
     around = [("" if rng.random() < 0.5 else paragraph(place) if rng.random() > outside / 2
                else table(place)) for place in ("header", "footer")]
-    return _document(body, *around, (1, 2, 3)), marks, whole
+    return _document(body, *around, (1, 2, 3)), marks, whole, merged
 
 
 def _fuzz_left_out(seed: int, draws: int) -> tuple:
     rng, wrong, clean = random.Random(seed), [], 0
     for _ in range(draws):
-        data, marks, whole = _fuzz_words(rng)
+        data, marks, whole, merged = _fuzz_words(rng)
         try:
             fields, pieces = office_convert._convert_local([data], "word", _ask("model", True))
         except OfficeFileUnreadable:  # a merge below a cell of no width: the editor shows nothing
             continue
         model = b"".join(pieces).decode("utf-8")
         missing = [mark for mark in marks if mark not in model]
-        clean += whole
-        if (fields["losses"] == []) != whole or (missing and not fields["losses"]):
+        clean += whole and not merged
+        twice = [mark for mark in marks if mark.startswith("W") and model.count(mark) > 1]
+        expected = ["content_left_out"] * (not whole) + ["table_layout"] * merged
+        if list(fields["losses"]) != expected or ((missing or twice) and not fields["losses"]):
             wrong.append((fields["losses"], whole, missing[:3], data))
     return wrong, clean
 
 
 def test_fuzz_every_word_is_in_the_model_or_counts_as_lost():
     """Words and pictures drawn into links, controls, fields, boxes, nested and merged tables,
-    headers and footers: none is missing from the model without a report, and a document the
-    model takes whole reports nothing."""
+    headers and footers: none is missing from the model, or in it twice, without a report, and
+    a document the model takes whole reports nothing."""
     wrong, clean = _fuzz_left_out(924, 150)
     assert not wrong, [w[:3] for w in wrong[:3]]
     assert 30 < clean < 120
@@ -1406,7 +1459,7 @@ def _shape_ok(answer, frame, kind, want, losses) -> bool:
         return False
     if codes != ["unreadable"]:
         known = {"word": ["comments", "content_left_out", "first_or_even_headers",
-                          "image_data_missing", "tracked_changes", "unsupported_block"],
+                          "image_data_missing", "table_layout", "tracked_changes", "unsupported_block"],
                  "powerpoint": ["layout", "non_text_shapes", "too_large"]}[kind]
         if codes != [k for k in known if k in codes]:
             return False
@@ -1466,7 +1519,7 @@ def _own_tags_only(text: str) -> bool:
 def _fuzz_answers(rng, draws: int, monkeypatch) -> tuple:
     """(answers handed on, those the second reading of the protocol judges otherwise)."""
     odd = [None, True, -1, 1.0, "1", [], {}, 10**7, 10**12, float("nan")]
-    codes = ["comments", "content_left_out", "tracked_changes", "unsupported_block", "layout",
+    codes = ["comments", "content_left_out", "table_layout", "tracked_changes", "unsupported_block", "layout",
              "non_text_shapes", "too_large", "unreadable", "other", 7, None]
     accepted, wrong = 0, []
     for _ in range(draws):

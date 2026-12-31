@@ -207,7 +207,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   once, and no longer writes text twice. The box shows the whole heading, not only its first words.
 - Word editor: text and pictures the editor does not take over, for example in links, fields such as page
   numbers, text boxes or tables in a header, are named before you save, and the save goes to a copy.
-  Before, saving removed them without a word.
+  Before, saving removed them without a word. The same holds for merged table cells and table rows that
+  start further right: a save repeats the text of a merged cell in every place, or moves the row.
 - Word editor: saving a document with pictures no longer writes the words beside a picture, or the name
   of its file, once more below it.
 - A save that failed is now said in every editor, also while another notice about the file is showing.

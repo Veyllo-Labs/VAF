@@ -3614,6 +3614,7 @@
     "loss_comments": "批注",
     "loss_tracked_changes": "修订记录",
     "loss_content_left_out": "编辑器不会保留的文字或图片，例如链接、页码等域、文本框或脚注中的内容",
+    "loss_table_layout": "合并或错位的表格单元格",
     "loss_first_or_even_headers": "首页或偶数页单独的页眉和页脚",
     "loss_unreadable": "无法读取的内容",
     "copySavedTitle": "已另存为副本",

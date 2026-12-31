@@ -3614,6 +3614,7 @@
     "loss_comments": "yorumlar",
     "loss_tracked_changes": "değişiklik izleme",
     "loss_content_left_out": "düzenleyicinin almadığı metin veya resimler, örneğin bağlantılarda, sayfa numarası gibi alanlarda, metin kutularında veya dipnotlarda",
+    "loss_table_layout": "birleştirilmiş veya kaydırılmış tablo hücreleri",
     "loss_first_or_even_headers": "ilk sayfaya ya da çift sayfalara özel üst ve alt bilgiler",
     "loss_unreadable": "okunamayan içerik",
     "copySavedTitle": "Kopya olarak kaydedildi",

@@ -108,6 +108,8 @@ ANSWERS: Dict[str, str] = {
     # Not caused by the person
     "composer_off": "the Composer is disabled",
     "bad_request": "The request is not valid.",
+    # user_routes.UNLINKED_SIGN_IN, word for word: a sign-in without a scope or a name.
+    "sign_in_again": "This sign-in is not linked to an account. Sign out and sign in again.",
     "no_access": "Access denied",
     "not_found": "Not found",
     "failed": "WhatsApp could not do this: {reason}",

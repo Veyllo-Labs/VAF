@@ -7,7 +7,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { accountLines, codedText, knowsCode } from '@/lib/apiRefusal';
 import { latestGate } from '@/lib/latestOnly';
-import { setupProblem, startRefusalIsExpected, type SetupProblem, type SetupStage } from '@/lib/whatsappSetup';
+import { refusalCode, setupProblem, startRefusalIsExpected, type SetupProblem, type SetupStage } from '@/lib/whatsappSetup';
 import { useTranslations } from 'next-intl';
 import { X, Loader2, CheckCircle2, AlertCircle, Phone, Bot, AlertTriangle } from 'lucide-react';
 
@@ -66,6 +66,8 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
     }, [onComplete, onClose]);
 
     const showProblem = useCallback((text: string, code: unknown, stage: SetupStage, known: boolean) => {
+        // A new run: a poll still under way must not clear this answer.
+        runs.current.begin();
         setPolling(false);
         setQrPng(null);
         setWaitingMsg('');
@@ -93,9 +95,14 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
         const run = runs.current.peek();
         try {
             const res = await fetch(api('api/whatsapp/qr'), { credentials: 'include' });
-            const data = res.ok ? await res.json() : null;
+            const data = res.ok ? await res.json() : await res.json().catch(() => null);
             if (!runs.current.isLatest(run)) return;
             if (!res.ok) {
+                const code = refusalCode(res.status, data);
+                if (knowsCode(ta, code)) {
+                    showProblem(codedText(ta, { ...data, code }, t('serverError', { status: res.status })), code, 'flow', true);
+                    return;
+                }
                 setError(res.status >= 500 ? t('backendUnreachable') : t('serverError', { status: res.status }));
                 return;
             }
@@ -147,7 +154,8 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                 const body = await res.json().catch(() => null);
                 if (!runs.current.isLatest(run)) return false;
                 if (res.ok) return true;
-                showProblem(codedText(ta, body, t('serverError', { status: res.status })), body?.code, stage, knowsCode(ta, body?.code));
+                const code = refusalCode(res.status, body);
+                showProblem(codedText(ta, { ...body, code }, t('serverError', { status: res.status })), code, stage, knowsCode(ta, code));
             } catch {
                 if (runs.current.isLatest(run)) showProblem(t('backendUnreachable'), null, stage, true);
             }
@@ -351,7 +359,7 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                                 <button type="button" onClick={() => startQrFlow(problem.retry === 'reset')} className={MAIN_BTN}>{t('tryAgain')}</button>
                             )}
                             {problem.reset && (
-                                <button type="button" onClick={() => startQrFlow(true)} className={problem.retry ? SECOND_BTN : MAIN_BTN}>{t('resetNewQr')}</button>
+                                <button type="button" onClick={() => startQrFlow(true)} className={problem.retry ? SECOND_BTN : MAIN_BTN}>{problem.retry ? t('removeLoginNewQr') : t('resetNewQr')}</button>
                             )}
                             <button type="button" onClick={close} className={SECOND_BTN}>{tc('close')}</button>
                         </div>

@@ -107,17 +107,28 @@ def test_the_setup_offers_what_helps_for_each_answer():
     assert linked == {"linked": True, "retry": None, "reset": False, "loggedOutHint": False, "log": False}
     assert [c for c, p in rows.items() if p["linked"]] == ["link_process_survived"]
     assert {c for c, p in rows.items() if not p["retry"] and not p["reset"]} == {
-        "link_process_survived", "account_ended", "login_name_unusable"}
-    # The login is the problem: the reset is the way out, and the only button next to Close.
-    assert {c for c, p in rows.items() if p["reset"] and not p["retry"]} == {
-        "logged_out", "login_rejected", "connection_closed", "bridge_error"}
-    # The cause is not known: both.
-    assert {c for c, p in rows.items() if p["reset"] and p["retry"]} == {
-        "link_process_ended", "internal_error", "failed"}
+        "link_process_survived", "account_ended", "login_name_unusable", "sign_in_again"}
+    # The login is gone already: a new QR code is the only way on.
+    assert {c for c, p in rows.items() if p["reset"] and not p["retry"]} == {"logged_out", "login_rejected"}
+    # The login may still be good (a dropped connection, a crash): "Try again" and the reset.
+    assert {c for c, p in rows.items() if p["reset"] and p["retry"] == "start"} == {
+        "connection_closed", "bridge_error", "link_process_ended", "internal_error", "failed"}
     assert rows["node_too_old"]["retry"] == rows["packages_failed"]["retry"] == rows["login_in_use"]["retry"] == "start"
     assert [c for c, p in rows.items() if p["loggedOutHint"]] == ["logged_out"]
     assert {c for c, p in rows.items() if not p["log"]} == {
-        "link_process_survived", "account_ended", "login_in_use", "flow_busy"}
+        "link_process_survived", "account_ended", "login_in_use", "flow_busy", "sign_in_again"}
+
+
+def test_a_refused_sign_in_offers_no_reset():
+    """The sign-in layer's 401 and 403 carry no code. MUTATION: hand its answer on without
+    one - red (the reset is offered)."""
+    cases = [(401, {"detail": "Authentication required"}), (403, None), (400, {"code": "sign_in_again"}),
+             (403, {"code": "no_access"}), (500, {"detail": "x"}), (409, {"code": "flow_busy"})]
+    codes = _run_ts("whatsappSetup.ts", [["refusalCode", [status, body]] for status, body in cases])
+    assert codes == ["sign_in_again", "sign_in_again", "sign_in_again", "no_access", None, "flow_busy"]
+    for stage in ("reset", "start", "flow"):
+        got = _problem("sign_in_again", stage)
+        assert (got["retry"], got["reset"], got["log"]) == (None, False, False), stage
 
 
 def test_a_refused_reset_is_tried_again_from_the_reset():
@@ -153,7 +164,7 @@ def test_the_setup_reads_the_reset_before_it_starts():
     assert order == sorted(order)
     call = _between(flow, "const went = async", "if (resetFirst")
     assert "if (res.ok) return true;" in call and call.count("isLatest(run)") == 2
-    assert "showProblem(codedText(ta, body, " in call and "body?.code, stage, knowsCode(ta, body?.code))" in call
+    assert "showProblem(codedText(ta, { ...body, code }, " in call and "code, stage, knowsCode(ta, code))" in call and "refusalCode(res.status, body)" in call
     poll = _between(src, "if (!isOpen || step !== 'qr' || !polling) return;", "}, [")
     assert "setInterval(pollQr" in poll
     read = _between(src, "const pollQr = ", "const startQrFlow")
@@ -164,12 +175,39 @@ def test_the_setup_reads_the_reset_before_it_starts():
     assert "accountLines(ta, body?.refused_accounts," in started
 
 
+def test_a_late_answer_changes_nothing_on_the_setups_screen():
+    """Each of these guards keeps an answer of an earlier run off the screen. MUTATION: drop any
+    one of them - red."""
+    src = _src(WIZARD)
+    problem = _between(src, "const showProblem = ", "}, []);")
+    assert "runs.current.begin();" in problem.split("setError(text)", 1)[0], "an error ends the polls under way"
+    started = _between(src, "const startLinked = ", "}, [t, ta]);")
+    assert "if (runs.current.isLatest(run)) setStartError(text);" in started and started.count("setStartError(") == 1
+    read = _between(src, "const pollQr = ", "const startQrFlow")
+    assert "if (runs.current.isLatest(run)) setError(t('backendUnreachable'));" in read.split("} catch {", 1)[1]
+    connected = _between(read, "if (data.status === 'connected') {", "return;")
+    assert "const linked = runs.current.begin();" in connected and "startLinked(linked);" in connected
+    fresh = _between(src, "const startQrFlow", "const went = async")
+    for reset in ("setError('');", "setStartError('');", "setProblem(null);", "setQrPng(null);", "setLinkedPhone(null);"):
+        assert reset in fresh, reset
+
+
+def test_a_refused_poll_is_shown_by_its_code():
+    """MUTATION: keep polling on a refusal the page has words for - red."""
+    read = _between(_src(WIZARD), "if (!res.ok) {", "if (data.status === 'connected')")
+    known = _between(read, "if (knowsCode(ta, code)) {", "}\n                setError(")
+    assert "const code = refusalCode(res.status, data);" in read
+    assert "showProblem(codedText(ta, { ...data, code }, " in known and known.rstrip().endswith("return;")
+
+
 def test_the_setups_error_screen_follows_the_table():
     """MUTATION: a reset button outside `problem.reset`; close without reading the link again
     after a link that worked - red."""
     src = _src(WIZARD)
     screen = src[src.index("{step === 'error' && problem && ("):]
     assert src.count("t('resetNewQr')") == 1
+    # Next to "Try again" the button says that it removes the login.
+    assert "{problem.retry ? t('removeLoginNewQr') : t('resetNewQr')}" in screen
     assert re.search(r"\{problem\.reset && \(\s*<button[^>]*onClick=\{\(\) => startQrFlow\(true\)\}", screen)
     assert re.search(r"\{problem\.retry && \(\s*<button[^>]*onClick=\{\(\) => startQrFlow\(problem\.retry === 'reset'\)\}", screen)
     assert "{problem.loggedOutHint && " in screen and "{problem.log && (" in screen
@@ -197,7 +235,14 @@ def test_relink_opens_the_setup_only_after_the_reset():
     assert "setRestartError(refused);" in stays and "fetchDashboard();" in stays and stays.rstrip().endswith("return;")
     assert "onClose()" not in handler[:gate] and "onOpenSetupWizard" not in handler[:gate]
     assert gate < handler.index("onClose();") < handler.index("onOpenSetupWizard?.();")
+    # The buttons come back whatever the answer was; a window closed meanwhile opens no setup.
+    assert "setRelinking(false);" in handler.split("} finally {", 1)[1].split("}", 1)[0]
+    late = handler.index("if (!openings.current.isLatest(opening)) { fetchDashboard(); return; }")
+    assert handler.index("const opening = openings.current.peek();") < handler.index("await fetch(")
+    assert gate < late < handler.index("onClose();")
     src = _src(DASHBOARD)
+    closing = _between(src, "const openings = useRef(latestGate());", "}, [isOpen]);")
+    assert "return () => { gate.begin(); };" in closing
     buttons = re.findall(r"<button[^>]*onClick=\{handleRelink\}[^>]*>", src)
     assert len(buttons) == 2 and all("disabled={restarting || relinking}" in b for b in buttons)
 
@@ -208,10 +253,13 @@ def test_disconnect_clears_the_card_only_after_the_reset():
     handler = handler[handler.index("if (appId === 'whatsapp')"):]
     gate = handler.index("if (refused !== null) {")
     assert "if (!res.ok) refused = codedText(tWhatsApp, " in handler[:gate]
-    stays = _between(handler, "if (refused !== null) {", "}")
-    order = [stays.index(x) for x in ("isLatest(token)) return;", "await checkConnectionStatus();",
-                                      "isLatest(token)) setWhatsappSwitchError(refused);")]
-    assert order == sorted(order) and stays.rstrip().endswith("return;")
+    stays = _between(handler, "if (refused !== null) {", "\n            }\n")
+    # The switch takes the stored value: this token outran a toggle whose answer was then dropped.
+    order = [stays.index(x) for x in ("isLatest(token)) return;", "const { whatsappEnabled } = await checkConnectionStatus();",
+                                      "setWhatsappSwitchError(refused);",
+                                      "if (whatsappEnabled !== null) onConfigChange('whatsapp_config', "
+                                      "{ ...(config.whatsapp_config || {}), enabled: whatsappEnabled });")]
+    assert order == sorted(order) and stays.count("isLatest(token)) return;") == 2 and stays.rstrip().endswith("return;")
     cleared = "onConfigChange('whatsapp_config', null);"
     assert handler.count(cleared) == 1 and gate < handler.index(cleared)
 
@@ -241,7 +289,7 @@ def test_no_whatsapp_answer_is_shown_past_its_words():
 
 
 def test_the_fallbacks_and_buttons_exist_everywhere():
-    keys = {"whatsappWizard": ("tryAgain", "resetNewQr", "registerFailed", "backendUnreachable"),
+    keys = {"whatsappWizard": ("tryAgain", "resetNewQr", "removeLoginNewQr", "registerFailed", "backendUnreachable"),
             "whatsappDashboard": ("relinkFailed", "relinking", "registerFailed", "removeFailed"),
             "connectionsPanel": ("whatsappDisconnectFailed",)}
     catalogues = sorted((WEB / "messages").glob("*.json"))
@@ -251,5 +299,8 @@ def test_the_fallbacks_and_buttons_exist_everywhere():
         for section, names in keys.items():
             for name in names:
                 assert settings[section][name].strip(), (path.name, section, name)
+    for path in catalogues:
+        settings = json.loads(path.read_text(encoding="utf-8"))["settings"]
+        assert settings["whatsappWizard"]["removeLoginNewQr"] != settings["whatsappWizard"]["resetNewQr"], path.name
     # "Send it again" is the one wrong advice for a message that may have arrived.
     assert "bevor" in _words("de")["send_unconfirmed"] and "Handy" not in json.dumps(_words("de"), ensure_ascii=False)

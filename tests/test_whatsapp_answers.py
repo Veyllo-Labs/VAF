@@ -155,6 +155,18 @@ def test_a_refusal_of_the_window_has_its_code(api, monkeypatch, who, prepare, me
     assert set(answers.value_names(code)) <= set(got["params"])
 
 
+@pytest.mark.parametrize("method, path", [
+    ("get", "qr"), ("post", "qr/reset"), ("post", "qr/start"), ("post", "start"), ("put", "switch"), ("get", "status")])
+def test_a_sign_in_without_an_account_has_its_code(api, method, path):
+    """The poll gives it as a refusal, not as a broken link flow. MUTATION: drop the wrapper
+    around `user_routes.request_account`; drop the `except WhatsAppRefused` in the poll - red."""
+    from vaf.api.user_routes import UNLINKED_SIGN_IN
+    res = _client({"username": "alice", "role": "user"}).request(
+        method, f"/api/whatsapp/{path}", **({"json": {"enabled": True}} if method == "put" else {}))
+    assert (res.status_code, res.json()) == (400, {"detail": UNLINKED_SIGN_IN, "code": "sign_in_again", "params": {}})
+    assert answers.ANSWERS["sign_in_again"] == UNLINKED_SIGN_IN
+
+
 def test_the_reason_of_a_failed_send_is_whatsapps_own_words(api, monkeypatch):
     """The prefix is the sentence's, so the reason does not repeat it. MUTATION: pass the whole
     result as the reason - red."""
@@ -394,10 +406,9 @@ def test_waiting_has_a_code(api, monkeypatch):
 def test_the_routes_raise_coded_refusals_only():
     """MUTATION: `raise HTTPException(400, "...")` anywhere in the routes - red."""
     tree = ast.parse(Path(routes.__file__).read_text(encoding="utf-8"))
-    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-    names |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    names |= {a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for a in node.names}
-    assert "HTTPException" not in names
+    called = {getattr(node.func, "id", getattr(node.func, "attr", "")) for node in ast.walk(tree)
+              if isinstance(node, ast.Call)}
+    assert "refused" in called and "HTTPException" not in called
     used = {node.args[-1].value for node in ast.walk(tree)
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "refused" and len(node.args) == 3}
     used |= {node.args[0].value for path in (routes.__file__, wa.__file__)

@@ -837,9 +837,13 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
             }
             if (refused !== null) {
                 if (!whatsappToggles.current.isLatest(token)) return;
-                // The login may still be there, so nothing is cleared; the line is set after the read.
-                await checkConnectionStatus();
-                if (whatsappToggles.current.isLatest(token)) setWhatsappSwitchError(refused);
+                // The login may still be there, so the login's card stays; the line is set after the read.
+                const { whatsappEnabled } = await checkConnectionStatus();
+                if (!whatsappToggles.current.isLatest(token)) return;
+                setWhatsappSwitchError(refused);
+                // This token outran a toggle still under way, so its answer was dropped: the switch
+                // takes what is stored, as after a refused toggle.
+                if (whatsappEnabled !== null) onConfigChange('whatsapp_config', { ...(config.whatsapp_config || {}), enabled: whatsappEnabled });
                 return;
             }
             onConfigChange('whatsapp_config', null);

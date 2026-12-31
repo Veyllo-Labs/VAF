@@ -577,13 +577,16 @@ that replaced `config.json` while another thread read it failed with "Access is 
 
 #### Answers and codes
 
-A refusal of any `/api/whatsapp` route is `{"detail", "code", "params"}`: `detail` is an English
+A refusal an `/api/whatsapp` route gives is `{"detail", "code", "params"}`: `detail` is an English
 sentence, `code` says what happened, `params` holds the values other words need (`VALUE_LIMIT`: a
 text is cut at 300 characters). `GET /api/whatsapp/qr` carries `code` and `params` next to `error`
 while its status is `error`, and next to `message` while it is `waiting`. An interface decides by
 the `code` and shows its own words; the English sentence is for a log, a script and a code it does
 not know yet, and its wording may change. A request FastAPI itself rejects (a missing field, a
-wrong type) keeps the framework's list in `detail` and has no code.
+wrong type) keeps the framework's list in `detail` and has no code, and neither has one the
+sign-in or the origin check turns away in front of the routes (401, 403). A sign-in without an
+account is refused by the routes themselves (`sign_in_again`, 400); `/qr` answers it with that
+status too, not as a state of the link.
 
 `vaf/api/whatsapp_answers.py` is the one list (`ANSWERS`), and a refusal is raised with
 `refused(status, answer)`. An answer is a string with a code, so it is passed on as it is: an
@@ -598,7 +601,7 @@ languages equal.
 | Installing the bridge's packages | `node_missing` (`needed`), `node_too_old` (`needed`, `version`), `npm_missing` (`needed`), `bridge_files_missing`, `packages_failed` (`reason`), `packages_checksum`, `packages_read_only`, `packages_wait_for_end`, `library_mismatch` (`installed`, `needed`) |
 | Starting and stopping | `not_startable`, `bridge_stopping`, `start_failed`, `start_failed_ask_admin`, `start_cancelled`, `stop_failed`, `previous_not_ended`, `restart_overran`, `nobody_to_run`, `no_process`, `accounts_not_started` (`accounts`) |
 | The window's own calls | `own_number_only`, `unknown_account` (`name`), `agents_own_number`, `lid_not_valid`, `phone_not_valid`, `lid_is_the_number`, `too_many_assigned` (`limit`), `names_not_fetched` (`reason`), `older_not_fetched` (`reason`), `send_failed` (`reason`), `send_unconfirmed`, `send_not_taken`, `message_too_long` (`limit`) |
-| Everything else | `composer_off`, `bad_request`, `no_access`, `not_found`, `failed` (`reason`) |
+| Everything else | `composer_off`, `bad_request`, `sign_in_again`, `no_access`, `not_found`, `failed` (`reason`) |
 
 - `accounts_not_started` is an admin's start that left accounts out and started nobody.
   `params.accounts` names each one with its own reason: `[{"name", "detail", "code", "params"}]`.
@@ -608,7 +611,8 @@ languages equal.
 - `send_unconfirmed` means the message may have arrived; do not offer to simply send it again.
 - `reason` is technical and English (the system's words, npm's, the WhatsApp library's).
 - The setup window's buttons for each code are in `web/lib/whatsappSetup.ts`: "Reset and get a new
-  QR code" only where the login may be the problem, "Try again" where the next attempt can work.
+  QR code" alone where the login is gone already, "Try again" first where the login may still be
+  good, with the reset as a second button that says it removes the login.
 
 ### Best practices
 

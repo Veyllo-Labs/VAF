@@ -20,6 +20,7 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { Switch, switchWord } from '@/components/ui/Switch';
 import { cn } from '@/lib/utils';
 import { accountLines, codedText } from '@/lib/apiRefusal';
+import { latestGate } from '@/lib/latestOnly';
 import { restartNoticeResolved } from '@/lib/whatsappRestartNotice';
 import MessagesChart from './MessagesChart';
 import ChannelDashboardShell, { BADGE_CLS, BTN, BTN_PRIMARY, FIELD, INPUT, SFC_CHROME, SFC_FILL, ComposeBox, KvRow, SettingsCard, ShellChat, fmtUntil } from './ChannelDashboardShell';
@@ -139,6 +140,12 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
     const [ownerAddError, setOwnerAddError] = useState<string | null>(null);
     const [restarting, setRestarting] = useState(false);
     const [relinking, setRelinking] = useState(false);
+    // Closing the window drops the setup a re-link still under way would open.
+    const openings = useRef(latestGate());
+    useEffect(() => {
+        const gate = openings.current;
+        return () => { gate.begin(); };
+    }, [isOpen]);
     const [restartError, setRestartError] = useState<string | null>(null);
     // An admin's restart that skipped accounts: shown outside the stopped banner, which the
     // refresh after the restart may hide, until the next restart or until every account it
@@ -402,6 +409,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
     };
 
     const handleRelink = async () => {
+        const opening = openings.current.peek();
         setRelinking(true);
         setRestartError(null);
         let refused: string | null = null;
@@ -420,6 +428,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             fetchDashboard();
             return;
         }
+        if (!openings.current.isLatest(opening)) { fetchDashboard(); return; }
         onClose();
         onOpenSetupWizard?.();
     };

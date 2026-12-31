@@ -37,6 +37,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `whitelist_count` as the number of all entries. For an ordinary account the answer is now `removed`
   for every number, and the count covers the entries it may see. Read `GET /api/whatsapp/config` to
   see which numbers are left.
+- **`GET /api/whatsapp/qr` answers 400 for a sign-in that is linked to no account.** Affected: an
+  interface or script of your own that reads this case as status `error` in a 200 answer. Sign out
+  and sign in again; the answer has the `code` `sign_in_again`.
 
 - **A settings save stores Telegram or Discord only with a bot token while the bot is not set up.**
   Affected: an interface or script of your own that saves `telegram_config` or `discord_config`
@@ -75,14 +78,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - For applications built on VAF: the workbook functions and `vaf.extract_pdf_markdown` also take a
   file that is already open, for example one from `vaf.walk_allowed` (`docs/EMBEDDING.md`).
 
-- For interfaces built on VAF: every refusal of `/api/whatsapp` and the answers of
-  `/api/whatsapp/qr` carry a `code` and its values next to the English text, and an admin's start
-  or restart names the accounts it left out in `refused_accounts`
-  (`docs/integrations/WHATSAPP_INTEGRATION.md`).
+- For interfaces built on VAF: every refusal the `/api/whatsapp` routes give, and the waiting and
+  error answers of `/api/whatsapp/qr`, carry a `code` and its values next to the English text. A
+  request the sign-in turns away before the routes (401, 403) has none. An admin's start or restart
+  names the accounts it left out in `refused_accounts` (`docs/integrations/WHATSAPP_INTEGRATION.md`).
 
 ### Changed
 
-- WhatsApp messages in the web interface appear in your language.
+- VAF's WhatsApp notices and error messages in the web interface now appear in your language.
+  Technical details after "Reason:" stay in English.
 - The installer and `vaf update` install the exact package versions each VAF release was tested
   with, for Python and for the web interface, and check every file against its checksum. If one does
   not match, the installer stops and says so. An update downloads and checks its Python packages

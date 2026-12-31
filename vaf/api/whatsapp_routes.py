@@ -16,13 +16,14 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool
 
 from vaf.core.config import Config
 from vaf.core.security_events import log_security_event
-from vaf.api.user_routes import caller_is_admin, request_account
+from vaf.api import user_routes
+from vaf.api.user_routes import caller_is_admin
 from vaf.api.whatsapp_answers import (
     Answer, CodedRoute, WhatsAppRefused, account_lines, answer, coded, node_answer, refused,
 )
@@ -103,6 +104,15 @@ def _normalize_chat_id(chat_id: str) -> str:
         return ""
     from vaf.core.contacts_store import whatsapp_store_key
     return whatsapp_store_key(chat_id) or chat_id.strip()
+
+
+def request_account(request: Request) -> Dict[str, str]:
+    """`user_routes.request_account`, whose refusal carries a code on these routes. The other
+    channels share that rule and answer it without one, so the code is added here."""
+    try:
+        return user_routes.request_account(request)
+    except HTTPException as e:
+        raise refused(e.status_code, answer("sign_in_again", str(e.detail))) from None
 
 
 def get_current_vaf_user(request: Request) -> Dict[str, str]:
@@ -1409,6 +1419,8 @@ async def get_qr_code(request: Request):
             return _qr_answer({"status": "qr", "qr_png": state["qr_png"]})
         message = state.get("message") or answer("waiting")
         return _qr_answer({"status": "waiting", "message": message, **coded(message)})
+    except WhatsAppRefused:
+        raise       # the sign-in's refusal is no state of a link flow
     except Exception as e:
         logger.exception("WhatsApp QR endpoint error: %s", e)
         error = answer("internal_error", reason=describe_error(e))

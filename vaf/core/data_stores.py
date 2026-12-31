@@ -290,6 +290,7 @@ STORES: Tuple[Store, ...] = (
        "the deleted accounts, and the folders and chats set aside for them",
        account="none", sealed=("ended_accounts.json",)),
     _s("data", "ended_accounts.json.lock", RUNTIME, "vaf/core/account_end.py", account="none"),
+    _s("data", "ended_accounts.json.removing.lock", RUNTIME, "vaf/core/account_end.py", account="none"),
     _s("data", "keyring_used", RUNTIME, "vaf/core/secure_store.py",
        "true of this machine's keyring, not of another one's", account="none"),
     _s("data", "fx_rates.json", DERIVED, "vaf/core/cost.py", account="none"),

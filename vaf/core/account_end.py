@@ -1148,6 +1148,7 @@ def _free_name(entry: Dict[str, Any], standing: List[Standing], word: str, login
     noted = {m for e in [entry, *claims.others] for m in e.get("memories") or ()}
 
     def found_memories(end: Dict[str, Any], names: Set[str]) -> None:
+        noted.update(names)                    # an id can have a second, older file of somebody else
         end["memories"] = sorted({*(end.get("memories") or ()), *names})
         _put(end)
 
@@ -1249,10 +1250,18 @@ def _delete_data(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Di
     removed is found by the scope, or lies in folders whose names no account can get. Returns
     the entry; `left` says what remains."""
     from vaf.core.account_data import remove_account_data
+    from vaf.core.secure_store import machine_lock
     if not entry.get("listed"):
         return entry
     access = list(entry["left"])               # of this run; the stored row may be another's
-    with _removing:                            # one at a time in this process
+    # One at a time, here and over processes: what a removal found is known to the next one, and of
+    # two ends with a common folder the last one sees that it is the last.
+    path = _record_path()
+    with _removing, machine_lock(path.with_name(f"{path.name}.removing.lock"), _LOCK_SECONDS) as held:
+        if not held:
+            return {**entry, "left": access + [_left("the data of the account",
+                                                     "another deletion is running right now, or its "
+                                                     "lock file cannot be used")]}
         with names_held():
             entries = _load()
             stored = next((e for e in entries if e["id"] == entry["id"]), None)
@@ -1264,8 +1273,8 @@ def _delete_data(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Di
                                                 "the list of accounts could not be read")]
                 _put(entry)
                 return entry
-        others = [e for e in entries if e["id"] != entry["id"]]
-        rows = remove_account_data(entry, standing, others, accounts)
+        rows = remove_account_data(entry, standing, [e for e in entries if e["id"] != entry["id"]],
+                                   accounts)
         with names_held():
             entries = _load()
             stored = next((e for e in entries if e["id"] == entry["id"]), None)
@@ -1283,13 +1292,6 @@ def _delete_data(entry: Dict[str, Any], accounts: Optional[Iterable[Any]]) -> Di
                 for f in sorted(came)]
             if memories:
                 entry["left"].append(_left("the working memory of a chat", "it was found only now"))
-            # Two processes that delete two ends at once leave what both used to each other. The
-            # one that comes last keeps its record, and its next try takes it.
-            if {e["id"] for e in others} - {e["id"] for e in entries} \
-                    and any(r.get("shared") for r in rows):
-                entry["left"].append(_left("the data of the account",
-                                           "another account that used some of it as well was deleted at "
-                                           "the same time"))
             entry["another_ends"] = [r for r in rows if r.get("shared")]     # of this run alone
             if entry["left"]:
                 _put(entry)

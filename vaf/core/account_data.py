@@ -380,7 +380,7 @@ def _context_archives(work: _Work, ids: Set[str], twice: Set[str]) -> None:
             chat = owner = None
         unknown += not chat and not owner
         both += chat in twice and not owner
-        if chat in ids or work.is_mine(owner):
+        if work.is_mine(owner) or (not owner and chat in ids):
             os.unlink(folder / name)
     if both:
         work.stays("the copies of long chats", f"{both} of them can be another account's, which has "
@@ -565,33 +565,45 @@ def _never_had_the_database() -> bool:
 
 # ── writes that were cut off ──────────────────────────────────────────────────
 
-def _shared_folders() -> List[Tuple[Path, Any]]:
+def _shared_folders() -> List[Tuple[Path, Any, bool]]:
     """The folders of VAF's own stores in which files of several accounts lie side by side, with the
-    names of an unfinished write in them. Never the people's projects."""
+    names of an unfinished write in them, and whether a link leads there. Never the people's
+    projects."""
+    from vaf.core.account_end import _is_link
     from vaf.core.data_stores import STATE_ROOTS, STORES, roots
     named = roots()
-    folders = [named[r] for r in STATE_ROOTS]
-    folders += [named[s.root] / s.pattern for s in STORES if s.root in STATE_ROOTS
+    folders = [(r, "") for r in STATE_ROOTS]
+    folders += [(s.root, s.pattern) for s in STORES if s.root in STATE_ROOTS
                 and s.account in ("scope", "rows", "chats", "access") and "*" not in s.pattern]
-    folders += [named["vaf"] / "subagent_queue" / n for n in ("task_payloads", "learn_ledgers")]
-    environments = named["vaf"] / "environments"          # its own names, `<id>.tmp`
-    return [(f, re.compile(r".*\.tmp") if f == environments else _UNFINISHED)
-            for f in dict.fromkeys(folders)]
+    folders += [("vaf", f"subagent_queue/{n}") for n in ("task_payloads", "learn_ledgers")]
+    found = []
+    for root, inner in dict.fromkeys(folders):
+        # Environments have names of their own, `<id>.tmp`.
+        pattern = re.compile(r".*\.tmp") if inner == "environments" else _UNFINISHED
+        steps = [named[root].joinpath(*inner.split("/")[:n + 1]) for n in range(inner.count("/") + 1)] \
+            if inner else []
+        found.append((named[root] / inner, pattern, any(_is_link(step) for step in steps)))
+    return found
 
 
 def _cut_off_writes(work: _Work) -> None:
     """A stop between writing a file and giving it its name leaves the copy, and what is in it can be
     this account's. An old one is removed, whoever wrote it: nothing reads such a file. A young one
-    can be a write that is running; it is waited for, and named when it is still there."""
+    can be a write that is running; it is waited for, and named when it is still there. In a
+    folder a link leads to, such a file can be somebody's own: it stays and is named."""
     def old(path: Path) -> bool:
         return os.lstat(path).st_mtime < time.time() - _CUT_OFF_AFTER_S
 
     young: List[Path] = []
-    for folder, unfinished in _shared_folders():
+    linked = 0
+    for folder, unfinished, is_linked in _shared_folders():
         for name in _names(folder):
             path = folder / name
             try:
                 if not unfinished.fullmatch(name) or not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+                if is_linked:
+                    linked += 1
                     continue
                 if not old(path):
                     young.append(path)
@@ -599,6 +611,9 @@ def _cut_off_writes(work: _Work) -> None:
             except FileNotFoundError:
                 continue
             work.remove("an unfinished file", path)
+    if linked:
+        work.stays("an unfinished file", f"{linked} of them lie in a folder a link leads to, so they can "
+                                         "be somebody's own files", shared=True)
     end = time.monotonic() + _RUNNING_WRITE_S
     while young and time.monotonic() < end:
         young = [p for p in young if is_there(p)]

@@ -830,7 +830,10 @@ def test_the_kept_list_is_an_admins(house, call):
     assert {**row, "at": ""} == {"id": kept, "name": "alice", "at": "", "state": "kept", "left": [],
                                  "can_be_deleted": True, "name_only": False}
     assert row["at"].endswith("Z") and "T" in row["at"]
-    assert call("POST", "ended/retry").json()["unfinished"] == 0 and _traces(house, _mark("alice"))
+    # Every end at once, so the answer says "deleted" of nobody.
+    retried = call("POST", "ended/retry").json()
+    assert set(retried) == {"unfinished", "accounts"}
+    assert retried["unfinished"] == 0 and _traces(house, _mark("alice"))
     assert call("DELETE", "ended/nobody").status_code == 404
     assert call("DELETE", f"ended/{kept}?name=alice").json() == {"data": "deleted", "left": []}
     assert call("GET", "ended").json() == {"accounts": []}
@@ -1236,6 +1239,18 @@ def test_a_summary_state_nobody_can_read(house):
     assert "cedar-alice" not in path.read_text("utf-8")
 
 
+def test_a_copy_that_names_another_account_stays(house):
+    """alice has the messenger id that was bob's; the copy of his chat is still his.
+    MUTATION: go by the chat id alone - red."""
+    house.add("alice")
+    _save_chat("telegram_55", house.scope("alice"), "alice", "x")
+    copy = house.vaf / "context_archive" / "context_bob.json"
+    data_files.write_json_atomic(copy, {"chat": "telegram_55", "history": [_mark("bob")],
+                                        "user_scope_id": house.scope("bob")})
+    assert _delete(house, "alice")["data"] == "deleted"
+    assert copy.exists()
+
+
 @pytest.mark.parametrize("chats", [True, False])
 def test_a_copy_that_names_no_chat(house, chats):
     """It can be the account's until its age takes it, also of one that has no chat any more.
@@ -1419,6 +1434,24 @@ def test_the_copy_a_hard_stop_left(house):
     assert _delete(house, "alice")["data"] == "deleted"
     assert [p for p in left if p.exists()] == []
     assert project.exists() and beside.exists() and own.exists()
+
+
+@posix_only
+def test_a_store_folder_that_is_a_link(house, tmp_path):
+    """What lies at the other end can be somebody's own file; it stays and is named.
+    MUTATIONS: follow the link; do not name it - red."""
+    house.add("alice")
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "work.json.tmp").write_text("mine", "utf-8")
+    os.utime(own / "work.json.tmp", (1, 1))
+    link = house.vaf / "skills"
+    assert not link.exists()
+    link.symlink_to(own, target_is_directory=True)
+    answer = _delete(house, "alice")
+    assert (own / "work.json.tmp").read_text("utf-8") == "mine"
+    assert answer["data"] == "deleted"
+    assert [(r["what"], r["shared"]) for r in answer["left"]] == [("an unfinished file", True)]
 
 
 def test_a_write_that_may_still_be_running(house, monkeypatch):
@@ -1815,25 +1848,69 @@ def test_a_working_memory_that_became_its_own_during_the_removal(house, monkeypa
     assert _traces(house, "-to-Alice-") == set()
 
 
-@posix_only
-def test_two_processes_delete_two_ends_of_one_folder(house, monkeypatch):
-    """Each leaves the folder to the other. The other one is through first and its record gone, so
-    this one is the last that knows the folder. MUTATION: drop the row about it - red."""
-    house.add("alice")
-    _by_name(house, "alice", "", house.app_users.parent)
-    (house.app_users / "bob").symlink_to("alice", target_is_directory=True)
-    ends = {name: _delete(house, name, data="keep")["kept_id"] for name in ("bob", "alice")}
-    real = account_data._memories
+def _removal_lock(w):
+    """The lock on the removal as another process takes it."""
+    from vaf.core.secure_store import machine_lock
+    return machine_lock(w.data / "ended_accounts.json.removing.lock", timeout=0.2)
 
-    def meanwhile(work):
-        with account_end.names_held():
-            account_end._save([e for e in account_end._load() if e["id"] != ends["bob"]])
-        real(work)
-    monkeypatch.setattr(account_data, "_memories", meanwhile)
-    assert account_end.delete_kept_data(ends["alice"])["data"] == "partly_deleted"
-    assert _traces(house, _mark("alice"))
-    assert account_end.delete_kept_data(ends["alice"]) == {"data": "deleted", "left": []}
+
+def test_two_processes_do_not_remove_at_the_same_time(house, monkeypatch):
+    """Another process removes something: this one leaves everything as it is, says so, and its entry
+    stays for the next try. MUTATION: do not ask whether the lock is held - red."""
+    house.add("alice")
+    _everything(house, "alice", "4917000001")
+    kept = _delete(house, "alice", data="keep")["kept_id"]
+    before = _traces(house, _mark("alice"))
+    monkeypatch.setattr(account_end, "_LOCK_SECONDS", 0.2)
+    with _removal_lock(house) as held:
+        assert held
+        report = account_end.delete_kept_data(kept)
+        assert account_end.resume_account_ends() == 1
+    assert report["data"] == "partly_deleted"
+    assert [r["why"] for r in report["left"]] == [
+        "another deletion is running right now, or its lock file cannot be used"]
+    assert before and _traces(house, _mark("alice")) == before
+    assert account_end.delete_kept_data(kept) == {"data": "deleted", "left": []}
     assert _traces(house, _mark("alice")) == set()
+
+
+def test_the_lock_covers_the_removal_and_its_record(house, monkeypatch):
+    """From the look at the record to its last write. MUTATIONS: hold it only for the removal of
+    the data; release it before the record is written - red."""
+    house.add("alice")
+    kept = _delete(house, "alice", data="keep")["kept_id"]
+    seen = {}
+
+    def watched(name, real):
+        def call(*args, **kwargs):
+            if account_end._removing.locked():
+                with _removal_lock(house) as free:
+                    seen.setdefault(name, []).append(free)
+            return real(*args, **kwargs)
+        return call
+    for name in ("_load", "_save"):
+        monkeypatch.setattr(account_end, name, watched(name, getattr(account_end, name)))
+    monkeypatch.setattr(account_data, "_memories", watched("removal", account_data._memories))
+    assert account_end.delete_kept_data(kept)["data"] == "deleted"
+    assert set(seen) == {"_load", "_save", "removal"} and not any(sum(seen.values(), []))
+
+
+def test_a_second_file_of_one_chat_id(house):
+    """An id can have a plain file and an older compressed one, each of another ended account. The
+    memory lies beside the plain one, so it is that account's and is recorded once.
+    MUTATION: do not note in `found_memories` what is recorded already - red."""
+    import gzip
+    kept = _late_chat(house, "name")
+    old = house.vaf / "sessions" / "telegram_77.json.gz"
+    with gzip.open(old, "wt", encoding="utf-8") as f:
+        json.dump({"id": "telegram_77", "messages": [{"role": "user", "content": _mark("alice")}],
+                   "metadata": {"user_scope_id": house.scope("alice"), "username": "alice"}}, f)
+    _delete(house, "alice")
+    assert not old.exists()
+    memories = (house.vaf / "main").rglob("notes.md")
+    assert [p.read_text("utf-8") for p in memories] == [_mark("Alice")]
+    assert account_end.delete_kept_data(kept)["data"] == "deleted"
+    assert _traces(house, "-to-Alice-") == set()
 
 
 # ── fuzz ──────────────────────────────────────────────────────────────────────

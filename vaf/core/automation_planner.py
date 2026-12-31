@@ -202,13 +202,17 @@ def _merge_entries(own: List[Any], other: List[Any]) -> List[Any]:
     return merged
 
 
-def _merge(path: Path, strays: List[Path]) -> None:
+def _merge(path: Path, strays: List[Path]) -> bool:
     """Move the entries of `strays` into `path`; the caller holds the store lock. The owner's file
     is written before the other one is removed, so a crash in between repeats the merge and loses
-    nothing. When either file cannot be read, or a step fails, both stay as they are."""
+    nothing. When either file cannot be read, or a step fails, both stay as they are. False when
+    entries were taken over and their old file is still there: the next merge brings them back
+    as they were, whatever happens to them until then."""
+    done = True
     for source in strays:
         if not _is_another_file(source, path):
             continue
+        taken_over = False
         try:
             own, other = _read_entries(path), _read_entries(source)
             if own is None or other is None:
@@ -216,15 +220,20 @@ def _merge(path: Path, strays: List[Path]) -> None:
             merged = _merge_entries(own, other)
             if len(merged) != len(own):
                 _save_json(path, merged)
-            source.unlink()
+            taken_over = bool(other)
+            source.unlink(missing_ok=True)
         except (OSError, ValueError) as e:
+            done = done and not taken_over
             _report_once(source, f"Notes or to-dos not moved to the machine owner ({type(e).__name__})")
+    return done
 
 
-def _path_to_change(user_scope_id: Optional[str], name: str) -> Path:
-    """The caller's file with everything that belongs into it. Under the store lock."""
+def _path_to_change(user_scope_id: Optional[str], name: str, *, adding: bool = False) -> Path:
+    """The caller's file with everything that belongs into it. Under the store lock. Refused when
+    an old copy could undo the change; a new entry (`adding`) has none."""
     path, strays = _locate(user_scope_id, name)
-    _merge(path, strays)
+    if not _merge(path, strays) and not adding:
+        raise OSError("an older copy of the notes or to-dos could not be removed; nothing was changed")
     return path
 
 
@@ -277,7 +286,7 @@ def add_note(
         "handled": False,
     }
     with _store_lock():
-        path = _path_to_change(user_scope_id, "notes.json")
+        path = _path_to_change(user_scope_id, "notes.json", adding=True)
         _save_json(path, _entries_of(path) + [note])
     return note
 
@@ -323,7 +332,7 @@ def add_todo(
         "done": False,
     }
     with _store_lock():
-        path = _path_to_change(user_scope_id, "todos.json")
+        path = _path_to_change(user_scope_id, "todos.json", adding=True)
         _save_json(path, _entries_of(path) + [todo])
     return todo
 

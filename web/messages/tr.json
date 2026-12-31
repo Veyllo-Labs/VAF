@@ -2338,6 +2338,7 @@
       "legendAutomation": "Otomasyon",
       "loadError": "Etkinlikler yüklenemedi.",
       "plannerFailed": "Notlar ve yapılacaklar okunamadı veya kaydedilemedi. Hiçbir şey değişmedi.",
+      "plannerNoAnswer": "Henüz yanıt yok. Kaydınız yine de kaydedilebilir. Yeniden eklemeden önce listeye bakın.",
       "todo": {
         "title": "Yapılacaklar",
         "hint": "Takviminin yanında küçük görevler.",

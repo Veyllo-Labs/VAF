@@ -325,3 +325,28 @@ def test_an_unreadable_todo_file_does_not_hide_the_notes(base):
     _put(base, OWNER, b"{half", "todos.json")
     ap.add_note(OWNER, "the note")
     assert "the note" in [s["content"] for s in collect_existing_task_sources(OWNER)]
+
+
+@pytest.mark.parametrize("change", [
+    lambda: ap.set_note_handled(OWNER, "a1"), lambda: ap.delete_note(OWNER, "a1")])
+def test_a_change_that_an_old_copy_would_undo_is_refused(base, monkeypatch, change):
+    """The other folder keeps its file (read-only, or open on Windows): the next merge would bring
+    the note back as it was. Adding goes on, and nothing appears twice.
+    MUTATIONS: let `_merge` answer True always; refuse a new entry too - red."""
+    stray = _put(base, "_default", [_note("a1", "A")])
+    real = type(stray).unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == stray:
+            raise PermissionError("no")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as kept:
+        kept.setattr(type(stray), "unlink", unlink)
+        with pytest.raises(OSError, match="nothing was changed") as refused:
+            change()
+        assert str(base) not in str(refused.value)
+        ap.add_note(OWNER, "B")
+        assert _contents(OWNER) == ["A", "B"]
+    change()
+    assert _contents(OWNER) == ["B"] and not stray.exists()

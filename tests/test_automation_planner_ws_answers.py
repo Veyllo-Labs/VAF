@@ -65,3 +65,23 @@ def test_deleting_what_is_gone_is_not_found(monkeypatch):
     monkeypatch.setattr(ap, "delete_todo", lambda *_a: False)
     replies = _ws(monkeypatch, FRAMES[-2:])
     assert [(r["ok"], r["code"]) for r in replies] == [(False, "not_found")] * 2
+
+
+@pytest.mark.parametrize("answer", ["saved", "refused", "empty"])
+def test_the_answer_to_a_new_entry_names_it(monkeypatch, answer):
+    """Whatever the answer is, and "" for what is no UUID. MUTATION: drop `client_id` from any of
+    the six answers - red."""
+    def store(*_a, **_kw):
+        if answer == "refused":
+            raise ap.PlannerStoreBusy("busy")
+        return {"id": "a"}
+
+    monkeypatch.setattr(ap, "add_note", store)
+    monkeypatch.setattr(ap, "add_todo", store)
+    text = "" if answer == "empty" else "x"
+    ids = ["7d1e0f5a-1111-4222-8333-444455556666", "no uuid", None]
+    replies = _ws(monkeypatch, [
+        ({"type": f"create_automation_{kind}", "content": text, "text": text, "client_id": cid},
+         f"create_automation_{kind}_result") for kind in ("note", "todo") for cid in ids])
+    assert [r["client_id"] for r in replies] == [ids[0], "", ""] * 2
+    assert {r["ok"] for r in replies} == {answer == "saved"}

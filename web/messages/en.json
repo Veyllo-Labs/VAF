@@ -2338,6 +2338,7 @@
       "legendAutomation": "Automation",
       "loadError": "The events could not be loaded.",
       "plannerFailed": "Your notes and to-dos could not be read or saved. Nothing was changed.",
+      "plannerNoAnswer": "No answer yet. Your entry may still be saved. Check the list before you add it again.",
       "todo": {
         "title": "To-do list",
         "hint": "Quick tasks beside your calendar.",

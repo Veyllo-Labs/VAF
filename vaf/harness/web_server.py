@@ -10557,32 +10557,38 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({"type": "notifications_list", "notifications": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "create_automation_note":
+                    # The page's name for the new entry: the answer gives it back.
+                    from vaf.core.app_link.room import client_line_id
+                    entry_id = client_line_id(cmd.get("client_id"))
                     try:
                         from vaf.core.automation_planner import add_note
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         title = cmd.get("title")
                         content = (cmd.get("content") or "").strip()
                         if not content:
-                            await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": "content required", "code": "invalid_command"})
+                            await websocket.send_json({"type": "create_automation_note_result", "client_id": entry_id, "ok": False, "error": "content required", "code": "invalid_command"})
                             continue
                         note = await asyncio.to_thread(add_note, user_scope_id, content, title=title)
-                        await websocket.send_json({"type": "create_automation_note_result", "ok": True, "note": note})
+                        await websocket.send_json({"type": "create_automation_note_result", "client_id": entry_id, "ok": True, "note": note})
                     except Exception as e:
-                        await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
+                        await websocket.send_json({"type": "create_automation_note_result", "client_id": entry_id, "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "create_automation_todo":
+                    # The page's name for the new entry: the answer gives it back.
+                    from vaf.core.app_link.room import client_line_id
+                    entry_id = client_line_id(cmd.get("client_id"))
                     try:
                         from vaf.core.automation_planner import add_todo
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         text = (cmd.get("text") or "").strip()
                         if not text:
-                            await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": "text required", "code": "invalid_command"})
+                            await websocket.send_json({"type": "create_automation_todo_result", "client_id": entry_id, "ok": False, "error": "text required", "code": "invalid_command"})
                             continue
                         due_at = cmd.get("due_at")
                         todo = await asyncio.to_thread(add_todo, user_scope_id, text, due_at=due_at)
-                        await websocket.send_json({"type": "create_automation_todo_result", "ok": True, "todo": todo})
+                        await websocket.send_json({"type": "create_automation_todo_result", "client_id": entry_id, "ok": True, "todo": todo})
                     except Exception as e:
-                        await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
+                        await websocket.send_json({"type": "create_automation_todo_result", "client_id": entry_id, "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "update_automation_todo":
                     try:

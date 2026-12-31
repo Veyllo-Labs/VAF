@@ -2338,6 +2338,7 @@
       "legendAutomation": "自动化",
       "loadError": "无法加载日程。",
       "plannerFailed": "无法读取或保存笔记和待办事项。未做任何更改。",
+      "plannerNoAnswer": "尚未收到回复。这条内容可能仍会被保存。再次添加前，请先查看列表。",
       "todo": {
         "title": "待办清单",
         "hint": "日历旁的小任务。",

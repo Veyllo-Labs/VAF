@@ -697,8 +697,8 @@ def _deliver(scope: str, target: Dict[str, Any], line_id: str, text: str, ts: fl
 
 def client_line_id(client_id: Any) -> str:
     """The id a client chose for something it sends, when it is a UUID (canonical form), else
-    "": a line of this room, a write in an agent room (`room_say` and its siblings) and a
-    `chat` message, whose answers give it back (vaf/harness/web_server.py). For a line here:
+    "": a line of this room, a write in an agent room (`room_say` and its siblings), a `chat`
+    message and a new note or to-do of the calendar, whose answers give it back (vaf/harness/web_server.py). For a line here:
     the id the person's page chose for it, when it is a UUID (canonical form), else "".
     The page names its line so that, when it stopped waiting for the answer, it can find out
     whether the line was stored anyway (`msg` of a line); an id is unique per page send.

@@ -2338,6 +2338,7 @@
       "legendAutomation": "Automatisierung",
       "loadError": "Termine konnten nicht geladen werden.",
       "plannerFailed": "Deine Notizen und To-dos konnten nicht gelesen oder gespeichert werden. Es wurde nichts geändert.",
+      "plannerNoAnswer": "Noch keine Antwort. Der Eintrag wird vielleicht noch gespeichert. Sieh in der Liste nach, bevor du ihn noch einmal hinzufügst.",
       "todo": {
         "title": "To-do-Liste",
         "hint": "Kleine Aufgaben neben deinem Kalender.",

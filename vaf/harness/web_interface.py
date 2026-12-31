@@ -286,10 +286,11 @@ class WebInterfaceManager:
         except Exception:
             pass
         self.active_connections.append(websocket)
-        # Send initial state
+        # Send initial state. The stored status is that of the last turn of any account,
+        # so a new connection is told none.
         await websocket.send_text(json.dumps({
             "type": "state_full",
-            "data": self.latest_state
+            "data": {**self.latest_state, "status": "idle"}
         }))
 
     def leave(self, websocket: WebSocket) -> None:
@@ -789,8 +790,10 @@ class WebInterfaceManager:
         self._push_session_update(session_id, payload)
 
     def emit_stats(self, stats: dict, session_id: str = None):
-        """Emit context/token statistics."""
-        self.last_stats = stats
+        """Emit context/token statistics. Every new connection is sent the last ones that
+        belong to no chat and no room, so only those are kept."""
+        if not session_id and not str(self._room_turn_now()[0] or "").strip():
+            self.last_stats = stats
         self._push_session_update(session_id, {
             "type": "stats",
             "stats": stats
@@ -968,7 +971,9 @@ class WebInterfaceManager:
         belongs to nobody, so its feed is never routed per user."""
         try:
             from vaf.core.session import get_manager
-            meta = getattr(get_manager().load(session_id), "metadata", None) or {}
+            # A read: the chat does not become the manager's current one.
+            chat = get_manager().load(session_id, restore_state=False, repoint=False)
+            meta = getattr(chat, "metadata", None) or {}
             scope = meta.get("user_scope_id")
             if scope is not None:
                 return str(scope)
@@ -1505,8 +1510,8 @@ def _deliver_frame(event_type: str, event) -> None:
         data = event.data
         web = get_web_interface()
         if event_type == "tool_update":
-            # No session falls to the event's room; without one the card goes nowhere
-            # (`_NEVER_BROADCAST`).
+            # No session falls to the event's room; without one the card goes nowhere: it is
+            # not in `_EVERY_CONNECTION`.
             web.emit_tool_update(data["subType"], data["name"], data["toolId"],
                                  data=data.get("data"), session_id=event.session_id,
                                  aborted=data.get("aborted"))

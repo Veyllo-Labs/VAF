@@ -637,6 +637,24 @@ def test_stats_frames_unchanged():
     assert runner.count("agent_events.context_stats(agent)") == 3
 
 
+def test_a_settings_change_tells_nobody_how_full_the_last_chat_was(web, monkeypatch):
+    """The agent still holds the chat it answered last when RELOAD_CONFIG arrives, and the
+    frame goes to every connection: only the window's size is the machine's. MUTATION: publish
+    `context_stats(...)` as it is - red."""
+    import vaf.core.agent as agent_module
+    from vaf.core.headless_runner import _handle_command
+    monkeypatch.setattr(agent_module, "reload_all_api_backends", lambda force: 1)
+    _add_bob_elsewhere(web)
+    agent = SimpleNamespace(provider="local", config={}, api_backend=object(),
+                            get_token_usage=lambda: (300, 1000))
+    _handle_command("__CMD__:RELOAD_CONFIG", agent, None)
+    out = _take(web)
+    assert set(out) == {"a", "a2", "b", "c"}
+    for raw in out.values():
+        assert [json.loads(text) for text in raw] == [{"type": "stats", "stats": {
+            "used": 0, "total": 1000, "percent": 0.0, "api": True}}]
+
+
 # ── Rule 4.3 and delivery ───────────────────────────────────────────────────────
 
 def _drain_block() -> str:

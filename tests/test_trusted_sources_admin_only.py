@@ -125,6 +125,42 @@ def test_an_admin_changes_the_list(config_file, monkeypatch):
     assert "Mine" in [c["id"] for c in answers[-1]["categories"]]
 
 
+@pytest.mark.parametrize("command, stored", [
+    ({"type": "add_trusted_source", "category_id": "Team", "name": "Web", "url": "web.de"},
+     lambda custom, off: [s["name"] for s in custom["Team"]] == ["Example", "Web"]),
+    ({"type": "create_trusted_category", "name": "Mine"}, lambda custom, off: "Mine" in custom),
+    ({"type": "delete_trusted_category", "category_id": "Team"},
+     lambda custom, off: "Team" not in custom),
+    ({"type": "remove_trusted_source", "domain": "example.org", "is_custom": True},
+     lambda custom, off: custom["Team"] == []),
+    ({"type": "remove_trusted_source", "domain": "bbc.com"},
+     lambda custom, off: off == ["example.net", "bbc.com"]),
+], ids=lambda v: v["type"] if isinstance(v, dict) else "")
+def test_two_administrators_lose_nothing_of_each_other(config_file, monkeypatch, command, stored):
+    """While one change has read the settings and not saved yet, another one starts: it waits,
+    and both are stored. MUTATION: drop `Config._locked()` from the writer - red."""
+    import threading
+
+    from vaf.harness import web_server
+    _ask(monkeypatch, SECOND_ADMIN, {"type": "get_trusted_sources"})     # settle a first load
+    save, other = Config.save.__func__, []
+
+    def slow_save(cls, config):
+        if not other:
+            other.append(threading.Thread(target=web_server._create_trusted_category,
+                                          args=("From elsewhere",)))
+            other[0].start()
+            other[0].join(0.5)      # done by now, unless it waits for the lock
+        save(cls, config)
+
+    monkeypatch.setattr(Config, "save", classmethod(slow_save))
+    (answer,) = _ask(monkeypatch, SECOND_ADMIN, command)
+    other[0].join(20)
+    assert answer["ok"] is True and not other[0].is_alive(), answer
+    custom, disabled = _stored(config_file)
+    assert "From elsewhere" in custom and stored(custom, disabled), (custom, disabled)
+
+
 def test_an_address_that_names_no_host_is_refused_and_not_stored(config_file, monkeypatch):
     """MUTATION: drop the host pattern - red."""
     before = _stored(config_file)
@@ -148,6 +184,22 @@ def test_an_address_that_names_no_host_is_refused_and_not_stored(config_file, mo
     ("https://www.www.example.org", "www.example.org"),
     ("https://www.de", "www.de"),                   # the site, never the whole country
     ("www.com/path", "www.com"),
+    ("https://www.gov.uk/x", "www.gov.uk"),         # the site, never every authority
+    ("www.co.uk", "www.co.uk"),
+    ("www.com.au", "www.com.au"),
+    ("www.gov.br", "www.gov.br"),
+    ("www.org.uk", "www.org.uk"),
+    ("www.net.au", "www.net.au"),
+    ("www.ac.at", "www.ac.at"),
+    ("www.edu.au", "www.edu.au"),
+    ("www.bbc.co.uk", "bbc.co.uk"),                 # below the registry again a site
+    ("www.web.gov.uk", "web.gov.uk"),
+    ("www.com.example", "com.example"),
+    ("https://example.com\\@evil.example", None),   # a browser opens example.com
+    ("https://example.com/a\\b", None),
+    ("site:foo.com", None),                         # an operator, not a host and its port
+    ("https://web.de:99999", None),
+    ("https://web.de:", "web.de"),
     ("192.0.2.7", "192.0.2.7"),
     ("https://m\u00fcnchen.example/", "xn--mnchen-3ya.example"),
     ("https://www.m\u00fcnchen.example/", "xn--mnchen-3ya.example"),
@@ -166,15 +218,17 @@ def test_an_address_that_names_no_host_is_refused_and_not_stored(config_file, mo
 ])
 def test_the_stored_domain_is_the_host_of_the_address(url, domain):
     """MUTATIONS: `lstrip("www.")` back; drop the pattern; take `www.` off without asking what
-    is left; drop the NFKC question - red."""
+    is left, or without the registries; drop the NFKC question, the backslash or the port -
+    red."""
     from vaf.harness.web_server import _trusted_source_domain
     assert _trusted_source_domain(url) == domain
 
 
 # Addresses that once failed the oracle below; replayed first on every run.
-_REGRESSIONS: list = ["https://www.de"]
+_REGRESSIONS: list = ["https://www.de", "https://www.gov.uk", "a@b@www.gov..7/"]
+_REGISTRIES = ("ac", "co", "com", "edu", "gov", "net", "org")
 
-_LABELS = ("www", "web", "wired", "w", "ww", "wwww", "a", "xn--mnchen-3ya", "m\u00fcnchen",
+_LABELS = ("www", "web", "co", "gov", "uk", "de", "wired", "w", "ww", "wwww", "a", "xn--mnchen-3ya", "m\u00fcnchen",
            "\u4f8b\u3048", "\u212a", "\u00df", "a b", 'a"b', "a(b)", "-a", "a-", "a_b", "",
            "\x00", "\t", "\u200b", "OR site:evil", "A" * 64, "7")
 
@@ -197,7 +251,7 @@ def _address(rng):
 
 def _check(url):
     """None, or the host the standard library reads, in ASCII, without one leading `www.`
-    where a domain is left behind it."""
+    where a domain of its own is left behind it."""
     import idna
 
     from vaf.core.ssh import _HOST_RE
@@ -205,11 +259,14 @@ def _check(url):
     got = _trusted_source_domain(url)
     if got is None:
         return False
-    assert _HOST_RE.fullmatch(got), (url, got)
-    host = urlsplit(url if "://" in url else "https://" + url).hostname
+    assert _HOST_RE.fullmatch(got) and "\\" not in url, (url, got)
+    parts = urlsplit(url if "://" in url else "https://" + url)
+    assert parts.port is None or 0 <= parts.port <= 65535
+    host = parts.hostname
     host = host if host.isascii() else idna.encode(host).decode("ascii")
-    bare = host[4:] if host.startswith("www.") and "." in host[4:] else host
-    assert got == bare, (url, got)
+    left = host.split(".")[1:] if host.startswith("www.") else []
+    registry = len(left) == 2 and left[0] in _REGISTRIES and len(left[1]) == 2 and left[1].isalpha()
+    assert got == (".".join(left) if len(left) > 1 and not registry else host), (url, got)
     return True
 
 

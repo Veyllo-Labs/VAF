@@ -127,7 +127,7 @@ The SourceManager is automatically used by:
 An administrator adds and removes sources in the settings (Advanced). The change is stored in
 VAF's settings, not in these files, and applies to every account of the installation; other
 accounts can read the list and not change it. Of an address only the host name counts, without a
-leading `www.`.
+leading `www.` (kept where only a registry's name such as `gov.uk` would remain).
 
 ## Adding New Sources
 

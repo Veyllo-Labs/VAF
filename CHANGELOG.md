@@ -397,8 +397,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   owner the folders stay the same, with one difference: a missing folder whose name only contains
   a word like `documents` is now made as named.
 - On an installation with several accounts, each account now gets only its own unread marks, its own
-  list of tools and the output of its own workflows. Only an administrator can change the list of
-  trusted sources.
+  list of tools, its own context figures and the output of its own workflows. Only an administrator
+  can change the list of trusted sources, and what two administrators change at the same moment is
+  both kept.
 
 ## [0.1.0a39] - 2026-12-29
 

@@ -4899,8 +4899,11 @@ def _handle_command(cmd_str, agent, session_mgr):
                 # Reflect the (possibly) new backend in the UI. Gated on the agent's own
                 # verdict rather than a provider comparison, so a key-only swap counts too.
                 try:
-                    # The machine's figures, no chat's: every connection, as always.
-                    stats = agent_events.context_stats(agent, request_tokens=False)
+                    # The machine's figures, no chat's: every connection, as always. The
+                    # agent still holds the chat it answered last, whose size is that
+                    # account's: only the size of the window is the machine's.
+                    stats = {**agent_events.context_stats(agent, request_tokens=False),
+                             "used": 0, "percent": 0.0}
                     agent_events.publish(agent, "stats", {"stats": stats}, session_id=None,
                                          user_scope_id=None)
                     print(f"[Headless] Stats updated: api={stats['api']}")

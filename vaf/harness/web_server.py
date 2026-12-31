@@ -2472,18 +2472,22 @@ def _tools_list_for(agent, scope, role) -> List[dict]:
     return _attach_learned_states(tools_list)
 
 
+# Counts the changes `_broadcast_tools_update` was called for. Event loop only.
+_tools_change = 0
+
+
 async def _send_tools_list(manager, websocket) -> None:
     """Send one connection its account's tool list. The only sender of `tools_list`.
 
-    Built on a thread, where the account's permissions can be read from the database. An agent
-    that became ready meanwhile has its list sent as well, so a list built without it is built
-    again: sent last, it would replace the complete one."""
+    Built on a thread, where the account's permissions can be read from the database. When the
+    tools changed meanwhile (`_broadcast_tools_update`), it is built again: sent last, the
+    older list would replace the newer one."""
     scope = manager.get_connection_user(websocket)
     role = manager.get_connection_user_role(websocket)
     while True:
-        agent = manager.agent_instance
-        tools_list = await asyncio.to_thread(_tools_list_for, agent, scope, role)
-        if manager.agent_instance is agent:
+        change = _tools_change
+        tools_list = await asyncio.to_thread(_tools_list_for, manager.agent_instance, scope, role)
+        if change == _tools_change:
             break
     await websocket.send_json({"type": "tools_list", "tools": tools_list})
 
@@ -2497,8 +2501,10 @@ async def _broadcast_tools_update(manager) -> None:
     A connection that is still being set up has no account yet, and no account reads as
     unrestricted. It is passed over: its first list follows as soon as it has one.
     """
+    global _tools_change
     if not manager:
         return
+    _tools_change += 1
     for ws in list(manager.active_connections):
         try:
             if manager.get_connection_user(ws):
@@ -2590,24 +2596,33 @@ def _scan_tool_modules() -> List[dict]:
 TRUSTED_SOURCE_WRITES = ("add_trusted_source", "create_trusted_category",
                          "delete_trusted_category", "remove_trusted_source")
 
+# Names a country's registry uses as the second level (`co.uk`, `com.au`, `gov.br`): below them
+# are other people's sites, as below a top-level domain.
+_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
+
 
 def _trusted_source_domain(url: str) -> Optional[str]:
     """The domain a trusted source is stored under, or None when `url` names no web host.
 
     The domain is written into search queries as `site:<domain>`, so nothing but a host name
     may come out: no blank, quote, bracket or second operator. One leading `www.` is left out,
-    unless only a top-level domain would remain (`www.de` is a site, `de` is a country). A name
-    with letters outside ASCII is stored as the `xn--` form the network uses, by the strict
-    `idna` rules: a look-alike character is refused, not silently turned into another name."""
+    unless only a top-level domain (`www.de` is a site, `de` is a country) or a country's
+    registry (`www.gov.uk` is a site, `gov.uk` is every authority) would remain. A name with
+    letters outside ASCII is stored as the `xn--` form the network uses, by the strict `idna`
+    rules: a look-alike character is refused, not silently turned into another name. So is an
+    address with a backslash, which a browser reads as `/` and this parser does not."""
     import unicodedata
     from urllib.parse import urlsplit
 
     import idna
 
     from vaf.core.ssh import _HOST_RE
+    if "\\" in url:
+        return None
     try:
         parts = urlsplit(url if "://" in url else "https://" + url)
         host = parts.hostname or ""
+        parts.port                  # raises when there is one that is no port
         if len(host) > 253:
             return None
         if not parts.netloc.isascii():
@@ -2618,9 +2633,62 @@ def _trusted_source_domain(url: str) -> Optional[str]:
     except ValueError:              # a broken address, and IDNAError
         return None
     bare = host.removeprefix("www.")
-    if "." in bare:
+    first, dot, rest = bare.partition(".")
+    if dot and not (len(rest) == 2 and rest.isalpha() and first in _REGISTRY_LABELS):
         host = bare
     return host if _HOST_RE.fullmatch(host) else None
+
+
+# The four changes of the list. Each reads, changes and saves under the settings lock, so two
+# administrators, or this process and another one, lose nothing of each other. The lock can
+# take a moment: called on a thread.
+
+def _add_trusted_source(category_id: str, name: str, url: str, domain: str) -> None:
+    with Config._locked():
+        cfg = Config.load()
+        custom = cfg["trusted_sources_custom"] = dict(cfg.get("trusted_sources_custom") or {})
+        custom[category_id] = [*custom.get(category_id, []), {
+            "name": name, "url": url, "domains": [domain], "trust_score": 6}]
+        Config.save(cfg)
+
+
+def _create_trusted_category(name: str) -> bool:
+    """False when a category, VAF's own ones included, has this name."""
+    with Config._locked():
+        if name in {(c.get("name") or c.get("id") or "").strip()
+                    for c in _get_trusted_sources_for_ui().get("categories", [])}:
+            return False
+        cfg = Config.load()
+        cfg["trusted_sources_custom"] = {**(cfg.get("trusted_sources_custom") or {}), name: []}
+        Config.save(cfg)
+    return True
+
+
+def _delete_trusted_category(category_id: str) -> bool:
+    """False when no administrator created this category."""
+    with Config._locked():
+        cfg = Config.load()
+        custom = cfg["trusted_sources_custom"] = dict(cfg.get("trusted_sources_custom") or {})
+        if category_id not in custom:
+            return False
+        del custom[category_id]
+        Config.save(cfg)
+    return True
+
+
+def _remove_trusted_source(domain: str, is_custom: bool) -> None:
+    """Take an own source out of its categories, or switch one of VAF's own off."""
+    with Config._locked():
+        cfg = Config.load()
+        if is_custom:
+            cfg["trusted_sources_custom"] = {
+                category: [s for s in sources if domain not in (s.get("domains") or [])]
+                for category, sources in (cfg.get("trusted_sources_custom") or {}).items()}
+        else:
+            disabled = list(cfg.get("trusted_sources_disabled") or [])
+            cfg["trusted_sources_disabled"] = (
+                disabled if domain in disabled else [*disabled, domain])
+        Config.save(cfg)
 
 
 def _get_trusted_sources_for_ui():
@@ -2913,10 +2981,11 @@ async def _start_process_services() -> None:
                 manager._server_loop
             )
 
-    def on_tts_start(text):
+    def on_tts_start(_text):
+        # What is spoken belongs to one person, and this frame goes to everybody.
         if manager._server_loop:
             asyncio.run_coroutine_threadsafe(
-                manager.broadcast({"type": "tts_state", "status": "playing", "text": text}),
+                manager.broadcast({"type": "tts_state", "status": "playing"}),
                 manager._server_loop
             )
             
@@ -6839,9 +6908,17 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             })
         except Exception:
             pass
-    except Exception as e:
-        log("API", f"WebSocket handshake failed: {e}")
-        raise e
+    except (asyncio.CancelledError, Exception) as e:
+        # Joined to the list by `connect` already: left there, it would be sent to and counted
+        # for the life of the process.
+        log("API", f"WebSocket handshake failed: {e!r}")
+        manager.disconnect(websocket)
+        tray_context.set_websocket_count(len(manager.active_connections))
+        try:
+            get_tracker().unregister_connection(connection_id)
+        except Exception:
+            pass
+        raise
     try:
         # Get user scope for filtering sessions
         user_scope_id = manager.get_connection_user(websocket)
@@ -10055,13 +10132,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         elif domain is None:
                             await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "This is not a web address.", "code": "invalid_command"})
                         else:
-                            custom = Config.get("trusted_sources_custom") or {}
-                            if category_id not in custom:
-                                custom[category_id] = []
-                            custom[category_id].append({"name": name, "url": url, "domains": [domain], "trust_score": 6})
-                            cfg = Config.load()
-                            cfg["trusted_sources_custom"] = custom
-                            Config.save(cfg)
+                            await asyncio.to_thread(_add_trusted_source, category_id, name, url, domain)
                             payload = _get_trusted_sources_for_ui()
                             await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
@@ -10072,19 +10143,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         name = (cmd.get("name") or "").strip()
                         if not name:
                             await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name required", "code": "invalid_command"})
+                        elif not await asyncio.to_thread(_create_trusted_category, name):
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name already exists", "code": "conflict"})
                         else:
                             payload = _get_trusted_sources_for_ui()
-                            existing_names = { (c.get("name") or c.get("id") or "").strip() for c in payload.get("categories", []) }
-                            if name in existing_names:
-                                await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name already exists", "code": "conflict"})
-                            else:
-                                custom = Config.get("trusted_sources_custom") or {}
-                                custom[name] = []
-                                cfg = Config.load()
-                                cfg["trusted_sources_custom"] = custom
-                                Config.save(cfg)
-                                payload = _get_trusted_sources_for_ui()
-                                await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
                         await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e), "code": "failed"})
 
@@ -10093,17 +10156,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         category_id = (cmd.get("category_id") or cmd.get("categoryId") or "").strip()
                         if not category_id:
                             await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "category_id required", "code": "invalid_command"})
+                        elif not await asyncio.to_thread(_delete_trusted_category, category_id):
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Only custom categories can be deleted", "code": "invalid_command"})
                         else:
-                            custom = dict(Config.get("trusted_sources_custom") or {})
-                            if category_id not in custom:
-                                await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Only custom categories can be deleted", "code": "invalid_command"})
-                            else:
-                                del custom[category_id]
-                                cfg = Config.load()
-                                cfg["trusted_sources_custom"] = custom
-                                Config.save(cfg)
-                                payload = _get_trusted_sources_for_ui()
-                                await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
+                            payload = _get_trusted_sources_for_ui()
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
                         await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e), "code": "failed"})
 
@@ -10113,20 +10170,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         is_custom = bool(cmd.get("is_custom"))
                         if not domain:
                             await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "domain required", "code": "invalid_command"})
-                        elif is_custom:
-                            custom = Config.get("trusted_sources_custom") or {}
-                            for cid in list(custom.keys()):
-                                custom[cid] = [s for s in custom[cid] if domain not in (s.get("domains") or [])]
-                            cfg = Config.load()
-                            cfg["trusted_sources_custom"] = custom
-                            Config.save(cfg)
                         else:
-                            disabled = list(Config.get("trusted_sources_disabled") or [])
-                            if domain not in disabled:
-                                disabled.append(domain)
-                            cfg = Config.load()
-                            cfg["trusted_sources_disabled"] = disabled
-                            Config.save(cfg)
+                            await asyncio.to_thread(_remove_trusted_source, domain, is_custom)
                         payload = _get_trusted_sources_for_ui()
                         await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
@@ -11901,6 +11946,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         manager.disconnect(websocket)
         _VOICE_CALLS.pop(id(websocket), None)
         tray_context.set_websocket_count(len(manager.active_connections))
+        try:
+            from vaf.network.connection_tracker import get_tracker
+            get_tracker().unregister_connection(connection_id)
+        except Exception:
+            pass
         raise
     except Exception as e:
         print(f"WebSocket error: {e}")

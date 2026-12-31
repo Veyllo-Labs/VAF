@@ -10,6 +10,7 @@ same manager method the engine used to call (`emit_tool_update`, `_push_session_
 receives is compared key by key and in order. Driven through a real manager with a live loop
 on its own thread and sockets that keep the raw text they were sent.
 """
+import ast
 import asyncio
 import contextvars
 import json
@@ -779,6 +780,59 @@ def test_an_unaddressed_frame_of_the_contract_reaches_nobody(web, monkeypatch):
         else:
             assert out == {}, event_type
             assert len(dropped) == 3 and all(event_type in line for line in dropped), event_type
+
+
+class _NewSock(_Sock):
+    async def accept(self):
+        pass
+
+
+def test_a_new_connection_gets_no_figures_of_another_accounts_turn(web, monkeypatch):
+    """After a turn of ALICE's, in a chat or in a room without one, a connection that arrives
+    is told neither how full her chat is nor that a turn runs; the machine's figures it does
+    get. MUTATIONS: store the stats of every chat; store them for a room; send `latest_state`
+    as it is - red."""
+    machine = {"used": 0, "total": 1000, "percent": 0.0, "api": True}
+    hers = {"used": 4711, "total": 9999, "percent": 47.1, "api": True}
+    monkeypatch.setattr(web, "room_owner_scope", lambda room: None)
+    web_interface._deliver_agent_event(_event("stats", {"stats": machine}, session_id=None,
+                                              user_scope_id=None))
+    web.update_status("thinking", session_id=CHAT_A)
+    for address in ({"session_id": CHAT_A}, {"session_id": None, "room_id": "room-1"}):
+        web_interface._deliver_agent_event(
+            _event("stats", {"stats": hers}, user_scope_id=ALICE, **address))
+    assert [json.loads(raw) for raw in _take(web)["b"]] == [{"type": "stats", "stats": machine}]
+    assert web.last_stats == machine
+    late = _NewSock()
+    asyncio.run_coroutine_threadsafe(web.connect(late), web._server_loop).result(5)
+    (full,) = [json.loads(raw) for raw in late.raw]
+    assert (full["type"], full["data"]["status"]) == ("state_full", "idle")
+    assert web.latest_state["status"] == "thinking"
+
+
+def test_the_loudspeakers_frame_carries_no_text(web):
+    """What VAF speaks is one person's, and `tts_state` reaches every connection. The callbacks
+    are the ones the server registers at its start. MUTATION: put `text` back into the
+    `playing` frame - red."""
+    source = ast.parse(Path(web_server.__file__).read_bytes())
+    (start,) = [n for n in ast.walk(source) if getattr(n, "name", "") == "_start_process_services"]
+    callbacks = [n for n in start.body if getattr(n, "name", "").startswith("on_tts_")]
+    assert len(callbacks) == 3
+    space = {"manager": web, "asyncio": asyncio}
+    exec(compile(ast.Module(callbacks, []), "callbacks", "exec"), space)
+    space["on_tts_loading"]()
+    space["on_tts_start"]("the text of a private answer")
+    space["on_tts_end"]()
+    frames = [{"type": "tts_state", "status": s} for s in ("loading", "playing", "stopped")]
+    for raw in _take(web).values():
+        assert [json.loads(text) for text in raw] == frames
+
+
+def test_reading_a_chats_owner_leaves_the_current_chat_alone(web, stored_chats):
+    """MUTATION: `load(session_id)` in `_session_owner_scope` - red."""
+    current = stored_chats.load(CHAT_A)
+    assert web._session_owner_scope(CHAT_B) == BOB
+    assert stored_chats.current is current
 
 
 @pytest.mark.parametrize("account", [ALICE, None])

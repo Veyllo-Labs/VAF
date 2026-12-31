@@ -1706,7 +1706,7 @@ def _wire_room_task_world(monkeypatch, wi):
             self.metadata = {"user_scope_id": scope}
 
     class _Sessions:
-        def load(self, sid):
+        def load(self, sid, restore_state=True, repoint=True):
             return {"sess-room-turn": _Session("scope-a"),
                     "sess-plain": _Session("scope-a")}[sid]
 

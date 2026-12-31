@@ -195,8 +195,10 @@ def _no_more_lists(next_list):
 def test_each_account_is_sent_its_own_list_on_every_occasion(service):
     """On connect, in answer to `get_tools` and after a tool change, on one real server: no
     custom tool shared with others, nothing outside the account's list, also when the
-    account's permissions are not cached yet. MUTATIONS: skip the visibility check; call the
-    builder without `to_thread` (the cold cache then answers "unrestricted") - red."""
+    account's permissions are not cached yet. Each entry says what was learned of the tool
+    (`learned_state`). MUTATIONS: skip the visibility check; call the builder without
+    `to_thread` (the cold cache then answers "unrestricted"); drop `_attach_learned_states` -
+    red."""
     from vaf.auth import permissions
     from vaf.harness import web_server
     manager, connect = service
@@ -207,6 +209,7 @@ def test_each_account_is_sent_its_own_list_on_every_occasion(service):
         got = lists[name]()
         assert set(got) == offered, f"{name} on connect"
         assert all(e["can_manage"] is (name == "root") for e in got.values()), name
+        assert all("learned_state" in e for e in got.values()), name
     for name, offered in _OFFERED.items():
         permissions._cache.clear()
         assert set(lists[name]({"type": "get_tools"})) == offered, f"{name} asked"
@@ -251,24 +254,46 @@ def test_a_connection_from_before_the_agent_gets_its_list_when_it_is_ready(servi
         _no_more_lists(next_list)
 
 
-def test_a_list_built_before_the_agent_never_replaces_the_complete_one(monkeypatch):
-    """The agent becomes ready while a list without it is being built: the list is built
-    again. MUTATION: drop the comparison after the thread - red."""
+@pytest.mark.parametrize("change", ["the agent became ready", "a tool was no longer shared"])
+def test_an_older_list_never_arrives_after_a_newer_one(monkeypatch, change):
+    """The tools change while a connection's list is being built, with a new agent or on the
+    same one. The new list goes out at once, and the older build is not sent after it.
+    MUTATION: drop the comparison after the thread - red, for both changes."""
     from vaf.harness import web_server
-    manager = SimpleNamespace(agent_instance=None, get_connection_user=lambda ws: _BOB,
-                              get_connection_user_role=lambda ws: "user")
+    tools = {"now": "old"}
+    building, finish = threading.Event(), threading.Event()
     sent = []
 
-    def build(agent, scope, role):
-        manager.agent_instance = "ready"
-        return [{"name": str(agent)}]
-
     async def send_json(frame):
-        sent.append(frame)
+        sent.append([tool["name"] for tool in frame["tools"]])
+
+    ws = SimpleNamespace(send_json=send_json)
+    manager = SimpleNamespace(agent_instance=None, active_connections=[ws],
+                              get_connection_user=lambda ws: _BOB,
+                              get_connection_user_role=lambda ws: "user")
+
+    def build(agent, scope, role):
+        names = [{"name": agent or tools["now"]}]
+        if not building.is_set():           # the first build: held until the change is out
+            building.set()
+            assert finish.wait(10)
+        return names
+
+    async def go():
+        first = asyncio.create_task(web_server._send_tools_list(manager, ws))
+        assert await asyncio.to_thread(building.wait, 10)
+        if change == "the agent became ready":
+            manager.agent_instance = "new"
+        else:
+            tools["now"] = "new"
+        await web_server._broadcast_tools_update(manager)
+        assert sent == [["new"]]
+        finish.set()
+        await first
 
     monkeypatch.setattr(web_server, "_tools_list_for", build)
-    asyncio.run(web_server._send_tools_list(manager, SimpleNamespace(send_json=send_json)))
-    assert sent == [{"type": "tools_list", "tools": [{"name": "ready"}]}]
+    asyncio.run(go())
+    assert sent == [["new"], ["new"]]
 
 
 def test_a_connection_without_an_account_yet_is_passed_over(monkeypatch):
@@ -296,14 +321,15 @@ def test_a_connection_without_an_account_yet_is_passed_over(monkeypatch):
 
 def test_a_connection_cancelled_while_its_list_is_built_is_forgotten(monkeypatch):
     """A client that leaves during the first frames: the server cancels the handler, and the
-    connection must not stay in the list. MUTATION: drop the `CancelledError` branch of
-    `websocket_endpoint` - red."""
+    connection must not stay in the list, nor among the tracked ones. MUTATIONS: drop the
+    `CancelledError` branch of `websocket_endpoint`, or its `unregister_connection` - red."""
     import jwt
     from starlette.testclient import TestClient
 
     import vaf.auth.crypto as crypto
     from server_app import shared_app
     from vaf.harness import web_server
+    from vaf.network.connection_tracker import get_tracker
     building = threading.Event()
     left = threading.Event()
 
@@ -316,6 +342,7 @@ def test_a_connection_cancelled_while_its_list_is_built_is_forgotten(monkeypatch
     token = jwt.encode({"sub": "7", "user_scope_id": _BOB, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
     before = list(web_server.manager.active_connections)
+    tracked = len(get_tracker().get_active_connections())
     client = TestClient(shared_app(), client=("127.0.0.1", 40000))
     with client.websocket_connect(f"/ws?token={token}") as ws:
         ws.receive_json()
@@ -324,6 +351,56 @@ def test_a_connection_cancelled_while_its_list_is_built_is_forgotten(monkeypatch
         threading.Timer(0.5, left.set).start()
     left.wait(5)
     assert web_server.manager.active_connections == before
+    assert len(get_tracker().get_active_connections()) == tracked
+
+
+@pytest.mark.parametrize("at, gone", [("state_full", asyncio.CancelledError),
+                                      ("state_full", RuntimeError),
+                                      ("model_state", asyncio.CancelledError)])
+def test_a_connection_that_ends_during_the_handshake_is_forgotten(monkeypatch, at, gone):
+    """The connection joins the list with its first frames, before the part of the handler that
+    cleans up at the end: one that ends in between leaves neither itself nor its account behind.
+    MUTATIONS: drop the cleanup; catch `Exception` alone - red."""
+    import jwt
+    from starlette.datastructures import Address, Headers, QueryParams
+
+    import vaf.auth.crypto as crypto
+    from vaf.harness import web_server
+    from vaf.network.connection_tracker import get_tracker
+
+    class _Leaving:
+        client = Address("127.0.0.1", 40000)
+        headers, query_params, cookies = Headers({}), QueryParams(""), {}
+        url = SimpleNamespace(scheme="ws", path="/ws", hostname="127.0.0.1")
+        scope: dict = {}
+
+        async def accept(self, *a, **k):
+            pass
+
+        async def close(self, *a, **k):
+            pytest.fail("refused before the handshake")
+
+        async def send_text(self, text):
+            if json.loads(text)["type"] == at:
+                joined.append(self in manager.active_connections)
+                raise gone()
+
+        async def send_json(self, frame):
+            await self.send_text(json.dumps(frame))
+
+    manager = web_server.manager
+    monkeypatch.setattr(manager, "_server_loop", None)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    token = jwt.encode({"sub": "7", "user_scope_id": _BOB, "username": "bob", "role": "user"},
+                       "s" * 32, algorithm="HS256")
+    joined = []
+    before = (list(manager.active_connections), dict(manager.connection_users),
+              len(get_tracker().get_active_connections()))
+    with pytest.raises(gone):
+        asyncio.run(web_server.websocket_endpoint(_Leaving(), token=token))
+    assert (manager.active_connections, manager.connection_users,
+            len(get_tracker().get_active_connections())) == before
+    assert joined == [True]
 
 
 def test_the_listing_fails_closed(resolver_slot, monkeypatch, tmp_path):

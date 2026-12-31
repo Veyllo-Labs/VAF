@@ -331,7 +331,7 @@ _REASONS = {
                 "sessions NAME` shows the account's sign-ins, the terminal's among them (`vaf "
                 "users list` names the accounts)."),
     "version": (_refused_connect(_other_version), "The VAF service speaks version 99 of its "
-                "connection protocol and this terminal speaks version 2. Update VAF (`vaf "
+                "connection protocol and this terminal speaks version 1. Update VAF (`vaf "
                 "update`) and restart the service (`vaf restart`) so both run the same version."),
     "chat": (lambda w, m: (_store_chat(w), w.store.service.denied.add(CHAT)),
              f"The VAF service refused to open chat {CHAT}."),

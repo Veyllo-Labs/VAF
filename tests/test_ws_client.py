@@ -51,7 +51,7 @@ def stub_service(handler):
 
 def _greeting(**over):
     frame = {"type": "auth_state", "authenticated": True, "accountId": "ab12cd34",
-             "username": "admin", "role": "admin", "protocolVersion": 2}
+             "username": "admin", "role": "admin", "protocolVersion": 1}
     frame.update(over)
     return frame
 
@@ -88,7 +88,7 @@ def test_a_vaf_greeting_opens_and_the_token_is_a_cookie():
     ({"type": "session_list", "sessions": []}, "greeting", "no greeting"),
     (_greeting(authenticated=False), "did not sign this terminal in", "signed out"),
     (_greeting(authenticated="yes"), "did not sign this terminal in", "signed out"),
-    (_greeting(protocolVersion=1), "version 1", "other version"),
+    (_greeting(protocolVersion=2), "version 2", "other version"),
     (_greeting(protocolVersion=0), "version 0", "other version"),
     (_greeting(protocolVersion=True), "version True", "other version"),
     (_greeting(protocolVersion=None), "version None", "other version"),

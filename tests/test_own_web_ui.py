@@ -639,7 +639,7 @@ def test_the_example_keeps_its_small_promises(page):
     page.tab.evaluate(FRAME, {"type": "gate_decision", "gate_id": "g1"})
     page.tab.route("**/api/auth/me", lambda route: route.abort())
     page.tab.evaluate("() => receive({type: 'auth_state', authenticated: false,"
-                      " protocolVersion: 2, accountId: account})")
+                      " protocolVersion: 1, accountId: account})")
     page.status("Not connected")
     assert page.tab.get_attribute("#banner", "role") == "status"
     page.tab.evaluate("() => clearTimeout(retryTimer)")
@@ -808,11 +808,11 @@ def test_the_example_signs_out_and_refuses_another_version(chromium, shown_world
         assert page.tab.url.endswith("/login")
         page.tab.add_init_script(
             "const real = JSON.parse; JSON.parse = (text) => { const value = real(text);"
-            " if (value && value.type === 'auth_state') value.protocolVersion = 99; return value; };")
+            " if (value && value.type === 'auth_state') value.protocolVersion = 2; return value; };")
         page.tab.fill("#name", "alice")
         page.tab.fill("#password", shown_world.users["alice"])
         page.tab.click("button")
-        page.tab.locator("#banner", has_text="version 99").wait_for()
+        page.tab.locator("#banner", has_text="version 2").wait_for()
         assert page.tab.locator("#send").is_disabled()
         assert page.errors == []
     finally:
@@ -860,7 +860,7 @@ def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
             tab.evaluate("(other) => receive({type: 'agent_message_update', sessionId: chat, turnId: 't9',"
                          " round: 1, content: 'not here', ...other})", other)
         assert len(page.texts("#log p")) == 7
-        tab.evaluate("receive({type: 'auth_state', authenticated: false, protocolVersion: 2})")
+        tab.evaluate("receive({type: 'auth_state', authenticated: false, protocolVersion: 1})")
         _state("Not connected. Load the page again.")
         assert tab.locator("button").is_disabled()
         tab.route("**/api/auth/me", lambda route: route.abort())
@@ -873,7 +873,7 @@ def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
         page.context.add_cookies([signed_in])
         tab.add_init_script(
             "const real = JSON.parse; JSON.parse = (text) => { const value = real(text);"
-            " if (value && value.type === 'auth_state') value.protocolVersion = 99; return value; };")
+            " if (value && value.type === 'auth_state') value.protocolVersion = 2; return value; };")
         tab.goto(shown_world.base + "/smallest")
         _state("This page needs an update.")
         assert tab.locator("button").is_disabled() and page.errors == []

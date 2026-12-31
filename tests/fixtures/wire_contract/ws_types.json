@@ -1111,7 +1111,7 @@
    "stepId": "str"
   }
  },
- "protocol_version": 2,
+ "protocol_version": 1,
  "routing_keys": [
   "roomId",
   "sessionId"

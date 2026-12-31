@@ -247,7 +247,7 @@ def test_own_and_port_types_are_disjoint():
     assert PORT_FRAME_TYPES == vaf.UI_EVENT_TYPES - NOT_ON_THE_WIRE
     assert SERVER_TYPES == PORT_FRAME_TYPES | SERVER_OWN_TYPES
     assert "turn_left_queue" in PORT_FRAME_TYPES and "coder_output" not in SERVER_TYPES
-    assert ws_protocol.PROTOCOL_VERSION == 2
+    assert ws_protocol.PROTOCOL_VERSION == 1
 
 
 def test_payload_fields_are_the_frameworks():

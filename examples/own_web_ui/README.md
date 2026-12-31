@@ -67,8 +67,8 @@ async function connect() {
 }
 function receive(f) {
   if (f.type === "auth_state") {
-    if (f.protocolVersion !== 2) socket.onclose = () => state("This page needs an update.");
-    if (f.protocolVersion !== 2 || !f.authenticated) socket.close();
+    if (f.protocolVersion !== 1) socket.onclose = () => state("This page needs an update.");
+    if (f.protocolVersion !== 1 || !f.authenticated) socket.close();
   } else if (f.type === "history_update" && f.autoLoad) {   // the newest chat
     chat = f.sessionId; state("Ready", true);
   } else if (f.type === "agent_message_update" && f.sessionId === chat && f.turnId) {

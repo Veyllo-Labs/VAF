@@ -608,7 +608,7 @@ def test_the_first_frame_names_the_protocol_version(world):
     with _connect(world, BOB, "bob") as ws:
         first = ws.receive_json()
     assert first["type"] == "auth_state"
-    assert first["protocolVersion"] == ws_protocol.PROTOCOL_VERSION == 2
+    assert first["protocolVersion"] == ws_protocol.PROTOCOL_VERSION == 1
 
 
 def test_a_malformed_or_unknown_frame_is_answered_and_the_socket_stays(world):

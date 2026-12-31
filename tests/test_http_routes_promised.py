@@ -169,7 +169,7 @@ def test_the_number_is_the_same_in_all_three_places(world, monkeypatch):
     for node in greeting:
         value = dict(zip((getattr(k, "value", None) for k in node.keys), node.values))["protocolVersion"]
         assert isinstance(value, ast.Name) and value.id == "PROTOCOL_VERSION"
-    assert PROTOCOL_VERSION == 2
+    assert PROTOCOL_VERSION == 1
 
 
 def test_the_table_is_written_in_the_grammar():

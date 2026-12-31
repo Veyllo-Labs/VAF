@@ -285,14 +285,18 @@ def test_a_visitor_finds_the_way_to_an_interface_of_their_own():
 
 
 def test_no_document_says_that_the_http_requests_have_no_version():
-    """The number covers the requests the page names. MUTATION: put one of the old sentences
-    back - red."""
+    """The number covers the requests the page names, and not the settings inside `config`.
+    MUTATIONS: put one of the old sentences back; drop the sentence about the settings - red."""
     old = re.compile(r"not\s+versioned\s+yet|no\s+version\s+number\s+of\s+their\s+own\s+yet")
     found = [(path.name, hit.group()) for path in sorted((ROOT / "docs").rglob("*.md"))
              for hit in old.finditer(path.read_text(encoding="utf-8"))]
     assert found == []
     text = " ".join(_text().split())
     assert "the number covers the messages and the HTTP requests on this page" in text
+    # A setting that becomes an administrator's locks no page out that was built before it.
+    assert "keys inside `config`: they are settings, not message fields" in text
+    assert "keys inside `config` (`config_update`, `save_config`) are settings, not fields of the message" in " ".join(
+        FLOW.read_text(encoding="utf-8").split())
 
 
 def test_no_document_lets_a_browser_in_without_a_sign_in():

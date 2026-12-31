@@ -23,9 +23,10 @@ The table, in one place:
   ``protocolVersion``), and answered by ``GET /api/version`` and ``GET /api/auth/needs-setup``.
   The version rule: it goes up only for a break, a type or a field a client reads removed or
   renamed, or a field whose meaning changed, and what ``HTTP_ROUTES`` names for a route. A new
-  type, a new optional field or a new error code keeps it. Every change of the types, the version or the
-  codes, breaking or not, changes the digest of tests/fixtures/wire_contract/ws_types.json and
-  so needs a CHANGELOG line (scripts/wire_contract.py).
+  type, a new optional field or a new error code keeps it, and so does a change of whose a key
+  inside ``config`` is or who may write it: those are settings, not fields. Every change of the
+  types, the version or the codes, breaking or not, changes the digest of
+  tests/fixtures/wire_contract/ws_types.json and so needs a CHANGELOG line (scripts/wire_contract.py).
 * ``STEP_LIST_SOURCE_WORDS``: the speakers of a ``new_log`` line the web UI shows in a chat's
   live step line. A line is a step line when its ``source`` CONTAINS one of the words. The
   words are no type and no field, so they are not part of the snapshot's digest; they reach
@@ -219,9 +220,7 @@ from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import (VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS,
                                VAF_LIVE_VIEW_SHAPE_TYPES)
 
-# 2: `tts_auto_speak` in the configuration (`config_update`, `save_config`) is the asking account's
-# own value; `stop_speech` stops the machine's player for an administrator only.
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 1
 
 # The types the browser may send. A frame whose type is not here is answered `unknown_type`
 # and never reaches the handler's chain.

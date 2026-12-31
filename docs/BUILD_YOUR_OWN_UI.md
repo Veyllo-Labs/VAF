@@ -94,7 +94,7 @@ const socket = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
 Every message is one JSON object with a `type`, in both directions.
 
 - **You must wait for `auth_state`,** the first message, before you send anything.
-- **You must check `protocolVersion` in it.** This page describes version 2. On any other number, say
+- **You must check `protocolVersion` in it.** This page describes version 1. On any other number, say
   that your page needs an update and stop.
 - **You must ignore every `type` you do not know.** VAF sends more than a chat page needs.
 - If `auth_state` has not come after 15 seconds, close the socket and connect again.
@@ -295,6 +295,6 @@ Let it write into the folder VAF serves and reload the page.
 - [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests, and
   tokens for programs that are not a browser.
 - [EMBEDDING.md](EMBEDDING.md#build-your-own-ui): an interface in Python, without a web server.
-- [CHANGELOG](../CHANGELOG.md): what changes. A change that breaks a page raises `protocolVersion`: the number
-  covers the messages and the HTTP requests on this page. Every other route under `/api` may change with a
-  line there only. A program that opens no `/ws` reads the number from `GET /api/version`.
+- [CHANGELOG](../CHANGELOG.md): what changes. A break raises `protocolVersion` (without `/ws`: `GET /api/version`):
+  the number covers the messages and the HTTP requests on this page. Every other route under `/api` may change with a
+  line there only, and so may keys inside `config`: they are settings, not message fields.

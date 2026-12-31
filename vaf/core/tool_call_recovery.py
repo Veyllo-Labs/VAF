@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Recover tool calls a model emitted as text instead of via structured tool_calls.
+"""Read the tool calls of a model's answer: from the provider's frames, and from the text.
+
+The frames are at the end of this module (``collect_tool_calls``, ``read_answer``). The rest
+recovers calls a model emitted as text instead of via structured tool_calls.
 
 Some models (notably DeepSeek v4) intermittently emit a real tool call as assistant
 CONTENT - in Claude-style XML (``<invoke name="X"><parameter name="P">V</parameter></invoke>``)
@@ -29,7 +32,7 @@ import os
 import re
 import time
 from bisect import bisect_left
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 # Dialect 1 - Anthropic/Claude: <invoke name="X"> ... <parameter name="P">V</parameter> ... </invoke>
 # Only ever run up to the end of the last </invoke> (_invoke_matches): every match ends at a
@@ -411,6 +414,22 @@ class ProviderFrame(str):
     """
 
 
+def refuse_unstarted_calls(calls: Iterable[dict]) -> None:
+    """In an answer that was cut at the reply cap, turn a call without any arguments into one
+    whose arguments break off, in place. Empty arguments are how a tool without parameters is
+    called, so the dispatch would run it (`tool_dispatch.decode_arguments`); here they mean that
+    nothing of them arrived. The dispatch then refuses it like any other cut call. The last call
+    is refused with `{}` too: a provider that hands its calls over whole (Google) shows missing
+    arguments that way, and a cut right behind a real `{}` costs one more request."""
+    calls = list(calls)
+    for call in calls:
+        function = call.get("function") or {}
+        args = function.get("arguments")
+        args = args.strip() if isinstance(args, str) else args
+        if not args or (args == "{}" and call is calls[-1]):
+            function["arguments"] = "{"
+
+
 def without_private_keys(messages: list) -> list:
     """The messages without the keys only VAF and one provider understand.
 
@@ -569,3 +588,97 @@ def strip_tool_call_markup(content: str) -> str:
     if span:
         text = text[:span[0]] + text[span[1]:]
     return text.strip()
+
+
+def synth_tool_call_id() -> str:
+    """Mint an id for a tool call VAF created ITSELF (text-recovery fallbacks,
+    streams that never delivered an id, sanitizer repairs). The provider never
+    issued this call, so the id carries a recognizable prefix: providers that
+    only accept their own ids on replay (Veyllo) get such exchanges converted
+    to plain text by the agent's _downgrade_synthetic_tool_exchanges() pre-send.
+    """
+    return f"call_synth_{os.urandom(4).hex()}"
+
+
+def collect_tool_calls(calls: dict, frame: list, *, whole: bool = False,
+                       signed: bool = False) -> None:
+    """Add one `tool_calls` frame of a provider to `calls` (index -> call), in place. A
+    streamed call arrives in pieces that share an index; with `whole` (stream=False) every
+    item is a complete call of its own, whatever index a gateway wrote on it. The index
+    stays out of the call: OpenAI defines it for streamed pieces, not for the history.
+
+    The frame is checked before anything is added: a malformed one raises ValueError and
+    leaves `calls` as it was, because a half-built call would run with arguments the model
+    did not give it. Arguments that are no string become JSON text, so the dispatch judges
+    the value the model wrote (`extract_wire_json_tool_calls` does the same).
+
+    `_google` (the id and thought signature of Google's own call) is the one key kept
+    beside the OpenAI fields, and only with `signed`, a frame the provider adapter wrote:
+    from Gemini 3 on, Google refuses the call on the next request without it. It belongs to
+    the call it came with, so it is never copied to another.
+    """
+    if not isinstance(frame, list):
+        raise ValueError("tool_calls is not a list")
+    pieces = []
+    for pos, tc in enumerate(frame):
+        func = (tc.get("function") or {}) if isinstance(tc, dict) else None
+        if not isinstance(func, dict) or not isinstance(func.get("name"), (str, type(None))):
+            raise ValueError("a tool call is not in the expected shape")
+        idx = tc.get("index")
+        if isinstance(idx, str) and idx.isdecimal() and len(idx) < 10:
+            idx = int(idx)
+        if whole:
+            idx = len(calls) + pos
+        elif not isinstance(idx, int) or isinstance(idx, bool):
+            idx = pos
+        args = func.get("arguments")
+        if args is None:
+            args = ""
+        elif not isinstance(args, str):
+            args = json.dumps(args)
+        call_id, kind, google = tc.get("id"), tc.get("type"), tc.get("_google")
+        pieces.append((idx, call_id if isinstance(call_id, str) else None, func.get("name"), args,
+                       kind if isinstance(kind, str) else "function",
+                       google if signed and isinstance(google, dict) else None))
+    for idx, call_id, name, args, kind, google in pieces:
+        call = calls.setdefault(idx, {
+            "id": None, "type": kind, "function": {"name": None, "arguments": ""}})
+        call["id"] = call_id or call["id"]
+        call["function"]["name"] = name or call["function"]["name"]
+        call["function"]["arguments"] += args
+        if google:
+            call["_google"] = google
+
+
+def anthropic_tool_call(block: dict) -> dict:
+    """Anthropic's `tool_use` block as a tool call."""
+    return {"id": block.get("id") or synth_tool_call_id(), "type": "function",
+            "function": {"name": block.get("name"), "arguments": json.dumps(block.get("input", {}))}}
+
+
+def read_answer(chunks: Iterable, *, whole: bool = False) -> tuple:
+    """`(text, calls, blocks)` of one finished answer: what the model said, its tool calls in
+    order, and Anthropic's raw blocks (`_anthropic_blocks`) or None.
+
+    For a caller that shows nothing while the answer arrives. Only a `ProviderFrame` is read as
+    a frame; the same JSON as a plain chunk is the model's text. `whole` as in
+    `collect_tool_calls`. Every frame is read before anything is returned, so a malformed one
+    raises ValueError and leaves no half-read answer. Whether the answer arrived to its end is
+    the caller's question: see `refuse_unstarted_calls`.
+    """
+    said, calls, uses, blocks = [], {}, [], None
+    for chunk in chunks:
+        if not isinstance(chunk, ProviderFrame):
+            said.append(str(chunk))
+            continue
+        frame = json.loads(chunk)
+        if "tool_calls" in frame:
+            collect_tool_calls(calls, frame["tool_calls"], whole=whole, signed=True)
+        elif "tool_use" in frame:
+            uses.append(anthropic_tool_call(frame["tool_use"]))
+        elif "_anthropic_blocks" in frame:
+            blocks = frame["_anthropic_blocks"]
+    found = [call for _, call in sorted(calls.items())]
+    for call in found:
+        call["id"] = call["id"] or synth_tool_call_id()
+    return "".join(said), found + uses, blocks

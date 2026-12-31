@@ -184,6 +184,7 @@ All API providers support **streaming responses** for real-time output.
 - **Anthropic** - Full support (`tool_use`/`tool_result` roundtrip via the native SDK)
 - **Google** - Full support (`function_call`/`function_response` via the native google-genai SDK)
 - **OpenRouter** - Provider-dependent
+- **Pieces or whole:** OpenAI, OpenRouter, DeepSeek and Veyllo stream one call in several pieces that share an `index`; Google and Anthropic hand each call over whole. Read the stream with `tool_call_recovery.read_answer` or `collect_tool_calls`, never one frame as one call (see [AGENT_LOOP.md](../agents/AGENT_LOOP.md))
 - **DeepSeek** - `tool_choice` limited to `auto`/`none` (see the DeepSeek rows in PROVIDER_MODES.md)
 - **DeepSeek** - thinking effort selectable with `deepseek_reasoning_effort` (`low`, `high`, `max`; empty keeps DeepSeek's default `high`), sent on every DeepSeek call with or without tools (see the DeepSeek rows in PROVIDER_MODES.md)
 

@@ -26,6 +26,7 @@ from unittest.mock import patch
 
 import pytest
 
+from vaf.core.tool_call_recovery import ProviderFrame
 from vaf.tools.base import BaseTool
 from vaf.tools.librarian import LibrarianTool
 
@@ -63,16 +64,16 @@ class _Recorder(BaseTool):
 def _drive(tool, *, user_scope_id=SCOPE, user_role="user", tool_name=None):
     """Run one turn of the librarian's model loop with a scripted tool call.
 
-    The loop streams from the API backend and treats a JSON chunk carrying `tool_calls` as
+    The loop reads the API backend's stream and treats a frame carrying `tool_calls` as
     the model's decision, so the model is replaced by exactly that: one chunk, one call.
     """
     # The tool is always registered under ITS OWN name; `tool_name` is what the model asks
     # for, so the two can differ deliberately (the unknown-tool case).
     requested = tool_name or tool.name
-    chunks = [json.dumps({"tool_calls": [
+    chunks = [ProviderFrame(json.dumps({"tool_calls": [
         {"id": "call_1", "type": "function",
          "function": {"name": requested, "arguments": json.dumps({"path": "notes.md"})}},
-    ]})]
+    ]}))]
 
     class _Backend:
         def __init__(self, *a, **k):
@@ -121,10 +122,10 @@ def test_the_model_cannot_supply_its_own_identity():
     model's own claim. Assigned, never defaulted - the same rule as the chat lane."""
     tool = _Recorder("read_file")
     name = "read_file"
-    chunk = json.dumps({"tool_calls": [{"id": "c1", "type": "function", "function": {
+    chunk = ProviderFrame(json.dumps({"tool_calls": [{"id": "c1", "type": "function", "function": {
         "name": name,
         "arguments": json.dumps({"path": "x", "user_scope_id": "ffffffff-0000",
-                                 "user_role": "admin"})}}]})
+                                 "user_role": "admin"})}}]}))
 
     class _Backend:
         def __init__(self, *a, **k):

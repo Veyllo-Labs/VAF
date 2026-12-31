@@ -13,14 +13,16 @@ import json
 import time
 import requests
 
+from vaf.core.completion import is_failure_chunk
 from vaf.core.helper_answer import helper_answer
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.progress import StatePublisher, resolve_ui_session_id
 from vaf.core.text_match import compile_de
+from vaf.core.tool_call_recovery import read_answer, refuse_unstarted_calls
 import sys
 import subprocess
 import platform
-from vaf.core.cost import usage_lane
+from vaf.core.cost import usage_lane, was_truncated
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -2572,44 +2574,37 @@ home: {self.home}
                         from vaf.core.api_backend import APIBackendManager
                         backend = APIBackendManager(provider)
                         
-                        full_content = ""
-                        tool_calls = []
-                        
-                        for chunk in backend.chat_completion(
+                        # Nothing is shown while it arrives, so the answer is read as one.
+                        chunks = list(backend.chat_completion(
                             messages=history,
                             temperature=0.1,
                             max_tokens=1024,
                             stream=True,
                             model=model_name,
                             tools=tools_schema
-                        ):
-                            if chunk.strip().startswith("{") and ("tool_calls" in chunk or "tool_use" in chunk):
-                                try:
-                                    data = json.loads(chunk)
-                                    if "tool_calls" in data:
-                                        tool_calls.extend(data["tool_calls"])
-                                    elif "tool_use" in data:
-                                        # Anthropic conversion
-                                        tool_calls.append({
-                                            "id": data["tool_use"].get("id"),
-                                            "type": "function",
-                                            "function": {
-                                                "name": data["tool_use"].get("name"),
-                                                "arguments": json.dumps(data["tool_use"].get("input", {}))
-                                            }
-                                        })
-                                except:
-                                    pass
-                            else:
-                                full_content += chunk
-                        
+                        ))
+                        failure = next((c for c in chunks if is_failure_chunk(c)), "")
+                        full_content, tool_calls, blocks = read_answer(
+                            c for c in chunks if c is not failure)
+                        tool_calls = [tc for tc in tool_calls if tc["function"]["name"]]
+                        if failure and not tool_calls:
+                            return self._format_connection_error(failure, task)
+                        # Cut at the cap, failed on the way, or ended without a word about its
+                        # end: arguments that are missing then never arrived.
+                        finish = (getattr(backend, "last_request_usage", None) or {}).get(
+                            "finish_reason")
+                        cut = bool(failure) or not finish or was_truncated(finish)
+
                         response_msg = {"role": "assistant", "content": full_content}
                         if tool_calls:
                             response_msg["tool_calls"] = tool_calls
+                            if blocks:
+                                # Thinking goes back with the call it came with.
+                                response_msg["_anthropic_blocks"] = blocks
                         else:
-                            # Leak recovery for content-embedded calls: the chunk
-                            # filter above only catches a chunk that IS pure JSON.
-                            # A call leaked inside prose/think text accumulates
+                            # Leak recovery for content-embedded calls: only the
+                            # provider's own frames are calls above. A call the
+                            # model wrote as text accumulates
                             # into full_content and the turn ends think-only -
                             # the exact failure the main lane just had. Every
                             # recovery lane knows every dialect, or the same
@@ -2632,6 +2627,8 @@ home: {self.home}
                             if _leaked:
                                 response_msg["tool_calls"] = _leaked
                                 response_msg["content"] = strip_tool_call_markup(full_content)
+                        if cut:
+                            refuse_unstarted_calls(response_msg.get("tool_calls") or [])
 
                     except Exception as e:
                         return self._format_connection_error(f"API Error: {str(e)}", task)
@@ -2665,7 +2662,10 @@ home: {self.home}
                         if res.status_code != 200:
                             return self._format_error_response(res, task, history, tools_schema)
                             
-                        response_msg = res.json()['choices'][0]['message']
+                        choice = res.json()['choices'][0]
+                        response_msg = choice['message']
+                        if was_truncated(choice.get('finish_reason')):
+                            refuse_unstarted_calls(response_msg.get('tool_calls') or [])
                         
                     except requests.exceptions.RequestException as e:
                         return self._format_connection_error(str(e), task)

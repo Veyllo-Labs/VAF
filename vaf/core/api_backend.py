@@ -16,7 +16,7 @@ from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any, Generator, List, Union
 from vaf.core.config import Config, subagent_model_for
 from vaf.core import model_roles as _model_roles
-from vaf.core.cost import blank_request_usage, cache_usage, cache_usage_from_openai
+from vaf.core.cost import blank_request_usage, cache_usage, cache_usage_from_openai, was_truncated
 from vaf.core.local_engine import reasoning_text
 from vaf.core.provider_registry import is_local_model_id, model_fits_provider, note_foreign_model
 from vaf.core.narration import Narration as UI
@@ -738,7 +738,7 @@ class OpenAIProvider(BaseAIProvider):
                         # Handle finish reason
                         if chunk.choices[0].finish_reason:
                             self.last_request_usage["finish_reason"] = chunk.choices[0].finish_reason
-                            yield json.dumps({"finish_reason": chunk.choices[0].finish_reason})
+                            yield ProviderFrame(json.dumps({"finish_reason": chunk.choices[0].finish_reason}))
                     
                     # Handle usage metadata (sent in last chunk)
                     if hasattr(chunk, 'usage') and chunk.usage:
@@ -914,6 +914,8 @@ class AnthropicProvider(BaseAIProvider):
                             parsed = json.loads(args) if isinstance(args, str) else (args or {})
                         except Exception:
                             parsed = {}
+                        if not isinstance(parsed, dict):
+                            parsed = {}     # Anthropic takes an object only
                         blocks.append({
                             "type": "tool_use",
                             "id": tc.get("id") or f"toolu_{os.urandom(4).hex()}",
@@ -1112,9 +1114,14 @@ class AnthropicProvider(BaseAIProvider):
         content_blocks = getattr(final_msg, "content", []) or []
         has_tool_use = any(getattr(b, "type", None) == "tool_use" for b in content_blocks)
         has_thinking = any(getattr(b, "type", None) == "thinking" for b in content_blocks)
-        for b in content_blocks:
+        for n, b in enumerate(content_blocks, 1):
             if getattr(b, "type", None) == "tool_use":
-                yield ProviderFrame(json.dumps({"tool_use": b.model_dump()}))
+                call = b.model_dump()
+                if n == len(content_blocks) and was_truncated(stop_reason):
+                    # The SDK completes cut arguments to an object: `{}`, or without the fields
+                    # that did not arrive. As a text no lane runs the call with them.
+                    call["input"] = "cut off at the reply limit"
+                yield ProviderFrame(json.dumps({"tool_use": call}))
         if has_tool_use and thinking_active and has_thinking:
             try:
                 raw = [b.model_dump() for b in content_blocks]
@@ -1330,7 +1337,7 @@ class GoogleProvider(BaseAIProvider):
             own["thought_signature"] = base64.b64encode(signature).decode("ascii")
         call_id = google_id
         if not call_id or call_id in taken:
-            # The prefix says VAF made it up, see Agent's `_synth_tool_call_id`.
+            # The prefix says VAF made it up, see `tool_call_recovery.synth_tool_call_id`.
             call_id = f"call_synth_{os.urandom(4).hex()}"
         taken.add(call_id)
         call = {

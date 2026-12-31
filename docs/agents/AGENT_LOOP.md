@@ -280,6 +280,29 @@ value but not an object (`0`, `false`, `[1]`) are passed on as JSON text, so
 become `{}` and run the tool with nothing. An id that is not a non-empty string gets a
 synthetic one.
 
+**A structured call can arrive in pieces.** OpenAI-shaped providers stream one call as several
+deltas that share an `index`: id and name first, then the arguments bit by bit. Google sends each
+call whole, and Anthropic's SDK puts its pieces together. `collect_tool_calls`
+(`tool_call_recovery.py`) is the one place that joins the frames of `api_backend`, for the chat and
+for the librarian. `read_answer` beside it reads a finished answer in one go (text, calls in order,
+Anthropic's raw blocks), for a caller that shows nothing while it arrives: the librarian, and the
+chat's second request after an empty stream. The other tool-calling loops do not read those frames
+and keep their own joining: the coder reads the provider's HTTP stream itself, shows the file while its
+arguments arrive, and returns keys it does not know; the two local lanes of the chat (server and
+in-process library) fill `streaming_tools`, a shape the loop after them works on. The research and
+document agents, the browser agent, workflows and `complete()` send no tools. Guards:
+`tests/test_tool_call_frames.py`, `tests/test_librarian_streamed_tool_calls.py`.
+
+**An answer that ends early runs no half call.** In the librarian that is an answer cut at the
+reply cap (1024 tokens; `cost.was_truncated` knows every provider's word for it), one the provider
+failed on the way, and one whose stream stopped without a finish reason. Broken-off arguments are no
+JSON and are refused as above. Empty ones would run as `{}`, so `refuse_unstarted_calls` breaks
+them off too, and a last call that shows `{}`, which is how Google shows missing arguments. The call
+is answered with `Tool Error: ... nothing was run`, calls that arrived whole run, and the model is
+asked again. Anthropic's SDK closes cut arguments to an object, so `AnthropicProvider` hands over the
+last call of a cut answer without them, in every lane. An answer that failed without a call ends the
+librarian's run with the provider's error.
+
 **Every lane knows every dialect.** The main agent, the librarian and the coder each parse
 model content on their own fallback path; a dialect only one of them knows means the same
 leak "works in chat but hangs the coder". The coder is the one deliberate difference: it

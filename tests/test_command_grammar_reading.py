@@ -2510,13 +2510,18 @@ def test_the_shell_readings_scale_linearly(name, one_word, build):
     each with its own mutations."""
     sizes = (15000, 30000, 60000, 120000)
     if one_word:
-        pairs = [_paired_cpu_times(build(n), _plain_word(len(build(n)))) for n in sizes]
-        times, own, calls, chars = ([shape[k] for shape, _ in pairs] for k in range(4))
-        plain, own_plain, _, chars_plain = ([ref[k] for _, ref in pairs] for k in range(4))
-        assert min(calls) > 0, (name, calls, "the shlex.split wrapper saw no call at a size: "
-                                "the own times there would be the totals")
-        verdict = _one_word_verdict(times, plain, own, own_plain, calls, _cpu_clock_step(),
-                                    chars, chars_plain)
+        # A red verdict is measured a second time and stands only if it comes again: on a
+        # busy machine a single paired time can be off, a superlinear scan is red every time.
+        for _ in range(2):
+            pairs = [_paired_cpu_times(build(n), _plain_word(len(build(n)))) for n in sizes]
+            times, own, calls, chars = ([shape[k] for shape, _ in pairs] for k in range(4))
+            plain, own_plain, _, chars_plain = ([ref[k] for _, ref in pairs] for k in range(4))
+            assert min(calls) > 0, (name, calls, "the shlex.split wrapper saw no call at a size: "
+                                    "the own times there would be the totals")
+            verdict = _one_word_verdict(times, plain, own, own_plain, calls, _cpu_clock_step(),
+                                        chars, chars_plain)
+            if verdict is None:
+                break
         assert verdict is None, (name, times, plain, own, own_plain, calls, chars, chars_plain,
                                  verdict)
         return

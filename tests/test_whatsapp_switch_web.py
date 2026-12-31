@@ -72,7 +72,8 @@ def _run_js(module: str, body: str):
 
 
 def _src(path: Path) -> str:
-    return path.read_bytes().decode("utf-8")
+    """The text with "\n" line ends, also in a Windows checkout (core.autocrlf)."""
+    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
 def _between(text: str, start: str, end: str, after: int = 0) -> str:

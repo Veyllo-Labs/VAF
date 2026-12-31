@@ -754,6 +754,7 @@ class Config:
         # Local Admin Settings (for localhost without login)
         # user_identity.json and RAG/memory scope use these when no auth (local only)
         "local_admin_scope_id": LEGACY_LOCAL_ADMIN_SCOPE_ID,  # Set to admin UUID by bootstrap; fallback for fresh installs
+        "local_admin_former": None,  # {"names": [], "scopes": [], "placeholder_taken": bool}: what the owner was called before; see former_owner_scopes()
         "local_admin_username": "admin",  # Username for ~/.vaf/users/<this>/user_identity.json when local (WebSocket + HTTP API)
 
         # Local Network Settings
@@ -1149,6 +1150,19 @@ class Config:
                 cls._read_config_file(last_good=False)
             except (FileNotFoundError, ValueError):
                 pass
+
+    @classmethod
+    def stored_or_none(cls) -> Optional[dict]:
+        """What config.json holds: `{}` without a file, None when it is there and cannot be read
+        or is no settings object. `load()` answers the defaults then, which name another machine
+        owner than the file does, so whoever gives data to the owner asks this first."""
+        try:
+            data = cls._read_config_file(last_good=False)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
 
     @classmethod
     def load(cls) -> dict:
@@ -1871,6 +1885,7 @@ class Config:
         # web interface's folder are host paths that may carry the machine owner's home folder
         # name; no page of a non-admin reads any of them.
         out.pop("local_admin_scope_id", None)
+        out.pop("local_admin_former", None)
         out.pop("vaf_home", None)
         out.pop("web_ui_dir", None)
 
@@ -2437,6 +2452,53 @@ class Config:
 def get_local_admin_scope_id() -> str:
     """Return the local admin user_scope_id (UUID). Use this instead of Config.get('local_admin_scope_id', ...)."""
     return str(Config.get("local_admin_scope_id", LEGACY_LOCAL_ADMIN_SCOPE_ID) or LEGACY_LOCAL_ADMIN_SCOPE_ID).strip()
+
+
+def former_owner_scopes() -> Tuple[str, ...]:
+    """The other scopes this machine's owner worked under before the present one: the one
+    question for every store that looks for the owner's earlier data.
+
+    The placeholder (`LEGACY_LOCAL_ADMIN_SCOPE_ID`), under which the owner works until an account
+    exists, unless it is the owner's own scope or an account ever got it
+    (`local_admin_former["placeholder_taken"]`): then its data is that person's, also when they are
+    no longer the owner. Plus the recorded `local_admin_former["scopes"]`, which no account had
+    when they were written down. Finding a file under one of them is always right; whoever gives
+    a record another owner asks `claimable_owner_scopes`."""
+    own = get_local_admin_scope_id()
+    former = Config.get("local_admin_former")
+    former = former if isinstance(former, dict) else {}
+    recorded = former.get("scopes")
+    recorded = [s for s in recorded if isinstance(s, str) and s.strip()] \
+        if isinstance(recorded, list) else []
+    placeholder = [] if former.get("placeholder_taken") else [LEGACY_LOCAL_ADMIN_SCOPE_ID]
+    return tuple(s for s in dict.fromkeys([*placeholder, *recorded]) if s != own)
+
+
+def claimable_owner_scopes(user_scope_id: Optional[str]) -> Tuple[str, ...]:
+    """The scopes whose records a start may give to `user_scope_id`: `former_owner_scopes` for the
+    machine owner, nothing for anybody else.
+
+    A recorded scope was an account's once, so it counts only while the account directory answers
+    (it knows the owner's present scope) and has no account with it: a database restored from a
+    backup can bring that account back, and then its records are its own. In doubt they stay as
+    they are, and the log says so."""
+    scope = str(user_scope_id or "")
+    if scope != get_local_admin_scope_id():
+        return ()
+    former = former_owner_scopes()
+    recorded = (Config.get("local_admin_former") or {}).get("scopes") if former else None
+    asked = [s for s in former if isinstance(recorded, list) and s in recorded]
+    if not asked:
+        return former
+    from vaf.core.tool_dispatch import resolve_account_directory
+    known = {row["user_scope_id"].lower() for row in resolve_account_directory()}
+    held = [s for s in asked if scope.lower() not in known or s.lower() in known]
+    if held:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Records of %d earlier owner scope(s) keep their owner: an account has the scope, or "
+            "the accounts could not be read", len(held))
+    return tuple(s for s in former if s not in held)
 
 
 def is_admin_identity(role: Optional[str], user_scope_id: Optional[str]) -> bool:

@@ -441,16 +441,16 @@ def test_the_claim_of_unscoped_chats_and_the_repair_never_overlap(store, monkeyp
 
     unscoped = _chat(store, "web-unscoped", _runtime_state("owner"), scope=None)
     scoped = _chat(store, "green123456", _runtime_state("owner"), scope=OTHER_SCOPE)
-    real_load, held, go = SessionManager.load, threading.Event(), threading.Event()
+    real, held, go = SessionManager._read_session_file, threading.Event(), threading.Event()
 
-    def load(self, session_id, *a, **kw):
-        session = real_load(self, session_id, *a, **kw)
-        if session_id == "web-unscoped" and threading.current_thread().name == "claim":
+    def read(self, path):
+        data = real(self, path)
+        if path.name == "web-unscoped.json" and threading.current_thread().name == "claim":
             held.set()
             go.wait(5)
-        return session
+        return data
 
-    monkeypatch.setattr(SessionManager, "load", load)
+    monkeypatch.setattr(SessionManager, "_read_session_file", read)
     claim = threading.Thread(target=SessionManager(storage_dir=str(store)).claim_unscoped,
                              args=(OWNER_SCOPE,), name="claim")
     claim.start()

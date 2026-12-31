@@ -3893,7 +3893,8 @@ class CodingAgentTool(BaseTool):
                 _s = _SM2().load(_sid)
                 _uid = (_s.metadata or {}).get("user_scope_id", "")
                 if _uid:
-                    _user_prefix = _uid[:8]
+                    from vaf.core.session import former_account_folder as _former
+                    _user_prefix = _former(_uid, _session_folder) or _uid[:8]
         except Exception:
             pass
         # An account's folder comes from the CALLER, not from the saved session: on a

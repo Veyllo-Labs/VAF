@@ -608,12 +608,17 @@ each as an empty string, never the value; the stored state of the UI-managed one
 admin-only to write.
 
 `secure_store_kek`, `memory_encryption_key`, `email_credentials_key`, `cloud_credentials_key`,
-`local_network_jwt_secret`, `local_admin_scope_id`, `local_admin_username`,
+`local_network_jwt_secret`, `local_admin_scope_id`, `local_admin_username`, `local_admin_former`,
 all `*_oauth_*_client_secret`, `cloud_credentials_key`, `cloud_oauth_callback_base_url`,
 `email_oauth_callback_base_url`, `mcp_oauth_callback_base_url`.
 
-`local_admin_scope_id` is not sent to non-admins either: it names another account, and no page
-reads it. `local_admin_username` is, because the Connections page compares it with the
+`local_admin_former` (default `None`) is what VAF called the machine owner before the present
+account: `names`, `scopes` (no account had them when they were written down) and
+`placeholder_taken`, true once an account has the placeholder scope. `former_owner_scopes()` in
+`vaf/core/config.py` reads it.
+
+`local_admin_scope_id` and `local_admin_former` are not sent to non-admins either: they name
+another account, and no page reads them. `local_admin_username` is, because the Connections page compares it with the
 signed-in name.
 
 ---

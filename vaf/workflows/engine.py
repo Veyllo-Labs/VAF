@@ -1072,7 +1072,8 @@ class WorkflowEngine:
                     _s2 = _SM2().load(_sid2)
                     _uid2 = (_s2.metadata or {}).get("user_scope_id", "")
                     if _uid2:
-                        _user_prefix = _uid2[:8]
+                        from vaf.core.session import former_account_folder as _former
+                        _user_prefix = _former(_uid2, _session_folder) or _uid2[:8]
             except Exception:
                 pass
             if not _user_prefix and self.user_scope_id:

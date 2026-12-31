@@ -772,6 +772,20 @@ class InvalidSessionId(PathEscape):
     """An id that cannot name a session file: see `check_session_id`."""
 
 
+class SessionIdMismatch(ValueError):
+    """A chat file whose name is not the id inside it: one copied or renamed by hand. Opened
+    under its name, it would be saved into the other chat's file."""
+
+
+def _check_names_its_chat(path: Path, session_id) -> None:
+    """Raise `SessionIdMismatch` unless ``path`` is one of the names a chat of that id has
+    (`session_file_paths`). In one Unicode form: a volume may give a name back decomposed."""
+    from unicodedata import normalize
+    if not isinstance(session_id, str) or (normalize("NFC", path.name.removesuffix(".gz"))
+                                           != normalize("NFC", session_id) + ".json"):
+        raise SessionIdMismatch(f"the file {path.name!r} holds the chat {session_id!r}")
+
+
 def check_session_id(session_id) -> str:
     """The one rule for what may name a session at all. Returns the id unchanged, or
     raises `InvalidSessionId`.
@@ -1149,7 +1163,7 @@ class SessionManager:
         (`session_access_allowed`) compares it exactly.
 
         Only a missing file creates. Any other load failure (a damaged file, a key that no
-        longer opens it) raises, so a chat that exists but cannot be read is never replaced
+        longer opens it, a file of another chat: `SessionIdMismatch`) raises, so a chat that exists but cannot be read is never replaced
         by an empty one. An existing chat is returned as stored: its owner is never added
         or changed here. An id that cannot name a session file raises `InvalidSessionId`.
         A new chat is NOT saved: the caller changes it and saves it. It becomes `_current`
@@ -1336,13 +1350,18 @@ class SessionManager:
 
         THE read seam. Every caller that used to open these files itself goes
         through here, so "is it encrypted" is answered in exactly one place and
-        a plaintext file from before the change still loads.
+        a plaintext file from before the change still loads. So is "is it the chat
+        its name says": anything else raises `SessionIdMismatch`.
         """
         if filepath.suffix == '.gz':
             with gzip.open(filepath, 'rt', encoding='utf-8') as f:
-                return json.load(f)
-        from vaf.core import data_files
-        return json.loads(data_files.read_bytes(filepath).decode("utf-8"))
+                data = json.load(f)
+        else:
+            from vaf.core import data_files
+            data = json.loads(data_files.read_bytes(filepath).decode("utf-8"))
+        if isinstance(data, dict):
+            _check_names_its_chat(filepath, data.get("id"))
+        return data
     
     def load(self, session_id: str, restore_state: bool = True,
              repoint: bool = True) -> Session:
@@ -1358,6 +1377,9 @@ class SessionManager:
 
         Returns:
             Loaded Session instance
+
+        Raises `FileNotFoundError` for a missing chat and `SessionIdMismatch` when the file
+        holds another chat than the one asked for, a missing id included.
         """
         try:
             found = existing_session_files(self.storage_dir, session_id, first=True)
@@ -1367,7 +1389,16 @@ class SessionManager:
         if not found:
             raise FileNotFoundError(f"Session not found: {session_id}")
         # The plain file first, then the legacy compressed one.
-        data = self._read_session_file(found[0])
+        try:
+            data = self._read_session_file(found[0])
+            # Exactly, not only by the file's name: a file system that ignores case opens the
+            # same file for an id in other capitals.
+            if isinstance(data, dict) and data.get("id") != session_id:
+                raise SessionIdMismatch(
+                    f"the file for {session_id!r} holds the chat {data.get('id')!r}")
+        except SessionIdMismatch as exc:
+            _report_skipped_entry(found[0], exc)
+            raise
 
         session = Session.from_dict(data)
         if repoint:
@@ -1516,6 +1547,16 @@ class SessionManager:
 
         return self.storage_dir / "archive" / _scope_key(user_scope_id)
 
+    def _owner_archive_dir(self, owner) -> Optional[Path]:
+        """`archive_dir` for an owner read from a FILE, or None when the text cannot name a
+        folder. No owner is the machine owner (`is_session_owner`)."""
+        folder = self.archive_dir(str(owner or ""))
+        try:
+            safe_entry_name(folder.name)
+        except PathEscape:
+            return None
+        return folder if folder.parent == self.storage_dir / "archive" else None
+
     def archive(self, session_id: str, user_scope_id: str = None) -> bool:
         """Keep a chat out of the sidebar but available to the agent's memory.
 
@@ -1527,21 +1568,22 @@ class SessionManager:
         to be taught to every reader and would drift from the first one.
 
         The caller checks ownership (the web layer does this before delete
-        too); the scope here decides which account's archive it lands in.
+        too). The chat lands in the archive of the owner its record names: an
+        administrator may archive somebody else's chat, and filed under the
+        administrator neither of the two would see it again. `user_scope_id`
+        decides only for a record that cannot be read.
         """
         try:
             paths = existing_session_files(self.storage_dir, session_id)
         except InvalidSessionId:
             return False
-        target_dir = self.archive_dir(user_scope_id)
+        owner = _record_owner(self, paths)
+        target_dir = (None if owner is None else self._owner_archive_dir(owner)) \
+            or self.archive_dir(user_scope_id)
         moved = False
         for src in paths:
             try:
-                target_dir.mkdir(parents=True, exist_ok=True)
-                try:
-                    target_dir.chmod(0o700)
-                except Exception:
-                    pass  # best effort; Windows has no meaningful mode here
+                _make_private_dir(target_dir)
                 src.replace(target_dir / src.name)
                 moved = True
             except Exception:
@@ -1851,46 +1893,114 @@ class SessionManager:
         into a chat that has none. The terminal app's boot and the web start call
         this, so such a chat stays without an owner until the next one.
 
-        NAMED BOUNDARY: before the first admin account exists, the machine
-        owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`. A chat
-        claimed then keeps it after the first admin is created
-        (`vaf/auth/user_admin.py` writes the new scope into the config and
-        re-owns nothing), and leaves the owner's list. A chat without an owner
-        does not: the owner rule reads the admin scope when it is asked.
+        The machine owner's chats under an EARLIER owner scope are claimed in the
+        same pass, exactly the scopes `config.claimable_owner_scopes` answers: the
+        placeholder from before the first admin account, which an account created
+        later did not have, and a scope the owner had before the accounts were
+        lost. Such chats were gone from the owner's list, never deleted. The
+        archived ones come along, and an archived chat that lies in another folder
+        than its owner's moves to its owner's.
 
         Idempotent, cheap when there is nothing to claim. Reads and writes
-        without touching `_current` or the state registry (`repoint=False` /
-        `sync_state=False`).
+        without touching `_current` or the state registry, changes nothing but the
+        owner, and keeps the time that orders the list.
         """
         scope = str(user_scope_id or "").strip()
         if not scope:
             return 0
+        from vaf.core.config import Config, claimable_owner_scopes
+        if Config.stored_or_none() is None:
+            import logging
+            logging.getLogger(__name__).warning(
+                "The settings cannot be read, so nobody can say who the machine owner is; the "
+                "chats keep their owner until the next start")
+            return 0
         with CHAT_REWRITE_LOCK:
-            return self._claim_unscoped(scope)
+            return self._claim_unscoped(scope, claimable_owner_scopes(scope))
 
-    def _claim_unscoped(self, scope: str) -> int:
-        claimed = 0
-        seen = set()
-        for p in sorted(self.storage_dir.glob("*.json*")):
-            sid = p.name.split(".")[0]
-            if not sid or sid in seen:
-                continue
-            seen.add(sid)
-            try:
-                session = self.load(sid, restore_state=False, repoint=False)
-            except Exception:
-                continue
-            meta = session.metadata or {}
-            if str(meta.get("user_scope_id") or "").strip():
-                continue
-            session.metadata = {**meta, "user_scope_id": scope}
-            try:
-                self.save(session, sync_state=False,
-                          compress=p.suffix == ".gz")
-                claimed += 1
-            except Exception:
-                continue
-        return claimed
+    def _claim_unscoped(self, scope: str, former) -> int:
+        """`former` are the earlier owner scopes, compared exactly. A chat's folder is not moved,
+        because its messages hold absolute paths into it; `former_account_folder` finds it."""
+        claimed = set()
+        for path in sorted(self.storage_dir.glob("*.json*")):
+            if self._claim_file(path, scope, former, ownerless=True):
+                claimed.add(path.name.split(".json")[0])
+        # An archived chat without an owner is the machine owner's as it stands.
+        for path in sorted((self.storage_dir / "archive").glob("*/*.json*")):
+            if self._claim_file(path, scope, former, ownerless=False):
+                claimed.add(path.name.split(".json")[0])
+            self._archive_with_its_owner(path)
+        return len(claimed)
+
+    def _claim_file(self, path: Path, scope: str, former, *, ownerless: bool) -> bool:
+        """Whether `path` got `scope` as its owner: only the owner field changes, in one atomic
+        write, so a stop in the middle leaves every chat whole. A file that cannot be read or
+        written stays as it is and is named in the log."""
+        import logging
+        from vaf.core import data_files
+        from vaf.core.at_rest_migration import _keep_mtime
+        from vaf.core.secure_store import atomic_write_bytes
+
+        def record() -> Optional[Dict[str, Any]]:
+            data = self._read_session_file(path)
+            meta = data.get("metadata") or {}
+            owner = meta.get("user_scope_id")
+            if owner in former or (ownerless and not str(owner or "").strip()):
+                return {**data, "metadata": {**meta, "user_scope_id": scope}}
+            return None
+
+        try:
+            if record() is None:
+                return False
+            # Read again under the lock the background lanes append under, and written only over
+            # the file that was read: a lane that takes no lock (or another process) may have
+            # saved a turn in between, and its messages matter more than the owner.
+            with _append_lock(path.name.split(".json")[0]):
+                for _attempt in range(3):
+                    before = path.stat()
+                    data = record()
+                    if data is None:
+                        return False
+                    # The serialization `save` writes, lone surrogates replaced alike.
+                    payload = json.dumps(data, indent=2, ensure_ascii=False).encode(
+                        "utf-8", errors="replace")
+                    sealed = path.suffix != ".gz" and data_files.is_encrypted(data_files._head(path))
+                    now = path.stat()
+                    if (now.st_ino, now.st_mtime_ns, now.st_size) != (
+                            before.st_ino, before.st_mtime_ns, before.st_size):
+                        continue
+                    if path.suffix == ".gz":
+                        atomic_write_bytes(path, gzip.compress(payload))
+                    else:
+                        data_files.write_bytes_atomic(path, payload, encrypt=True if sealed else None)
+                    _keep_mtime(path, before)
+                    return True
+            logging.getLogger(__name__).warning(
+                "Session store: %r is being written to and keeps its owner until the next start",
+                path.name)
+        except Exception as exc:
+            _report_skipped_entry(path, exc)
+        return False
+
+    def _archive_with_its_owner(self, path: Path) -> None:
+        """Move an archived chat that lies in another folder than its owner's to its owner's.
+        `list_archived` shows such a chat to nobody. A name taken there is never written over."""
+        import logging
+        log = logging.getLogger(__name__)
+        try:
+            meta = self._read_session_file(path).get("metadata") or {}
+            folder = self._owner_archive_dir(meta.get("user_scope_id"))
+            if folder is None or folder.name == path.parent.name:
+                return
+            target = folder / path.name
+            if target.exists():
+                log.warning("Session store: archived chat %r stays where it is, its owner's archive "
+                            "has one of that name", path.name)
+                return
+            _make_private_dir(folder)
+            path.replace(target)
+        except Exception as exc:
+            _report_skipped_entry(path, exc)
 
     def cleanup_empty(self, exclude_session_id: str = None) -> int:
         """
@@ -2256,11 +2366,9 @@ def session_access_allowed(
     a second read that a concurrent writer may already have changed. The id checks still
     run first, and an object whose `id` is not `session_id` is refused, for an admin too.
     Deliberate, and the one place where this path answers differently from the load path:
-    a stored file whose recorded id differs from its name (a chat file copied or renamed by
-    hand, or one without an ``id``, which loads under a generated id) loads as a session of
-    another id, and saving it writes under that id, into another chat's file for a copy;
-    so it is refused here, while `load` lets its owner and an admin through. VAF itself
-    writes every chat under its own id. An object with no file under the id (what
+    saving such an object would write into another chat's file. (`load` refuses a stored file
+    whose recorded id is not its name, so on the load path an admin passes without a session,
+    as for any file that cannot be read.) An object with no file under the id (what
     `load_or_new` returns for a missing id, already naming the caller as owner) is judged
     as a missing id: a non-admin passes only with
     `allow_missing`, an id `_may_name_new` allows AND the object's owner matching the
@@ -2582,7 +2690,7 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     root = Platform.documents_dir() / "VAF_Projects"
     candidates = []
     if uid:
-        candidates.append(root / uid[:8] / folder)
+        candidates.append(root / (former_account_folder(uid, folder) or uid[:8]) / folder)
     if not uid or folder == sid:
         # The flat legacy root, from before per-account folders. For a chat with an owner
         # only when the folder name IS the id: a lossy name ("red654321." -> "red654321")
@@ -2671,6 +2779,14 @@ def _cleanup_empty_session_workspace(session_id: str) -> None:
         remove_below(real.parent, real.name, keep_going=True)
     except Exception:
         pass
+
+
+def _make_private_dir(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.chmod(0o700)
+    except Exception:
+        pass  # best effort; Windows has no meaningful mode here
 
 
 def _record_owner(manager, paths: List[Path]) -> Optional[str]:
@@ -2807,6 +2923,28 @@ def get_user_projects_root(user_scope_id: Optional[str]) -> Optional[Path]:
         return None
     from vaf.core.platform import Platform
     return Platform.documents_dir() / "VAF_Projects" / uid[:8]
+
+
+def former_account_folder(user_scope_id: Optional[str], chat_folder: str) -> Optional[str]:
+    """The name below ``VAF_Projects`` of the folder a chat of the machine owner had under an
+    earlier owner scope (`config.former_owner_scopes`), or None. Such a folder stays
+    where it is when the chat gets its present owner (`SessionManager.claim_unscoped`), because the
+    chat's messages and side panel hold absolute paths into it.
+
+    Asked by everybody who builds a chat's folder from its owner: `get_session_workspace_dir`,
+    `get_session_attachments_dir`, the coder and the workflow engine. While the earlier folder
+    exists it is the answer, also when there is one under the present scope, so the chat never
+    changes its folder in between."""
+    from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+    from vaf.core.platform import Platform
+    if not chat_folder or str(user_scope_id or "") != get_local_admin_scope_id():
+        return None
+    projects = Platform.documents_dir() / "VAF_Projects"
+    for scope in former_owner_scopes():
+        name = get_user_projects_root(scope).name
+        if (projects / name / chat_folder).is_dir():
+            return name
+    return None
 
 
 def folder_where_it_lies(folder) -> Optional[Path]:
@@ -2994,6 +3132,8 @@ def get_session_attachments_dir(
     if base is None:
         from vaf.core.platform import Platform
         base = Platform.documents_dir() / "VAF_Projects"
+    else:
+        base = base.parent / (former_account_folder(user_scope_id, folder) or base.name)
     target = base / folder / "attachments"
     if create:
         try:
@@ -3129,7 +3269,8 @@ def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
     ``attachments`` folder of a chat folder (`get_session_attachments_dir`) under the
     caller's own root, the one ``user_scope_id`` names (``VAF_Projects/<uid8>/<chat>/
     attachments/``), or in the flat ``VAF_Projects/<chat>/attachments/`` of a chat from
-    before the per-account folders; without a scope, the local admin's ``VAF_Projects``,
+    before the per-account folders; for the machine owner also under an earlier owner scope
+    (`former_account_folder`); without a scope, the local admin's ``VAF_Projects``,
     whose chats sit there directly or under an account's folder. Another account's
     ``<uid8>`` folder never counts for a scoped caller; that account's files are the write
     jail's to refuse. Decided on the real path, by the folders themselves (`path_in_folder`),
@@ -3138,11 +3279,14 @@ def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
     lane that runs without one (a workflow step, a sub-agent, an automation) still never
     writes an attachment. Never raises."""
     import os
+    from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
     from vaf.core.platform import Platform
     try:
         projects = Platform.documents_dir() / "VAF_Projects"
         own = get_user_projects_root(user_scope_id)
         roots = [(own, (1,)), (projects, (1,))] if own is not None else [(projects, (1, 2))]
+        if own is not None and str(user_scope_id) == get_local_admin_scope_id():
+            roots += [(get_user_projects_root(s), (1,)) for s in former_owner_scopes()]
         real = Path(os.path.realpath(path))
         for root, depths in roots:
             parts = _relative_in(real, Path(os.path.realpath(root)))

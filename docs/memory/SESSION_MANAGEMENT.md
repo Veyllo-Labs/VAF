@@ -129,7 +129,7 @@ def _push_session_update(self, session_id: str, data: dict):
 - **New ids:** a non-admin can start a chat only under an id the server hands out (a minted `<colour><6 digits>` or their own default chat); any other id with no file yet is refused, so nobody claims a channel chat's id, another account's default chat or a variant of an existing id before its first message. An id that is not one plain file name is refused for everyone. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **Reading session CONTENT uses the strict rule, not the list rule.** `SessionManager.iter_owned_sessions()` / `list_owned()` require the caller's scope and the session's scope to both be non-empty and equal, so a no-scope session belongs to nobody and an admin is not widened. `SessionManager.search()` runs on that walker and takes a mandatory `user_scope_id`; it previously globbed the whole store unscoped, and its only caller is `vaf session search`, which now passes the machine owner's scope. Cross Chat Hint uses the same walker. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **A deleted chat takes its waiting drafts along.** `SessionManager.delete` and `delete_archived` discard what the chat wrote and still waits for the person's decision (a held mail, a parked messenger call with the kept copy of its file), after the record is gone and for the account the record names, on every surface (`outbound_hold.discard_chat_drafts`). A draft on its way is left alone, a record that cannot be read discards nothing, and no failure there keeps the chat. `archive` keeps the drafts; `vaf outbox list` lists them. The hourly cleanup of old thinking chats keeps a chat with an open draft (`has_waiting_drafts`), because nobody asked for that delete and a discard cannot be undone; a store it cannot read counts as holding one. A caller on an event loop passes `delete(..., later=...)`: the record is removed at once, and the step that discards the drafts is handed to it to run in a thread, so nothing can change the chat between the check and the removal. It discards what was written up to the removal; a new chat under the same id keeps its own drafts.
-- **What counts as a still-existing chat:** the file is present in the sessions directory (deletion is an `unlink` of `<id>.json`/`.json.gz`; there is no paused state). There IS an archived state, and it is a MOVE rather than a flag: `SessionManager.archive` relocates the file to `<sessions>/archive/<scope>/`, so an archived chat leaves every listing that globs the sessions directory while staying a fully readable session - which is what lets the memory lane retrieve from it (`iter_owned_sessions` reads the caller's own archive alongside the live chats). `list_archived` is the listing for it, and it re-checks the owner recorded inside each file, so isolation does not rest on the directory alone. `delete_archived` ends it for good and repeats that check before the unlink rather than trusting the path - a deleter that skipped it could remove what the listing refuses to show, `metadata.hidden_from_list` is not set, and - for surfaces that show chats - it is neither a channel session nor a thinking run (`list_ui`). Cross Chat Hint keeps channel sessions as sources but drops those whose endpoint belongs to a known contact.
+- **What counts as a still-existing chat:** the file is present in the sessions directory (deletion is an `unlink` of `<id>.json`/`.json.gz`; there is no paused state). There IS an archived state, and it is a MOVE rather than a flag: `SessionManager.archive` relocates the file to `<sessions>/archive/<scope>/` of the owner its record names (an administrator who archives another account's chat files it for that account; the start moves chats that were filed under the caller before), so an archived chat leaves every listing that globs the sessions directory while staying a fully readable session - which is what lets the memory lane retrieve from it (`iter_owned_sessions` reads the caller's own archive alongside the live chats). `list_archived` is the listing for it, and it re-checks the owner recorded inside each file, so isolation does not rest on the directory alone. `delete_archived` ends it for good and repeats that check before the unlink rather than trusting the path - a deleter that skipped it could remove what the listing refuses to show, `metadata.hidden_from_list` is not set, and - for surfaces that show chats - it is neither a channel session nor a thinking run (`list_ui`). Cross Chat Hint keeps channel sessions as sources but drops those whose endpoint belongs to a known contact.
 
 ### 6. Initial Session Bootstrap
 
@@ -319,11 +319,31 @@ takes the machine owner's chats and no other account's. What the claim still
 changes is the data: the strict readers (`iter_owned_sessions`, `list_owned`,
 the Cross Chat Hint) see a chat only once it carries an owner, and plain
 `list()`, which keeps its lenient rule for its other callers, stops showing it
-to every account. Named boundary: before the first admin account exists, the
-machine owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; a chat
-claimed then keeps it after the first admin is created, since nothing re-owns
-it, and leaves the owner's list. An unscoped chat does not, because the owner
-rule reads the admin scope when it is asked.
+to every account.
+
+**The owner's chats under an earlier scope are claimed in the same pass**, live
+and archived. Before the first account exists, the machine owner's scope is the
+placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; an owner whose account has another
+scope found those chats gone from the list, though every file was there.
+`config.former_owner_scopes()` names the earlier scopes: the placeholder, unless
+it is the owner's own or an account ever got it, and the scopes recorded in
+`local_admin_former`. `claimable_owner_scopes` leaves a recorded one out unless
+the account directory answers and has no account with it. The stored owner is
+compared exactly; any other chat stays byte for byte as it is, and with settings
+that cannot be read no chat is claimed at all. Only the owner field changes, in
+one atomic write per chat, and the file keeps its time, so the list keeps its
+order. The chat's folder is not moved, because its messages hold absolute paths
+into it: `former_account_folder` finds it for `get_session_workspace_dir`, for
+`get_session_attachments_dir`, for the coder and for the workflow engine. Named
+boundary: the sandbox browser's copy of the workspace, the Data Explorer and the
+clean-up of a workflow's scratch files look below the present scope's folder
+only.
+
+**A chat file holds the chat its name says.** `load` and every listing refuse a
+file whose `id` is missing or another one (`SessionIdMismatch`): a file copied or
+renamed by hand was opened as the chat inside it, and saving it wrote into that
+chat's file. It is left as it is and named in the log once. `vaf session export`
+makes a copy to keep.
 
 ## Session Storage Format
 

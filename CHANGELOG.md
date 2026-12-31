@@ -195,6 +195,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   anew. Left empty, the field keeps its value.
 - The dialog for tag links on the Memory page stays inside the window with many links, says why a
   link was refused, and no longer loads the links again and again while it is open.
+- Chats from before the first admin account was created are in the list again after the next start,
+  archived ones too. When an administrator deletes somebody's chat and keeps a copy, the copy is in
+  that person's archive. A chat file copied or renamed by hand is no longer opened under the other
+  chat's name.
 - WhatsApp setup, Re-link and Disconnect now say when something did not work, and why. The setup no
   longer offers to remove a login that was just linked, and it names the linked number again.
 - A message no longer goes missing from a chat when several arrive at the same moment in an account

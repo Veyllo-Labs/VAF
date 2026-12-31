@@ -237,19 +237,20 @@ def test_a_stored_chat_is_found_when_its_legacy_name_cannot_be_looked_at(tmp_pat
 
 
 def test_a_chat_file_whose_recorded_id_is_another_is_refused(tmp_path):
-    """A chat file copied by hand under a new name loads as the chat it was copied from, and
-    saving that object writes the source chat's file. The load path lets its owner and an
-    admin through; handed in, it is refused for both (the named divergence). MUTATION:
-    compare the ids only for a session with no file - red."""
+    """A chat file copied by hand under a new name opens for nobody as the chat it was copied from:
+    saving that would write the source chat's file. Neither does the source chat handed in under the copy's id. MUTATION: compare the
+    ids only for a session with no file; drop the comparison in `load` - red."""
     mgr = SessionManager(storage_dir=str(tmp_path / "sessions"))
     _stored(mgr, SID, ALICE)
     source = session_file_paths(mgr.storage_dir, SID)[0]
     session_file_paths(mgr.storage_dir, OTHER)[0].write_bytes(source.read_bytes())
-    copied = mgr.load(OTHER, restore_state=False, repoint=False)
-    assert copied.id == SID
+    with pytest.raises(ValueError, match="holds the chat"):
+        mgr.load(OTHER, restore_state=False, repoint=False)
+    copied = mgr.load(SID, restore_state=False, repoint=False)
     for scope, is_admin in ((ALICE, False), (ADMIN, True)):
+        # An admin passes without a session, as for any file that cannot be read.
         assert session_access_allowed(mgr, OTHER, user_scope_id=scope,
-                                      is_admin=is_admin)[0] is True
+                                      is_admin=is_admin) == (is_admin, None)
         assert session_access_allowed(mgr, OTHER, user_scope_id=scope, is_admin=is_admin,
                                       loaded=copied) == (False, None)
 

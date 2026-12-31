@@ -388,63 +388,147 @@ class _Compaction:
         self.worker.join(20)
 
 
-@pytest.mark.parametrize("since", ["the transport", "the last write"])
-@pytest.mark.parametrize("became", ["sent", "sent, parked meanwhile", "unanswered"])
-def test_what_became_of_a_send_is_recorded_after_a_compaction(roomy, monkeypatch, since, became):
-    """It was claimed right before the compaction took the store, whose hold outlasts the wait of
-    one write. A sweep may park the op as interrupted before its outcome is written. One the
-    server never answered keeps that, so nobody is offered to send it again. MUTATION: write once,
-    in either place of `_op_send` or of `process` - red; do not take a parked one back - red."""
-    store, account = roomy.store, roomy.store.account_pk("bob@example.com")
-    op, holds, tries, handed, parked = _queue(roomy), [], [], [], became == "sent, parked meanwhile"
-    answer = OK if became != "unanswered" else sender.SendResult(False, "ambiguous", handed_off=True, error="gone")
-    store._conn().execute("PRAGMA busy_timeout=20")
+@pytest.fixture()
+def held(roomy, monkeypatch):
+    """One queued mail, and `begin`: a compaction that holds the store well past the wait of an
+    ordinary write (20 ms here) and ends by itself."""
+    out = SimpleNamespace(op=_queue(roomy), holds=[], handed=[], answer=OK)
+    roomy.store._conn().execute("PRAGMA busy_timeout=20")
 
     def begin():
-        holds.append(_Compaction(store.db_path))
+        if not out.holds:
+            out.holds.append(_Compaction(roomy.store.db_path))
+            threading.Timer(0.3, out.holds[0].release).start()
+    out.begin = begin
+    monkeypatch.setattr(sender, "send", lambda msg: out.handed.append(msg) or out.during() or out.answer)
+    out.during = lambda: None
+    out.run = lambda: OpExecutor(roomy.store, roomy.store.account_pk("bob@example.com"), NullImapClient(),
+                                 _ACCOUNT, _SCOPE).process(write_enabled=False, now_ts=int(time.time()) + 60)
+    yield out
+    for hold in out.holds:
+        hold.release()
 
-    def counting(write):
-        def counted(*args, **kwargs):
-            if not holds:
-                begin()
-            tries.append(write.__name__)
-            if len(tries) == 3:
-                holds[0].release()
-            if parked and write.__name__ == "mark_op" and holds[0].open and parked_now == []:
-                parked_now.append(store.reclaim_stale_ops(account, lease_seconds=-5))
-            return write(*args, **kwargs)
-        return counted
-    parked_now = []
+
+@pytest.mark.parametrize("since", ["the transport", "the last write"])
+@pytest.mark.parametrize("became", ["sent", "unanswered"])
+def test_what_became_of_a_send_is_recorded_after_a_compaction(roomy, held, monkeypatch, since, became):
+    """It was claimed right before the compaction took the store. One the server never answered
+    keeps that, so nobody is offered to send it again. MUTATION: write without `_recorded` in any
+    place of `_op_send` or of `process` - red."""
+    store = roomy.store
+    if became == "unanswered":
+        held.answer = sender.SendResult(False, "ambiguous", handed_off=True, error="gone")
     if since == "the transport":
-        monkeypatch.setattr(store, "mark_sent_delivery", counting(store.mark_sent_delivery))
-    monkeypatch.setattr(store, "mark_op", counting(store.mark_op))
-    monkeypatch.setattr(sender, "send", lambda msg: handed.append(msg) or (
-        since == "the transport" and begin()) or answer)
-    try:
-        OpExecutor(store, account, NullImapClient(), _ACCOUNT, _SCOPE).process(
-            write_enabled=False, now_ts=int(time.time()) + 60)
-    finally:
-        holds[0].release()
-    assert len(handed) == 1 and len(tries) >= 3 and parked_now == ([1] if parked else [])
+        held.during = held.begin
+    else:
+        mark = store.mark_op
+        monkeypatch.setattr(store, "mark_op", lambda *a, **k: held.begin() or mark(*a, **k))
+    held.run()
     state, delivery, error = ("failed", "ambiguous", "gone") if became == "unanswered" else ("done", "sent", "")
-    assert roomy.send_outcome(op) == {"state": state, "delivery": delivery, "error": error,
-                                      "message_id": handed[0].message_id}
-    assert ("raw_b64" in store.get_op(op)["payload"]) is (state == "failed")
+    assert len(held.handed) == len(held.holds) == 1
+    assert roomy.send_outcome(held.op) == {"state": state, "delivery": delivery, "error": error,
+                                           "message_id": held.handed[0].message_id}
+    assert ("raw_b64" in store.get_op(held.op)["payload"]) is (state == "failed")
+    assert store._conn().execute("PRAGMA busy_timeout").fetchone()[0] == 20
 
 
-def test_only_a_store_that_is_held_is_waited_for(svc, monkeypatch):
-    """And not for ever. MUTATION: repeat every error, or drop the deadline - red."""
+@pytest.mark.parametrize("retried", [False, True], ids=["parked", "parked and retried"])
+def test_a_mail_that_left_is_done_whatever_was_decided_meanwhile(roomy, held, retried):
+    """A delivery longer than the lease is parked as interrupted, and the person may ask for
+    another try before it ends. It is not sent again. MUTATION: take ``failed`` or ``pending`` out
+    of the states of ``done`` in `process` - red; keep the error - red."""
+    store, account = roomy.store, roomy.store.account_pk("bob@example.com")
+
+    def during():
+        assert store.reclaim_stale_ops(account, lease_seconds=-5) == 1
+        assert not retried or store.mark_op(held.op, "pending", expect_state="failed")
+    held.during = during
+    held.run()
+    held.run()
+    assert len(held.handed) == 1
+    outcome = roomy.send_outcome(held.op)
+    assert (outcome["state"], outcome["delivery"], outcome["error"]) == ("done", "sent", "")
+
+
+def test_a_late_failure_does_not_touch_another_try(roomy, held):
+    """Parked, retried and claimed by a second worker, while the first still waited for a refusal:
+    re-armed by that, it would leave twice. MUTATION: write the outcome without ``attempts`` in
+    `process` - red; let `mark_op` ignore it - red."""
+    store, account = roomy.store, roomy.store.account_pk("bob@example.com")
+    held.answer = sender.SendResult(False, "transient", error="busy")
+
+    def during():
+        store.reclaim_stale_ops(account, lease_seconds=-5)
+        store.mark_op(held.op, "pending", expect_state="failed")
+        assert store.claim_op(held.op)
+    held.during = during
+    held.run()
+    row = store.get_op(held.op)
+    assert (row["state"], row["attempts"]) == ("sending", 2)
+
+
+def test_a_try_knows_its_number(roomy, held, monkeypatch):
+    """Tried by another worker since it was listed: left for the next run, so the outcome is never
+    written under a wrong number. MUTATION: claim without ``attempts`` in `process` - red; let
+    `claim_op` ignore it - red."""
+    store = roomy.store
+    listed = store.pending_ops(now_ts=int(time.time()) + 60)
+    assert store.claim_op(held.op) and store.mark_op(held.op, "pending", expect_state="sending")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "pending_ops", lambda *_a, **_k: listed)
+        held.run()
+    assert held.handed == [] and store.get_op(held.op)["state"] == "pending"
+    held.answer = sender.SendResult(False, "transient", error="busy")
+    held.run()
+    assert len(held.handed) == 1 and store.get_op(held.op)["state"] == "pending"
+
+
+def test_all_writes_of_one_send_share_the_wait(roomy, held, monkeypatch):
+    """And the next send has its own; afterwards the usual wait is back, after an error too.
+    MUTATION: start the wait anew for each write - red; never start it anew - red; do not put the
+    usual one back - red."""
+    store, clock, waits = roomy.store, [1000.0], []
+    monkeypatch.setattr(writeback, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    _queue(roomy)
+
+    def usual():
+        return store._conn().execute("PRAGMA busy_timeout").fetchone()[0]
+
+    def slow(write):
+        def timed(*args, **kwargs):
+            waits.append(usual())
+            clock[0] += 450
+            if write.__name__ == "mark_op" and len(waits) == 4:
+                raise sqlite3.OperationalError("database is locked")
+            return write(*args, **kwargs)
+        return timed
+    monkeypatch.setattr(store, "mark_sent_delivery", slow(store.mark_sent_delivery))
+    monkeypatch.setattr(store, "mark_op", slow(store.mark_op))
+    held.run()
+    assert len(held.handed) == 2 and waits == [600_000, 150_000, 600_000, 150_000]
+    assert usual() == 20
+
+
+def test_a_transaction_left_open_does_not_refuse_the_outcome(svc):
+    """SQLite refuses a write in one that has read an older state at once, without waiting.
+    MUTATION: remove the ``rollback`` in `_recorded` - red."""
+    op, conn = _queue(svc), svc.store._conn()
+    conn.execute("BEGIN")
+    conn.execute("SELECT * FROM ops").fetchall()
+    other = MailStore(_SCOPE, base_dir=svc.store.db_path.parents[2])
+    other.upsert_account("else@example.com", "imap", "else@example.com")
     executor = OpExecutor(svc.store, 1, NullImapClient(), _ACCOUNT, _SCOPE)
-    for error, wait in (("disk I/O error", 600.0), ("database is locked", 0.0)):
-        monkeypatch.setattr(writeback, "RECORD_WAIT_S", wait)
-        tries = []
+    assert executor._recorded(lambda: svc.store.mark_op(op, "failed"))
+    other.close()
 
-        def write():
-            tries.append(1)
-            assert len(tries) == 1, "repeated"
-            raise sqlite3.OperationalError(error)
-        with pytest.raises(sqlite3.OperationalError, match=error):
-            executor._recorded(write)
+
+def test_a_bounce_stays_the_last_word(svc):
+    """MUTATION: let ``sent`` replace it in `mark_sent_delivery` - red."""
+    op, account = _queue(svc), svc.store.account_pk("bob@example.com")
+    mail = svc.store.get_op(op)["payload"]["message_id"]
+    assert svc.store.mark_sent_delivery(account, mail, "bounced")
+    svc.store.mark_sent_delivery(account, mail, "sent")
+    assert svc.send_outcome(op)["delivery"] == "bounced"
 
 
 def test_an_op_without_its_message_is_never_sent(svc, monkeypatch):
@@ -458,7 +542,7 @@ def test_an_op_without_its_message_is_never_sent(svc, monkeypatch):
         assert _drain(svc, monkeypatch, OK) == []
         row = svc.store.get_op(op)
         assert (row["state"], row["payload"]["last_error"]) == (
-            "failed", "the message is no longer stored, nothing was sent")
+            "failed", "this mail was already sent or discarded; nothing was sent now")
 
 
 def _log_size(store):
@@ -466,9 +550,11 @@ def _log_size(store):
 
 
 def test_the_log_is_emptied_once_a_day(roomy, monkeypatch):
-    """What was removed is gone from it. MUTATION: leave the checkpoint out - red; ask for no
-    marker - red."""
+    """What was removed is gone from it, also while a flag waits for good: where writes to the
+    server are off, no run takes it. MUTATION: leave the checkpoint out - red; ask for no marker -
+    red; ask for ops of every kind - red."""
     store = roomy.store
+    store.enqueue_op(store.account_pk("bob@example.com"), "flags", {"folder": "INBOX", "uid": 1})
     assert _log_size(store) > 0
     assert store.maybe_empty_log() is True and _log_size(store) == 0
     assert _queue(roomy, hold=True)

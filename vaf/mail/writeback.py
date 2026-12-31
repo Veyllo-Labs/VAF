@@ -19,7 +19,6 @@ Safety rules:
 """
 import base64
 import logging
-import sqlite3
 import time
 from typing import Any, Dict, Optional
 
@@ -28,7 +27,7 @@ from vaf.mail.store import MailStore
 logger = logging.getLogger("vaf.mail.writeback")
 
 MAX_ATTEMPTS = 5
-#: How long the outcome of a send waits for a store another process holds.
+#: How long the outcome of one send waits for a store another process holds, all its writes together.
 RECORD_WAIT_S = 600.0
 
 
@@ -93,6 +92,7 @@ class OpExecutor:
         self.account = account
         self.scope = scope
         self.cred_username = cred_username
+        self._record_by: Optional[float] = None
 
     def process(self, write_enabled: bool, v2_enabled: bool = True,
                 now_ts: Optional[int] = None, allowed_kinds: Optional[set] = None) -> Dict[str, int]:
@@ -132,8 +132,10 @@ class OpExecutor:
             # Atomic claim: exactly ONE executor runs this op. The loser (another
             # process/thread, or a meanwhile-cancelled op) gets False and skips,
             # so a non-idempotent send can never be delivered twice.
-            if not self.store.claim_op(op["id"]):
+            tried = int(op.get("attempts") or 0)
+            if not self.store.claim_op(op["id"], attempts=tried):
                 continue
+            self._record_by = None
             try:
                 handler(op["payload"], write_enabled)
             except Exception as e:
@@ -146,8 +148,10 @@ class OpExecutor:
                     # idempotency key, so a possibly-delivered mail is never re-sent.
                     retry = isinstance(e, _SendRetry)
                     state, reason = "pending" if retry else "failed", str(e)
+                    # Of this try alone: one that was parked meanwhile and tried again by
+                    # another worker is that worker's, and re-armed here it would leave twice.
                     self._recorded(lambda: self.store.mark_op(
-                        op["id"], state, error=reason, expect_state="sending"))
+                        op["id"], state, error=reason, expect_state="sending", attempts=tried + 1))
                     if not retry:
                         self._case_after_send(op["payload"], delivered=False,
                                               handed_off=bool(getattr(e, "handed_off", False)))
@@ -159,11 +163,11 @@ class OpExecutor:
             # The handler returned: for a send the mail left, so nothing below may take the
             # failure path. A failed state write leaves the op in 'sending', where
             # reclaim_stale_ops parks a send (never re-sent) and re-arms an idempotent kind.
-            # One it parked while this write waited is `failed` by now, and offered for another
-            # try although it left: the fact wins, and takes the "interrupted" along.
+            # One it parked meanwhile is `failed` by now, or `pending` when the person asked for
+            # another try, although it left: the fact wins, and takes the "interrupted" along.
             try:
-                self._recorded(lambda: self.store.mark_op(op["id"], "done", expect_state="sending")
-                               or self.store.mark_op(op["id"], "done", error="", expect_state="failed"))
+                self._recorded(lambda: self.store.mark_op(
+                    op["id"], "done", error="", expect_state=("sending", "failed", "pending")))
             except Exception as e:
                 logger.warning("op %s (%s) ran but its state was not recorded: %s", op["id"], kind, e)
             if kind == "send":
@@ -172,21 +176,23 @@ class OpExecutor:
         return stats
 
     def _recorded(self, write):
-        """``write()``, repeated for up to `RECORD_WAIT_S` while another process holds the store.
-        One write waits 15 s by itself (``busy_timeout``), and a compaction of a large store on
-        a slow disk takes longer (`MailStore.maybe_compact`): it does not start while a mail is
-        being sent, but one can be claimed right before it does. What became of a send must not
-        be lost to that, or a delivered mail is parked as one that failed."""
-        deadline = time.monotonic() + RECORD_WAIT_S
-        while True:
-            try:
-                return write()
-            except sqlite3.OperationalError as e:
-                # The failed write left its transaction open.
-                self.store._conn().rollback()
-                if "locked" not in str(e) or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
+        """``write()`` with a longer wait for a store another process holds: `RECORD_WAIT_S` for
+        all outcome writes of one send. A write waits 15 s otherwise, and a compaction of a large
+        store on a slow disk takes longer (`MailStore.maybe_compact`): it does not start while a
+        mail is being sent, but one can be claimed right before it does. What became of a send
+        must not be lost to that, or a delivered mail is parked as one that failed."""
+        conn = self.store._conn()
+        # A write that gave up before left its transaction open, and one that has read since is
+        # refused at once instead of waiting.
+        conn.rollback()
+        self._record_by = self._record_by or time.monotonic() + RECORD_WAIT_S
+        usual = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        left = max(0, int((self._record_by - time.monotonic()) * 1000))
+        conn.execute(f"PRAGMA busy_timeout={left}")
+        try:
+            return write()
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={usual}")
 
     def _case_after_send(self, payload: Dict[str, Any], *, delivered: bool,
                          handed_off: bool = False) -> None:
@@ -308,7 +314,7 @@ class OpExecutor:
         if not payload.get("raw_b64"):
             # A decided op has no message any more. This version never re-arms one, an older one
             # that still runs on the same store can.
-            raise _SendFailed("the message is no longer stored, nothing was sent")
+            raise _SendFailed("this mail was already sent or discarded; nothing was sent now")
         raw = base64.b64decode(payload["raw_b64"])
         msg = sender.OutgoingMessage(
             account=self.account,

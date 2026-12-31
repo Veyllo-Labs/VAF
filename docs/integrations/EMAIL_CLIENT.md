@@ -449,7 +449,7 @@ supervisor therefore gives it back once per 20 hours at most, for every scope wi
 (`COMPACT_MIN_FREE`), not while a mail is being sent, and only with twice the size of the content
 free on the disk. An attempt that fails leaves the file as it was. Writers wait meanwhile, and a
 send that was claimed right before writes its outcome when the store is free again
-(`OpExecutor._recorded`, up to ten minutes), so a delivered mail is not left as a failed one. SQLite
+(`OpExecutor._recorded`, up to ten minutes for one send), so a delivered mail is not left as a failed one. SQLite
 keeps a temporary copy in the system's temp folder, without a name and readable by this user only;
 it holds the messages of waiting mails as the store does, not encrypted. The supervisor runs in the VAF
 service, so a machine where only `vaf run --local` is used keeps the larger file.

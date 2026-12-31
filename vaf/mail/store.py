@@ -977,13 +977,15 @@ class MailStore:
 
     def mark_sent_delivery(self, account_pk: int, message_id: str, delivery: str) -> bool:
         """Stamp a sent id's delivery state (sent, bounced, delayed, read, failed); `sent`
-        also records sent_at."""
+        also records sent_at. It can be written late, after a wait for the store, and never
+        replaces a bounce: that one is the later word on the same mail."""
         mid = str(message_id or "").strip()
         if mid and not mid.startswith("<"):
             mid = f"<{mid}>"
         conn = self._conn()
         if delivery == "sent":
-            cur = conn.execute("UPDATE sent_ids SET delivery=?, sent_at=COALESCE(sent_at, ?) WHERE account_id=? AND message_id=?",
+            cur = conn.execute("UPDATE sent_ids SET delivery=?, sent_at=COALESCE(sent_at, ?) WHERE account_id=? AND message_id=? "
+                               "AND delivery != 'bounced'",
                                (delivery, _now(), int(account_pk), mid))
         else:
             cur = conn.execute("UPDATE sent_ids SET delivery=? WHERE account_id=? AND message_id=?",
@@ -1627,23 +1629,26 @@ class MailStore:
         d["payload"] = json.loads(d["payload"] or "{}")
         return d
 
-    def claim_op(self, op_id: int) -> bool:
+    def claim_op(self, op_id: int, attempts: Optional[int] = None) -> bool:
         """Atomically move a pending op to 'sending'. Exactly one racing worker
         wins under SQLite's single-writer lock (the loser gets rowcount 0 and
         must skip), so a non-idempotent side effect (send) runs at most once.
         attempts is incremented HERE (at claim), so even a worker that crashes
-        before mark_op still counts toward MAX_ATTEMPTS."""
+        before mark_op still counts toward MAX_ATTEMPTS. With `attempts`, only an op that was
+        tried that often is claimed, so the caller knows the number of its own try."""
         conn = self._conn()
         cur = conn.execute(
             "UPDATE ops SET state='sending', attempts=attempts+1, updated_at=? "
-            "WHERE id=? AND state='pending'", (_now(), op_id))
+            "WHERE id=? AND state='pending' AND attempts=COALESCE(?, attempts)", (_now(), op_id, attempts))
         conn.commit()
         return cur.rowcount == 1
 
     def mark_op(self, op_id: int, state: str, error: Optional[str] = None,
-                expect_state: Optional[str] = None) -> bool:
+                expect_state: "str | Tuple[str, ...] | None" = None,
+                attempts: Optional[int] = None) -> bool:
         """Transition an op's state. With expect_state set, the UPDATE only
-        applies when the op is still in that state (guards against clobbering a
+        applies when the op is still in that state, or in one of them, and with
+        `attempts` when that try is still the last one (guards against clobbering a
         row another actor changed meanwhile, e.g. overwriting 'cancelled' with
         'done'). attempts is NOT incremented here - that happens at claim_op.
 
@@ -1661,8 +1666,12 @@ class MailStore:
         args.append(op_id)
         guard = ""
         if expect_state is not None:
-            guard = " AND state=?"
-            args.append(expect_state)
+            expected = (expect_state,) if isinstance(expect_state, str) else expect_state
+            guard = f" AND state IN ({', '.join('?' * len(expected))})"
+            args.extend(expected)
+        if attempts is not None:
+            guard += " AND attempts=?"
+            args.append(attempts)
         cur = conn.execute(
             f"UPDATE ops SET state=?, updated_at=?, payload={payload} "
             f"WHERE id=?{guard}", args)
@@ -1880,13 +1889,14 @@ class MailStore:
 
     def maybe_empty_log(self) -> bool:
         """Write the write-ahead log into the database file and cut it to nothing, at most once
-        per 20 h and not while a mail is waiting to leave or leaving. SQLite keeps the log at
+        per 20 h and not while a mail is waiting to leave or leaving. Only sends are asked for:
+        a flag or a move waits for good where writes to the server are off. SQLite keeps the log at
         its size and overwrites it from the start, so without this it holds what was removed
         from the store for as long as nothing lands on the same place. Whether it did."""
         conn = self._conn()
         try:
             if (self._ran_lately("log_last_run") or conn.execute(
-                    "SELECT 1 FROM ops WHERE state IN ('pending', 'sending') LIMIT 1").fetchone()):
+                    "SELECT 1 FROM ops WHERE kind='send' AND state IN ('pending', 'sending') LIMIT 1").fetchone()):
                 return False
             # The marker first: written afterwards it would start the next log.
             self._mark_run("log_last_run")

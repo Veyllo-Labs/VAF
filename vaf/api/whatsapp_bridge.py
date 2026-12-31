@@ -1358,6 +1358,9 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
             # that scope's (see _process_for).
             item_scope = item[8] if len(item) >= 9 else None
             username, chat_jid, text = item[0], item[1], (item[2] or "")
+            # A LID in its plain form: Baileys addresses the digits of "<n>@hosted.lid" as a
+            # phone number (its send tells only "lid" apart), which is somebody else's or nobody's.
+            chat_jid = whatsapp_lid_key(chat_jid) or chat_jid
             if not _take_in_process_send(req_id):
                 logger.warning("WhatsApp: a message its sender had given up was not sent")
                 continue
@@ -3152,15 +3155,40 @@ def restart_bridge() -> bool:
 
 
 def _runnable_account(username: str, user_scope_id: str) -> Optional[Tuple[str, str, Path]]:
-    """The `_get_users_to_run` entry of exactly this name AND this scope, or None: an account
-    that is not linked, whose own switch is off, or whose directory scope is another one."""
+    """The `_get_users_to_run` entry of this account, or None: one that is not linked, whose own
+    switch is off, or whose name is another scope's. The entry carries the name it runs under,
+    which for the local admin can be the configured spelling while a sign-in carries the account
+    row's (`_names_account`)."""
     name, scope = (username or "").strip(), str(user_scope_id or "").strip()
     if not name or not scope:
         return None
     for entry in _get_users_to_run():
-        if entry[1] == name and str(entry[0]) == scope:
+        if str(entry[0]) == scope and _names_account(name, scope, entry[1]):
             return entry
     return None
+
+
+def _names_account(username: str, user_scope_id: str, stored: str) -> bool:
+    """Whether a request under this name and scope is the account whose process carries the name
+    `stored`, known to be the scope's: the same name, or another one of the same account."""
+    if username == stored:
+        return True
+    from vaf.core.config import account_for_username
+    account = account_for_username(username)
+    return account is not None and str(account[0]) == user_scope_id
+
+
+def _run_name(username: str, user_scope_id: Optional[str]) -> str:
+    """The name this account's process, waiting start or run membership is kept under: the
+    request's own, or the account's other spelling (`_names_account`). Caller holds `_spawn_lock`."""
+    name, scope = (username or "").strip(), str(user_scope_id or "").strip()
+    if not scope:
+        return name
+    with _process_lock:
+        kept = [n for n, s in _scope_by_user.items() if n in _processes and str(s or "").strip() == scope]
+    kept += [n for n, p in _pending_starts.items() if p.user_scope_id == scope]
+    kept += [n for n, key in _run_outcome.members if key == _scope_key(scope)]
+    return kept[0] if kept and name not in kept and _names_account(name, scope, kept[0]) else name
 
 
 def _start_into_running(entry: Tuple[str, str, Path]) -> Tuple[bool, str]:
@@ -3286,6 +3314,7 @@ def stop_account(username: str, user_scope_id: Optional[str] = None) -> Optional
     scope is not this account's and is left alone: an account's name can equal another
     account's (an ordinary account named like the local admin), its scope cannot."""
     with _spawn_lock:
+        username = _run_name(username, user_scope_id)
         stopped = _stop_account_held(username, user_scope_id)
         if stopped:
             # Still under the lock: once it is released a replacement can start and report

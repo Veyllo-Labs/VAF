@@ -2102,6 +2102,47 @@ def test_another_spelling_of_the_same_folder_runs_under_the_stored_name(world, m
     assert len(wa._get_users_to_run()) == 1
 
 
+@pytest.mark.parametrize("running", [False, True], ids=["cold", "into-the-running-bridge"])
+def test_a_sign_in_with_the_rows_spelling_drives_the_same_process(world, running):
+    """The local admin is "zoe" in the configuration and "admin" in the account's row, which a
+    sign-in carries. Start, restart and stop act on the one process, under the configured name;
+    another account's name with the admin's scope acts on nothing. MUTATION: compare the names in
+    `_runnable_account` -> "not startable" -> red. MUTATION: stop under the given name only -> the
+    process goes on -> red. MUTATION: compare the scopes only -> alice drives the admin's -> red."""
+    data = world.cfg()
+    data["local_admin_username"] = "zoe"
+    world.write(data)
+    world.link("zoe")
+    world.link("alice")
+    if running:
+        world.own_switch(ALICE_SCOPE, True)
+        assert wa.start_account("alice", ALICE_SCOPE)[0]
+    assert wa.start_account("alice", ADMIN_SCOPE) == (False, wa.NOT_STARTABLE)
+    assert wa.start_account("admin", ADMIN_SCOPE) == (True, wa.ACCOUNT_STARTED)
+    assert wa.start_account("admin", ADMIN_SCOPE) == (True, wa.ACCOUNT_ALREADY_RUNNING)
+    assert wa.stop_account("alice", ADMIN_SCOPE) is None and world.live("zoe")
+    assert wa.restart_account("admin", ADMIN_SCOPE) == (True, wa.ACCOUNT_STARTED)
+    assert world.names().count("zoe") == 2 and "admin" not in world.names()
+    assert wa.stop_account("admin", ADMIN_SCOPE) is True and not world.live("zoe")
+    assert "zoe" not in [name for name, _ in wa._run_outcome.members]
+
+
+def test_a_stop_with_the_rows_spelling_also_ends_what_has_no_process(world, monkeypatch):
+    """A start still waiting for the bridge thread, and an account whose process died and that
+    the reconnect would bring back. MUTATION: leave the waiting starts, or the run's members, out
+    of `_run_name` -> red."""
+    data = world.cfg()
+    data["local_admin_username"] = "zoe"
+    world.write(data)
+    monkeypatch.setattr(wa, "_run_outcome", wa._RunOutcome())
+    waiting = wa._PendingStart(ADMIN_SCOPE)
+    wa._pending_starts["zoe"] = waiting
+    assert wa.stop_account("admin", ADMIN_SCOPE) is True and waiting.cancelled
+    wa._pending_starts.clear()
+    wa._run_outcome.members.add(("zoe", wa._scope_key(ADMIN_SCOPE)))
+    assert wa.stop_account("admin", ADMIN_SCOPE) is None and not wa._run_outcome.members
+
+
 @pytest.mark.parametrize("configured", ["Admin", "zoe"])
 def test_an_admin_name_spelled_two_ways_is_one_process(world, configured):
     """The configuration may spell the local admin's name differently from the account's row. A
@@ -2113,7 +2154,7 @@ def test_an_admin_name_spelled_two_ways_is_one_process(world, configured):
     world.write(data)
     world.link("admin")
     world.link(configured)
-    if (Config.APP_DIR / "users" / "ADMIN").exists():
+    if configured == "Admin" and os.path.samefile(*(Config.APP_DIR / "users" / n for n in ("admin", "Admin"))):
         return   # one folder on this file system, which the cases above cover
     assert wa._get_users_to_run() == [
         (ADMIN_SCOPE, configured, Config.APP_DIR / "users" / configured / "whatsapp")]

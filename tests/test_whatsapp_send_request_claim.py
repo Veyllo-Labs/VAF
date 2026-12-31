@@ -29,6 +29,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -494,7 +495,6 @@ def lane(ipc, monkeypatch, tmp_path):
     """A process without the bridge next to one that runs it: the account's Node is a double, the
     state file is the bridge's own, Inbound is open, and the number in every request is registered
     by nobody (the owner has another one since)."""
-    from types import SimpleNamespace
     from vaf.core.channel_ingress_policy import set_front_office
     from vaf.core.config import Config
     from whatsapp_node_double import AnsweringNode
@@ -600,6 +600,58 @@ def test_a_request_the_bridge_has_is_answered_as_unconfirmed(ipc, lane, monkeypa
     out = whatsapp_send.send_with_confirmation("alice", OLD_JID, "hi", timeout=0.05, user_scope_id=SCOPE)
     assert out == whatsapp_send.SEND_UNCONFIRMED
     assert len(_leftovers(ipc)) == (2 if moment == "claimed" else 0)
+
+
+def test_the_senders_wait_does_not_follow_the_wall_clock(ipc, monkeypatch):
+    """MUTATION: count the wait by `time.time()` -> a clock set back prolongs it -> red."""
+    import time as real
+    naps, clock = [], iter(range(10 ** 9, 0, -3600))
+
+    def sleep(seconds):
+        naps.append(seconds)
+        assert len(naps) < 100, "the wait goes on"
+        real.sleep(0.005)
+    monkeypatch.setattr(whatsapp_send, "time", SimpleNamespace(
+        time=lambda: next(clock), monotonic=real.monotonic, time_ns=real.time_ns, sleep=sleep))
+    assert whatsapp_send.wait_for_external_send_result(
+        whatsapp_send.ipc_results_dir() / "none.json", timeout=0.05) == whatsapp_send.SEND_UNCONFIRMED
+
+
+def test_an_unconfirmed_request_is_unclear_to_the_delivery(ipc, lane, monkeypatch):
+    """The bridge took the request and says nothing: through the real sender, not a constant,
+    the delivery hears that it may have arrived. MUTATION: put the "could not deliver" prefix on
+    the timeout's answer -> it reads as refused -> red."""
+    from vaf.core.messaging_connections import _via_whatsapp
+    from vaf.core.outgoing_file import ArrivalUnknown
+    monkeypatch.setattr(whatsapp_send, "LONGEST_WAIT", 0.3)
+    took = []
+
+    def bridge():
+        while not took and time.monotonic() < end:
+            item = wa._dequeue_external_send_request()
+            took.extend([item] if item else [])
+    end = time.monotonic() + 10
+    worker = threading.Thread(target=bridge, daemon=True)
+    worker.start()
+    with pytest.raises(ArrivalUnknown):
+        _via_whatsapp("alice", OLD_JID, SCOPE)[0]("hi")
+    worker.join(10)
+    assert len(took) == 1
+
+
+@pytest.mark.parametrize("server", ["@hosted.lid", ":3@hosted.lid", "@lid"])
+@pytest.mark.parametrize("what", ["text", "document", "voice"])
+def test_a_hosted_lid_goes_to_the_node_as_a_plain_one(ipc, lane, tmp_path, server, what):
+    """Baileys reads the digits of "<n>@hosted.lid" as a phone number when it sends. MUTATION:
+    hand the Node the stored spelling -> the hosted rows go red."""
+    part = tmp_path / "f.ogg"
+    part.write_bytes(b"x")
+    q = queue.Queue()
+    q.put(("alice", "123456789012345" + server, "hi", str(part) if what == "voice" else None, None,
+           str(part) if what == "document" else None, None, None, SCOPE))
+    q.put(None)
+    wa._sender_loop(q, threading.Event())
+    assert [cmd["to"] for cmd in lane.asked()] == ["123456789012345@lid"]
 
 
 def test_withdrawing_and_taking_never_both_win(ipc, mode):

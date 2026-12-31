@@ -365,6 +365,7 @@ def test_a_code_that_cannot_be_drawn_ends_in_an_error_the_wizard_shows(flow, mon
     assert flow.routes._qr_state[ALICE_SCOPE]["error"] == flow.routes._QR_DRAW_FAILED
     assert proc.terminated
     response, body = flow.poll()
-    assert body == {"status": "error", "error": flow.routes._QR_DRAW_FAILED}
+    assert body == {"status": "error", "error": flow.routes._QR_DRAW_FAILED,
+                    "code": "qr_not_drawn", "params": {}}
     assert _VALUE.encode() not in response.body
     assert not any(_VALUE in line for line in flow.lines)

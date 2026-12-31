@@ -26,6 +26,7 @@ import threading
 import time
 
 import pytest
+from fastapi import HTTPException
 
 import windows_file_semantics
 from vaf.api import whatsapp_bridge as wa
@@ -385,7 +386,7 @@ def _fuzz_draw(world, rng, violations):
         if kind in ("switch_on", "switch_off"):
             try:
                 routes._switch_own_whatsapp(name, scope, kind == "switch_on", name == "admin")
-            except routes.HTTPException as e:
+            except HTTPException as e:
                 if e.status_code != 400 and e.detail != wa.PREVIOUS_NOT_ENDED:
                     violations.append(f"{kind} {name}: {e.status_code} {e.detail}")
         elif kind == "start_account":

@@ -145,7 +145,8 @@ def test_qr_start_refuses_a_running_login(world, monkeypatch):
     client = _client(ALICE)
     res = client.post("/api/whatsapp/qr/start")
     assert res.status_code == 409 and res.json()["detail"] == routes.LOGIN_IN_USE, res.text
-    assert client.get("/api/whatsapp/qr").json() == {"status": "error", "error": routes.LOGIN_IN_USE}
+    assert client.get("/api/whatsapp/qr").json() == {"status": "error", "error": routes.LOGIN_IN_USE,
+                                                     "code": "login_in_use", "params": {}}
     time.sleep(0.05)
     assert started == []
 
@@ -397,7 +398,8 @@ def test_connected_is_not_reported_while_the_link_node_survives(world, monkeypat
     monkeypatch.setattr(wa, "_terminate", lambda proc: False)
     node = _run_flow(monkeypatch, "alice", ALICE_SCOPE,
                      [{"type": "connected", "selfJid": "491700000099:7@s.whatsapp.net"}])
-    assert _client(ALICE).get("/api/whatsapp/qr").json() == {"status": "error", "error": routes.LINK_NODE_SURVIVED}
+    assert _client(ALICE).get("/api/whatsapp/qr").json() == {
+        "status": "error", "error": routes.LINK_NODE_SURVIVED, "code": "link_process_survived", "params": {}}
     assert routes._qr_procs.get(ALICE_SCOPE) is node
 
 

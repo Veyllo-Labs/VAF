@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { cn } from '@/lib/utils';
-import { refusalText } from '@/lib/apiRefusal';
+import { codedText } from '@/lib/apiRefusal';
 import { latestGate } from '@/lib/latestOnly';
 import McpSignIns from './McpSignIns';
 
@@ -479,6 +479,8 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
     const tf = useTranslations('settings.frontOffice');
     const tVeylloApp = useTranslations('settings.veylloApp');
     const tCommon = useTranslations('common');
+    // The words for the WhatsApp routes' answers, by their code.
+    const tWhatsApp = useTranslations('settings.whatsappAnswers');
     /** The Front Office state (GET /api/front-office) for the card's status line; the switch lives in the window. */
     const [frontOffice, setFrontOffice] = useState<{ enabled: boolean; channels: Record<string, boolean>; reachable_contacts: number }>({ enabled: false, channels: {}, reachable_contacts: 0 });
     const [connectionSearchQuery, setConnectionSearchQuery] = useState('');
@@ -495,8 +497,8 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
      *  (POST/GET api/telegram/pair; vaf/core/channel_pairing.py). */
     const [telegramPairing, setTelegramPairing] = useState<{ code: string; command: string; link: string | null; botUsername: string | null; expiresIn: number } | null>(null);
     const [telegramPairError, setTelegramPairError] = useState<string | null>(null);
-    // Why the WhatsApp switch did not do what was asked (the server's reason, or a fallback);
-    // cleared on the next toggle.
+    // Why the WhatsApp switch or the disconnect did not do what was asked (the words for the
+    // server's code, or a fallback); cleared on the next of either.
     const [whatsappSwitchError, setWhatsappSwitchError] = useState<string | null>(null);
     // Two quick toggles send two requests whose answers can arrive in either order: only the
     // newest toggle's answer is applied (`latestGate`).
@@ -769,8 +771,8 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
                     credentials: 'include',
                 });
                 const json = await res.json().catch(() => null);
-                refused = refusalText(res.ok, json, t('whatsappSwitchFailed'));
-                if (refused === null) answered = typeof json?.enabled === 'boolean' ? json.enabled : enabled;
+                if (!res.ok) refused = codedText(tWhatsApp, json, t('whatsappSwitchFailed'));
+                else answered = typeof json?.enabled === 'boolean' ? json.enabled : enabled;
             } catch {
                 refused = t('whatsappSwitchFailed');
             }
@@ -822,11 +824,23 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
             setConnectionStatus(prev => ({ ...prev, [appId]: 'disconnected' }));
         }
         if (appId === 'whatsapp') {
+            // In the toggle's order: a refusal shows only while no toggle was sent after it.
+            const token = whatsappToggles.current.begin();
+            setWhatsappSwitchError(null);
+            let refused: string | null = null;
             try {
                 // The reset stops this account's own process first, and nobody else's.
-                await fetch(api('api/whatsapp/qr/reset'), { method: 'POST', credentials: 'include' });
-            } catch (e) {
-                console.error('Failed to disconnect WhatsApp:', e);
+                const res = await fetch(api('api/whatsapp/qr/reset'), { method: 'POST', credentials: 'include' });
+                if (!res.ok) refused = codedText(tWhatsApp, await res.json().catch(() => null), t('whatsappDisconnectFailed'));
+            } catch {
+                refused = t('whatsappDisconnectFailed');
+            }
+            if (refused !== null) {
+                if (!whatsappToggles.current.isLatest(token)) return;
+                // The login may still be there, so nothing is cleared; the line is set after the read.
+                await checkConnectionStatus();
+                if (whatsappToggles.current.isLatest(token)) setWhatsappSwitchError(refused);
+                return;
             }
             onConfigChange('whatsapp_config', null);
             setConnectionStatus(prev => ({ ...prev, whatsapp: 'disconnected' }));

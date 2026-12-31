@@ -1266,7 +1266,7 @@ def test_an_admin_restart_names_the_accounts_it_could_not_start(world):
     assert (ok, message, not_started) == (True, "", [])
     res = _client(ADMIN).post("/api/whatsapp/restart")
     assert res.status_code == 200, res.text
-    assert res.json() == {"status": "restarted", "not_started": [], "refused": [],
+    assert res.json() == {"status": "restarted", "not_started": [], "refused": [], "refused_accounts": [],
                           "message": "WhatsApp bridge restarted. Wait 20-30 s, then refresh."}
     assert procs["admin"].returncode is not None
 
@@ -1291,7 +1291,7 @@ def test_an_admin_restart_names_the_accounts_it_could_not_start(world):
            / "WhatsAppDashboard.tsx").read_text(encoding="utf-8")
     handler = src[src.index("const handleRestartBridge"):src.index("const handleRelink")]
     assert "not_started" in handler
-    assert "setRestartNotice(t('restartNotForAccounts', { names:" in handler
+    assert "lines.unshift(t('restartNotForAccounts', { names:" in handler and "setRestartNotice(lines.join(" in handler
     assert "setRestartNotice(null)" in handler.split("try {", 1)[0], "cleared on the next restart"
     # Outside the stopped banner, which the refresh after a restart of the admin's own
     # connection hides.
@@ -1790,7 +1790,8 @@ def test_an_admins_start_where_the_only_account_is_refused_is_no_success(world, 
     assert (res.status_code, res.json()["detail"]) == (500, f"WhatsApp did not start for alice: {refused['alice']}")
     refused.clear()
     res = client.post("/api/whatsapp/start")
-    assert res.json() == {"status": "started", "message": "WhatsApp started for 1 more account(s)."}
+    assert res.json() == {"status": "started", "message": "WhatsApp started for 1 more account(s).",
+                          "refused_accounts": []}
     assert world.live("alice")
 
 
@@ -1816,7 +1817,8 @@ def test_an_admins_start_names_the_account_that_was_refused(world, monkeypatch, 
         src = (Path(__file__).resolve().parent.parent / "web" / "components" / "connections"
                / "WhatsAppDashboard.tsx").read_text(encoding="utf-8")
         handler = src[src.index("const handleRestartBridge"):src.index("const handleRelink")]
-        assert "if (refusedNames.length) {\n                setRestartNotice(String(json.message));" in handler
+        assert "accountLines(ta, json?.refused_accounts, t('startFailed'))" in handler
+        assert "setRestartNotice(lines.join('\\n'));" in handler
         assert "setRestartNoticeNames([...notStarted, ...refusedNames]);" in handler
         # A line per account, and never taller than a third of a phone's screen.
         look = re.search(r"const START_REPORT = '([^']+)'", src)[1].split()

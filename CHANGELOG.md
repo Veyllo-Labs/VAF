@@ -75,8 +75,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - For applications built on VAF: the workbook functions and `vaf.extract_pdf_markdown` also take a
   file that is already open, for example one from `vaf.walk_allowed` (`docs/EMBEDDING.md`).
 
+- For interfaces built on VAF: every refusal of `/api/whatsapp` and the answers of
+  `/api/whatsapp/qr` carry a `code` and its values next to the English text, and an admin's start
+  or restart names the accounts it left out in `refused_accounts`
+  (`docs/integrations/WHATSAPP_INTEGRATION.md`).
+
 ### Changed
 
+- WhatsApp messages in the web interface appear in your language.
 - The installer and `vaf update` install the exact package versions each VAF release was tested
   with, for Python and for the web interface, and check every file against its checksum. If one does
   not match, the installer stops and says so. An update downloads and checks its Python packages
@@ -153,6 +159,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- WhatsApp setup, Re-link and Disconnect now say when something did not work, and why. The setup no
+  longer offers to remove a login that was just linked, and it names the linked number again.
 - WhatsApp: notes, reminders and results for you go only to the number you registered as yours.
   Without a registered number you get a notification in the web UI. If you read them in the linked
   phone's own chat, register the number you chat from once, under Settings, Connections, WhatsApp.

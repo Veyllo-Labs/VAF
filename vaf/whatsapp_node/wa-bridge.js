@@ -638,7 +638,7 @@ async function connect(authDir) {
             }
           }
         } catch (_) {}
-        emit({ type: "error", message: "Logged out. Auth cleared. Use Reset to get a new QR code." });
+        emit({ type: "error", code: "logged_out", message: "Logged out. Auth cleared. Use Reset to get a new QR code." });
       } else if (statusCode === 515 || statusCode === 516) {
         try {
           fs.writeSync(2, `${LOG_PREFIX} 515/516: saving creds and creating new socket...\n`);
@@ -664,10 +664,11 @@ async function connect(authDir) {
         } catch (_) {}
         emit({
           type: "error",
+          code: "login_rejected",
           message: "Login failed (401/device_removed). Try: disable VPN, different network, or wait 24h. See docs/integrations/CONNECTIONS.md.",
         });
       } else if (statusCode != null) {
-        emit({ type: "error", message: `Connection closed (code ${statusCode}). Reset & get new QR code.` });
+        emit({ type: "error", code: "connection_closed", params: { status: statusCode }, message: `Connection closed (code ${statusCode}). Reset & get new QR code.` });
       }
     }
   });
@@ -917,7 +918,7 @@ async function main() {
   // the VAF that installed it, cannot use.
   const version = installedBaileysVersion();
   if (Number.parseInt(version, 10) !== BAILEYS_MAJOR) {
-    emit({ type: "error", message: `WhatsApp library ${version || "of unknown version"} is installed, but this VAF needs version ${BAILEYS_MAJOR}. Restart VAF or run "vaf update", which install the right one.` });
+    emit({ type: "error", code: "library_mismatch", params: { installed: version || "?", needed: BAILEYS_MAJOR }, message: `WhatsApp library ${version || "of unknown version"} is installed, but this VAF needs version ${BAILEYS_MAJOR}. Restart VAF or run "vaf update", which install the right one.` });
     process.exit(1);
   }
   if (!fs.existsSync(authDir)) {

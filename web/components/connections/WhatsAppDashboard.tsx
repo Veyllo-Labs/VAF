@@ -19,7 +19,7 @@ import { Phone, UserPlus, Trash2, AlertTriangle, BookUser, Sparkles, Loader2 } f
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { Switch, switchWord } from '@/components/ui/Switch';
 import { cn } from '@/lib/utils';
-import { refusalText } from '@/lib/apiRefusal';
+import { accountLines, codedText } from '@/lib/apiRefusal';
 import { restartNoticeResolved } from '@/lib/whatsappRestartNotice';
 import MessagesChart from './MessagesChart';
 import ChannelDashboardShell, { BADGE_CLS, BTN, BTN_PRIMARY, FIELD, INPUT, SFC_CHROME, SFC_FILL, ComposeBox, KvRow, SettingsCard, ShellChat, fmtUntil } from './ChannelDashboardShell';
@@ -127,6 +127,8 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
     // this window borrows them for the switch's title rather than keeping a second wording.
     const tc = useTranslations('settings.contactsDashboard');
     const tcm = useTranslations('common');
+    // The words for the server's answers, by their code.
+    const ta = useTranslations('settings.whatsappAnswers');
     const [data, setData] = useState<DashboardData | null>(null);
     const [loading, setLoading] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
@@ -136,6 +138,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
     const [ownerAddUsername, setOwnerAddUsername] = useState('');
     const [ownerAddError, setOwnerAddError] = useState<string | null>(null);
     const [restarting, setRestarting] = useState(false);
+    const [relinking, setRelinking] = useState(false);
     const [restartError, setRestartError] = useState<string | null>(null);
     // An admin's restart that skipped accounts: shown outside the stopped banner, which the
     // refresh after the restart may hide, until the next restart or until every account it
@@ -317,13 +320,11 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             if (!res.ok) return;
             if (json.connected) {
                 const sync = await fetch(api('api/whatsapp/sync-chats'), { method: 'POST', credentials: 'include' });
-                const refused = refusalText(sync.ok, await sync.json().catch(() => null), t('refreshFailed'));
-                if (refused !== null) setRefreshError(refused);
+                if (!sync.ok) setRefreshError(codedText(ta, await sync.json().catch(() => null), t('refreshFailed')));
                 await fetchDashboard();
             } else if (!json.running && json.enabled) {
                 const start = await startOwn();
-                const refused = refusalText(start.ok, await start.json().catch(() => null), t('refreshFailed'));
-                if (refused !== null) setRefreshError(refused);
+                if (!start.ok) setRefreshError(codedText(ta, await start.json().catch(() => null), t('refreshFailed')));
                 await new Promise(r => setTimeout(r, 2000));
                 await fetchDashboard();
             }
@@ -339,8 +340,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
         setRestartError(null);
         try {
             const res = await startOwn();
-            const refused = refusalText(res.ok, await res.json().catch(() => null), t('startFailed'));
-            if (refused !== null) setRestartError(refused);
+            if (!res.ok) setRestartError(codedText(ta, await res.json().catch(() => null), t('startFailed')));
             else {
                 // Running again: an earlier Refresh refusal no longer applies.
                 setRefreshError(null);
@@ -376,8 +376,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             await saveWhatsAppConfig({ enabled: true });
             const res = await fetch(api('api/whatsapp/restart'), { method: 'POST', credentials: 'include' });
             const json = await res.json().catch(() => null);
-            const refused = refusalText(res.ok, json, t('startFailed'));
-            if (refused !== null) { setRestartError(refused); return; }
+            if (!res.ok) { setRestartError(codedText(ta, json, t('startFailed'))); return; }
             // Only a read that starts from here on can tell whether the restart's accounts run.
             setRestartLoadSeq(fetchSeqRef.current);
             setRefreshError(null);
@@ -385,24 +384,42 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             await fetchDashboard();
             // An admin's restart that skipped an account whose previous process has not ended.
             const notStarted: string[] = Array.isArray(json?.not_started) ? json.not_started : [];
-            // One whose process could not be started at all: the answer carries the reason.
+            // One whose process could not be started at all: one line each, with its reason.
             const refusedNames: string[] = Array.isArray(json?.refused) ? json.refused : [];
-            if (refusedNames.length) {
-                setRestartNotice(String(json.message));
+            const lines = accountLines(ta, json?.refused_accounts, t('startFailed'));
+            if (notStarted.length) lines.unshift(t('restartNotForAccounts', { names: notStarted.join(', ') }));
+            // An older server names them in `message` alone.
+            if (refusedNames.length && !json?.refused_accounts) lines.splice(0, lines.length, String(json.message));
+            if (lines.length) {
+                setRestartNotice(lines.join('\n'));
                 setRestartNoticeNames([...notStarted, ...refusedNames]);
-            } else if (notStarted.length) {
-                setRestartNotice(t('restartNotForAccounts', { names: notStarted.join(', ') }));
-                setRestartNoticeNames(notStarted);
             }
-        } catch (e) {
-            setRestartError(e instanceof Error ? e.message : String(e));
+        } catch {
+            setRestartError(t('startFailed'));
         } finally {
             setRestarting(false);
         }
     };
 
     const handleRelink = async () => {
-        await fetch(api('api/whatsapp/qr/reset'), { method: 'POST', credentials: 'include' });
+        setRelinking(true);
+        setRestartError(null);
+        let refused: string | null = null;
+        try {
+            const res = await fetch(api('api/whatsapp/qr/reset'), { method: 'POST', credentials: 'include' });
+            if (!res.ok) refused = codedText(ta, await res.json().catch(() => null), t('relinkFailed'));
+        } catch {
+            refused = t('relinkFailed');
+        } finally {
+            setRelinking(false);
+        }
+        if (refused !== null) {
+            // The setup would start on a login that is still there. The window stays, and is read
+            // again: the reset may have stopped the connection before it was refused.
+            setRestartError(refused);
+            fetchDashboard();
+            return;
+        }
         onClose();
         onOpenSetupWizard?.();
     };
@@ -436,31 +453,33 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                 body: JSON.stringify({ phone_number: phone, vaf_username: forName || undefined }),
             });
             if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                setOwnerAddError(res.status === 404 && forName
-                    ? t('ownerUnknownAccount', { name: forName })
-                    : (err?.detail || res.statusText || String(res.status)));
+                setOwnerAddError(codedText(ta, await res.json().catch(() => null), t('registerFailed')));
                 return;
             }
             setOwnerAddPhone('');
             setOwnerAddUsername('');
             fetchDashboard();
-        } catch (e) {
-            setOwnerAddError(e instanceof Error ? e.message : String(e));
+        } catch {
+            setOwnerAddError(t('registerFailed'));
         }
     };
 
     const handleOwnerRemove = async (phone_number: string) => {
+        setOwnerAddError(null);
         try {
-            await fetch(api('api/whatsapp/whitelist/remove'), {
+            const res = await fetch(api('api/whatsapp/whitelist/remove'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'include',
                 body: JSON.stringify({ phone_number }),
             });
+            if (!res.ok) {
+                setOwnerAddError(codedText(ta, await res.json().catch(() => null), t('removeFailed')));
+                return;
+            }
             fetchDashboard();
-        } catch (e) {
-            setOwnerAddError(e instanceof Error ? e.message : String(e));
+        } catch {
+            setOwnerAddError(t('removeFailed'));
         }
     };
 
@@ -476,8 +495,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                 body: JSON.stringify({ lid_jid: chatId, phone_number: raw.startsWith('+') ? raw : `+${raw}` }),
             });
             if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                setNote(err?.detail || t('assignFailed'));
+                setNote(codedText(ta, await res.json().catch(() => null), t('assignFailed')));
                 return;
             }
             setAssignPhone('');
@@ -550,7 +568,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                 body: JSON.stringify({ chat_id: chatId, count: 50 }),
             });
             const json = await res.json().catch(() => ({}));
-            if (!res.ok) { setNote(json?.detail || t('loadOlderFailed')); return; }
+            if (!res.ok) { setNote(codedText(ta, json, t('loadOlderFailed'))); return; }
             const loaded = Number(json?.loaded || 0);
             setNote(loaded > 0 ? t('loadedOlder', { count: loaded }) : json?.no_cursor ? t('olderNeedsMessage') : t('noOlder'));
             if (loaded > 0) setHistoryVersion(v => v + 1);
@@ -567,7 +585,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
         try {
             const res = await fetch(api('api/whatsapp/contacts/resync'), { method: 'POST', credentials: 'include' });
             const json = await res.json().catch(() => ({}));
-            setNamesMsg(res.ok ? t('reloadNamesDone') : (json?.detail || t('reloadNamesFailed')));
+            setNamesMsg(res.ok ? t('reloadNamesDone') : codedText(ta, json, t('reloadNamesFailed')));
             if (res.ok) setTimeout(() => fetchDashboard(), 3000);
         } catch {
             setNamesMsg(t('reloadNamesFailed'));
@@ -654,7 +672,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok) {
-                if (live()) setSendError(json?.detail || t('sendFailed'));
+                if (live()) setSendError(codedText(ta, json, t('sendFailed')));
                 return;
             }
             // Sent: the box of THAT chat empties, wherever that chat is now.
@@ -835,10 +853,11 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                 switch is on gets the neutral sentence that names both ways out. */}
             {/* A floor for the text, so the buttons wrap below it instead of squeezing it. */}
             <span className="flex-1 min-w-[14rem]">{!data.linked ? t('bridgeNotStartedDesc') : !data.enabled ? t('switchedOffDesc') : t('connectionNotRunningDesc')}</span>
-            {restartError && <span className={`flex-1 min-w-[14rem] ${START_REPORT}`}>{restartError}</span>}
-            <button type="button" onClick={handleStartOwn} disabled={restarting}
+            {restartError && <span role="alert" className={`flex-1 min-w-[14rem] ${START_REPORT}`}>{restartError}</span>}
+            <button type="button" onClick={handleStartOwn} disabled={restarting || relinking}
                 className="px-2 py-1 rounded-md border border-amber-200 hover:bg-amber-100 disabled:opacity-50">{restarting ? t('starting') : t('startBridge')}</button>
-            {data.linked && <button type="button" onClick={handleRelink} className="px-2 py-1 rounded-md hover:bg-amber-100">{t('relinkOpensSetup')}</button>}
+            {data.linked && <button type="button" onClick={handleRelink} disabled={restarting || relinking}
+                className="px-2 py-1 rounded-md hover:bg-amber-100 disabled:opacity-50">{relinking ? t('relinking') : t('relinkOpensSetup')}</button>}
         </div>
     ) : null;
     // Outside the stopped banner: a restart that brought the admin's own connection up hides
@@ -1041,11 +1060,11 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                     right={stateText}
                 />
                 <div className="flex gap-2 flex-wrap">
-                    <button type="button" onClick={handleRestartBridge} disabled={restarting} className={BTN}>{restarting ? t('restarting') : t('restartBridge')}</button>
-                    <button type="button" onClick={handleRelink} className={BTN}>{t('relink')}</button>
+                    <button type="button" onClick={handleRestartBridge} disabled={restarting || relinking} className={BTN}>{restarting ? t('restarting') : t('restartBridge')}</button>
+                    <button type="button" onClick={handleRelink} disabled={restarting || relinking} className={BTN}>{relinking ? t('relinking') : t('relink')}</button>
                     <button type="button" onClick={handleReloadNames} disabled={namesBusy || !data?.connected} className={BTN}>{namesBusy ? t('reloadingNames') : t('reloadNames')}</button>
                 </div>
-                {restartError && <p className={`mt-2 text-xs ${START_REPORT}`}>{restartError}</p>}
+                {restartError && <p role="alert" className={`mt-2 text-xs ${START_REPORT}`}>{restartError}</p>}
                 {/* The settings overlay covers the banner, so this is the one copy in sight there. */}
                 {restartNotice && <p className={`mt-2 text-xs ${START_REPORT}`}>{restartNotice}</p>}
                 {namesMsg && <p className="mt-2 text-xs text-gray-500">{namesMsg}</p>}

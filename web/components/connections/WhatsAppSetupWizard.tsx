@@ -5,10 +5,26 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { accountLines, codedText, knowsCode } from '@/lib/apiRefusal';
+import { latestGate } from '@/lib/latestOnly';
+import { setupProblem, startRefusalIsExpected, type SetupProblem, type SetupStage } from '@/lib/whatsappSetup';
 import { useTranslations } from 'next-intl';
 import { X, Loader2, CheckCircle2, AlertCircle, Phone, Bot, AlertTriangle } from 'lucide-react';
 
 const api = (path: string) => path.startsWith('/') ? path : `/${path}`;
+
+const MAIN_BTN = 'w-full px-3 py-2 bg-gray-900 text-white rounded-lg hover:bg-gray-800 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none';
+const SECOND_BTN = 'w-full px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50';
+
+/** One red (or, for a link that worked, amber) line; a list of accounts keeps its line breaks. */
+function Alert({ text, linked = false }: { text: string; linked?: boolean }) {
+    return (
+        <div role="alert" className={`flex items-start gap-2 p-3 rounded-lg text-sm ${linked ? 'bg-amber-50 text-amber-800' : 'bg-red-50 text-red-700'}`}>
+            {linked ? <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" /> : <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />}
+            <span className="min-w-0 max-h-[40vh] overflow-y-auto whitespace-pre-line break-words [overflow-wrap:anywhere]">{text}</span>
+        </div>
+    );
+}
 
 interface WhatsAppSetupWizardProps {
     isOpen: boolean;
@@ -22,6 +38,8 @@ interface WhatsAppSetupWizardProps {
 // which is what makes the owner reachable on WhatsApp. Nothing is added automatically.
 export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: WhatsAppSetupWizardProps) {
     const t = useTranslations('settings.whatsappWizard');
+    const ta = useTranslations('settings.whatsappAnswers');
+    const tc = useTranslations('common');
     const [step, setStep] = useState<'qr' | 'linked' | 'done' | 'error'>('qr');
     // The code as the server's own PNG (base64): the image is a data URL, nothing is fetched elsewhere.
     const [qrPng, setQrPng] = useState<string | null>(null);
@@ -29,6 +47,16 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
     const [ownerNumber, setOwnerNumber] = useState<string | null>(null);
     const [phoneNumber, setPhoneNumber] = useState('');
     const [error, setError] = useState('');
+    // What the error screen offers for the answer in `error` (lib/whatsappSetup.ts).
+    const [problem, setProblem] = useState<SetupProblem | null>(null);
+    // Why WhatsApp did not start after the link; apart from `error`, which the number field clears.
+    const [startError, setStartError] = useState('');
+    // Set once `/qr/start` has answered: before that the poll would read the flow the reset or
+    // the start is still ending.
+    const [polling, setPolling] = useState(false);
+    // Each run of the flow takes a token; an answer of an earlier run, or one that arrives after
+    // the window closed, is dropped.
+    const runs = useRef(latestGate());
     const [waitingMsg, setWaitingMsg] = useState('');
     const [isAddingOwner, setIsAddingOwner] = useState(false);
 
@@ -37,24 +65,50 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
         setTimeout(() => { onComplete(); onClose(); }, 1500);
     }, [onComplete, onClose]);
 
+    const showProblem = useCallback((text: string, code: unknown, stage: SetupStage, known: boolean) => {
+        setPolling(false);
+        setQrPng(null);
+        setWaitingMsg('');
+        setError(text);
+        setProblem(setupProblem(code, stage, known));
+        setStep('error');
+    }, []);
+
+    // The link is live: start WhatsApp so the agent number is reachable. The first time this is
+    // refused because the switch is still off, which the last step says to turn on.
+    const startLinked = useCallback(async (run: number) => {
+        let text = '';
+        try {
+            const res = await fetch(api('api/whatsapp/start'), { method: 'POST', credentials: 'include' });
+            const body = await res.json().catch(() => null);
+            if (res.ok) text = accountLines(ta, body?.refused_accounts, ta('start_failed')).join('\n');
+            else if (!startRefusalIsExpected(body?.code)) text = codedText(ta, body, ta('start_failed'));
+        } catch {
+            text = t('backendUnreachable');
+        }
+        if (runs.current.isLatest(run)) setStartError(text);
+    }, [t, ta]);
+
     const pollQr = useCallback(async () => {
+        const run = runs.current.peek();
         try {
             const res = await fetch(api('api/whatsapp/qr'), { credentials: 'include' });
+            const data = res.ok ? await res.json() : null;
+            if (!runs.current.isLatest(run)) return;
             if (!res.ok) {
                 setError(res.status >= 500 ? t('backendUnreachable') : t('serverError', { status: res.status }));
                 return;
             }
-            const data = await res.json();
             if (data.status === 'connected') {
+                // A new run, so a second poll still under way does not start WhatsApp again.
+                const linked = runs.current.begin();
+                setPolling(false);
                 setQrPng(null);
                 setWaitingMsg('');
+                setError('');
                 setLinkedPhone(data.phone || null);
-                // The link is live: start the bridge now so the agent number is reachable,
-                // then let the user decide whether to register their own number.
-                try {
-                    await fetch(api('api/whatsapp/start'), { method: 'POST', credentials: 'include' });
-                } catch (_) {}
                 setStep('linked');
+                startLinked(linked);
                 return;
             }
             if (data.status === 'qr' && data.qr_png) {
@@ -64,44 +118,62 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                 return;
             }
             if (data.status === 'error' && data.error) {
-                setError(data.error);
-                setStep('error');
-                setWaitingMsg('');
+                showProblem(codedText(ta, data, t('backendUnreachable')), data.code, 'flow', knowsCode(ta, data.code));
                 return;
             }
             if (data.status === 'waiting') {
-                setWaitingMsg(data.message || 'Connecting to WhatsApp server...');
+                setError('');
+                setWaitingMsg(codedText(ta, data, ta('waiting')));
             }
-        } catch (e) {
-            setError(String(e));
+        } catch {
+            if (runs.current.isLatest(run)) setError(t('backendUnreachable'));
         }
-    }, [t]);
+    }, [t, ta, showProblem, startLinked]);
 
     const startQrFlow = async (resetFirst = false) => {
+        const run = runs.current.begin();
         setStep('qr');
         setError('');
+        setStartError('');
+        setProblem(null);
+        setPolling(false);
         setQrPng(null);
-        setWaitingMsg('');
+        setWaitingMsg(ta('waiting'));
         setLinkedPhone(null);
-        try {
-            if (resetFirst) {
-                await fetch(api('api/whatsapp/qr/reset'), { method: 'POST', credentials: 'include' });
+        // One call of the flow; false when it was refused, failed or belongs to an earlier run.
+        const went = async (stage: 'reset' | 'start') => {
+            try {
+                const res = await fetch(api(`api/whatsapp/qr/${stage}`), { method: 'POST', credentials: 'include' });
+                const body = await res.json().catch(() => null);
+                if (!runs.current.isLatest(run)) return false;
+                if (res.ok) return true;
+                showProblem(codedText(ta, body, t('serverError', { status: res.status })), body?.code, stage, knowsCode(ta, body?.code));
+            } catch {
+                if (runs.current.isLatest(run)) showProblem(t('backendUnreachable'), null, stage, true);
             }
-            await fetch(api('api/whatsapp/qr/start'), { method: 'POST', credentials: 'include' });
-            pollQr();
-        } catch (e) {
-            setError(String(e));
-        }
+            return false;
+        };
+        if (resetFirst && !(await went('reset'))) return;
+        if (!(await went('start'))) return;
+        setPolling(true);
+        pollQr();
     };
 
     useEffect(() => {
         if (!isOpen) return;
         let cancelled = false;
+        const gate = runs.current;
+        // What an earlier opening left on the screen is not this one's.
+        setStep('qr');
+        setPolling(false);
+        setError('');
+        setStartError('');
+        setQrPng(null);
         (async () => {
             try {
                 const statusRes = await fetch(api('api/whatsapp/status'), { credentials: 'include' });
-                if (cancelled) return;
                 const status = await statusRes.json();
+                if (cancelled) return;
                 if (status.linked) {
                     // Already linked: show the agent number and the owner-number step.
                     setLinkedPhone(status.linked_phone || null);
@@ -115,7 +187,7 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
             } catch (_) {}
             if (!cancelled) startQrFlow();
         })();
-        return () => { cancelled = true; };
+        return () => { cancelled = true; gate.begin(); };
     }, [isOpen]);
 
     useEffect(() => {
@@ -124,10 +196,10 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
         // defaults to 'qr', so without the isOpen guard the hidden component would
         // poll /api/whatsapp/qr every ~1.5s for the whole time Settings is open,
         // even when the user never opened WhatsApp setup.
-        if (!isOpen || step !== 'qr') return;
-        const t = setInterval(pollQr, qrPng ? 2500 : 1500);
-        return () => clearInterval(t);
-    }, [isOpen, step, qrPng, pollQr]);
+        if (!isOpen || step !== 'qr' || !polling) return;
+        const timer = setInterval(pollQr, qrPng ? 2500 : 1500);
+        return () => clearInterval(timer);
+    }, [isOpen, step, polling, qrPng, pollQr]);
 
     const handleAddOwnerNumber = async () => {
         const phone = phoneNumber.trim().replace(/\s/g, '');
@@ -145,16 +217,19 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                 body: JSON.stringify({ phone_number: phone.startsWith('+') ? phone : `+${phone}` }),
             });
             if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                throw new Error(err.detail || t('registerFailed'));
+                setError(codedText(ta, await res.json().catch(() => null), t('registerFailed')));
+                return;
             }
             finish();
-        } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
+        } catch {
+            setError(t('backendUnreachable'));
         } finally {
             setIsAddingOwner(false);
         }
     };
+
+    // Linked all the same: the page behind reads the connection again.
+    const close = step === 'error' && problem?.linked ? onComplete : onClose;
 
     const dialogRef = useRef<HTMLDivElement>(null);
     useDialogFocus(dialogRef, isOpen);
@@ -166,7 +241,7 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
             <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col max-md:overflow-y-auto max-md:p-4">
                 <div className="flex items-center justify-between mb-6">
                     <h3 id="whatsapp-setup-title" className="text-lg font-semibold text-gray-900">{t('title')}</h3>
-                    <button onClick={onClose} className="p-1 hover:bg-gray-100 rounded-lg">
+                    <button type="button" onClick={close} aria-label={tc('close')} className="p-1 hover:bg-gray-100 rounded-lg">
                         <X className="w-5 h-5 text-gray-500" />
                     </button>
                 </div>
@@ -197,12 +272,7 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                                 {waitingMsg && <p className="text-sm text-gray-500 text-center">{waitingMsg}</p>}
                             </div>
                         )}
-                        {error && (
-                            <div className="flex items-center gap-2 p-3 bg-red-50 text-red-700 rounded-lg text-sm">
-                                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                                {error}
-                            </div>
-                        )}
+                        {error && <Alert text={error} />}
                     </div>
                 )}
 
@@ -212,7 +282,7 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                             <CheckCircle2 className="w-5 h-5 shrink-0" />
                             <span>
                                 {linkedPhone
-                                    ? t.rich('linkedWithNumber', { phone: () => <strong>{linkedPhone}</strong> })
+                                    ? t('linkedWithNumber', { phone: linkedPhone })
                                     : t('linkedNoNumber')}
                             </span>
                         </div>
@@ -237,7 +307,7 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                                     title={ownerNumber ? t('registeredHint', { phone: ownerNumber }) : undefined}
                                     value={phoneNumber}
                                     onChange={(e) => setPhoneNumber(e.target.value)}
-                                    className="flex-1 px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                                    className="flex-1 min-w-0 px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                                 />
                                 <button
                                     onClick={handleAddOwnerNumber}
@@ -248,12 +318,8 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                                 </button>
                             </div>
                         </div>
-                        {error && (
-                            <div className="flex items-center gap-2 p-3 bg-red-50 text-red-700 rounded-lg text-sm">
-                                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                                {error}
-                            </div>
-                        )}
+                        {startError && <Alert text={startError} />}
+                        {error && <Alert text={error} />}
                         <button
                             type="button"
                             onClick={finish}
@@ -271,22 +337,24 @@ export default function WhatsAppSetupWizard({ isOpen, onClose, onComplete }: Wha
                     </div>
                 )}
 
-                {step === 'error' && (
+                {step === 'error' && problem && (
                     <div className="space-y-4">
-                        <div className="flex items-center gap-2 p-3 bg-red-50 text-red-700 rounded-lg">
-                            <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                            {error}
+                        <Alert text={error} linked={problem.linked} />
+                        {problem.log && (
+                            <p className="text-xs text-gray-500 break-words [overflow-wrap:anywhere]">
+                                {t('debugLog')} <code className="bg-gray-100 px-1 rounded">{'logs/whatsapp_qr_<date>.log'}</code>
+                            </p>
+                        )}
+                        {problem.loggedOutHint && <p className="text-sm text-gray-600">{t('loggedOutHint')}</p>}
+                        <div className="space-y-2">
+                            {problem.retry && (
+                                <button type="button" onClick={() => startQrFlow(problem.retry === 'reset')} className={MAIN_BTN}>{t('tryAgain')}</button>
+                            )}
+                            {problem.reset && (
+                                <button type="button" onClick={() => startQrFlow(true)} className={problem.retry ? SECOND_BTN : MAIN_BTN}>{t('resetNewQr')}</button>
+                            )}
+                            <button type="button" onClick={close} className={SECOND_BTN}>{tc('close')}</button>
                         </div>
-                        <p className="text-xs text-gray-500">
-                            {t('debugLog')} <code className="bg-gray-100 px-1 rounded">logs/whatsapp_qr.log</code>
-                        </p>
-                        <p className="text-sm text-gray-600">{t('loggedOutHint')}</p>
-                        <button
-                            onClick={() => startQrFlow(true)}
-                            className="w-full py-2 bg-gray-900 text-white rounded-lg hover:bg-gray-800 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
-                        >
-                            {t('resetNewQr')}
-                        </button>
                     </div>
                 )}
             </div>

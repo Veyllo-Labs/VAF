@@ -84,6 +84,7 @@ from vaf.core.messaging_connections import (
     whatsapp_session_id,
 )
 from vaf import describe_error
+from vaf.api.whatsapp_answers import Answer, accounts_not_started, answer
 from vaf.core.task_queue import TaskQueue
 from vaf.core.whatsapp_auth import (
     LoginCopyFailed, get_linked_phone, get_whatsapp_auth_dir, keep_login_copy, linked_usernames, note_connected,
@@ -117,12 +118,11 @@ _spawns_open = False
 # two starts at once would each spawn a bridge thread and a sender loop.
 _lifecycle_lock = threading.RLock()
 # What an account's own start answers when it cannot start (the routes turn START_FAILED and
-# STOP_FAILED into 500, every other refusal into 400).
-NOT_STARTABLE = ("WhatsApp is not linked or not switched on for your account. "
-                 "Link it and turn it on in Settings, Connections.")
-BRIDGE_STOPPING = "WhatsApp is stopping; try again in a few seconds."
-START_FAILED = ("Failed to start WhatsApp. Ensure Node.js is installed and npm ci --omit=dev was run "
-                "in vaf/whatsapp_node.")
+# STOP_FAILED into 500, every other refusal into 400). Each carries its code
+# (`whatsapp_answers`), so it is passed on as it is and never put into an f-string.
+NOT_STARTABLE = answer("not_startable")
+BRIDGE_STOPPING = answer("bridge_stopping")
+START_FAILED = answer("start_failed")
 # The reason behind the last START_FAILED of the whole bridge when VAF knows it (an old Node.js,
 # packages that do not install), else "". An admin is told it in place of the general text.
 _start_refusal = ""
@@ -138,15 +138,15 @@ def start_refusal(username: Optional[str] = None) -> str:
     return _start_refusal or _account_refusals.get(username or "", "")
 
 
-START_CANCELLED = "WhatsApp was stopped for this account before it had started."
-STOP_FAILED = "WhatsApp did not stop for this account; try again."
-PREVIOUS_NOT_ENDED = "The previous WhatsApp connection of this account has not ended yet. Try again shortly."
-SHUTDOWN_OVERRAN = "The old WhatsApp process did not stop in time; try again."
+START_CANCELLED = answer("start_cancelled")
+STOP_FAILED = answer("stop_failed")
+PREVIOUS_NOT_ENDED = answer("previous_not_ended")
+SHUTDOWN_OVERRAN = answer("restart_overran")
 ACCOUNT_STARTED = "WhatsApp started for this account."
 ACCOUNT_ALREADY_RUNNING = "WhatsApp already runs for this account."
 # What a start of the whole bridge answers when no account is linked and switched on: nothing
 # to run is no failure of the installation (the routes answer it with 400, not 500).
-NOBODY_TO_RUN = "No account has WhatsApp linked and switched on. Link WhatsApp and switch it on first."
+NOBODY_TO_RUN = answer("nobody_to_run")
 
 
 class _PendingStart:
@@ -236,7 +236,7 @@ _terminating = 0
 # How long an account start that brought the bridge up waits for its own spawn.
 COLD_START_TIMEOUT = 60.0
 # What a send answers when the account has no Node process of its own (see _process_for).
-NO_PROCESS_FOR_ACCOUNT = "No WhatsApp process runs for this account. Start or link WhatsApp in Settings, Connections."
+NO_PROCESS_FOR_ACCOUNT = answer("no_process")
 _outgoing_queue: Optional[queue.Queue] = None
 # username -> user_scope_id of every running process, so the sender loop stores outbound
 # rows in the same per-scope store the inbound lane writes to.
@@ -516,17 +516,15 @@ def _wa_bridge_path() -> Path:
 BRIDGE_NODE_MAJOR = 20
 
 
-def node_problem(tool: str = "node") -> str:
+def node_problem(tool: str = "node") -> Answer:
     """Why `node_runtime.find(tool, BRIDGE_NODE_MAJOR)` found nothing, and what to do: none at
     all and one that is too old are two different things to fix."""
     from vaf.core import node_runtime
     found = node_runtime.find(tool)
     version = node_runtime.node_version(found) if found else ""
     if version:
-        return (f"WhatsApp needs Node.js {BRIDGE_NODE_MAJOR} or newer; this machine runs {version}. "
-                "Install a current Node.js, then start WhatsApp again.")
-    return (f"{'npm' if tool == 'npm' else 'Node.js'} not found. WhatsApp needs Node.js {BRIDGE_NODE_MAJOR} or newer "
-            "with npm; install a current Node.js, then start WhatsApp again.")
+        return answer("node_too_old", needed=BRIDGE_NODE_MAJOR, version=version)
+    return answer("npm_missing" if tool == "npm" else "node_missing", needed=BRIDGE_NODE_MAJOR)
 
 
 def _node_path() -> Optional[str]:
@@ -706,13 +704,15 @@ def _npm_failure(returncode: int, output: str) -> str:
     """The reason an npm run failed, for the message a caller shows. npm's output quotes the
     working folder (a .deps-staging-* folder), npm's own install path and the debug log in the
     service account's npm cache, so only npm's error code is taken from it; the output itself
-    goes to the server log and whatsapp_qr_<date>.log."""
+    goes to the server log and whatsapp_qr_<date>.log. A checksum that does not match has a
+    code of its own (an `Answer`); every other reason is plain text."""
     if returncode == 0:
         return "npm finished, but Baileys is not among the installed packages"
     match = _NPM_CODE_RE.search(output or "")
     if match and match.group(1) == "EINTEGRITY":
-        return ("a package did not match the checksum recorded for this VAF version (EINTEGRITY), so it was not "
-                "installed; often a proxy, a package mirror or a virus scanner changed the download")
+        return answer("packages_checksum", (
+            "a package did not match the checksum recorded for this VAF version (EINTEGRITY), so it was not "
+            "installed; often a proxy, a package mirror or a virus scanner changed the download"))
     code = f" ({match.group(1)})" if match else ""
     return (f"npm exited with code {returncode}{code}; its output is in the WhatsApp log "
             "(whatsapp_qr_<date>.log)")
@@ -757,7 +757,7 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
     global _failed_reinstall_lock
     node_dir = _wa_bridge_path().parent
     if not (node_dir / "package.json").is_file():
-        return False, f"WhatsApp bridge sources not found at {node_dir}"
+        return False, answer("bridge_files_missing", f"WhatsApp bridge sources not found at {node_dir}")
     with _deps_lock:
         _recover_interrupted_swap(node_dir)
         have = _installed_baileys_version(node_dir)
@@ -774,7 +774,8 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             _log_deps(unusable)
         usable = have if not unusable else ""
         if unusable and _bridge_node_running():
-            return False, f"{unusable}It is installed once the running WhatsApp process has ended; restart VAF."
+            return False, answer("packages_wait_for_end",
+                                 f"{unusable}It is installed once the running WhatsApp process has ended; restart VAF.")
         if usable and _bridge_node_running():
             return _kept("running", digest, (
                 f"{behind}. Baileys {have} stays in use while the bridge runs; the "
@@ -785,13 +786,15 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             if usable:
                 return _kept("no-npm", digest, (
                     f"{behind}, so Baileys {have} stays in use. {node_problem('npm')}"))
-            return False, unusable + node_problem("npm")
+            cause = node_problem("npm")
+            return False, answer(cause.code, unusable + cause, **cause.params)
         if not os.access(node_dir, os.W_OK):
             if usable:
                 return _kept("read-only", digest, (
                     f"{behind}; {node_dir} is not writable, so Baileys {have} stays in use. "
                     f"Run `npm ci --omit=dev` in {node_dir} with VAF stopped."))
-            return False, f"{unusable}{node_dir} is not writable; run `npm ci --omit=dev` there with the right permissions."
+            return False, answer("packages_read_only", (
+                f"{unusable}{node_dir} is not writable; run `npm ci --omit=dev` there with the right permissions."))
         if usable and digest and digest == _failed_reinstall_lock:
             return _kept("failed-before", digest, (
                 f"{behind}; the reinstall for this lockfile already failed, so Baileys {have} "
@@ -861,9 +864,12 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             return True, (f"{behind}; reinstall failed: {last_err}. The installed packages stay in use "
                           f"(Baileys {kept}); the next VAF start or `vaf update` tries again, or run "
                           f"`npm ci --omit=dev` in {node_dir} with VAF stopped.")
-        return False, (f"{unusable}WhatsApp bridge dependency install failed: {last_err}. "
-                       "Check the network connection, then start WhatsApp again. If that does not help, "
-                       f"run `npm ci --omit=dev` in {node_dir} by hand.")
+        text = (f"{unusable}WhatsApp bridge dependency install failed: {last_err}. "
+                "Check the network connection, then start WhatsApp again. If that does not help, "
+                f"run `npm ci --omit=dev` in {node_dir} by hand.")
+        if isinstance(last_err, Answer):
+            return False, answer(last_err.code, text, **last_err.params)
+        return False, answer("packages_failed", text, reason=last_err)
 
 
 def _jid_to_e164(jid: str) -> str:
@@ -1129,7 +1135,7 @@ def _run_user_process(username: str, auth_dir: Path) -> Optional[subprocess.Pope
         logger.error("WhatsApp: %s not started, another process runs on its login", username)
         return None
     except LoginCopyFailed as e:
-        _account_refusals[username] = str(e)
+        _account_refusals[username] = answer("login_copy_failed", str(e), reason=e.reason)
         logger.error("WhatsApp (%s): %s", username, e)
         try:
             from vaf.core.log_helper import log_whatsapp_qr
@@ -2958,7 +2964,7 @@ def _start_bridge(only: Optional[str] = None, *, recover: Optional["_RunOutcome"
         if not _node_path():
             return failed(node_problem())
         if not _wa_bridge_path().exists():
-            return failed(f"wa-bridge.js not found at {_wa_bridge_path()}")
+            return failed(answer("bridge_files_missing", f"wa-bridge.js not found at {_wa_bridge_path()}"))
 
         deps_ok, deps_msg = ensure_bridge_deps()
         if not deps_ok:
@@ -3126,7 +3132,11 @@ def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:
     # wait, nothing is named rather than a guess (a process that ended meanwhile is started).
     not_started = sorted(set(outcome.skipped)) if outcome.settled.wait(RESTART_REPORT_WAIT) else []
     runs, refusal = start_report()
-    return runs, "\n".join(filter(None, (_restarted_text(not_started), refusal))), not_started
+    if not_started and refusal:
+        # Both kinds in one text; the codes name every account that was left out.
+        every = accounts_not_started({**dict.fromkeys(not_started, PREVIOUS_NOT_ENDED), **refused_accounts()})
+        refusal = answer(every.code, f"{_restarted_text(not_started)}\n{refusal}", **every.params)
+    return runs, refusal or _restarted_text(not_started), not_started
 
 
 def refused_accounts() -> Dict[str, str]:
@@ -3146,7 +3156,7 @@ def start_report() -> Tuple[bool, str]:
         return True, ""
     with _process_lock:
         runs = any(p.poll() is None and not _is_retired(p) for p in _processes.values())
-    return runs, "\n".join(f"WhatsApp did not start for {name}: {why}" for name, why in sorted(refused.items()))
+    return runs, accounts_not_started(refused)
 
 
 def restart_bridge() -> bool:
@@ -3928,7 +3938,7 @@ def fetch_older_messages(
         return out
     _, proc = _process_for(uname, user_scope_id)
     if not proc or proc.poll() is not None or not proc.stdin:
-        out["error"] = "WhatsApp bridge is not running."
+        out["error"] = answer("no_process", "WhatsApp bridge is not running.")
         return out
     req_id = str(uuid.uuid4())
     result_queue: queue.Queue = queue.Queue()
@@ -4072,7 +4082,7 @@ def resync_contacts(username: str, wait_timeout: float = 60.0, user_scope_id: Op
     uname = (username or "").strip() or "admin"
     _, proc = _process_for(uname, user_scope_id)
     if not proc or proc.poll() is not None or not proc.stdin:
-        return False, "WhatsApp bridge is not running."
+        return False, answer("no_process", "WhatsApp bridge is not running.")
     req_id = str(uuid.uuid4())
     result_queue: queue.Queue = queue.Queue()
     with _pending_sends_lock:

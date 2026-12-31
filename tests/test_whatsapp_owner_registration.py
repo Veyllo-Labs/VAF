@@ -483,9 +483,9 @@ def test_the_card_shows_the_name_field_only_where_the_server_accepts_it():
     assert re.search(r"\{data\?\.may_register_for_others && \(\s*<input[^>]*ownerUserPlaceholder", src)
     handlers = src[src.index("const handleOwnerAdd"):src.index("const handleAssign")]
     assert "onConfigChange" not in handlers, "the page's copy of the whitelist has no reader"
-    assert "t('ownerUnknownAccount', { name: forName })" in handlers
+    assert handlers.count("codedText(ta, ") == 2, "both answers are worded by their code"
     for path in sorted((WEB / "messages").glob("*.json")):
-        text = json.loads(path.read_text(encoding="utf-8"))["settings"]["whatsappDashboard"]["ownerUnknownAccount"]
+        text = json.loads(path.read_text(encoding="utf-8"))["settings"]["whatsappAnswers"]["unknown_account"]
         assert "{name}" in text and "\u2014" not in text, path.name
 
 

@@ -510,6 +510,36 @@ def test_a_bridge_package_with_another_checksum_is_named(bridge, monkeypatch):
     assert len(calls) == 1 and _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
 
 
+@pytest.mark.parametrize("why, code, params", [
+    ("ENOTFOUND", "packages_failed", {
+        "reason": "npm exited with code 1 (ENOTFOUND); its output is in the WhatsApp log (whatsapp_qr_<date>.log)"}),
+    ("EINTEGRITY", "packages_checksum", {}),
+    ("no npm", "npm_missing", {"needed": wa.BRIDGE_NODE_MAJOR}),
+    ("read-only", "packages_read_only", {}),
+    ("still running", "packages_wait_for_end", {}),
+    ("no files", "bridge_files_missing", {}),
+])
+def test_every_reason_for_missing_packages_has_its_code(bridge, monkeypatch, why, code, params):
+    """Nothing usable is installed, so each of these is what the setup window shows. The values
+    name no folder of this machine. MUTATION: put one of the answers into an f-string; hand the
+    whole text over as the reason - red."""
+    behind = {**_IN_SYNC, "node_modules/@whiskeysockets/baileys": "6.7.0"}
+    node_dir = bridge.make(behind if why == "still running" else None)
+    _npm(monkeypatch, rc=1, code=why)
+    if why == "no npm":
+        monkeypatch.setattr(node_runtime, "find", lambda name, **k: None)
+    elif why == "read-only":
+        monkeypatch.setattr(wa.os, "access", lambda *a: False)
+    elif why == "still running":
+        monkeypatch.setattr(wa, "_bridge_node_running", lambda: True)
+    elif why == "no files":
+        (node_dir / "package.json").unlink()
+    ok, msg = wa.ensure_bridge_deps()
+    assert (ok, msg.code) == (False, code), msg
+    assert msg.params == params
+    assert str(node_dir) not in str(msg.params)
+
+
 def test_failed_reinstall_keeps_the_installed_tree(bridge, monkeypatch):
     """npm fails and empties the node_modules it ran in.
     MUTATION: run npm with cwd=node_dir (in place) - the fake empties it, Baileys gone, red."""

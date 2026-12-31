@@ -95,7 +95,7 @@ Key components:
 1. Install Node.js 20 or newer, with npm. VAF takes the one on your PATH, and the portable one its installer brings when there is none or when that one is older than 20.
 2. Nothing to install by hand: VAF installs the bridge's Node dependencies (`vaf/whatsapp_node/node_modules`) from the lockfile itself and keeps them in step with it; see [Bridge dependencies](#bridge-dependencies) below.
 3. In the Web UI, go to **Settings → Connections** and click **Connect** on WhatsApp.
-4. Scan the displayed QR code with WhatsApp on the **agent's** phone (a spare phone or the company number; Linked Devices). That account becomes the agent's number; the wizard shows it. VAF draws the QR code itself: `GET /api/whatsapp/qr` answers it as a PNG (`qr_png`, drawn once per code when the bridge emits it, with `Cache-Control: no-store`), never as the code's value, and the value is never logged, because it is the link's pairing reference and keys. The setup therefore needs no internet access beyond WhatsApp's own servers, and no outside service sees the code. The same step carries a warning the reader should take at face value: WhatsApp's terms of service do not allow automated use of a regular account, and a number linked to VAF can be restricted or banned by WhatsApp, so link only a number you can afford to lose. The wizard's first step is translated (`settings.whatsappWizard` in `web/messages/*.json`).
+4. Scan the displayed QR code with WhatsApp on the **agent's** phone (a spare phone or the company number; Linked Devices). That account becomes the agent's number; the wizard shows it. VAF draws the QR code itself: `GET /api/whatsapp/qr` answers it as a PNG (`qr_png`, drawn once per code when the bridge emits it, with `Cache-Control: no-store`), never as the code's value, and the value is never logged, because it is the link's pairing reference and keys. The setup therefore needs no internet access beyond WhatsApp's own servers, and no outside service sees the code. The same step carries a warning the reader should take at face value: WhatsApp's terms of service do not allow automated use of a regular account, and a number linked to VAF can be restricted or banned by WhatsApp, so link only a number you can afford to lose. The setup window is translated, the server's answers included (`settings.whatsappWizard` and `settings.whatsappAnswers` in `web/messages/*.json`, see [Answers and codes](#answers-and-codes)). When a call is refused, the window shows why and offers what helps for that answer.
 5. Optionally register **your own number** (the one you chat from) in the wizard's second step or later in the dashboard. Nothing is added automatically; the agent's own number is refused there.
 6. Turn the connection **on**: your own WhatsApp starts, and nobody else's is touched (`PUT /api/whatsapp/switch`, see [Who starts and stops what](#who-starts-and-stops-what)). After a VAF restart every account that is linked and has its own switch on starts again.
 
@@ -334,8 +334,10 @@ the caller's own process for anybody else:
   brings the bridge up when it is down. While it runs, an admin's Start also starts every
   switched-on, linked account that has no process yet (`start_missing_accounts`). Start and
   Restart report an account whose own process could not be started, with the reason
-  (`start_report`): in the answer's `message`, one line per account, when others run (Restart also lists the names as
-  `refused`, and the window shows the text), as a 500 when nobody does. Each account keeps its
+  (`start_report`): in the answer's `message`, one line per account, when others run, as a 500 when
+  nobody does. `refused_accounts` carries the same accounts with a coded reason each, from which the
+  window words its lines (see [Answers and codes](#answers-and-codes)); Restart also lists the
+  names as `refused`. Each account keeps its
   own reason (`start_refusal(username)`) until its next start.
 - **Anybody else**: Start, Stop and Restart act on their own account's process only, as their
   sign-in names it (`user_routes.request_account`; no body or query parameter is read).
@@ -472,10 +474,9 @@ the caller's own process for anybody else:
 - **One Node per login.** `spawn_node_bridge`, the one place Node starts, refuses a second live
   Node on a folder one already runs on, reached through another path or a link included
   (`LoginInUse`). So the QR link never starts next to the account's running connection:
-  `POST /api/whatsapp/qr/start` answers 409 and the setup wizard shows "WhatsApp is running on
-  this account's login. Stop it, or use Re-link in the WhatsApp window, before you scan a new
-  code." An account's start answers 500 "The previous WhatsApp connection of this account has
-  not ended yet" while a link Node runs on its login. Named boundary: a start that races past
+  `POST /api/whatsapp/qr/start` answers 409 (`login_in_use`), and the setup window says that
+  WhatsApp runs on this login and offers "Try again". An account's start answers 500 "The previous
+  WhatsApp connection of this account has not ended yet" while a link Node runs on its login. Named boundary: a start that races past
   that check is refused by the spawn itself and answers "Failed to start WhatsApp".
 - **Re-link stops your own connection first.** `POST /api/whatsapp/qr/reset` ends the caller's
   link flow, stops the caller's own process (held to the caller's scope; 500 when it does not
@@ -484,10 +485,12 @@ the caller's own process for anybody else:
   replaced by a new `/qr/start` or ended by a revocation spawns nothing and writes nothing
   afterwards, and `connected` is reported only after the link Node's exit is confirmed, so
   the account's own start that follows does not find it still on the login; a link Node that
-  survives its terminate and kill is reported instead ("The phone is linked, but the setup
-  process did not stop. Restart VAF, then start WhatsApp."), and its handle is kept, so the
-  next start or reset ends it again. Each account's start and reset run as one transition
-  under a lock of their own (end the old flow, look at the login, install the new flow or
+  survives its terminate and kill is reported instead (`link_process_survived`), and its handle is
+  kept, so the next start or reset ends it again. The setup window shows that one in amber with
+  "Close" alone: the login is good, and a reset would remove it. A refused reset is shown where it
+  was asked for: the setup window does not start a new flow, Re-link leaves the WhatsApp window
+  open, and Disconnect leaves the card as it was. Each account's start and reset run as one
+  transition under a lock of their own (end the old flow, look at the login, install the new flow or
   stop and remove): two starts at once can no longer leave a Node running whose flow the
   other replaced, and a start cannot spawn a link Node while a reset removes the login. A
   start or reset that finds the account's transition still running after 2 s (a link Node
@@ -571,6 +574,41 @@ that replaced `config.json` while another thread read it failed with "Access is 
 - **Human takeover on the agent's phone**: When a person answers a contact from the agent's phone itself (e.g. someone opens the chat with Bob on the company phone and types), the bridge records "owner has control" for that chat and this account (`owner_control_by_scope[<scope>]`, at most 50 chats per account, under the chat's store key, so the pause also holds when the reply went to the number and the contact writes from a LID; a reply to a LID nobody had resolved yet counts as well once the number is known, because the check takes the latest mark under any key of the chat). The agent **pauses replying** in that chat for **10 minutes** after the last such message. Incoming messages from the contact are still stored (message store + activity) but not handed to the agent until 10 minutes have passed with no further human message. In logs you will see `owner_sent chat=… → owner has control` and `owner_control: skip reply (owner has control, 10 min not elapsed)`. **Echo handling:** Only real human messages (sent from the phone) set owner control. When the bridge sends a reply, WhatsApp echoes it back with `fromMe: true`; the Node tracks recent sends per chat (text and voice) and does **not** emit `owner_sent` for those echoes, so the agent can keep replying to the next contact message. The message itself is stored as your own row (`OWNER_SENDER`, with the event's `body`, `message_id`, `content_type` and `msg_ts`; a captionless picture or document arrives as its `<media:type>` placeholder, as the history does), under the same chat key every other row of that chat has (`_store_key`, see [One chat, two addresses](#one-chat-two-addresses); a note to this number's own LID chat is dropped), so the inbox shows the reply and reads the chat as answered by you, never as "agent answered". A status post, a channel post or a broadcast-list send from the phone is dropped before the event. A reaction or a delete from the phone is not a reply and stores nothing. The bridge knows its own echoes by id as well as by body (Baileys hands the id back with the send, remembered whenever the send lands, and `send_result` carries it as `message_id`, a field Python does not read yet: the send-path row keeps its own key), so a chunked reply, a document with or without a caption or a voice note followed by text no longer slips through as yours. The history import labels an outbound row the bridge did not send the same way (the bridge's own sends carry Baileys' id shape, `3EB0` followed by hex, which tells them from the phone's sends, not from another desktop client linked to the same account), keeps what a row the store already holds says, and adds no second row for a bridge send the send path stored the moment it left (same chat, same text or the same media family, within ten minutes; a phone-shaped id is never deduped, so a reply from the phone that repeats the agent's words is kept). Inbound rows carry the message's own time (the payload's `ts`), so a backlog delivered after an outage keeps its order against a reply you sent from the phone meanwhile.
 
 - **Migration from the old model**: Installs that linked the owner's own phone have that number in the whitelist (the old wizard added it). On the next `connected` event the bridge removes a whitelist entry equal to the linked number, logs `WHITELIST removed agent's own number` and leaves a notification asking you to register the number you chat from. Re-link with a spare phone or the company number if the linked account is really your personal one.
+
+#### Answers and codes
+
+A refusal of any `/api/whatsapp` route is `{"detail", "code", "params"}`: `detail` is an English
+sentence, `code` says what happened, `params` holds the values other words need (`VALUE_LIMIT`: a
+text is cut at 300 characters). `GET /api/whatsapp/qr` carries `code` and `params` next to `error`
+while its status is `error`, and next to `message` while it is `waiting`. An interface decides by
+the `code` and shows its own words; the English sentence is for a log, a script and a code it does
+not know yet, and its wording may change. A request FastAPI itself rejects (a missing field, a
+wrong type) keeps the framework's list in `detail` and has no code.
+
+`vaf/api/whatsapp_answers.py` is the one list (`ANSWERS`), and a refusal is raised with
+`refused(status, answer)`. An answer is a string with a code, so it is passed on as it is: an
+f-string or `+` makes a plain text of it, which arrives as `failed`. The web interface has one key
+per code under `settings.whatsappAnswers` in `web/messages/*.json` and shows them through
+`codedText` (`web/lib/apiRefusal.ts`); `tests/test_whatsapp_answers.py` holds the list and the seven
+languages equal.
+
+| Where | Codes (values) |
+|---|---|
+| Linking | `preparing`, `waiting`, `logged_out`, `login_rejected`, `connection_closed` (`status`), `login_in_use`, `link_process_survived`, `account_ended`, `flow_busy`, `login_not_removed`, `login_name_unusable`, `login_copy_failed` (`reason`), `login_folder_failed` (`reason`), `qr_not_drawn`, `link_process_ended` (`status`), `bridge_error` (`reason`), `internal_error` (`reason`) |
+| Installing the bridge's packages | `node_missing` (`needed`), `node_too_old` (`needed`, `version`), `npm_missing` (`needed`), `bridge_files_missing`, `packages_failed` (`reason`), `packages_checksum`, `packages_read_only`, `packages_wait_for_end`, `library_mismatch` (`installed`, `needed`) |
+| Starting and stopping | `not_startable`, `bridge_stopping`, `start_failed`, `start_failed_ask_admin`, `start_cancelled`, `stop_failed`, `previous_not_ended`, `restart_overran`, `nobody_to_run`, `no_process`, `accounts_not_started` (`accounts`) |
+| The window's own calls | `own_number_only`, `unknown_account` (`name`), `agents_own_number`, `lid_not_valid`, `phone_not_valid`, `lid_is_the_number`, `too_many_assigned` (`limit`), `names_not_fetched` (`reason`), `older_not_fetched` (`reason`), `send_failed` (`reason`), `send_unconfirmed`, `send_not_taken`, `message_too_long` (`limit`) |
+| Everything else | `composer_off`, `bad_request`, `no_access`, `not_found`, `failed` (`reason`) |
+
+- `accounts_not_started` is an admin's start that left accounts out and started nobody.
+  `params.accounts` names each one with its own reason: `[{"name", "detail", "code", "params"}]`.
+  When others run, the answer of `/start` and `/restart` is a success with the same list as
+  `refused_accounts` (empty when nobody was left out). `message`, `refused` and `not_started` stay.
+- `link_process_survived` means the account IS linked. Do not offer to remove the login there.
+- `send_unconfirmed` means the message may have arrived; do not offer to simply send it again.
+- `reason` is technical and English (the system's words, npm's, the WhatsApp library's).
+- The setup window's buttons for each code are in `web/lib/whatsappSetup.ts`: "Reset and get a new
+  QR code" only where the login may be the problem, "Try again" where the next attempt can work.
 
 ### Best practices
 

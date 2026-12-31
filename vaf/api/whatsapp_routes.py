@@ -16,13 +16,16 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool
 
 from vaf.core.config import Config
 from vaf.core.security_events import log_security_event
 from vaf.api.user_routes import caller_is_admin, request_account
+from vaf.api.whatsapp_answers import (
+    Answer, CodedRoute, WhatsAppRefused, account_lines, answer, coded, node_answer, refused,
+)
 from vaf.core.messaging_connections import (
     channel_enabled_for_scope, entry_belongs_to, whatsapp_inbound_to_agent, whatsapp_owner_entries, whatsapp_session_id,
 )
@@ -31,7 +34,7 @@ from vaf.api.whatsapp_bridge import _scope_key
 
 logger = logging.getLogger("vaf.api.whatsapp")
 
-router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
+router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"], route_class=CodedRoute)
 
 # The link flow is the account's, keyed by its scope (`whatsapp_bridge._scope_key`), never by
 # its name: a name can be a deleted account's, given to a new one. Measured before, keyed by
@@ -57,22 +60,16 @@ _qr_lock = threading.Lock()
 _flow_locks: Dict[str, threading.Lock] = {}
 _flow_locks_lock = threading.Lock()
 
-LOGIN_IN_USE = ("WhatsApp is running on this account's login. Use Re-link in the WhatsApp "
-                "window, or stop WhatsApp, before you scan a new code.")
-LINK_NODE_SURVIVED = ("The phone is linked, but the setup process did not stop. Restart VAF, "
-                      "or ask whoever runs this server to restart it, then start WhatsApp.")
-LINK_ACCOUNT_ENDED = "WhatsApp setup stopped: this account was deactivated or deleted."
-LOGIN_NAME_NOT_A_FOLDER = ("This account's name cannot be used as a folder name, so its WhatsApp "
-                           "login cannot be removed here. The folder this name opens may belong to "
-                           "another account; ask whoever runs this server to check it before "
-                           "removing anything.")
-FLOW_BUSY = "WhatsApp setup is still busy for this account. Try again in a few seconds."
+LOGIN_IN_USE = answer("login_in_use")
+LINK_NODE_SURVIVED = answer("link_process_survived")
+LINK_ACCOUNT_ENDED = answer("account_ended")
+LOGIN_NAME_NOT_A_FOLDER = answer("login_name_unusable")
+FLOW_BUSY = answer("flow_busy")
 # How long a start or reset waits for the account's transition already running. Ending a
 # link Node that resists can take TERMINATE_WAIT twice; the requests behind it answer
 # FLOW_BUSY instead of each holding a worker thread of the shared executor that long.
 FLOW_LOCK_WAIT = 2.0
-LOGIN_NOT_REMOVED = ("The WhatsApp login could not be removed completely. Try again, or ask "
-                     "whoever runs this server to check the folder permissions.")
+LOGIN_NOT_REMOVED = answer("login_not_removed")
 
 
 def _flow_lock(user_scope_id: Any) -> threading.Lock:
@@ -221,7 +218,7 @@ def _require_own_process(user_info: Dict[str, Any]) -> None:
     from vaf.api.whatsapp_bridge import _no_process_reason, has_process_for_user
     username, scope = user_info["username"], user_info.get("user_scope_id")
     if not has_process_for_user(username, scope):
-        raise HTTPException(status_code=503, detail=_no_process_reason(username, scope))
+        raise refused(503, _no_process_reason(username, scope))
 
 
 def _owner_number_for(whitelist: list, username: str, user_scope_id: Optional[str]) -> Optional[str]:
@@ -673,7 +670,7 @@ async def get_whatsapp_dashboard(request: Request):
             from vaf.core.log_helper import get_dated_log_path
             log_path = str(get_dated_log_path("whatsapp_qr", "log"))
         except Exception:
-            log_path = "logs/whatsapp_qr.log"
+            log_path = "logs/whatsapp_qr_<date>.log"
 
     # Front Office contacts (Can reach your assistant) with WhatsApp number – for dashboard display
     front_office_contacts: list = []
@@ -786,7 +783,7 @@ async def get_whatsapp_status(request: Request):
 
 # What an account that is not an admin is told when Node could not be started: the
 # installation is an admin's.
-START_FAILED_FOR_ACCOUNT = "Failed to start WhatsApp. Ask an admin to check the WhatsApp installation."
+START_FAILED_FOR_ACCOUNT = answer("start_failed_ask_admin")
 OWN_SWITCH_OFF = "WhatsApp switched off for this account."
 
 
@@ -799,8 +796,8 @@ def _account_start_answer(ok: bool, message: str, *, admin: bool = False, userna
     if ok:
         return
     if message == START_FAILED:
-        raise HTTPException(status_code=500, detail=(start_refusal(username) or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
-    raise HTTPException(status_code=500 if message in (STOP_FAILED, PREVIOUS_NOT_ENDED) else 400, detail=message)
+        raise refused(500, (start_refusal(username) or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
+    raise refused(500 if message in (STOP_FAILED, PREVIOUS_NOT_ENDED) else 400, message)
 
 
 def _nobody_or_failed(message: str) -> None:
@@ -809,8 +806,8 @@ def _nobody_or_failed(message: str) -> None:
     knows, or `message`."""
     from vaf.api.whatsapp_bridge import NOBODY_TO_RUN, anyone_to_run, start_refusal
     if not anyone_to_run():
-        raise HTTPException(status_code=400, detail=NOBODY_TO_RUN)
-    raise HTTPException(status_code=500, detail=start_refusal() or message)
+        raise refused(400, NOBODY_TO_RUN)
+    raise refused(500, start_refusal() or message, "start_failed")
 
 
 @router.post("/start")
@@ -834,8 +831,10 @@ async def start_whatsapp_bridge(request: Request):
         if message:
             runs, refusal = await asyncio.to_thread(start_report)
             if not runs:
-                raise HTTPException(status_code=500, detail=refusal)
-            return {"status": "started", "message": f"{message}\n{refusal}".strip()}
+                raise refused(500, refusal)
+            # `refused_accounts`: the accounts the start left out, each with its coded reason.
+            return {"status": "started", "message": f"{message}\n{refusal}".strip(),
+                    "refused_accounts": coded(refusal)["params"].get("accounts", [])}
         await asyncio.to_thread(_nobody_or_failed, "Failed to start WhatsApp bridge. Ensure Node.js is installed "
                                                    "and npm ci --omit=dev was run in vaf/whatsapp_node.")
 
@@ -864,7 +863,7 @@ async def stop_whatsapp_bridge(request: Request):
     # admin) must not stop that account's process.
     if await asyncio.to_thread(stop_account, account["username"], account["user_scope_id"]) is False:
         from vaf.api.whatsapp_bridge import STOP_FAILED
-        raise HTTPException(status_code=500, detail=STOP_FAILED)
+        raise refused(500, STOP_FAILED)
     return {"status": "stopped", "message": "WhatsApp stopped for this account."}
 
 
@@ -882,16 +881,19 @@ async def restart_whatsapp_bridge(request: Request):
         if ok:
             # `not_started`: the accounts whose previous process has not ended, so the new run
             # skipped them; `refused`: those whose process could not be started, `message` has the
-            # reasons. The window names them instead of a plain success.
+            # reasons, and `refused_accounts` each one's coded reason. The window names them
+            # instead of a plain success.
+            left_out = await asyncio.to_thread(refused_accounts)
             return {"status": "restarted",
                     "message": message or "WhatsApp bridge restarted. Wait 20-30 s, then refresh.",
                     "not_started": list(not_started),
-                    "refused": sorted(await asyncio.to_thread(refused_accounts))}
+                    "refused": sorted(left_out), "refused_accounts": account_lines(left_out)}
         if message == NOBODY_TO_RUN:
-            raise HTTPException(status_code=400, detail=NOBODY_TO_RUN)
+            raise refused(400, NOBODY_TO_RUN)
         # An overrun (the old process did not end) and an account's own refusal say so themselves.
-        raise HTTPException(status_code=500, detail=message if message != START_FAILED else start_refusal() or
-                            "Failed to restart bridge. Check Node.js and npm ci --omit=dev in vaf/whatsapp_node.")
+        raise refused(500, message if message != START_FAILED else start_refusal() or
+                      "Failed to restart bridge. Check Node.js and npm ci --omit=dev in vaf/whatsapp_node.",
+                      "start_failed")
 
     account = request_account(request)
     ok, message = await asyncio.to_thread(restart_account, account["username"], account["user_scope_id"])
@@ -938,7 +940,7 @@ def _switch_own_whatsapp(username: str, user_scope_id: str, enabled: bool, admin
     _write_own_switch(user_scope_id, enabled)
     if not enabled:
         if stop_account(username, user_scope_id) is False:
-            raise HTTPException(status_code=500, detail=STOP_FAILED)
+            raise refused(500, STOP_FAILED)
         return {"enabled": False, "running": False, "message": OWN_SWITCH_OFF}
     ok, message = start_account(username, user_scope_id)
     _account_start_answer(ok, message, admin=admin, username=username)
@@ -979,7 +981,7 @@ def _get_whatsapp_compaction_info(session_id: str) -> tuple:
 async def get_whatsapp_session_history(session_id: str, request: Request):
     """Return message history and compaction stats for a WhatsApp session."""
     if not session_id.startswith("whatsapp_"):
-        raise HTTPException(status_code=400, detail="Invalid session id")
+        raise refused(400, "Invalid session id", "bad_request")
     if not caller_is_admin(request):
         # The one ownership rule, by the scope the chat's file records. Not by the id's
         # shape: "whatsapp_<username>_" is a prefix of another account's chats whenever
@@ -991,7 +993,7 @@ async def get_whatsapp_session_history(session_id: str, request: Request):
         allowed, _ = session_access_allowed(get_manager(), session_id,
                                             user_scope_id=scope, is_admin=False)
         if not allowed:
-            raise HTTPException(status_code=403, detail="Access denied")
+            raise refused(403, "Access denied", "no_access")
     try:
         from vaf.core.session import SessionManager
 
@@ -1024,10 +1026,10 @@ async def get_whatsapp_session_history(session_id: str, request: Request):
         }
     except Exception as e:
         logger.exception("WhatsApp session history error: %s", e)
-        raise HTTPException(status_code=500, detail=describe_error(e))
+        raise refused(500, describe_error(e))
 
 
-_QR_DRAW_FAILED = "The QR code could not be drawn. Try again with a new code."
+_QR_DRAW_FAILED = answer("qr_not_drawn")
 
 
 def _flow_is_current(key: str, flow: object) -> bool:
@@ -1114,20 +1116,20 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
         harden_auth_dir(auth_dir)
     except OSError as e:
         log_whatsapp_qr(f"[VAF] Session directory not usable: {e}")
-        _set_flow_state(key, flow, {"error": f"The WhatsApp session folder could not be prepared: {describe_error(e)}", "ts": 0})
+        _set_flow_state(key, flow, {"error": answer("login_folder_failed", reason=describe_error(e)), "ts": 0})
         return
     from vaf.api.whatsapp_bridge import _node_path, node_problem
     node = _node_path()
     wa_js = Path(__file__).resolve().parents[1] / "whatsapp_node" / "wa-bridge.js"
     if not node or not wa_js.exists():
-        problem = node_problem() if not node else "The WhatsApp bridge is missing from this VAF installation."
+        problem = node_problem() if not node else answer("bridge_files_missing")
         log_whatsapp_qr(f"[VAF] {problem}")
         _set_flow_state(key, flow, {"error": problem, "ts": 0})
         return
     # The bridge's node_modules are installed here, not by hand: first link on a fresh
     # install, or a lockfile bump after `vaf update`, both land on this path.
     from vaf.api.whatsapp_bridge import LoginInUse, _terminate, ensure_bridge_deps, spawn_node_bridge
-    if not _set_flow_state(key, flow, {"message": "Preparing the WhatsApp bridge (installing its dependencies)...", "ts": 0}):
+    if not _set_flow_state(key, flow, {"message": answer("preparing"), "ts": 0}):
         return
     deps_ok, deps_msg = ensure_bridge_deps()
     if not deps_ok:
@@ -1163,7 +1165,7 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
                 log_whatsapp_qr("[VAF] QR flow refused: a WhatsApp process runs on this login")
                 return
             except LoginCopyFailed as e:
-                _qr_state[key] = {"error": str(e), "ts": time.time()}
+                _qr_state[key] = {"error": answer("login_copy_failed", str(e), reason=e.reason), "ts": time.time()}
                 log_whatsapp_qr(f"[VAF] {e}")
                 return
             _qr_procs[key] = proc
@@ -1230,7 +1232,7 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
                     return
                 elif typ == "error":
                     log_whatsapp_qr(f"[VAF] Received: error msg={obj.get('message', '')}")
-                    if not _set_flow_state(key, flow, {"error": obj.get("message", "Unknown error"), "ts": time.time()}):
+                    if not _set_flow_state(key, flow, {"error": node_answer(obj), "ts": time.time()}):
                         return
             if proc.poll() is not None:
                 with _qr_lock:
@@ -1238,11 +1240,12 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
                     if _flow_is_current(key, flow) and not s.get("connected") and not s.get("error"):
                         code = proc.returncode or -1
                         log_whatsapp_qr(f"[VAF] Process exited without connected/error code={code}")
-                        _qr_state[key] = {"error": f"Process exited (code {code}). Check logs/whatsapp_qr.log for details.", "ts": time.time()}
+                        _qr_state[key] = {"error": answer("link_process_ended", status=code), "ts": time.time()}
         finally:
             _release_link_node(key, proc)
     except Exception as e:
-        _set_flow_state(key, flow, {"error": describe_error(e), "ts": 0})
+        why = describe_error(e)
+        _set_flow_state(key, flow, {"error": answer("internal_error", why, reason=why), "ts": 0})
         if proc is not None:
             _release_link_node(key, proc)
 
@@ -1264,7 +1267,7 @@ async def get_whatsapp_chat_messages(request: Request, chat_id: str, limit: int 
 
     cid = (chat_id or "").strip()
     if not cid:
-        raise HTTPException(status_code=400, detail="chat_id required")
+        raise refused(400, "chat_id required", "bad_request")
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
@@ -1306,25 +1309,25 @@ async def get_whatsapp_avatar(request: Request, chat_id: str):
 
     cid = (chat_id or "").strip()
     if not cid:
-        raise HTTPException(status_code=400, detail="chat_id required")
+        raise refused(400, "chat_id required", "bad_request")
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
-        raise HTTPException(status_code=404, detail="no picture")
+        raise refused(404, "no picture", "not_found")
     # A cached answer needs no process; only a first lookup does.
     runs = has_process_for_user(username, user_info.get("user_scope_id"))
     result = await asyncio.to_thread(get_avatar, username, chat_jid, 8.0 if runs else 0.1,
                                      user_scope_id=user_info.get("user_scope_id"))
     if not result:
-        raise HTTPException(status_code=404, detail="no picture")
+        raise refused(404, "no picture", "not_found")
     data, mime = result
     # The CDN chose this type. A picture is a raster image; anything else (SVG, several
     # types joined) is not served as one (vaf/core/safe_media.py). Nothing recorded: jpeg.
     from vaf.core.safe_media import raster_image_type
     media_type = raster_image_type(mime or "image/jpeg")
     if not media_type:
-        raise HTTPException(status_code=404, detail="no picture")
+        raise refused(404, "no picture", "not_found")
     return Response(content=data, media_type=media_type,
                     headers={"Cache-Control": "private, max-age=3600",
                              "X-Content-Type-Options": "nosniff"})
@@ -1341,7 +1344,7 @@ async def resync_whatsapp_contacts(request: Request):
     _require_own_process(user_info)
     ok, error = await asyncio.to_thread(resync_contacts, user_info["username"], 60.0, user_info.get("user_scope_id"))
     if not ok:
-        raise HTTPException(status_code=502, detail=error or "Contact sync failed.")
+        raise refused(502, error or "Contact sync failed.", "names_not_fetched")
     return {"status": "ok"}
 
 
@@ -1360,11 +1363,11 @@ async def load_older_whatsapp_messages(request: Request, body: OlderMessagesRequ
 
     cid = (body.chat_id or "").strip()
     if not cid:
-        raise HTTPException(status_code=400, detail="chat_id required")
+        raise refused(400, "chat_id required", "bad_request")
     user_info = get_current_vaf_user(request)
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
-        raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
+        raise refused(400, "chat_id is not a phone number or chat address", "bad_request")
     _require_own_process(user_info)
     result = await asyncio.to_thread(
         fetch_older_messages,
@@ -1372,7 +1375,7 @@ async def load_older_whatsapp_messages(request: Request, body: OlderMessagesRequ
         min(max(int(body.count or 50), 1), 200),
     )
     if not result.get("ok"):
-        raise HTTPException(status_code=502, detail=result.get("error") or "History request failed.")
+        raise refused(502, result.get("error") or "History request failed.", "older_not_fetched")
     return {"chat_id": cid, "stored_before": result["stored_before"], "stored_after": result["stored_after"],
             "loaded": max(0, int(result["stored_after"]) - int(result["stored_before"])),
             "no_cursor": bool(result.get("no_cursor"))}
@@ -1387,8 +1390,9 @@ def _qr_answer(content: Dict[str, Any]) -> JSONResponse:
 @router.get("/qr")
 async def get_qr_code(request: Request):
     """Get current QR code for linking (or status). Poll until connected. The code comes as
-    `qr_png`, a PNG drawn on this machine; its value is not part of the answer. The state is
-    the calling account's own flow, read by its scope."""
+    `qr_png`, a PNG drawn on this machine; its value is not part of the answer. An error and a
+    waiting answer carry `code` and `params` (`whatsapp_answers`) next to the English text. The
+    state is the calling account's own flow, read by its scope."""
     try:
         user_info = get_current_vaf_user(request)
         key = _scope_key(user_info.get("user_scope_id"))
@@ -1400,13 +1404,15 @@ async def get_qr_code(request: Request):
             phone = state.get("phone") or ""
             return _qr_answer({"status": "connected", "message": "WhatsApp linked successfully.", "phone": phone})
         if state.get("error"):
-            return _qr_answer({"status": "error", "error": state["error"]})
+            return _qr_answer({"status": "error", "error": state["error"], **coded(state["error"])})
         if state.get("qr_png"):
             return _qr_answer({"status": "qr", "qr_png": state["qr_png"]})
-        return _qr_answer({"status": "waiting", "message": state.get("message") or "Start QR flow from Settings -> Connections."})
+        message = state.get("message") or answer("waiting")
+        return _qr_answer({"status": "waiting", "message": message, **coded(message)})
     except Exception as e:
         logger.exception("WhatsApp QR endpoint error: %s", e)
-        return _qr_answer({"status": "error", "error": f"Internal error: {describe_error(e)}"})
+        error = answer("internal_error", reason=describe_error(e))
+        return _qr_answer({"status": "error", "error": error, **coded(error)})
 
 
 @router.post("/qr/reset")
@@ -1427,26 +1433,26 @@ async def reset_whatsapp_auth(request: Request):
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
 
-    def _reset() -> Optional[HTTPException]:
+    def _reset() -> Optional[WhatsAppRefused]:
         lock = _take_flow_lock(user_scope_id)
         if lock is None:
-            return HTTPException(status_code=409, detail=FLOW_BUSY)
+            return refused(409, FLOW_BUSY)
         try:
             _end_link_flow(user_scope_id)
             if stop_account(username, user_scope_id) is False:
-                return HTTPException(status_code=500, detail=STOP_FAILED)
+                return refused(500, STOP_FAILED)
             if login_in_use(get_whatsapp_auth_dir(username)):
-                return HTTPException(status_code=409, detail=PREVIOUS_NOT_ENDED)
+                return refused(409, PREVIOUS_NOT_ENDED)
             if not is_one_folder_name(username):
-                return HTTPException(status_code=500, detail=LOGIN_NAME_NOT_A_FOLDER)
+                return refused(500, LOGIN_NAME_NOT_A_FOLDER)
             if not remove_login(username):
-                return HTTPException(status_code=500, detail=LOGIN_NOT_REMOVED)
+                return refused(500, LOGIN_NOT_REMOVED)
         finally:
             lock.release()
         return None
-    refused = await asyncio.to_thread(_reset)
-    if refused is not None:
-        raise refused
+    refusal = await asyncio.to_thread(_reset)
+    if refusal is not None:
+        raise refusal
     return {"status": "reset", "message": "Auth cleared. You can start a new QR flow."}
 
 
@@ -1455,7 +1461,7 @@ async def start_qr_flow(request: Request):
     """Start the caller's QR link flow; the code appears in the `/qr` poll. The caller's
     previous link flow ends first. While a WhatsApp process runs on the caller's login (its
     own connection, or a link Node that did not end) nothing starts: 409, and `/qr` shows
-    LOGIN_IN_USE, since the wizard reads the poll and not this answer."""
+    LOGIN_IN_USE too, for an interface that reads only the poll."""
     import asyncio
 
     user_info = get_current_vaf_user(request)
@@ -1463,7 +1469,7 @@ async def start_qr_flow(request: Request):
     user_scope_id = user_info.get("user_scope_id")
     began = await asyncio.to_thread(_begin_link_flow, username, user_scope_id)
     if began != "started":
-        return JSONResponse(status_code=409, content={"detail": LOGIN_IN_USE if began == "in_use" else FLOW_BUSY})
+        raise refused(409, LOGIN_IN_USE if began == "in_use" else FLOW_BUSY)
     return {"status": "started", "message": "Scan the QR code in WhatsApp (Linked Devices). Poll GET /api/whatsapp/qr for the QR."}
 
 
@@ -1503,7 +1509,7 @@ async def remove_whitelist_entry(request: Request, body: WhitelistAddRequest):
     registered; `whitelist_count` counts the entries the caller may see."""
     phone = (body.phone_number or "").strip()
     if not phone:
-        raise HTTPException(status_code=400, detail="phone_number required")
+        raise refused(400, "phone_number required", "bad_request")
     is_admin = caller_is_admin(request)
     user_info = get_current_vaf_user(request)
     user_scope_id = user_info.get("user_scope_id")
@@ -1550,7 +1556,7 @@ async def add_whitelist_entry(request: Request, body: WhitelistAddRequest):
     user_info = get_current_vaf_user(request)
     phone = (body.phone_number or "").strip()
     if not phone:
-        raise HTTPException(status_code=400, detail="phone_number required")
+        raise refused(400, "phone_number required", "bad_request")
     own_scope = str(user_info["user_scope_id"]).strip()
     own_name = str(user_info["username"]).strip()
     name = (body.vaf_username or "").strip()
@@ -1559,7 +1565,7 @@ async def add_whitelist_entry(request: Request, body: WhitelistAddRequest):
         # Casefolded: any spelling of the caller's own name only ever selects the caller's own
         # scope, so no directory lookup is needed (and none tells a non-admin who exists).
         if (name and name.casefold() != own_name.casefold()) or (scope_in and scope_in != own_scope):
-            raise HTTPException(status_code=403, detail="You can only register your own number.")
+            raise refused(403, answer("own_number_only"))
         target_scope, target_name = own_scope, own_name
     elif not name or name == own_name:
         target_scope, target_name = own_scope, own_name
@@ -1570,11 +1576,10 @@ async def add_whitelist_entry(request: Request, body: WhitelistAddRequest):
         from vaf.core.config import account_for_username
         account = await asyncio.to_thread(account_for_username, name)
         if account is None:
-            raise HTTPException(status_code=404, detail=f"There is no active VAF account called '{name}'. "
-                                                        "Type the account's exact user name.")
+            raise refused(404, answer("unknown_account", name=name))
         target_scope, target_name = account
     if scope_in and scope_in != target_scope:
-        raise HTTPException(status_code=400, detail=f"user_scope_id does not belong to {target_name}.")
+        raise refused(400, f"user_scope_id does not belong to {target_name}.", "bad_request")
 
     # The linked account is the agent's own number. Registering it as the main-user
     # number would recreate the "chat with yourself" model this bridge no longer supports.
@@ -1583,10 +1588,7 @@ async def add_whitelist_entry(request: Request, body: WhitelistAddRequest):
     from vaf.core.contacts_store import phone_digits_canonical
     phone_key = phone_digits_canonical(phone)
     if linked_phone and phone_key and phone_key == phone_digits_canonical(linked_phone):
-        raise HTTPException(
-            status_code=400,
-            detail="This is the agent's own linked number. Register the number you chat from, not the one you scanned the QR code with.",
-        )
+        raise refused(400, answer("agents_own_number"))
 
     from vaf.core.channel_pairing import pair_whatsapp_number
     status = pair_whatsapp_number(phone, user_scope_id=target_scope, username=target_name,
@@ -1631,13 +1633,13 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
 
     lid_jid = (body.lid_jid or "").strip()
     if not _LID_JID.fullmatch(lid_jid):
-        raise HTTPException(status_code=400, detail="lid_jid must be the chat's WhatsApp ID: digits followed by @lid (e.g. 123456789012345@lid).")
+        raise refused(400, answer("lid_not_valid"))
     plain = phone_digits(body.phone_number or "")
     phone = whatsapp_store_key(plain) if plain else None
     if not phone:
-        raise HTTPException(status_code=400, detail="phone_number must be a phone number of 7 to 15 digits in international form (e.g. +491701234567).")
+        raise refused(400, answer("phone_not_valid"))
     if lid_jid.split("@", 1)[0] == phone[1:]:
-        raise HTTPException(status_code=400, detail="This ID is the number itself, not a WhatsApp LID; nothing to assign.")
+        raise refused(400, answer("lid_is_the_number"))
     if caller_is_admin(request):
         who = get_current_vaf_user(request)
         scope = None
@@ -1663,10 +1665,7 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
             by_scope = dict(wc.get("lid_to_e164_by_scope") or {}) if isinstance(wc.get("lid_to_e164_by_scope"), dict) else {}
             own = dict(by_scope.get(scope) or {}) if isinstance(by_scope.get(scope), dict) else {}
             if lid_jid not in own and len(own) >= LID_BINDINGS_PER_ACCOUNT:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"This account already has {LID_BINDINGS_PER_ACCOUNT} assigned chats. Ask an admin to assign this one.",
-                )
+                raise refused(409, answer("too_many_assigned", limit=LID_BINDINGS_PER_ACCOUNT))
             previous = str(own.get(lid_jid) or "").strip()
             by_scope[scope] = bind_whatsapp_lid(own, lid_jid, phone)
             wc["lid_to_e164_by_scope"] = by_scope
@@ -1735,6 +1734,10 @@ class ComposerRequest(BaseModel):
     chat_label: str = ""
 
 
+#: The longest message the window sends at once.
+MESSAGE_LIMIT = 20000
+
+
 class SendRequest(BaseModel):
     chat_id: str
     text: str
@@ -1754,15 +1757,15 @@ async def whatsapp_composer(request: Request, body: ComposerRequest):
 
     cfg = composer_lane.settings()
     if not cfg["enabled"]:
-        raise HTTPException(status_code=403, detail="the Composer is disabled")
+        raise refused(403, answer("composer_off"))
     mode = (body.mode or "draft").strip().lower()
     if mode not in ("draft", "rewrite"):
-        raise HTTPException(status_code=422, detail="mode must be draft or rewrite")
+        raise refused(422, "mode must be draft or rewrite", "bad_request")
     if mode == "rewrite" and not (body.draft or "").strip():
-        raise HTTPException(status_code=422, detail="nothing to rewrite")
+        raise refused(422, "nothing to rewrite", "bad_request")
     cid = (body.chat_id or "").strip()
     if not cid:
-        raise HTTPException(status_code=400, detail="chat_id required")
+        raise refused(400, "chat_id required", "bad_request")
 
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
@@ -1806,6 +1809,17 @@ async def whatsapp_composer(request: Request, body: ComposerRequest):
         "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+def _send_answer(result: str) -> Answer:
+    """The coded answer for a send that did not go through. The sentences stay whatsapp_send's
+    own, which the agent reads and the outward hold tells apart by their words."""
+    from vaf.core.whatsapp_send import NOT_TAKEN, SEND_UNCONFIRMED, failure_text
+    if result == SEND_UNCONFIRMED:
+        return answer("send_unconfirmed", result)
+    if result == failure_text(NOT_TAKEN):
+        return answer("send_not_taken", result)
+    return answer("send_failed", result, reason=result.removeprefix(failure_text("")))
+
+
 @router.post("/send")
 async def send_whatsapp_message(request: Request, body: SendRequest):
     """Send the person's own message to one chat from their agent's number.
@@ -1823,19 +1837,19 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
     cid = (body.chat_id or "").strip()
     text = (body.text or "").strip()
     if not cid:
-        raise HTTPException(status_code=400, detail="chat_id required")
+        raise refused(400, "chat_id required", "bad_request")
     if not text:
-        raise HTTPException(status_code=400, detail="text required")
-    if len(text) > 20000:
-        raise HTTPException(status_code=413, detail="message too long")
+        raise refused(400, "text required", "bad_request")
+    if len(text) > MESSAGE_LIMIT:
+        raise refused(413, answer("message_too_long", "message too long", limit=MESSAGE_LIMIT))
     user_info = get_current_vaf_user(request)
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
-        raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
+        raise refused(400, "chat_id is not a phone number or chat address", "bad_request")
     _require_own_process(user_info)
     result = await asyncio.to_thread(
         send_with_confirmation, user_info["username"], chat_jid, text,
         allow_contact_send=True, origin="owner", user_scope_id=user_info["user_scope_id"])
     if not str(result).startswith("Message sent"):
-        raise HTTPException(status_code=502, detail=str(result))
+        raise refused(502, _send_answer(str(result)))
     return {"ok": True, "chat_id": cid}

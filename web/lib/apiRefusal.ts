@@ -8,7 +8,8 @@
  * The server's refusals are FastAPI's `{"detail": "..."}`. A 422 carries a LIST of
  * validation errors under the same key, which is no sentence for a person, so it gets the
  * fallback, as does a body that is no JSON at all. Server texts are shown as sent (they are
- * English): the convention the WhatsApp window already follows at every refusal it shows.
+ * English), except where the answer carries a `code`: `codedText` below words those in the
+ * person's language, as every WhatsApp window does.
  *
  * The cloud sync route (`POST /api/cloud/accounts/{id}/sync`, vaf/api/cloud_routes.py) also
  * refuses inside a 200 answer, with `ok: false` in two shapes. With its own `error` the run
@@ -35,4 +36,58 @@ export function syncRefusal(ok: boolean, body: unknown, failed: string, partial:
     if (refused && !answer?.error) return { text: partial, reload: true };
     const text = refusalText(ok && !refused, refused ? { detail: answer?.error } : body, failed);
     return { text, reload: text === null };
+}
+
+/** A translator of a catalogue namespace that holds one sentence per answer code. */
+export interface CodeTranslator {
+    (key: string, values?: Record<string, string | number>): string;
+    has(key: string): boolean;
+    raw(key: string): unknown;
+}
+
+/** The values a sentence needs, taken from the answer; null when one is missing. */
+function valuesFor(sentence: string, params: unknown): Record<string, string | number> | null {
+    const given = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+    const values: Record<string, string | number> = {};
+    for (const [, name] of sentence.matchAll(/\{(\w+)\}/g)) {
+        const value = Object.prototype.hasOwnProperty.call(given, name) ? given[name] : undefined;
+        if (typeof value !== 'string' && typeof value !== 'number') return null;
+        values[name] = value;
+    }
+    return values;
+}
+
+/** Whether the catalogue has a sentence for this code: the catalogue itself is the list. */
+export function knowsCode(t: CodeTranslator, code: unknown): code is string {
+    return typeof code === 'string' && /^[a-z_]+$/.test(code) && t.has(code) && typeof t.raw(code) === 'string';
+}
+
+/**
+ * What a coded answer (`{"detail" | "error", "code", "params"}`) shows, in the person's
+ * language: the catalogue's sentence for the code. A code the page does not know, an answer of
+ * an older server without one, or one that lacks a value the sentence needs shows the server's
+ * sentence, and an answer without any sentence the fallback; never a key.
+ */
+export function codedText(t: CodeTranslator, body: unknown, fallback: string): string {
+    const answer = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const params = answer.params as { accounts?: unknown } | null | undefined;
+    if (answer.code === 'accounts_not_started') {
+        const lines = accountLines(t, params?.accounts, fallback);
+        if (lines.length) return lines.join('\n');
+    } else if (knowsCode(t, answer.code)) {
+        const values = valuesFor(String(t.raw(answer.code)), params);
+        if (values) return t(answer.code, values);
+    }
+    for (const text of [answer.detail, answer.error, answer.message]) {
+        if (typeof text === 'string' && text.trim()) return text;
+    }
+    return fallback;
+}
+
+/** One line per account a start left out, each reason worded by its own code. */
+export function accountLines(t: CodeTranslator, accounts: unknown, fallback: string): string[] {
+    if (!Array.isArray(accounts)) return [];
+    return accounts
+        .filter(a => a && typeof a === 'object' && typeof a.name === 'string')
+        .map(a => t('accounts_not_started', { name: a.name, reason: codedText(t, a, fallback) }));
 }

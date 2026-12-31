@@ -12,8 +12,8 @@ WhatsApp; the disconnect called the same whole-bridge `/stop` before its reset; 
 the payload said nothing about the accounts it named.
 
 THE RULE: the toggle, the banner's Start and Refresh call `PUT /api/whatsapp/switch` (the
-caller's own WhatsApp) and show a refusal (`refusalText`: the server's `detail`, else the
-fallback in the person's language); the notice clears itself once `restartNoticeResolved` says
+caller's own WhatsApp) and show a refusal (`codedText`: the words for the server's `code`,
+else its `detail`, else the fallback, tests/test_whatsapp_setup_web.py); the notice clears itself once `restartNoticeResolved` says
 every account it names runs again.
 
 The two helpers run in node (skipped without node or web/node_modules/typescript); the
@@ -187,7 +187,7 @@ def test_the_toggle_and_the_disconnect_act_on_the_callers_own_whatsapp():
     handler = _between(src, "const handleToggleConnection", "const handleDisconnect")
     toggle = handler[handler.index("if (appId === 'whatsapp')"):]
     for needle in ("api('api/whatsapp/switch')", "method: 'PUT'", "JSON.stringify({ enabled })",
-                   "refusalText(res.ok, json, t('whatsappSwitchFailed'))", "setWhatsappSwitchError(refused)",
+                   "if (!res.ok) refused = codedText(tWhatsApp, json, t('whatsappSwitchFailed'))", "setWhatsappSwitchError(refused)",
                    "await checkConnectionStatus()", "enabled: whatsappEnabled"):
         assert needle in toggle, needle
     for gone in ("api/whatsapp/stop", "api/whatsapp/start", "api('api/config')", "'PATCH'"):
@@ -233,7 +233,8 @@ def test_the_dashboard_starts_its_own_whatsapp_and_reads_the_answers():
     refresh = _between(src, "const handleRefresh", "const handleStartOwn")
     assert "api/whatsapp/start" not in refresh
     assert "await startOwn()" in refresh
-    assert "refusalText(sync.ok," in refresh and "refusalText(start.ok," in refresh
+    assert "if (!sync.ok) setRefreshError(codedText(ta, " in refresh
+    assert "if (!start.ok) setRefreshError(codedText(ta, " in refresh
     # Its refusal goes to the banner, drawn with or without a selected chat, never to the
     # selected chat's note; and a new Refresh clears the old line first.
     assert refresh.count("t('refreshFailed')") == 3 and "setNote(" not in refresh
@@ -249,8 +250,8 @@ def test_the_dashboard_starts_its_own_whatsapp_and_reads_the_answers():
     # A start that worked clears an earlier Refresh refusal, as a restart that worked does.
     assert "setRefreshError(null);" in handler.split("else {", 1)[1].split("}", 1)[0]
     assert "setRefreshError(null);" in _between(src, "setRestartLoadSeq(fetchSeqRef.current);", "await fetchDashboard();")
-    assert "refusalText(res.ok, await res.json().catch(() => null), t('startFailed'))" in handler
-    assert "setRestartError(refused)" in handler and "setRestartError(t('startFailed'))" in handler
+    assert "if (!res.ok) setRestartError(codedText(ta, await res.json().catch(() => null), t('startFailed')));" in handler
+    assert "setRestartError(t('startFailed'))" in handler
 
     stopped = _between(src, "const stoppedBanner", "const banner = ")
     assert "onClick={handleStartOwn}" in stopped
@@ -259,7 +260,7 @@ def test_the_dashboard_starts_its_own_whatsapp_and_reads_the_answers():
     settings = _between(src, "const settingsContent", "</SettingsCard>")
     assert "onClick={handleRestartBridge}" in settings
     restart = _between(src, "const handleRestartBridge", "const handleRelink")
-    assert "refusalText(res.ok, json, t('startFailed'))" in restart and "json?.detail ||" not in restart
+    assert "codedText(ta, json, t('startFailed'))" in restart and "json?.detail ||" not in restart
 
 
 # -- AC12: the notice clears itself ---------------------------------------------------------------
@@ -284,11 +285,11 @@ def test_the_restart_notice_clears_itself():
     guard = fetch.index("if (seq < appliedSeqRef.current) return;")
     assert fetch.index("if (!res.ok)") < guard < fetch.index("setData({") < fetch.index("setDataSeq(seq);")
     restart = _between(src, "const handleRestartBridge", "const handleRelink")
-    assert "setRestartNoticeNames(notStarted)" in restart
+    assert "setRestartNoticeNames([...notStarted, ...refusedNames])" in restart
     assert "setRestartNoticeNames([])" in restart.split("try {", 1)[0]
     # The anchor is taken when the restart has answered, before the read that verifies it.
     anchor = restart.index("setRestartLoadSeq(fetchSeqRef.current);")
-    assert restart.index("if (refused !== null) { setRestartError(refused); return; }") < anchor
+    assert restart.index("if (!res.ok) { setRestartError(codedText(ta, json, t('startFailed'))); return; }") < anchor
     assert anchor < restart.index("await fetchDashboard();")
 
 

@@ -61,8 +61,12 @@ def get_whatsapp_auth_dir(username: str) -> Path:
 
 
 class LoginCopyFailed(RuntimeError):
-    """The login could not be copied before Baileys 7 changes it. Its text is the sentence for
-    the person."""
+    """The login could not be copied before Baileys 7 changes it. Its text is the English
+    sentence for the person, `reason` the system's part of it."""
+
+    def __init__(self, text: str, reason: str = "") -> None:
+        super().__init__(text)
+        self.reason = reason
 
 
 def _login_copy_paths(auth_dir: Path) -> Tuple[Path, Path]:
@@ -148,7 +152,7 @@ def keep_login_copy(auth_dir: Path) -> bool:
             logger.warning("WhatsApp: the unfinished copy %s could not be removed", partial, exc_info=True)
         raise LoginCopyFailed("VAF could not make a copy of the login before updating WhatsApp "
                               f"({reason}). Free some disk space or check the permissions of "
-                              "the .vaf folder, then start WhatsApp again.") from e
+                              "the .vaf folder, then start WhatsApp again.", reason) from e
     logger.info("WhatsApp: the login is copied to %s until WhatsApp is connected", copy)
     return True
 

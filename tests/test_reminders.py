@@ -113,6 +113,102 @@ def test_no_messenger_falls_back_to_notification(monkeypatch, tmp_path):
     assert notes, "reminder without messenger must surface as a Web UI notification"
 
 
+def _due(scope, name, *texts):
+    for text in texts:
+        assert rem.create_reminder(scope, name, text, _in(30))["ok"]
+    items = rem._load(scope)
+    for r in items:
+        r["fire_at"] = (datetime.now() - timedelta(minutes=1)).isoformat()
+    rem._save(scope, items)
+    return [r["id"] for r in items]
+
+
+BOB = "ab12cd34-0000-4000-8000-000000000002"
+
+
+def test_a_send_that_waits_does_not_hold_up_another_account(monkeypatch, tmp_path):
+    """While Alice's first reminder waits for her messenger, Bob creates and cancels his, Alice
+    cancels her second, and nothing is sent twice. MUTATION: send under the store's lock -> Bob waits -> red. MUTATION: send
+    before the mark is stored -> she can still cancel what is on its way -> red."""
+    import threading
+    _isolate(monkeypatch, tmp_path)
+    first, second = _due(SCOPE, "alice", "a1", "a2")
+    _due(BOB, "bob", "b1")
+    sending, go_on, sent = threading.Event(), threading.Event(), []
+
+    def slow(scope, user, text, **k):
+        sent.append(text)
+        if text == "a1":
+            sending.set()
+            assert go_on.wait(20)
+        return True, "whatsapp"
+    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger", slow)
+    tick = threading.Thread(target=rem.fire_due_reminders, daemon=True)
+    tick.start()
+    assert sending.wait(20)
+
+    def bob():
+        made = rem.create_reminder(BOB, "bob", "later", _in(60))["reminder"]
+        done.append(rem.cancel_reminder(BOB, made["id"]) and rem.cancel_reminder(SCOPE, second)
+                    and not rem.cancel_reminder(SCOPE, first))
+    done = []
+    other = threading.Thread(target=bob, daemon=True)
+    other.start()
+    other.join(10)
+    waited = other.is_alive()
+    go_on.set()
+    tick.join(20)
+    assert not waited, "another account waited for the send"
+    assert done == [True] and not tick.is_alive()
+    assert sorted(sent) == ["a1", "b1"]
+
+
+def test_accounts_take_turns(monkeypatch, tmp_path):
+    """MUTATION: send all of one account's before the next one's -> red, whichever comes first."""
+    _isolate(monkeypatch, tmp_path)
+    sent, _ = _capture_router(monkeypatch)
+    _due(SCOPE, "alice", "a1", "a2")
+    _due(BOB, "bob", "b1", "b2")
+    assert rem.fire_due_reminders() == 4
+    assert {text for _, _, text in sent[:2]} == {"a1", "b1"} and {text for _, _, text in sent[2:]} == {"a2", "b2"}
+
+
+def test_a_reminder_whose_send_was_cut_off_is_shown_not_sent_again(monkeypatch, tmp_path):
+    """VAF ended between the mark and the record: it may have arrived. MUTATION: treat "sending"
+    as pending -> it is sent twice -> red. MUTATION: leave it at "sending" for good -> nobody
+    ever hears of it -> red."""
+    from datetime import timezone
+    _isolate(monkeypatch, tmp_path)
+    sent, notes = _capture_router(monkeypatch)
+    _due(SCOPE, "alice", "dentist")
+    assert rem._claim_due(SCOPE)[0]["message"] == "dentist"
+    assert rem.fire_due_reminders() == 0 and sent == [] and notes == []
+    items = rem._load(SCOPE)
+    items[0]["sending_at"] = (datetime.now(timezone.utc) - timedelta(minutes=rem.SENDING_MINUTES + 1)).isoformat()
+    rem._save(SCOPE, items)
+    assert rem.fire_due_reminders() == 1 and sent == []
+    assert [k["summary"] for _, k in notes] == ["dentist"]
+    assert rem.fire_due_reminders() == 0 and len(notes) == 1
+
+
+def test_a_reminder_that_cannot_be_marked_is_not_sent(monkeypatch, tmp_path):
+    """MUTATION: send although the mark could not be written -> it goes out on every tick -> red."""
+    _isolate(monkeypatch, tmp_path)
+    sent, _ = _capture_router(monkeypatch)
+    _due(SCOPE, "alice", "dentist")
+    save, tries = rem._save, []
+
+    def full_disk(*a):
+        tries.append(1)
+        if len(tries) > 5:
+            raise SystemExit("the same reminder again and again")
+        raise OSError("disk full")
+    monkeypatch.setattr(rem, "_save", full_disk)
+    assert rem.fire_due_reminders() == 0 and sent == []
+    monkeypatch.setattr(rem, "_save", save)
+    assert rem.fire_due_reminders() == 1 and len(sent) == 1
+
+
 # ── tool + wiring ─────────────────────────────────────────────────────────────
 
 def test_tool_roundtrip(monkeypatch, tmp_path):

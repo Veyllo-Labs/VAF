@@ -17,6 +17,11 @@ Firing: the automation scheduler loop calls fire_due_reminders() every tick.
 Bounded: per-user pending cap, scheduling horizon, and a delivery grace window
 (a reminder whose time passed while the backend was down is delivered late
 within the grace, otherwise honestly marked missed with a Web UI notification).
+
+A reminder is sent once: it is marked "sending" in the store before it goes out, and "delivered"
+after. The store's lock is held for the marking, never for the send, which can wait 15 seconds
+for WhatsApp. One left at "sending" (VAF ended in the middle) may have arrived, so it is not sent
+again but shown as a notification.
 """
 import json
 import threading
@@ -30,6 +35,8 @@ from vaf.core.platform import Platform
 MAX_PENDING_PER_USER = 20
 MAX_HORIZON_DAYS = 14
 GRACE_HOURS = 6
+# After this long a reminder still marked "sending" belongs to a process that ended.
+SENDING_MINUTES = 10
 _MAX_MESSAGE_CHARS = 1000
 
 _LOCK = threading.Lock()
@@ -186,56 +193,108 @@ def _deliver(entry: Dict[str, Any]) -> str:
     return "delivered"
 
 
+def _notify(entry: Dict[str, Any], title: str) -> None:
+    try:
+        from vaf.core.user_notifications import append_notification
+        append_notification(entry.get("user_scope_id"), kind="automation", title=title,
+                            status="error", summary=str(entry.get("message") or "")[:500])
+    except Exception:
+        pass
+
+
+def _kept(entry: Dict[str, Any]) -> bool:
+    """Whether the file keeps this entry: finished ones go after 7 days."""
+    if entry.get("status") in ("pending", "sending"):
+        return True
+    try:
+        return datetime.fromisoformat(str(entry.get("created_at"))) > datetime.now() - timedelta(days=7)
+    except Exception:
+        return False
+
+
+def _claim_due(scope: Optional[str]) -> "tuple[Optional[Dict[str, Any]], int]":
+    """(the account's next due reminder, now marked "sending", or None; how many others were
+    settled on the way: missed, or left at "sending" by a process that ended)."""
+    due, settled, overdue = None, 0, []
+    with _LOCK:
+        items = _load(scope)
+        for r in items:
+            status = r.get("status")
+            if status == "sending":
+                try:
+                    since = datetime.now(timezone.utc) - datetime.fromisoformat(str(r.get("sending_at")))
+                    ended = abs(since) > timedelta(minutes=SENDING_MINUTES)
+                except Exception:
+                    ended = True
+                if ended:
+                    r["status"] = "missed"
+                    overdue.append((r, "Reminder (it may not have reached your messenger)"))
+                continue
+            if status != "pending":
+                continue
+            try:
+                when = datetime.fromisoformat(str(r.get("fire_at")))
+            except Exception:
+                r["status"] = "missed"
+                settled += 1
+                continue
+            now = _now_like(when)
+            if when > now:
+                continue
+            if now - when > timedelta(hours=GRACE_HOURS):
+                r["status"] = "missed"
+                overdue.append((r, "Reminder missed (backend was offline)"))
+                continue
+            r["status"] = "sending"
+            r["sending_at"] = datetime.now(timezone.utc).isoformat()
+            due = dict(r)
+            break
+        settled += len(overdue)
+        if due or settled:
+            _save(scope, [x for x in items if _kept(x)])
+    for entry, title in overdue:
+        _notify(entry, title)
+    return due, settled
+
+
+def _record_outcome(scope: Optional[str], reminder_id: Any, status: str) -> None:
+    with _LOCK:
+        items = _load(scope, to_write=True)
+        for r in items:
+            if r.get("id") == reminder_id and r.get("status") == "sending":
+                r["status"] = status
+                r["delivered_at"] = datetime.now().isoformat()
+                r.pop("sending_at", None)
+                _save(scope, items)
+                return
+
+
 def fire_due_reminders() -> int:
     """Scheduler-tick hook: deliver every due pending reminder across all scopes.
     Within GRACE_HOURS after fire_at the reminder is still delivered (backend may
     have been down); older ones are marked missed with an honest notification.
-    Never raises. Returns the number of state changes."""
+    Never raises. Returns the number of state changes.
+
+    One reminder of each account in turn, so an account with many behind a WhatsApp that does
+    not answer delays another account's by one of its sends, not by all. Named boundary: the
+    sends run on the caller's thread, the scheduler's, one after another."""
     changed = 0
     d = _dir()
     if not d.exists():
         return 0
-    for p in list(d.glob("*.json")):
-        scope = None if p.stem == "local" else p.stem
-        with _LOCK:
-            items = _load(scope)
-            dirty = False
-            for r in items:
-                if r.get("status") != "pending":
+    scopes = [None if p.stem == "local" else p.stem for p in d.glob("*.json")]
+    while scopes:
+        for scope in list(scopes):
+            try:
+                due, settled = _claim_due(scope)
+                changed += settled
+                if due is None:
+                    scopes.remove(scope)
                     continue
-                try:
-                    when = datetime.fromisoformat(str(r.get("fire_at")))
-                except Exception:
-                    r["status"] = "missed"
-                    dirty = True
-                    changed += 1
-                    continue
-                now = _now_like(when)
-                if when > now:
-                    continue
-                if now - when > timedelta(hours=GRACE_HOURS):
-                    r["status"] = "missed"
-                    try:
-                        from vaf.core.user_notifications import append_notification
-                        append_notification(r.get("user_scope_id"), kind="automation",
-                                            title="Reminder missed (backend was offline)",
-                                            status="error", summary=str(r.get("message") or "")[:500])
-                    except Exception:
-                        pass
-                else:
-                    r["status"] = _deliver(r)
-                    r["delivered_at"] = datetime.now().isoformat()
-                dirty = True
                 changed += 1
-            if dirty:
-                # Keep the file bounded: drop finished entries older than 7 days.
-                cutoff = datetime.now() - timedelta(days=7)
-                def _keep(x):
-                    if x.get("status") == "pending":
-                        return True
-                    try:
-                        return datetime.fromisoformat(str(x.get("created_at"))) > cutoff
-                    except Exception:
-                        return False
-                _save(scope, [x for x in items if _keep(x)])
+                _record_outcome(scope, due.get("id"), _deliver(due))
+            except Exception:
+                # A file that cannot be written now: nothing of it was sent without its mark.
+                if scope in scopes:
+                    scopes.remove(scope)
     return changed

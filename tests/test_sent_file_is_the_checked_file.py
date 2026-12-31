@@ -306,13 +306,27 @@ def test_a_thread_left_behind_brings_on_no_moment(accounts, world):  # noqa: F81
         _heartbeat_loop(stop=Once())
         agent_events.publish("anything")
     path = _pair(accounts, "f.txt")
-    world.plan["text"] = [_swap(accounts, PLACES["a folder above"].format("f.txt"))]
+    came = []
+    world.plan["text"] = [lambda: came.append(threading.current_thread())]
     thread = threading.Thread(target=beat, daemon=True)
     thread.start()
     thread.join(10)
-    assert world.plan and world.texts == []
+    assert world.plan and came == [] and world.texts == []
     LANES["main telegram"](world, path)
-    assert not world.plan and world.sent == [("f.txt", MINE.encode())]
+    assert not world.plan and len(came) == 1 and world.sent == [("f.txt", MINE.encode())]
+
+
+def test_every_swap_says_whether_the_file_is_open():
+    """Windows refuses the rename while VAF holds the file, so a test that swaps the folder skips
+    there, asks for the host, or does it before the file is opened ("judged"). MUTATION: `_swap` at
+    "text" in the test above, or no `_needs_open_files_to_move()` in the next one - red."""
+    import ast
+    with open(__file__, encoding="utf-8") as f:
+        tests = [n for n in ast.parse(f.read()).body if n.__class__ is ast.FunctionDef
+                 and n.name.startswith("test_") and "_swap(" in ast.unparse(n).split("\n", 1)[1]]
+    silent = [n.name for n in tests if not any(
+        said in ast.unparse(n) for said in ("_needs_open_files_to_move()", "os.name", "plan['judged']"))]
+    assert len(tests) >= 4 and silent == []
 
 
 @pytest.mark.parametrize("place", PLACES)

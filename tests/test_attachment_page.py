@@ -12,6 +12,7 @@ tests/test_attachment_page_web.py.
 import asyncio
 import base64
 import contextlib
+import json
 import os
 import tempfile
 import threading
@@ -453,6 +454,70 @@ def test_another_document_leaves_no_older_one_without_its_file(accounts, left, c
     assert "already open" in cloud.show()
 
 
+@pytest.mark.parametrize("name", ["report.docx", "book.xlsx"])
+def test_a_page_stored_under_an_office_name_is_saved_as_the_pdf_it_is(accounts, left, cloud, web,
+                                                                     converters, name):
+    """Older versions stored an Office file's `data` as the PDF made for the viewer, and its
+    `path` as a sentence. MEASURED BEFORE: that PDF was written as `.docx`, which no converter
+    opens. MUTATION: take the suffix of the name - red."""
+    page = _pdf("the page")
+    stored = left.store.load(SID)
+    stored.runtime_state["sidebar_documents"] = [
+        {"name": name, "content": "old", "path": web_server._NO_LOCAL_PATH,
+         "mimeType": "application/pdf", "data": base64.b64encode(page).decode()},
+        {"name": "real.docx", "content": "old", "path": web_server._NO_LOCAL_PATH,
+         "data": base64.b64encode(_docx_bytes()).decode()}]
+    left.store.save(stored)
+    assert "has been opened" in _another(accounts, cloud, "document_viewer")
+    old, real, _new = left.docs()
+    assert old["path"].endswith(".pdf") and old["name"] == name and "data" not in old
+    assert web.client.get("/api/file", params={"path": old["path"]}).content == page
+    assert real["path"].endswith(".docx") and _as_pdf(web, real["path"]).content == converters.pdf
+
+
+BOB = "cafe1234" + ALICE[8:]
+
+
+@pytest.mark.parametrize("tool", ["document_viewer", "cloud_storage"])
+def test_older_bytes_go_to_the_owner_of_the_chat(accounts, left, cloud, web, tool):
+    """Alice, an administrator, acts in Bob's chat. MUTATION: save for the account that acts -
+    red: Bob is refused his own file."""
+    stored = left.store.load(SID)
+    stored.metadata["user_scope_id"] = BOB
+    left.store.save(stored)
+    assert "has been opened" in _another(accounts, cloud, tool)
+    old = left.docs()[0]
+    assert Path(old["path"]).parent == accounts[1] / SID / "attachments"
+    web.who.update(username="bob", user_scope_id=BOB)
+    assert web.client.get("/api/file", params={"path": old["path"]}).content == b"OLD"
+
+
+@pytest.mark.parametrize("path", ["gone", "a folder"])
+def test_an_entry_whose_file_is_gone_keeps_its_bytes(accounts, left, cloud, path):
+    """Its `path` is a real one, but no file is there any more. MUTATION: trust an absolute
+    path without `isfile` - red (both); ask `exists` - red ("a folder")."""
+    was = accounts[0] / "was.pdf"
+    if path == "a folder":
+        was.mkdir()
+    stored = left.store.load(SID)
+    stored.runtime_state["sidebar_documents"][0]["path"] = str(was)
+    left.store.save(stored)
+    assert "has been opened" in _another(accounts, cloud, "document_viewer")
+    old = left.docs()[0]
+    assert old["path"] != str(was) and Path(old["path"]).read_bytes() == b"OLD"
+
+
+def test_the_only_copy_is_on_the_disk_before_the_chat_drops_it(accounts, left, cloud, monkeypatch):
+    """An upload does not wait for the disk. MUTATIONS: no `only_copy` - red; wait always -
+    red."""
+    real, waited = os.fsync, []
+    monkeypatch.setattr(os, "fsync", lambda fd: (waited.append(os.fstat(fd).st_size), real(fd)))
+    session_mod.save_chat_attachment(b"an upload", "a", ".pdf", SID, ALICE)
+    assert 9 not in waited
+    assert "has been opened" in _another(accounts, cloud, "document_viewer")
+    assert waited[0] == 3
+
+
 @pytest.mark.parametrize("why", ["disk full", "no folder", "dangerous", "not base64"])
 def test_bytes_that_cannot_be_saved_stay_in_the_chat(accounts, left, cloud, monkeypatch, why):
     """They are not sent again. MUTATIONS: drop them - red; let the error end the call - red
@@ -469,7 +534,7 @@ def test_bytes_that_cannot_be_saved_stay_in_the_chat(accounts, left, cloud, monk
         left.store.save(stored)
     else:
         monkeypatch.setattr(session_mod, "save_chat_attachment",
-                            full if why == "disk full" else lambda *a: None)
+                            full if why == "disk full" else lambda *a, **k: None)
     assert "has been opened" in _another(accounts, cloud, "document_viewer")
     old, _new = left.docs()
     assert (old["data"], old["path"]) == (data, LABEL)
@@ -503,7 +568,7 @@ def test_a_list_the_page_sends_keeps_the_older_bytes_too(accounts, web, monkeypa
         real = session_mod.save_chat_attachment
         monkeypatch.setattr(session_mod, "get_session_attachments_dir", lambda *a, **k: folder)
         monkeypatch.setattr(session_mod, "save_chat_attachment",
-                            lambda data, *a: None if fails and data == b"OLD" else real(data, *a))
+                            lambda data, *a, **k: None if fails and data == b"OLD" else real(data, *a, **k))
         given, = _reopened(ws)
         assert "data" not in given
         _set(ws, {"id": given["id"], "name": "Q1.pdf"}, {"name": "b.txt", "data": "Yg=="})
@@ -514,6 +579,92 @@ def test_a_list_the_page_sends_keeps_the_older_bytes_too(accounts, web, monkeypa
     else:
         assert "data" not in old and Path(old["path"]).read_bytes() == b"OLD"
     assert "kept" not in old and old["id"] == given["id"]
+
+
+@contextlib.contextmanager
+def _bob_and_an_older_list(monkeypatch, tmp_path, owner):
+    """Bob's socket as an administrator's, and a chat of `owner` whose list holds an older
+    version's bytes and a file; each account has a folder of its own."""
+    def folder(session_id, user_scope_id=None, create=True):
+        place = tmp_path / "of" / str(user_scope_id)
+        place.mkdir(parents=True, exist_ok=True)
+        return place
+    with _bob(monkeypatch, tmp_path) as (ws, server):
+        monkeypatch.setattr(session_mod, "get_session_attachments_dir", folder)
+        monkeypatch.setattr(server.manager, "get_connection_user_role", lambda _ws: "admin")
+        mine = folder(SID, SCOPE) / "mine.txt"
+        mine.write_bytes(b"mine")
+        stored = server.session_mgr.load(SID)
+        stored.metadata["user_scope_id"] = owner
+        stored.runtime_state = {"sidebar_documents": [
+            {"id": "a" * 32, "name": "Q1.pdf", "content": "old", "path": "Cloud (x): Q1.pdf",
+             "data": "T0xE"},
+            {"id": "b" * 32, "name": "mine.txt", "content": "mine", "path": str(mine)}]}
+        server.session_mgr.save(stored)
+        yield ws, server, lambda: {k: v for k, v in _all_files(tmp_path / "of").items()
+                                   if k != str(mine)}
+
+
+SENT = ({"id": "a" * 32, "name": "Q1.pdf"}, {"id": "b" * 32, "name": "mine.txt"},
+        {"name": "b.txt", "data": "Yg=="})
+
+
+def test_a_list_an_administrator_sends_leaves_the_bytes_with_the_owner(web, monkeypatch, tmp_path):
+    """MUTATION: save the older bytes for the account that sends - red."""
+    with _bob_and_an_older_list(monkeypatch, tmp_path, ALICE) as (ws, server, _files):
+        _set(ws, *SENT)
+        old = _stored(server)[0]
+    assert Path(old["path"]).parent.name == ALICE and Path(old["path"]).read_bytes() == b"OLD"
+
+
+@pytest.mark.parametrize("fails", ["the save", "after the save"])
+def test_a_list_that_could_not_be_stored_leaves_no_file(web, monkeypatch, tmp_path, fails):
+    """MEASURED BEFORE: the copies stayed, in no chat's list. The page is told what is so: the
+    document the chat had is as it was, the new one has no file. MUTATIONS, one each: no
+    removal - red; only the sender's folder - red; the answer names the removed files - red;
+    remove them also when the list was stored - red ("after the save")."""
+    with _bob_and_an_older_list(monkeypatch, tmp_path, ALICE) as (ws, server, files):
+        def refused(*args, **kwargs):
+            assert fails != "the save" or len(files()) == 2
+            raise OSError("disk full")
+        if fails == "the save":
+            monkeypatch.setattr(server.session_mgr, "save", refused)
+        else:
+            from vaf.core import log_helper
+            real = log_helper.log_attachment
+            monkeypatch.setattr(log_helper, "log_attachment", lambda event, **k: (
+                refused() if event == "SAVE_OK" else real(event, **k)))
+        old, mine, new = _set(ws, *SENT)
+        left_over = files()
+    assert mine["path"].endswith("mine.txt") and Path(mine["path"]).read_bytes() == b"mine"
+    if fails == "the save":
+        assert left_over == {}
+        assert (old["path"], old["data"], old["kept"]) == ("Cloud (x): Q1.pdf", "T0xE", True)
+        assert new["path"] == web_server._NO_LOCAL_PATH and new["data"] == "Yg=="
+    else:
+        assert {old["path"], new["path"]} == set(left_over)
+
+
+def test_a_message_whose_documents_could_not_be_stored_leaves_no_file(web, monkeypatch, tmp_path):
+    """The documents a message carries take their own way into the chat. MUTATION: no removal
+    there - red."""
+    with _bob_and_an_older_list(monkeypatch, tmp_path, ALICE) as (ws, server, files):
+        real, tried = server.session_mgr.save, []
+
+        def refused(chat, *args, **kwargs):
+            if files():
+                tried.append(len(files()))
+                raise OSError("disk full")
+            return real(chat, *args, **kwargs)
+        monkeypatch.setattr(server.session_mgr, "save", refused)
+        monkeypatch.setattr("vaf.core.task_queue.TaskQueue.add", lambda *a, **k: None)
+        ws.send_text(json.dumps({"type": "chat", "sessionId": SID, "content": "read it",
+                                 "sidebarDocuments": list(SENT)}))
+        for _ in range(200):
+            if tried and not files():
+                break
+            time.sleep(0.05)
+        assert tried[0] == 2 and files() == {}
 
 
 @pytest.mark.parametrize("why", ["no folder", "disk full"])

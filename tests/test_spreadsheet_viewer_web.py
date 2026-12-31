@@ -749,7 +749,8 @@ def test_the_ui_language_is_sent():
     assert re.search(r"\[filePath, sheet, firstRow, locale, reloadKey, attempt\]", src)
 
 
-def test_spreadsheet_path_requires_an_absolute_path():
+def test_spreadsheet_path_requires_the_absolute_path_of_a_workbook():
+    """MUTATION: ask the name - red: a PDF the server saved as one has a workbook's name."""
     got = _js("d.map(doc => x.spreadsheetPath(doc))", [
         {"name": "book.xlsx", "path": "/home/user/Documents/VAF_Projects/ab12cd34/s/attachments/1_book.xlsx"},
         {"name": "Book.XLSM", "path": "C:\\Users\\user\\Documents\\b.xlsm"},
@@ -757,9 +758,10 @@ def test_spreadsheet_path_requires_an_absolute_path():
         {"name": "book.xlsx", "path": "relative/book.xlsx"},
         {"name": "letter.docx", "path": "/home/user/letter.docx"},
         {"name": "book.xlsx"},
+        {"name": "book.xlsx", "path": "/home/user/1_book.pdf"},
     ])
     assert got[0].endswith("1_book.xlsx") and got[1].endswith("b.xlsm")
-    assert got[2:] == [None, None, None, None]
+    assert got[2:] == [None, None, None, None, None]
     assert _js("['a.xlsx', 'A.XLSM', 'a.xls', 'a.xlsx.txt', 'C:\\\\a\\\\b.xlsx'].map(x.isSpreadsheetFile)") == [
         True, True, False, False, True]
 

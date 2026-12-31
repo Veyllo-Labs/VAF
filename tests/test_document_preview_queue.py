@@ -21,6 +21,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -753,7 +754,9 @@ def _again(entries, stored):
     return asyncio.run(ws.process_files_to_sidebar_list(
         [{k: entry[k] for k in ("name", "data", "mimeType")} for entry in entries],
         session_id=SID, user_scope_id=SCOPE,
-        stored=[{k: v for k, v in entry.items() if k != "data"} for entry in stored]))
+        chat=SimpleNamespace(id=SID, metadata={"user_scope_id": SCOPE}, runtime_state={
+            "sidebar_documents": [{k: v for k, v in entry.items() if k != "data"}
+                                  for entry in stored]})))
 
 
 def _files(tmp_path):

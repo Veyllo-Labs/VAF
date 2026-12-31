@@ -292,8 +292,8 @@ def test_a_document_in_a_message_is_looked_up_in_the_chats_own_list(web, monkeyp
     import vaf.harness.web_server as server
     seen = []
 
-    async def _contents(docs, *, stored=(), **kwargs):
-        seen.append(stored)
+    async def _contents(docs, *, chat, **kwargs):
+        seen.append(server._stored_sidebar_documents(chat))
         return []
     monkeypatch.setattr(server, "process_files_to_sidebar_list", _contents)
     own = {"name": "a.docx", "content": "its text", "path": "/x/a.docx", "previewSha256": "0" * 64}
@@ -495,7 +495,8 @@ def panel(web, monkeypatch, tmp_path):
 
     converted, during, indexed = [], {}, []
 
-    async def _contents(docs, *, session_id=None, user_scope_id, notify=None, stored=()):
+    async def _contents(docs, *, session_id=None, user_scope_id, notify=None, chat=None):
+        stored = web.server._stored_sidebar_documents(chat)
         converted.append(session_id)
         out = []
         for doc in docs:

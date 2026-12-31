@@ -153,11 +153,12 @@ export function isSpreadsheetFile(path: string): boolean {
     return /\.(xlsx|xlsm)$/i.test(path || '');
 }
 
-/** The real path of an attached workbook, or null. The server marks an attachment it could
- *  not persist with a sentence instead of a path, which is not absolute. */
+/** The real path of an attached workbook, or null. By the path, not the name: the server saves
+ *  a PDF under a workbook's name as `.pdf`. It marks an attachment it could not persist with a
+ *  sentence instead of a path, which is not absolute. */
 export function spreadsheetPath(doc: { name?: string; path?: unknown }): string | null {
     const path = typeof doc.path === 'string' ? doc.path : '';
-    if (!isSpreadsheetFile(doc.name || '') && !isSpreadsheetFile(path)) return null;
+    if (!isSpreadsheetFile(path)) return null;
     return /^(\/|[A-Za-z]:[\\/])/.test(path) ? path : null;
 }
 

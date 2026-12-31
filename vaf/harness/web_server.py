@@ -8600,6 +8600,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # process_files_to_sidebar_list unless a payload entry actually has file data.
                         # Documents are already in the session from the earlier set_sidebar_documents WS call.
                         if sidebar_docs_payload:
+                            contents, _chat, _saved = [], None, False
                             try:
                                 has_data = any(doc.get("data") for doc in sidebar_docs_payload)
                                 if has_data:
@@ -8612,7 +8613,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                         sidebar_docs_payload, session_id=session_id,
                                         user_scope_id=user_scope_id,
                                         notify=_recording_notify(websocket.send_json, session_id),
-                                        stored=_stored_sidebar_documents(_chat))
+                                        chat=_chat)
                                     manager.record_live(session_id, {"type": "sidebar_documents_set"})
                                     if contents:
                                         _slim = [as_stored(doc) for doc in contents]
@@ -8622,6 +8623,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                             loaded.runtime_state = {}
                                         loaded.runtime_state["sidebar_documents"] = _slim
                                         session_mgr.save(loaded, sync_state=False)
+                                        _saved = True
                                         log("WebServer", f"Injected {len(contents)} sidebar doc(s) for session {session_id} before chat")
                                         if bool(Config.get("attachment_rag_enabled", False)):
                                             try:
@@ -8636,6 +8638,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 # else: no file data — session already has documents from set_sidebar_documents
                             except Exception as e:
                                 log("WebServer", f"sidebar_documents on chat failed: {e}")
+                                if not _saved:
+                                    _list_not_stored(contents, _chat, session_id, user_scope_id)
 
                         # Use TaskQueue for serialized execution
                         from vaf.core.task_queue import TaskQueue
@@ -8941,7 +8945,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     from vaf.core.log_helper import log_attachment
                     log_attachment("WS_RECEIVED", session=session_id, doc_count=len(documents),
                         doc_names=[d.get("name","?") for d in documents[:5]])
-                    contents = []
+                    contents, _first, _saved = [], None, False
                     try:
                         if not documents:
                             log_attachment("CLEAR_PATH", session=session_id)
@@ -8976,7 +8980,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             contents = await process_files_to_sidebar_list(
                                 documents, session_id=session_id, user_scope_id=user_scope_id,
                                 notify=_recording_notify(websocket.send_json, session_id),
-                                stored=_stored_sidebar_documents(_first))
+                                chat=_first)
                             # The preview is done either way: its place is no longer news.
                             manager.record_live(session_id, {"type": "sidebar_documents_set"})
                             log_attachment("PROCESS_DONE", session=session_id, results=len(contents),
@@ -8999,12 +9003,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             loaded, _reason = _sidebar_documents_chat(
                                 websocket, session_id, user_scope_id, had_file=_had_file)
                             if loaded is None:
-                                # Not the files of entries the chat already had: those are
-                                # not this attempt's.
-                                _kept = {d.get("path") for d in _stored_sidebar_documents(_first)}
-                                _discard_sidebar_uploads(
-                                    [c for c in contents if c.get("path") not in _kept],
-                                    session_id, user_scope_id)
+                                _list_not_stored(contents, _first, session_id, user_scope_id)
                                 await websocket.send_json(_refusal(_reason))
                                 continue
                             if not getattr(loaded, "runtime_state", None):
@@ -9025,6 +9024,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             ]
                             loaded.runtime_state["sidebar_documents"] = _slim
                             session_mgr.save(loaded, sync_state=False)
+                            _saved = True
                             log_attachment("SAVE_OK", session=session_id, docs=len(_slim),
                                 names=[d.get("name","?") for d in _slim])
                             if bool(Config.get("attachment_rag_enabled", False)):
@@ -9051,6 +9051,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 except Exception as e:
                                     log("WebServer", f"attachment clear failed (new session): {e}")
                         else:
+                            if not _saved:
+                                contents = _list_not_stored(contents, _first, session_id, user_scope_id)
                             if bool(Config.get("attachment_rag_enabled", False)):
                                 await _notify_attachment_index(manager, session_id, "attachment_indexing", count=len(contents))
                                 _spawn_attachment_index(manager, session_id, user_scope_id, contents)
@@ -9068,6 +9070,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Sending [] here would wipe the user's attached documents from
                         # the viewer even when file extraction succeeded but session save
                         # raised (e.g. stale corrupt JSON from before the atomic-write fix).
+                        # A list that was stored keeps its files, whatever failed after it.
+                        if not _saved:
+                            contents = _list_not_stored(contents, _first, session_id, user_scope_id)
                         await websocket.send_json({
                             "type": "sidebar_documents_set",
                             "contents": contents,
@@ -12516,6 +12521,30 @@ def _discard_sidebar_uploads(contents, session_id, user_scope_id) -> int:
 _NO_LOCAL_PATH = "Hochgeladen über Web-UI (kein lokaler Pfad)"
 
 
+def _list_not_stored(contents, chat, session_id, user_scope_id) -> list:
+    """The list `process_files_to_sidebar_list` made of `chat`'s documents and the sent ones,
+    after it could not be stored: the files saved for it are removed, a document the chat had is
+    again as the chat has it, and a new one says that it has no file.
+
+    A file the chat's own list names stays: it is not this attempt's. Files were saved for the
+    account that sent the list and, for bytes an older version kept in the chat, for the
+    chat's owner."""
+    before = {doc["id"]: doc for doc in _stored_sidebar_documents(chat)}
+    named = {doc.get("path") for doc in before.values()}
+    ours = [c for c in contents if c.get("path") not in named]
+    for scope in {user_scope_id, _chat_owner(chat)}:
+        _discard_sidebar_uploads(ours, session_id, scope)
+    result = []
+    for entry in contents:
+        path = entry.get("path")
+        if (path not in named and isinstance(path, str) and os.path.isabs(path)
+                and not os.path.exists(path)):
+            entry = ({**before[entry["id"]], "kept": True} if entry.get("id") in before
+                     else {**entry, "path": _NO_LOCAL_PATH})
+        result.append(entry)
+    return result
+
+
 def _stored_sidebar_documents(chat) -> list:
     """The attachments a chat has saved, each with its `id`, or none."""
     return with_ids((getattr(chat, "runtime_state", None) or {}).get("sidebar_documents"))
@@ -12530,19 +12559,19 @@ def _is_pdf_named_office(data: bytes, suffix: str) -> bool:
 
 
 async def process_files_to_sidebar_list(files: list, session_id: str = None,
-                                        *, user_scope_id, notify=None, stored=()) -> list:
+                                        *, user_scope_id, notify=None, chat=None) -> list:
     """
     Process uploaded files and return a list of {id, name, content, data?, mimeType?, path?} for sidebar_documents.
     Uses same Librarian extraction as process_uploaded_files.
     Passes through data (base64) and mimeType for PDF display.
 
-    A client sends the whole list again when it changes. `stored` is the chat's own list as
-    saved (`_stored_sidebar_documents`), handed over by a caller that opened the chat for this
-    account. An entry that names one of those documents (`attachment_list.match`: by `id`, or by
+    A client sends the whole list again when it changes. `chat` is the chat as saved, handed
+    over by a caller that opened it for this account. An entry that names one of those documents (`attachment_list.match`: by `id`, or by
     name when it has neither an id nor `data`) is answered with the stored fields and `kept`,
     without `data`: nothing is read, converted or saved again, and whatever else the client
     says about it is ignored. Only the bytes an older version stored in the chat itself are
-    saved as a file here (`attachments_on_disk`); when that fails the entry still has them. An entry that names a document the chat no longer has is left out.
+    saved as a file here, for the chat's owner (`attachments_on_disk`); when that fails the
+    entry still has them. An entry that names a document the chat no longer has is left out.
 
     A client that knows no ids sends each document again as it was answered. An Office file
     shown as the PDF made of it so comes back as that PDF under its Office name: an entry of
@@ -12596,16 +12625,14 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
         return (text or "").encode("utf-8", errors="replace").decode("utf-8")
 
     results = []
-    stored = with_ids(stored)
+    stored = _stored_sidebar_documents(chat)
     matches = match(files, stored)
     kept_ids = {m.kept["id"] for m in matches if m.kept is not None}
     renderings = [doc for doc in stored
                   if doc.get("previewSha256") and doc["id"] not in kept_ids]
     # Bytes an older version left in the chat become files; `data` stays where that failed.
-    on_disk, _written = await asyncio.to_thread(
-        attachments_on_disk, [m.kept for m in matches if m.kept is not None],
-        session_id, user_scope_id)
-    kept = iter(on_disk)
+    have = [m.kept for m in matches if m.kept is not None]
+    kept = iter((await asyncio.to_thread(attachments_on_disk, have, chat))[0] if have else ())
     for file_obj, meant in zip(files, matches):
         if meant.kept is not None:
             results.append({**next(kept), "kept": True})

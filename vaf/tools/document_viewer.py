@@ -183,7 +183,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
                 return f'Document "{name}" is already open in the Document Viewer (Anhänge).'
             # The bytes go to the chat's viewers once. The chat keeps the path, from which an
             # interface that opens it later loads the file (`GET /api/file`, `/as-pdf`).
-            others, written = attachments_on_disk(sidebar, session_id, user_scope_id)
+            others, written = attachments_on_disk(sidebar, session)
             session.runtime_state["sidebar_documents"] = [*others, as_stored(new_doc)]
             session_mgr.save(session, sync_state=False)
         except Exception as e:

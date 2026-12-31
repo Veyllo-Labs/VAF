@@ -3011,17 +3011,19 @@ MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
 
 
 def save_chat_attachment(data: bytes, name: str, suffix: str, session_id: Optional[str],
-                         user_scope_id: Optional[str]) -> Optional[str]:
+                         user_scope_id: Optional[str], *, only_copy: bool = False) -> Optional[str]:
     """Saves a file attached to a chat in its attachments folder and returns the path, or None
     when the chat has no usable folder (`get_session_attachments_dir`). ``name`` is without the
     ``suffix``; only plain characters of both reach the disk, and a time stamp with a random
     part makes the file a new one every time. A write that fails is raised and leaves no file.
+    ``only_copy`` waits until the bytes are on the disk itself: the caller drops its own then.
 
     The one writer of these files: chat pictures, attached documents, and a cloud file shown
     in the document viewer.
 
     NAMED BOUNDARY: not on the facade, like `chat_folder_for_write`: the folder layout is VAF's
     own. An application keeps its own folders and writes with ``vaf.open_for_write``."""
+    import os
     from vaf.core.path_jail import discard_written, open_for_write
     folder = get_session_attachments_dir(session_id, user_scope_id, create=True)
     if folder is None:
@@ -3034,21 +3036,26 @@ def save_chat_attachment(data: bytes, name: str, suffix: str, session_id: Option
         try:
             file.write(data)
             file.flush()
+            if only_copy:
+                os.fsync(file.fileno())
         except OSError:
             discard_written(path, file)
             raise
     return str(path)
 
 
-def attachments_on_disk(entries: List[Dict[str, Any]], session_id: Optional[str],
-                        user_scope_id: Optional[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """The entries of a chat's attachment list (`attachment_list.with_ids`) without the bytes
+def attachments_on_disk(entries: List[Dict[str, Any]],
+                        chat: Session) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """The entries of ``chat``'s attachment list (`attachment_list.with_ids`) without the bytes
     older versions kept in them, and the files written for that, which the caller removes when
     the list is not stored (`discard_attachments`).
 
     Such an entry can hold the only copy: the ``path`` of a cloud file was a label, and a file
     on this computer can be gone. Those bytes are saved with the chat first, and ``path`` names
-    the file. What cannot be saved, or is on the list of files known to be dangerous, stays in
+    the file. It goes to the account the chat belongs to, whoever acts in it: an administrator
+    can open a member's chat, and the member could not read a file in the administrator's
+    folder. A PDF is saved as one, whatever the entry is called: an Office file's bytes were
+    once stored as the PDF made for the viewer, under the Office name. What cannot be saved, or is on the list of files known to be dangerous, stays in
     the entry as it is."""
     import base64
     import logging
@@ -3062,9 +3069,10 @@ def attachments_on_disk(entries: List[Dict[str, Any]], session_id: Optional[str]
             name = str(entry.get("name") or "")
             try:
                 raw = base64.b64decode(data.split(",", 1)[-1], validate=True)
+                suffix = ".pdf" if raw.startswith(b"%PDF-") else Path(name).suffix or ".bin"
                 saved = None if refuse_known_bad(raw, filename=name, origin="web_chat") else (
-                    save_chat_attachment(raw, Path(name).stem, Path(name).suffix or ".bin",
-                                         session_id, user_scope_id))
+                    save_chat_attachment(raw, Path(name).stem, suffix, chat.id,
+                                         _owner_in({"metadata": chat.metadata}), only_copy=True))
             except (AttributeError, ValueError, PathEscape, OSError) as e:
                 logging.getLogger(__name__).warning("the file of an attachment stays in its chat: %s", e)
                 saved = None

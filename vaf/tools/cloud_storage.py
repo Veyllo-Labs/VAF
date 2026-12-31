@@ -762,7 +762,7 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
                                                        and d.get("path") == label)
                    for d in sidebar):
                 return f'Document "{meta.name}" is already open in the Document Viewer (Anhänge).'
-            others, written = attachments_on_disk(sidebar, session_id, user_scope_id)
+            others, written = attachments_on_disk(sidebar, session)
             saved = None
             try:
                 saved = save_chat_attachment(raw, Path(meta.name).stem, suffix, session_id,

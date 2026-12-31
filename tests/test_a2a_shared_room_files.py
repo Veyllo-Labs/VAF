@@ -194,7 +194,7 @@ def test_a_rooms_folder_stays_and_its_content_moves(rooms, home, who):
 
 
 def test_only_the_folder_of_a_room_that_is_here_stays(rooms, home, monkeypatch):
-    """MUTATION, one each - red: the name alone decides; the names compared with their case; a
+    """MUTATION, one each - red: the name alone decides; the name as given and not as the disk has it; the names compared with their case; a
     link counted as the folder; a room that cannot be read counted as none."""
     import vaf.core.a2a.room as room_mod
     room = _shared_room(rooms)
@@ -221,6 +221,15 @@ def test_only_the_folder_of_a_room_that_is_here_stays(rooms, home, monkeypatch):
     with monkeypatch.context() as mp:
         mp.setattr(room_mod.os.path, "samefile", lambda a, b: True)
         assert room_mod.is_room_folder(other_case) is True
+
+    # A short name is the folder the disk calls something else.
+    from vaf.core import path_jail
+    short = folder.parent / "ROOM-S~1"
+    short.mkdir()
+    with monkeypatch.context() as mp:
+        mp.setattr(path_jail, "real_folder", lambda path: str(folder))
+        mp.setattr(room_mod.os.path, "samefile", lambda a, b: True)
+        assert room_mod.is_room_folder(short) is True
 
     opened = []
     real = Room.open.__func__

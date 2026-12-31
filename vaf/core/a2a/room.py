@@ -3365,10 +3365,15 @@ def is_room_folder(path, *, base: Optional[Path] = None) -> bool:
 
     NAMED BOUNDARY: a folder ABOVE it (an account's, ``VAF_Projects``) is no room's folder. Only
     that account or an administrator can move one, to another disk for example."""
+    from vaf.core.path_jail import real_folder
     path = os.path.abspath(os.fspath(path))
     if os.path.islink(path) or not os.path.isdir(path):
         return False
-    name = os.path.basename(path).casefold()
+    try:
+        # As the disk spells it: on Windows a short name (``ROOM-A~1``) is the same folder.
+        name = os.path.basename(real_folder(path)).casefold()
+    except (OSError, ValueError):               # it cannot be opened, so the name as given
+        name = os.path.basename(path).casefold()
     try:
         for room_id in list_rooms(base):
             if room_id.casefold() == name:

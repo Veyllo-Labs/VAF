@@ -48,7 +48,7 @@ from vaf import (PathEscape, WriteRefused, contained_path, describe_error, open_
                  safe_entry_name)
 from vaf.core import path_jail as _path_jail
 from vaf.core.path_jail import (FolderMoved, JudgedWalk, open_folder, open_for_read,
-                                remove_below)
+                                place_for_write, remove_below)
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
 from typing import Any, Dict, NamedTuple, Optional, List
@@ -4995,7 +4995,12 @@ def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
     3. Only then does the disk count. Answering "not found" before "refused" told any account
        which files exist anywhere under the roots.
 
-    A save route passes ``must_exist=False``: it asks before it creates.
+    A save route passes ``must_exist=False``: it asks before it creates. With ``mode="write"``
+    the answer is the REAL path the file is written at (`path_jail.place_for_write`), judged once
+    more as that text; `write_if_revision` compares the folder it opens with it. Below
+    ``VAF_Projects`` the folder the caller named must be that folder, for an admin too: a link in
+    the place of an account's or a chat's folder answers 409 (`_WORKSPACE_IS_A_LINK`), and
+    nothing is written behind it.
 
     0. Before anything touches the disk: a network share or a device path is refused while it
        is still text (``is_remote_path``). On Windows resolving ``\\\\host\\share`` already
@@ -5025,7 +5030,30 @@ def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
             is_file = False
         if not is_file:
             raise HTTPException(status_code=404, detail="File not found")
+    if mode == "write":
+        from vaf.core.session import path_in_folder
+        target = _place_of_a_save(path_str, target)
+        if not _may_have_file(target, request, mode, path_in_folder):
+            raise HTTPException(status_code=403, detail="Access denied")
     return target
+
+
+def _place_of_a_save(spelled: str, target: Path) -> Path:
+    """The REAL path of ``target``, the judged path that ``spelled`` leads to; the last part of
+    `_allowed_file_path` for a write, which asks its rule about the answer again."""
+    from vaf.core.platform import Platform
+    from vaf.core.session import path_in_folder
+    try:
+        folder, name = place_for_write(target)
+        named = os.path.abspath(os.path.expanduser(spelled))
+        if (path_in_folder(named, Platform.documents_dir() / "VAF_Projects")
+                and place_for_write(named)[0] != folder):
+            raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
+    except WriteRefused:
+        raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {describe_error(e)}")
+    return Path(folder, name)
 
 
 def _request_scope(request) -> Optional[str]:
@@ -5535,6 +5563,8 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
         raise HTTPException(status_code=409, detail={
             "code": "conflict", "path": str(dest), "current_revision": conflict.current,
             "message": "The file changed on disk since it was opened."})
+    except (PathEscape, WriteRefused):
+        raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Failed to save file: {describe_error(e)}")
     return {"status": "ok", "path": str(dest), "revision": revision, "redirected": redirected}

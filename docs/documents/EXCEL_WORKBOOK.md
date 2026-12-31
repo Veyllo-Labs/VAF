@@ -1106,7 +1106,9 @@ language types as English, as `resolve_locale` renders it.
    `VAF_Projects/<chat>/attachments/`) is never written: the edit goes to the chat's copy,
    `<stem> (bearbeitet)<ext>` in the chat's workspace (`chat_attachment_workspace`,
    `workspace_copy_path`, the rule `edit_spreadsheet` follows too), announced with a chip; an
-   existing copy answers 409 `copy_exists`, and an attachment without its chat 400. Any other
+   existing copy answers 409 `copy_exists`, and an attachment without its chat 400. A workbook
+   behind a link in the place of an account's or a chat's folder, and a folder that is replaced
+   during the save, answer 409 with a sentence as the detail, and nothing is saved. Any other
    file is written through the editors' one save (`_save_editor_file`, the revision-safe
    write), to `edit_copy_path` beside it when the save loses something (`WorkbookEdit.lost`:
    shapes, slicers, threaded comments), and with `as_copy` to that copy too.
@@ -1803,10 +1805,12 @@ middle) and keeps its answer under 9,000 characters itself. Reading stays with `
    A copy or `save_as` target that exists is refused, naming it, before the edit runs.
 3. An own file whose save would lose something (`lost`) is written to its copy beside it,
    and the answer names what the in-place save would have lost.
-4. The write: the destination screened with the write rule, then
-   `write_if_revision(dest, data, base)`, atomic, with the revision that was read as `base`
-   for an in-place save (a file changed meanwhile is not written: "the file changed while
-   it was being edited; nothing was saved; call again") and None for a new file or a copy.
+4. The write: the destination as its real path (`place_for_write`: no link on the way; one in the
+   place of an account's or a chat's folder is refused) and that path screened with the write
+   rule, then `write_if_revision(dest, data, base)`, atomic and only into that folder, with the
+   revision that was read as `base` for an in-place save (a file changed meanwhile is not
+   written: "the file changed while it was being edited; nothing was saved; call again") and
+   None for a new file or a copy.
 5. `announce_file`: the chat chip, which opens the spreadsheet viewer and reloads a
    viewer showing that path.
 

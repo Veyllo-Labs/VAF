@@ -78,11 +78,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `VAF_Projects` is a link, no file is saved behind it, no new chat folder is made in it, and the
   answer says why. A workflow run has no project folder there, and a step that names a file without
   a full path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead;
-  those may be links. A file that `write_file` is given with its full path is not affected.
+  those may be links. This also holds for `write_file` with a full path and for saving in the web
+  editors.
 - The same holds for links you set up yourself below `VAF_Projects`: a project folder that is a link,
   and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
   or automation output any more, for administrators too. To save where such a link leads, name that
   folder by its own path.
+- `write_file` and `edit_file` keep the permissions of a file they change, for example the execute
+  bit of a script.
 - Word and PowerPoint files are read in a separate process with a memory and time limit, as Excel
   workbooks already are, and share their queue. A file that needs more is refused with the
   reason, and when the reader is busy you are asked to try again. Long Word documents and large
@@ -177,7 +180,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   format before 2007 now say so, and what helps. An Office file attached to a chat that cannot be
   opened shows the reason instead of a preview.
 - An image in a chat is checked against what the account may read each time it is read.
-- Files opened or downloaded in the web UI, the picture the image viewer describes and
+- Files opened, downloaded or saved in the web UI, the picture the image viewer describes and
   a research report opened in the Document Viewer are held to the account's own data. A report
   whose chat was deleted while it was written is not shown. The image viewer describes pictures
   up to 25 MB. A file in a folder that you may enter but not list is not found there; give the
@@ -200,6 +203,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   SSH and FTP open the file they checked. A file that changed in that moment is refused, and the
   answer says to try again. They also refuse a file in a folder that you may enter but not list;
   give the folder read permission to open it.
+- `write_file` and `edit_file` save into the folder they checked. If it is replaced in that moment,
+  nothing is saved and the answer says so. They need read permission for the folder too. Restart a
+  running VAF.
 - Moving and renaming files keeps to the same limits as reading and writing them: an account
   without administrator rights moves files only within its own folder and the shared folders of
   its rooms.

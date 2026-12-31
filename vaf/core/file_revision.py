@@ -15,7 +15,9 @@ revision it was edited from, and a file that is no longer at that revision is no
   as it is now and write only when they agree - atomically, keeping the file's mode (a
   document is not a secret, unlike the stores `secure_store` usually writes). `base=None`
   means "a new file": it is refused when one exists. Raises `RevisionConflict` with the
-  current revision otherwise.
+  current revision otherwise. `path` is the REAL path the caller judged
+  (`path_jail.place_for_write`), and both the comparison and the write keep to that folder: one
+  that was replaced meanwhile is refused (`PathEscape`, `WriteRefused`).
 - `edit_copy_path(path)`: `<name> (bearbeitet)<ext>`, the ONE copy a lossy editor save goes
   to instead of the original (the web server's office routes decide when; see
   `office_loss_report` there).
@@ -28,7 +30,9 @@ kept out by the lock: between the check and the rename there is a window of one 
 """
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -87,14 +91,28 @@ def _lock_for(path: Path) -> threading.Lock:
 
 def write_if_revision(path, data: bytes, base: Optional[str]) -> str:
     """Write `data` to `path` only while the file is still at `base` (None: no file yet).
-    Returns the new revision; raises RevisionConflict with the current one otherwise."""
-    from vaf.core.secure_store import atomic_write_bytes
-    target = Path(path)
-    with _lock_for(target):
-        current = revision_of(target)
+    Returns the new revision; raises RevisionConflict with the current one otherwise.
+
+    `path` is a REAL path (`path_jail.place_for_write`) that the caller judged by its own rule:
+    whether something may be written there is not asked again here. Missing folders are made.
+    `PathEscape` or `WriteRefused` when its folder is another one by now, or a link stands at
+    the name; ``OSError`` as it is."""
+    from vaf.core.path_jail import PathEscape, open_for_read, replace_below
+    raw = os.path.abspath(os.fspath(path))
+    folder, name = os.path.split(raw)
+    with _lock_for(Path(raw)):
+        try:
+            with open_for_read(raw, expect_folder=folder) as f:
+                current = digest_of_handle(f)[0]
+        except FileNotFoundError:
+            current = None
+        except PathEscape:
+            if os.path.isdir(raw) and not os.path.islink(raw):
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), raw) from None
+            raise
         if (base or None) != current:
             raise RevisionConflict(current)
-        atomic_write_bytes(target, data, keep_mode=True)
+        replace_below(folder, name, data, create=True, new_mode=0o644, judged=True)
     return hashlib.sha256(data).hexdigest()
 
 

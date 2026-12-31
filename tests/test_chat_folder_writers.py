@@ -1,20 +1,31 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Every tool that saves into the chat's folder saves only where that folder's name says.
+"""Every tool and editor that saves into the chat's folder saves only where its name says.
 
 One table of the tools, each called the way a run calls it, with the caller's own write jail.
 An ordinary folder takes the file. With a link in the place of the chat's or the account's
 folder nothing changes behind it, for a user and for an administrator, and the same holds for a
-folder that is replaced after the tool asked for it."""
+folder that is replaced after the tool asked for it. The second half is about a file that is put
+in place finished: `write_file`, `edit_file`, `edit_spreadsheet` and the web editors' saves."""
+import ast
+import asyncio
 import base64
+import hashlib
+import inspect
+import io
+import json
 import os
+import random
+import shutil
+import textwrap
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from fake_clock import only_on_thread
 from vaf.core import path_jail
 from vaf.core import session as session_mod
 from vaf.core.path_jail import PathEscape
@@ -248,13 +259,13 @@ def test_nothing_is_saved_behind_a_link(chat, monkeypatch, tool, role, at, missi
 
 
 # Lanes that judge the folder and then put a finished file in place by its path.
-BY_PATH = ("edit_spreadsheet", "write_file", "ssh")
+BY_PATH = ("ssh",)
 
 
 @pytest.mark.parametrize("tool", [t for t in WRITERS if t not in BY_PATH])
 def test_a_folder_replaced_after_the_question_takes_nothing(chat, monkeypatch, tool):
-    """An administrator's run, which no write jail bounds. MUTATION: no question about the own
-    folder in `open_for_write` - red."""
+    """An administrator's run, which no write jail bounds. MUTATION, one each - red: no question
+    about the own folder in `open_for_write`, or in `place_for_write` (write_file)."""
     real = session_mod.chat_output_dir
 
     def then_replaced(*args, **kwargs):
@@ -496,3 +507,547 @@ def test_a_folder_moved_while_it_is_looked_up_is_refused(chat, monkeypatch):
     with pytest.raises(path_jail.FolderMoved):
         path_jail.folder_below(path_jail.real_folder(chat.docs / "VAF_Projects"),
                                (chat.folder.parent.name, chat.folder.name))
+
+
+# -- a finished file put in place: write_file, edit_file, edit_spreadsheet, the editors' saves ----
+
+def _book():
+    openpyxl = pytest.importorskip("openpyxl")
+    wb, out = openpyxl.Workbook(), io.BytesIO()
+    wb.active["A1"] = 1
+    wb.save(out)
+    return out.getvalue()
+
+
+def _route(name, path, role, base, **more):
+    """The save route ``name`` called with a real request: "ok", or its status and detail."""
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    from vaf.harness import web_server as ws
+    body = dict(path=str(path), base_revision=base, **more)
+    raw, sent = json.dumps(body).encode(), []
+
+    async def receive():
+        sent.append(1)
+        return ({"type": "http.request", "body": raw, "more_body": False} if len(sent) == 1
+                else {"type": "http.disconnect"})
+    request = Request({"type": "http", "method": "POST", "path": f"/api/file/{name}", "headers": [
+        (b"content-type", b"application/json"), (b"content-length", str(len(raw)).encode())]},
+        receive)
+    request.state.user = {"user_id": "7", "username": "alice", "role": role,
+                          "user_scope_id": ALICE}
+    try:
+        if name == "save-xlsx":
+            answer = asyncio.run(ws.save_file_as_xlsx(request))
+        elif name == "save-docx-native":
+            answer = asyncio.run(ws.save_file_as_docx_native(
+                ws.FileSaveDocxNativeRequest(**body), request))
+        else:
+            route = ws.save_file if name == "save" else ws.save_file_as_pptx
+            answer = asyncio.run(route(ws.FileSaveRequest(**body), request))
+        assert answer["status"] == "ok"
+        return "ok"
+    except HTTPException as e:
+        return f"{e.status_code} {e.detail}"
+
+
+OPS = [{"op": "set_values", "start": "A1", "values": [[2]]}]
+
+
+def _put_by_write_file(path, role, base):
+    from vaf.tools.filesystem import WriteFileTool
+    return WriteFileTool().run(path=str(path), content="new", user_scope_id=ALICE, user_role=role)
+
+
+def _put_by_edit_file(path, role, base):
+    from vaf.tools.filesystem import EditFileTool
+    return EditFileTool().run(path=str(path), edits=[{"search": "old", "replace": "new"}],
+                              user_scope_id=ALICE, user_role=role)
+
+
+def _put_by_edit_spreadsheet(path, role, base):
+    from vaf.tools.spreadsheet import EditSpreadsheetTool
+    return EditSpreadsheetTool().run(path=str(path), operations=OPS, session_id="chat1",
+                                     user_scope_id=ALICE, user_role=role)
+
+
+def _put_by_route(name, **more):
+    return lambda path, role, base: _route(name, path, role, base, **more)
+
+
+# lane -> (the call, the file it changes)
+PUTS = {
+    "write_file": (_put_by_write_file, "t.txt"),
+    "edit_file": (_put_by_edit_file, "t.txt"),
+    "edit_spreadsheet": (_put_by_edit_spreadsheet, "t.xlsx"),
+    "save": (_put_by_route("save", content="new"), "t.txt"),
+    "save-xlsx": (_put_by_route("save-xlsx", operations=OPS), "t.xlsx"),
+}
+
+
+@pytest.fixture
+def files(chat, monkeypatch):
+    """The same text and workbook in the chat's folder and in the one a link leads to, so no
+    comparison of the content can stand in for the one of the folder."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
+    monkeypatch.setattr("vaf.core.memory_admission.host_mem_available_mb", lambda: 64_000)
+    chat.folder.mkdir()
+    for folder in (chat.folder, chat.other):
+        (folder / "t.txt").write_bytes(b"old")
+        (folder / "t.xlsx").write_bytes(_book())
+    return chat
+
+
+def _call(lane, path, role="user"):
+    base = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    return PUTS[lane][0](path, role, base)
+
+
+def _said_saved(said):
+    return said.startswith(("ok", "File written", "Edited", "Saved"))
+
+
+@pytest.mark.parametrize("lane", PUTS)
+def test_a_finished_file_replaces_the_old_one(files, lane):
+    path = files.folder / PUTS[lane][1]
+    old, names = path.read_bytes(), sorted(p.name for p in files.folder.iterdir())
+    said = _call(lane, path)
+    assert _said_saved(said) and path.read_bytes() != old, said
+    assert sorted(p.name for p in files.folder.iterdir()) == names
+
+
+@pytest.mark.parametrize("when", ["named", "judged", "last"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("lane", PUTS)
+def test_a_folder_replaced_before_the_file_is_put_in_place(files, monkeypatch, lane, role, when):
+    """The chat's folder becomes a link: right after the place was named, after it was judged, or
+    when the finished file waits under its temporary name. Nothing behind the link changes.
+
+    MUTATION, one each - red: `replace_below` puts by path; no second `folder_below` in it;
+    `write_if_revision` on `atomic_write_bytes`; by path in
+    `WriteFileTool._put`."""
+    from vaf.core import file_revision
+    from vaf.harness import web_server
+    from vaf.tools import filesystem
+    names, before = {p.name for p in files.folder.iterdir()}, {}
+
+    def swap():
+        if files.folder.is_symlink():
+            return
+        for path in files.folder.iterdir():        # a file under the temporary name there too
+            if path.name not in names:
+                (files.other / path.name).write_bytes(b"theirs")
+        files.folder.rename(files.folder.with_name("moved"))
+        _link(files.folder, files.other)
+        before.update(_tree(files.other))
+
+    def around(real, first):
+        def wrapped(*args, **kwargs):
+            waiting = when != "last" or (
+                files.folder.is_dir() and {p.name for p in files.folder.iterdir()} - names)
+            if first and waiting:
+                swap()
+            answer = real(*args, **kwargs)
+            if not first:
+                swap()
+            return answer
+        return wrapped
+    if when == "named":
+        named = around(path_jail.place_for_write, False)
+        for module in (path_jail, filesystem, web_server):
+            monkeypatch.setattr(module, "place_for_write", named)
+    elif when == "judged":
+        monkeypatch.setattr(filesystem, "replace_below", around(path_jail.replace_below, True))
+        monkeypatch.setattr(file_revision, "write_if_revision",
+                            around(file_revision.write_if_revision, True))
+    else:
+        monkeypatch.setattr(path_jail, "folder_below", around(path_jail.folder_below, True))
+        monkeypatch.setattr(os, "replace", around(os.replace, True))
+    said = _call(lane, files.folder / PUTS[lane][1], role)
+    assert files.folder.is_symlink(), said
+    assert _tree(files.other) == before, said
+    assert _said_saved(said) == (when == "last" and path_jail._DIR_FD), said
+    assert "cafe1234" not in said
+
+
+def test_edit_file_reads_the_file_that_was_judged(files, monkeypatch):
+    """The folder is replaced right before the read; a search that is not found answers with
+    text of the file. MUTATION: ``open(res)`` in `EditFileTool.run` - red."""
+    from vaf.tools.filesystem import EditFileTool
+    path = files.folder / "t.txt"
+    (files.other / "t.txt").write_bytes(b"theirs alone")
+    real = os.path.isfile
+
+    def then_replaced(asked):
+        answer = real(asked)
+        if str(asked) == str(path) and not files.folder.is_symlink():
+            files.folder.rename(files.folder.with_name("moved"))
+            _link(files.folder, files.other)
+        return answer
+    monkeypatch.setattr(os.path, "isfile", then_replaced)
+    said = EditFileTool().run(path=str(path), edits=[{"search": "nowhere", "replace": "x"}],
+                              user_scope_id=ALICE, user_role="user")
+    assert files.folder.is_symlink() and "theirs alone" not in said, said
+
+
+def test_a_workbook_goes_into_the_folder_that_was_answered(files, monkeypatch):
+    """The chat's folder is replaced right after the tool was told it. An administrator's run.
+    MUTATION: the workspace by ``os.path.realpath`` in `EditSpreadsheetTool.run` - red."""
+    real, before = session_mod.resolve_agent_output_dir, _tree(files.other)
+
+    def then_replaced(*args, **kwargs):
+        folder = real(*args, **kwargs)
+        files.folder.rename(files.folder.with_name("moved"))
+        _link(files.folder, files.other)
+        return folder
+    monkeypatch.setattr(session_mod, "resolve_agent_output_dir", then_replaced)
+    said = _put_by_edit_spreadsheet("t.xlsx", "admin", None)
+    assert files.folder.is_symlink() and _tree(files.other) == before
+    assert "is a link" in said and "Nothing was saved" in said, said
+
+
+def test_a_workbook_behind_a_link_is_refused_without_a_path(files):
+    """MUTATION: no answer for `WriteRefused` in `EditSpreadsheetTool.run`, or its text - red."""
+    project, before = files.folder.with_name("project"), _tree(files.other)
+    _link(project, files.other)
+    said = _put_by_edit_spreadsheet(project / "new.xlsx", "admin", None)
+    assert said.startswith("Error: ") and "ordinary folder" in said, said
+    assert str(files.docs) not in said and _tree(files.other) == before
+
+
+def test_replace_below_takes_only_a_real_path(chat):
+    """MUTATION: no ``expect_folder`` for the folder in `replace_below` - red."""
+    _link(chat.folder, chat.other)
+    before = _tree(chat.other)
+    with pytest.raises(PathEscape):
+        path_jail.replace_below(chat.folder, "n.txt", b"new")
+    assert _tree(chat.other) == before
+
+
+STANDING = {**{k: v[0] for k, v in PUTS.items() if k in ("write_file", "save", "save-xlsx")},
+            "save-docx-native": _put_by_route("save-docx-native", document={}),
+            "save-pptx": _put_by_route("save-pptx", content="<h2>a</h2>")}
+
+
+@pytest.mark.parametrize("below", ["", "new/deeper"], ids=["there", "missing"])
+@pytest.mark.parametrize("at", ["chat", "account"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("lane", STANDING)
+def test_no_save_behind_a_link_named_by_its_full_path(chat, lane, role, at, below):
+    """MUTATION, one each - red: no comparison with the spelled path in `_place_of_a_save`;
+    `real_folder` instead of `own_folder_for_write` in `place_for_write`; the missing folders by
+    ``os.makedirs`` in `WriteFileTool._put`."""
+    from vaf.harness.web_server import _WORKSPACE_IS_A_LINK
+    link, target = ((chat.folder, chat.other) if at == "chat"
+                    else (chat.folder.parent, chat.other.parent))
+    if at == "account":
+        link.rmdir()
+    _link(link, target)
+    suffix = {"save-xlsx": "xlsx", "save-docx-native": "docx", "save-pptx": "pptx"}.get(lane, "txt")
+    path = chat.folder / below / f"n.{suffix}"
+    before = _tree(chat.docs / "VAF_Projects")
+    said = STANDING[lane](path, role, None)
+    if lane == "write_file":
+        assert ("outside your own data" in said if role == "user"
+                else said.startswith("❌ ") and "Replace it with an ordinary folder" in said), said
+    else:
+        assert said == ("403 Access denied" if role == "user" else f"409 {_WORKSPACE_IS_A_LINK}")
+    assert _tree(chat.docs / "VAF_Projects") == before
+
+
+@pytest.mark.parametrize("lane", ["write_file", "save"])
+@pytest.mark.parametrize("case", ["VAF_Projects", "Documents", "home", "a missing folder",
+                                  "a file in the same folder", "a file outside VAF_Projects",
+                                  "a folder link outside VAF_Projects"])
+def test_what_is_still_saved(chat, tmp_path, monkeypatch, case, lane):
+    """MUTATION, one each - red: refuse every folder that differs from its spelling in
+    `_place_of_a_save`; no ``create`` in `write_if_revision` and in `WriteFileTool._put`."""
+    chat.folder.mkdir()
+    path = lands = chat.folder / "n.txt"
+    role = "admin" if "outside" in case else "user"
+    linked = {"VAF_Projects": chat.docs / "VAF_Projects", "Documents": chat.docs,
+              "home": chat.docs.parent}.get(case)
+    if linked:
+        # The web file routes serve what lies in Documents, wherever Documents is.
+        disk = (chat.docs if case == "VAF_Projects" else tmp_path) / "disk"
+        linked.rename(disk)
+        _link(linked, disk)
+        lands = disk / path.relative_to(linked)
+    elif case == "a missing folder":
+        path = lands = chat.folder / "new" / "deeper" / "n.txt"
+    elif case == "a folder link outside VAF_Projects":
+        (chat.docs / "site").mkdir()
+        _link(chat.docs / "linked", chat.docs / "site")
+        path, lands = chat.docs / "linked" / "n.txt", chat.docs / "site" / "n.txt"
+    else:
+        lands = (chat.folder if "same" in case else chat.docs / "site") / "kept.txt"
+        lands.parent.mkdir(exist_ok=True)
+        lands.write_bytes(b"old")
+        path = (chat.folder if "same" in case else chat.docs) / "alias.txt"
+        _link(path, lands)
+        if lane == "write_file":            # it puts a file in the link's place, as ever
+            lands = path
+    said = _call(lane, path, role)
+    assert _said_saved(said) and lands.read_bytes() == b"new", said
+
+
+def test_an_administrator_saves_into_the_data_directory(chat):
+    """MUTATION: no ``judged`` in `write_if_revision` - red."""
+    from vaf.core.platform import Platform
+    path = Platform.data_dir() / "notes.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        assert _call("save", path, "admin") == "ok" and path.read_bytes() == b"new"
+        assert "Access denied" in _call("write_file", path, "admin")
+        assert _call("save", path, "user").startswith("403")
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def test_a_folder_at_the_name_is_not_called_a_link(chat):
+    """MUTATION: no `IsADirectoryError` in `write_if_revision` - red."""
+    (chat.folder / "n.txt").mkdir(parents=True)
+    from vaf.core.file_revision import write_if_revision
+    with pytest.raises(IsADirectoryError):
+        write_if_revision(chat.folder / "n.txt", b"new", None)
+
+
+@pytest.mark.parametrize("fails", ["", "write", "replace"])
+@pytest.mark.parametrize("lane", ["write_file", "save"])
+def test_a_neighbour_and_the_folder_stay_as_they_are(chat, monkeypatch, lane, fails):
+    """MUTATION, one each - red: ``<name>.tmp`` as the temporary name; the temporary file kept on
+    a failure."""
+    chat.folder.mkdir()
+    (chat.folder / "plan").write_bytes(b"old")
+    (chat.folder / "plan.tmp").write_bytes(b"mine")
+
+    def refused(*_a, **_k):
+        raise OSError(28, "No space left on device")
+    if fails:
+        monkeypatch.setattr(path_jail.os, "fsync" if fails == "write" else "replace", refused)
+    said = _call(lane, chat.folder / "plan")
+    assert _said_saved(said) is not bool(fails), said
+    assert _tree(chat.folder) == {"plan": b"old" if fails else b"new", "plan.tmp": b"mine"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file permissions")
+@pytest.mark.parametrize("lane, new", [("write_file", 0o600), ("save", 0o644)])
+@pytest.mark.parametrize("old", [None, 0o600, 0o640, 0o755])
+def test_a_file_keeps_its_permissions(chat, monkeypatch, lane, new, old):
+    """MUTATION, one each - red: no ``new_mode`` in either caller; the temporary file made with
+    0666."""
+    chat.folder.mkdir()
+    path, seen, real = chat.folder / "n.sh", [], os.fsync
+    if old is not None:
+        path.write_bytes(b"old")
+        path.chmod(old)
+
+    def look(fd):
+        seen.append(os.fstat(fd).st_mode & 0o777)
+        return real(fd)
+    monkeypatch.setattr(path_jail.os, "fsync", look)
+    umask = os.umask(0)
+    try:
+        assert _said_saved(_call(lane, path))
+    finally:
+        os.umask(umask)
+    assert path.stat().st_mode & 0o777 == (new if old is None else old)
+    assert seen == [0o600]
+
+
+def test_replace_below_asks_about_the_final_name(chat):
+    """MUTATION: no `_protected` in `replace_below` - red."""
+    home = chat.docs.parent
+    with pytest.raises(path_jail.WriteRefused, match="configuration"):
+        path_jail.replace_below(home, ".bashrc", b"x")
+    assert not (home / ".bashrc").exists()
+    path_jail.replace_below(home, ".bashrc", b"x", judged=True)
+    path_jail.replace_below(home, "plain", b"x")
+    assert sorted(p.name for p in home.iterdir() if p.is_file()) == [".bashrc", "plain"]
+
+
+@pytest.mark.parametrize("edit", [{"search": "old", "replace": "new"},
+                                  {"search": "olld", "replace": "new"}], ids=["edit", "rewrite"])
+@pytest.mark.parametrize("answer", ["Access denied: outside your own data", "❌ Not saved: x"])
+def test_edit_file_passes_a_refused_write_on(chat, monkeypatch, answer, edit):
+    """MUTATION: only a refusal that opens with a cross or "Error" counts, at either of the two
+    writes - red."""
+    from vaf.tools import filesystem
+    chat.folder.mkdir()
+    (chat.folder / "t.txt").write_bytes(b"old")
+    monkeypatch.setattr(filesystem.WriteFileTool, "run", lambda self, **_k: answer)
+    assert filesystem.EditFileTool().run(path=str(chat.folder / "t.txt"), edits=[edit]) == answer
+
+
+@pytest.mark.parametrize("swapped", [False, True], ids=["stays", "replaced"])
+def test_windows_tries_again_and_asks_for_the_folder_each_time(tmp_path, monkeypatch, swapped):
+    """Another program holds the file for two attempts. MUTATION, one each - red: no
+    `_retry_sharing_violation`; the folder asked for once, before the attempts."""
+    from vaf.core import secure_store
+    monkeypatch.setattr(path_jail, "_DIR_FD", False)
+    monkeypatch.setattr(secure_store, "_on_windows", lambda: True)
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    chat = _chat(tmp_path, monkeypatch)
+    chat.folder.mkdir()
+    for folder in (chat.folder, chat.other):
+        (folder / "n.txt").write_bytes(b"old")
+    real, tried, before = os.replace, [], {}
+
+    def held(src, dst, **kwargs):
+        tried.append(src)
+        if len(tried) < 3:
+            if swapped and len(tried) == 2:
+                (chat.other / os.path.basename(src)).write_bytes(b"theirs")
+                chat.folder.rename(chat.folder.with_name("moved"))
+                _link(chat.folder, chat.other)
+                before.update(_tree(chat.other))
+            raise PermissionError(13, "in use")
+        return real(src, dst, **kwargs)
+    monkeypatch.setattr(path_jail.os, "replace", held)
+    if swapped:
+        with pytest.raises(PathEscape):
+            path_jail.replace_below(chat.folder, "n.txt", b"new", new_mode=0o600)
+        assert len(tried) == 2 and _tree(chat.other) == before
+    else:
+        path_jail.replace_below(chat.folder, "n.txt", b"new", new_mode=0o600)
+        assert len(tried) == 3 and _tree(chat.folder) == {"n.txt": b"new"}
+
+
+def test_windows_names_are_held_to_windows_rules(chat, monkeypatch):
+    """A drive or a backslash in a name leads elsewhere there and is a name like any other on the
+    other systems. MUTATION: one of the two rules for every system - red."""
+    from vaf.core import secure_store
+    chat.folder.mkdir()
+    if os.name != "nt":
+        for name in ("A: Plan.md", "a\\b.md"):
+            assert _said_saved(_call("write_file", chat.folder / name))
+            assert (chat.folder / name).read_bytes() == b"new"
+    before = _tree(chat.folder)
+    monkeypatch.setattr(secure_store, "_on_windows", lambda: True)
+    for name in ("A:x.md", "a\\c.md"):
+        with pytest.raises(PathEscape):
+            path_jail.replace_below(chat.folder, name, b"new")
+    assert _tree(chat.folder) == before
+
+
+def test_the_place_is_spelled_as_the_disk_spells_it(chat, monkeypatch):
+    """On macOS the kernel names a folder as the disk does, ``os.path.realpath`` as it was typed.
+    The route judges and returns the disk's spelling. MUTATION: ``os.path.realpath`` in
+    `place_for_write` - red."""
+    from vaf.harness import web_server as ws
+    typed, disk = chat.docs / "site", chat.docs / "SITE"
+    typed.mkdir()
+    real = path_jail.real_folder
+    monkeypatch.setattr(path_jail, "real_folder", lambda p: (
+        str(disk) if str(p) == str(typed) else real(p)))
+    judged, may = [], ws._may_have_file
+    monkeypatch.setattr(ws, "_may_have_file", lambda target, *a, **k: (
+        judged.append(str(target)), may(target, *a, **k))[1])
+    request = SimpleNamespace(state=SimpleNamespace(user={
+        "user_id": "7", "username": "alice", "role": "admin", "user_scope_id": ALICE}))
+    try:
+        found = ws._allowed_file_path(str(typed / "a.txt"), request, mode="write",
+                                      must_exist=False)
+    except ws.HTTPException as e:       # a volume that keeps the two spellings apart
+        found = e.status_code
+    assert judged[-1] == str(disk / "a.txt")
+    assert found in (disk / "a.txt", 403)
+
+
+@pytest.mark.parametrize("documents", [True, False], ids=["there", "refused too"])
+def test_a_desktop_that_takes_no_files_gives_way_to_documents(chat, monkeypatch, documents):
+    """MUTATION: no second `_put` in `WriteFileTool.run` - red."""
+    from vaf.tools import filesystem
+    desktop, real = chat.docs.with_name("Desktop"), path_jail.replace_below
+    desktop.mkdir()
+
+    def refused(folder, *args, **kwargs):
+        if Path(folder) == desktop or not documents:
+            raise PermissionError(13, "Permission denied")
+        return real(folder, *args, **kwargs)
+    monkeypatch.setattr(filesystem, "replace_below", refused)
+    said = _put_by_write_file(desktop / "n.txt", "admin", None)
+    assert ("saved to Documents instead" in said) is documents, said
+    assert documents or said.startswith("❌ ")
+    assert (chat.docs / "n.txt").exists() is documents and not list(desktop.iterdir())
+
+
+@pytest.mark.parametrize("output", [".vaf/output", "Documents/.git/output"])
+def test_the_folder_a_loose_file_goes_to_is_judged(chat, monkeypatch, output):
+    """The output folder lies in VAF's own state when no other can be made. MUTATION: no
+    `is_safe_path` in `WriteFileTool._put` - red."""
+    from vaf.core.platform import Platform
+    state = chat.docs.parent / output
+    monkeypatch.setattr(Platform, "get_vaf_output_dir", staticmethod(lambda: state))
+    said = _put_by_write_file(chat.docs.parent / "project" / "n.txt", "admin", None)
+    assert said.startswith("❌ ") and not state.exists(), said
+
+
+def test_write_file_touches_the_disk_through_one_function():
+    """MUTATION: ``os.remove`` of the old file back in `WriteFileTool.run` - red."""
+    from vaf.tools.filesystem import WriteFileTool
+    tree = ast.parse(textwrap.dedent(inspect.getsource(WriteFileTool)))
+    called = {getattr(n.func, "id", getattr(n.func, "attr", ""))
+              for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert "replace_below" in called
+    assert not called & {"mkstemp", "move", "remove", "unlink", "makedirs", "mkdir", "rename",
+                         "open", "fdopen", "write_bytes", "write_text"}
+
+
+def _random_place(rnd, root):
+    """A tree of folders and links below ``root`` and one path into it, never out of it."""
+    folders = [root]
+    for number in range(rnd.randint(2, 7)):
+        folder = rnd.choice(folders) / f"d{number}"
+        folder.mkdir()
+        folders.append(folder)
+    for number in range(rnd.randint(0, 5)):
+        link = rnd.choice(folders) / f"l{number}"
+        _link(link, rnd.choice(folders + [root / "gone", link]))
+    names = ["..", ".", "", "new", *(f"d{n}" for n in range(7)), *(f"l{n}" for n in range(5))]
+    while True:
+        parts = [rnd.choice(names) for _ in range(rnd.randint(1, 6))]
+        path = "/".join([str(rnd.choice(folders)), *parts, "file.txt"])
+        if Path(os.path.abspath(path)).is_relative_to(root):
+            return path
+
+
+def _fuzz_places(base, cases, seed):
+    """``(accepted, mismatches)``: an accepted write is exactly where ``os.path.realpath`` of the
+    folder says, and nothing else in the tree changes; a refused one changes nothing, and a folder
+    that is there is not refused."""
+    rnd, accepted, wrong, last = random.Random(seed), 0, [], None
+    for case in range(cases):
+        if last is not None:
+            shutil.rmtree(last)             # thousands of trees would use up the volume's inodes
+        root = Path(os.path.realpath(base)) / f"c{case}" / "w"
+        root.mkdir(parents=True)
+        last = root.parent
+        path = _random_place(rnd, root)
+        lexical = os.path.abspath(path)
+        lands = os.path.join(os.path.realpath(os.path.dirname(lexical)), "file.txt")
+        before = _tree(root.parent)
+        try:
+            folder, name = path_jail.place_for_write(path)
+            path_jail.replace_below(folder, name, b"new", create=True, new_mode=0o600)
+        except (OSError, PathEscape):
+            if _tree(root.parent) != before:
+                wrong.append((case, "a refusal changed the tree", path))
+            if os.path.isdir(os.path.dirname(lands)):
+                wrong.append((case, "a folder that is there was refused", path))
+            continue
+        accepted += 1
+        after = _tree(root.parent)
+        added = {root.parent / k for k in after.keys() - before.keys()}
+        ways = {Path(lands), *Path(lands).parents}
+        if (os.path.join(folder, name) != lands or Path(lands).read_bytes() != b"new"
+                or not added <= ways or any(after[k] != v for k, v in before.items())):
+            wrong.append((case, "another place", path))
+    return accepted, wrong
+
+
+def test_the_place_is_where_the_disk_says(chat, tmp_path):
+    """300 seeded trees, against ``os.path.realpath``. MUTATION: the folder as it is typed in
+    `place_for_write` - red."""
+    accepted, wrong = _fuzz_places(tmp_path / "fuzz", 300, 927)
+    assert wrong == [] and accepted > 100

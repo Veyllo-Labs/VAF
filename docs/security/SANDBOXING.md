@@ -549,9 +549,16 @@ its file: the account's folder, the chat's and the added one have to be ordinary
 (`folder_below`), and the open is held to that answer (`expect_folder`). Where one of them is a
 link nothing is saved, and the caller is told so where the writer has an answer. `VAF_Projects`
 itself, and the folders above it, may be links, and so may a folder somebody made inside the chat's folder that an upload
-names, as long as it leads to a place in the chat's folder. The folder's display label is written
-beside its place and then put there, both in the folder that was judged (`replace_below` in
-`vaf/core/path_jail.py`). An exported sandbox file is copied into
+names, as long as it leads to a place in the chat's folder. A file that is put
+in place finished, so that a reader finds the old content or the new one and never a part, is
+written under a temporary name of its own beside its place and then put there, both in the folder
+that was judged (`replace_below` in `vaf/core/path_jail.py`). That is how `write_file`,
+`edit_file`, `edit_spreadsheet`, the web editors' saves and the folder's display label work. The
+folder is named without a link first (`place_for_write`), that text is judged, and the folder that
+is opened is compared with it. This holds for a full path and for administrators too. A file that
+is replaced keeps its permissions; a new one from `write_file` is only for the user VAF runs as
+(0600), one from an editor is an ordinary document (0644). `edit_file` also reads the file
+that was judged. An exported sandbox file is copied into
 a private temporary folder first, so it needs its size free there as well.
 
 A guard test (`tests/test_writes_do_not_follow_links.py`) refuses a new raw write in `vaf/tools`,
@@ -579,17 +586,16 @@ open, but a link or junction swapped in between is followed for that one open (a
 creates in VAF's state is removed again only while the link is still in place at the second
 check; that check resolves the path, so a link into VAF's state removed before it lets the
 write land there, unrefused; and the removal is best effort, so a failed one leaves an empty
-file in VAF's state while the write is still refused). `write_file` and `edit_file` write a temporary file
-beside the target and rename it into place; the rename resolves the folder again, so a folder
-swapped for a link between the check and the rename carries the file with it. That takes a
-process racing the write from inside a mounted folder. A Word export is no longer replaced
-atomically: it is built and checked in memory, so every failure before the first byte leaves
+file in VAF's state while the write is still refused). A file that is put in place finished
+(`replace_below`) has its folder judged there before the write and again right before every
+attempt to put it in place, so what is swapped in between those two is not seen. A Word export
+is no longer replaced atomically: it is built and checked in memory, so every failure before the first byte leaves
 the old file alone, but a failed write on a full disk can leave a partial file. A hard link is not seen, but a sandbox
 environment cannot make one to a file outside its mount, and a mount that holds VAF's state is
 refused. When neither `Documents/VAF` nor `Downloads/VAF` can be created,
 `Platform.get_vaf_output_dir()` falls back to `~/.vaf/output`, inside VAF's own state. Its one
-writer, `write_file`'s reroute of a new folder at the top of the home folder, then puts the
-file there without asking again; VAF neither loads nor runs anything from that folder.
+writer, `write_file`'s reroute of a new folder at the top of the home folder, judges the new place
+like any other and refuses it.
 
 **Named boundary: `create_agent_tool`.** It is `admin_only`, refused on messaging channels
 (from the Veyllo App only after the admin's tap on a card on their device),
@@ -686,12 +692,10 @@ rule off exactly there.
 **Named boundaries.**
 - `open_for_write` asks `is_host_config` beside `is_vaf_state`, for the path as given and
   for the real path of the folder it opened, so a folder swapped for a link into the home
-  directory's configuration before the open is refused. `write_file` and `edit_file` do not
-  open through it: they write a temporary file beside the target and rename it into place,
-  and a folder swapped for a link between the check and the rename carries the rename with
-  it. That is the same window described for VAF's own state in "File tools and VAF's own
-  state"; it needs a process running at the same moment that can change the folder (a
-  sandbox environment's code in its mounted project).
+  directory's configuration before the open is refused. `write_file` and `edit_file` put a
+  finished file in place with `replace_below`, which asks the same about the final name and
+  keeps to the folder that was judged. What is left on Windows is described in "File tools and
+  VAF's own state".
 - The code-running tools (`host_bash`, `python_exec`) write anything the OS user can, and are
   confirmed.
 - A `TMPDIR` inside a home dot folder makes temp writes through the file tools refused.

@@ -20,7 +20,7 @@ from vaf.tools.filesystem import EditFileTool
 @pytest.fixture
 def unjail(monkeypatch):
     # Let the tool operate on a tmp path (bypass the workspace jail for the unit test).
-    monkeypatch.setattr(fs, "is_safe_path", lambda p: (True, os.path.abspath(p)))
+    monkeypatch.setattr(fs, "is_safe_path", lambda p, **_k: (True, os.path.abspath(p)))
 
 
 def _write(tmp_path, name, text):

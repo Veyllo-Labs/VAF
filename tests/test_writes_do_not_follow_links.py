@@ -1268,7 +1268,7 @@ CHAT_SAVES = {
     "chat document": (_save_document, "chat/attachments", None, b"payload"),
     "app file": (_save_app_file, "chat/from_veyllo_app", "page.html", b"payload"),
     "voice clip": (_save_voice_clip, "voice_confirm", None, b"payload"),
-    "label": (_save_label, "chat", ".vaf_workspace.json.tmp", b"My chat"),
+    "label": (_save_label, "chat", None, b"My chat"),
 }
 
 
@@ -1461,14 +1461,23 @@ def test_a_linked_projects_folder_is_the_persons_own(lab, monkeypatch):
 LABEL = ".vaf_workspace.json"
 
 
+def _swap_with_the_temporary_file(folder, elsewhere):
+    """Replace ``folder`` by a link to ``elsewhere``, which gets a file under the temporary name
+    too: a replace by path finds one there. Returns what ``elsewhere`` holds now."""
+    for path in folder.iterdir():
+        if path.name != LABEL:
+            (elsewhere / path.name).write_bytes(b"kept")
+    _swap_for_link(folder, elsewhere)
+    return _files(elsewhere)
+
+
 def _label_lab(lab):
-    """A folder that holds files under both names a label is written under."""
+    """A folder that holds a file under the label's name."""
     from vaf.core.session import write_workspace_label
     assert write_workspace_label(lab.ws, "before")
     elsewhere = lab.home / "elsewhere"
     elsewhere.mkdir()
-    for name in (LABEL, LABEL + ".tmp"):
-        (elsewhere / name).write_bytes(b"kept")
+    (elsewhere / LABEL).write_bytes(b"kept")
     return elsewhere
 
 
@@ -1491,11 +1500,11 @@ def test_a_label_is_put_in_place_in_the_folder_it_was_written_in(lab, monkeypatc
         pytest.skip("no folder handles on this host")
     from vaf.core.session import write_workspace_label
     elsewhere = _label_lab(lab)
-    before, real_replace = _files(elsewhere), os.replace
+    before, real_replace = {}, os.replace
 
     def swap_then_replace(*args, **kwargs):
         if not lab.ws.is_symlink():
-            _swap_for_link(lab.ws, elsewhere)
+            before.update(_swap_with_the_temporary_file(lab.ws, elsewhere))
         return real_replace(*args, **kwargs)
 
     monkeypatch.setattr(path_jail.os, "replace", swap_then_replace)
@@ -1511,19 +1520,19 @@ def test_a_label_without_handles_asks_for_the_folder_again(lab, monkeypatch):
     from vaf.core.session import write_workspace_label
     monkeypatch.setattr(path_jail, "_DIR_FD", False)
     elsewhere = _label_lab(lab)
-    before, real_below, asked = _files(elsewhere), path_jail.folder_below, []
+    before, real_below, asked = {}, path_jail.folder_below, []
 
     def swap_the_second_time(*args, **kwargs):
         asked.append(args)
         if len(asked) == 2:
-            _swap_for_link(lab.ws, elsewhere)
+            before.update(_swap_with_the_temporary_file(lab.ws, elsewhere))
         return real_below(*args, **kwargs)
 
     real_replace = os.replace
 
     def replace(*args, **kwargs):
         if not lab.ws.is_symlink():
-            _swap_for_link(lab.ws, elsewhere)
+            before.update(_swap_with_the_temporary_file(lab.ws, elsewhere))
         return real_replace(*args, **kwargs)
 
     monkeypatch.setattr(path_jail, "folder_below", swap_the_second_time)
@@ -1532,7 +1541,8 @@ def test_a_label_without_handles_asks_for_the_folder_again(lab, monkeypatch):
     assert lab.ws.is_symlink() and _files(elsewhere) == before
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\\b", "/a"])
+@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "/a"] + (["a\\b", "A:b"] if os.name == "nt"
+                                                                 else []))
 def test_a_file_put_in_place_is_named_by_one_entry(lab, name):
     """MUTATION: take the name as it is in `replace_below` - red."""
     before = sorted(lab.ws.parent.rglob("*"))
@@ -1740,7 +1750,7 @@ def test_the_writers_named_in_the_docs_use_the_safe_open():
         "vaf/tools/coder_templates/__init__.py",
         "vaf/tools/cloud_storage.py", "vaf/cloud/google_drive.py", "vaf/cloud/onedrive.py",
         "vaf/cloud/dropbox_provider.py", "vaf/cloud/nextcloud.py", "vaf/cloud/icloud.py",
-        "vaf/core/path_jail.py", "vaf/core/headless_runner.py", "vaf/core/speaker_confirm.py",
+        "vaf/core/headless_runner.py", "vaf/core/speaker_confirm.py",
         "vaf/core/app_link/bridge.py", "vaf/core/browser_interactive.py",
         "vaf/core/automation.py", "vaf/core/environments.py", "vaf/harness/web_server.py", "vaf/tools/python_sandbox.py",
     }

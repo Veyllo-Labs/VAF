@@ -306,10 +306,13 @@ class EditSpreadsheetTool(BaseTool):
         except OSError as e:
             return f"Error: {describe_error(e)}"
         real = Path(os.path.realpath(source)) if exists else source
-        try:
-            real_workspace = Path(os.path.realpath(workspace))
-        except OSError as e:
-            return f"Error: {describe_error(e)}"
+        # Resolved once and compared with its name, so the folder that was answered for the chat
+        # is the one the result goes into.
+        from vaf.core.session import folder_where_it_lies
+        real_workspace = folder_where_it_lies(workspace)
+        if real_workspace is None:
+            return ("Error: this chat's folder, or one above it, is a link or cannot be read; "
+                    "replace it with an ordinary folder. Nothing was saved.")
 
         if not exists and source.suffix.lower() != ".xlsx":
             return "Error: a new workbook is written as .xlsx."
@@ -396,6 +399,16 @@ class EditSpreadsheetTool(BaseTool):
                         ". Nothing was saved.")
 
         from vaf.core.file_revision import RevisionConflict, write_if_revision
+        from vaf.core.path_jail import WriteRefused, place_for_write
+        try:
+            dest = Path(*place_for_write(dest))
+        except WriteRefused:
+            return (f"Error: the folder of {dest.name}, or one above it, is a link, and files "
+                    "below VAF_Projects are saved only in ordinary folders. Replace the link "
+                    "with an ordinary folder, or name the folder it leads to by its own path. "
+                    "Nothing was saved.")
+        except OSError as e:
+            return f"Error: {describe_error(e)}. Nothing was saved."
         safe, screened = is_safe_path(str(dest))
         if not safe:
             return screened
@@ -409,6 +422,10 @@ class EditSpreadsheetTool(BaseTool):
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
                     f"file (path={_quoted(_shown(dest, real_workspace, workspace))}) or pass "
                     "another save_as.")
+        except (PathEscape, WriteRefused):
+            return (f"Error: the folder of {dest.name} was replaced by a link or another folder "
+                    "while the workbook was being saved. Nothing was saved. Check the folder "
+                    "with list_files, then call again.")
         except OSError as e:
             return f"Error: {describe_error(e)}. Nothing was saved."
 

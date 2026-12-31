@@ -7,8 +7,9 @@ import os
 import shutil
 import tempfile
 from vaf.core.outgoing_file import OutgoingFile
-from vaf.core.path_jail import (JudgedWalk, PathEscape, describe_error, is_overlong_path,
-                                links_without_end)
+from vaf.core.path_jail import (FolderMoved, JudgedWalk, PathEscape, WriteRefused, describe_error,
+                                is_overlong_path, links_without_end, place_for_write,
+                                replace_below)
 from vaf.core.work_folder import in_work_folder
 from vaf.core.workspace_guard import WEB_UI_FOLDER, WEB_UI_WAY_OUT
 from vaf.tools.base import BaseTool
@@ -1624,222 +1625,136 @@ class WriteFileTool(BaseTool):
             import logging
             logging.getLogger(__name__).warning("write_file home-reroute guard skipped: %s", _guard_err)
 
-        import time
-
-        # Retry mechanism for file locking issues (especially on Windows)
-        max_retries = 3
-        retry_delay = 0.1  # 100ms between retries
-        
-        for attempt in range(max_retries):
+        used_fallback = False
+        try:
             try:
-                # Ensure parent directory exists
-                parent_dir = os.path.dirname(res)
-                if parent_dir and not os.path.exists(parent_dir):
-                    try:
-                        os.makedirs(parent_dir, exist_ok=True)
-                    except PermissionError as pe:
-                        # Desktop might have permission issues, try Documents as fallback (cross-platform)
-                        from vaf.core.platform import Platform
-                        if "desktop" in res.lower():
-                            # NOTE: no local pathlib import here - a function-local
-                            # 'from pathlib import Path' shadows the module-level Path
-                            # for the WHOLE function scope and killed the home-reroute
-                            # guard above with an UnboundLocalError on every call.
-                            fallback = Path.home() / "Documents"
-                            if fallback.exists():
-                                # Replace Desktop with Documents in path
-                                filename = os.path.basename(res)
-                                res = str(fallback / filename)
-                                parent_dir = str(fallback)
-                                try:
-                                    os.makedirs(parent_dir, exist_ok=True)
-                                except:
-                                    return f"❌ Permission error: Could not write to Desktop or Documents. Path: {res}"
-                        else:
-                            # Generic permission error message (OS-independent)
-                            return f"❌ Permission error: Access denied to '{parent_dir}'"
-                
-                # On Windows, files can be locked even after closing
-                # Use atomic write pattern: write to temp file, then rename
-                import tempfile
-                import shutil
-                
-                # Create temp file in same directory (for atomic rename)
-                temp_dir = os.path.dirname(res) or '.'
-                temp_fd, temp_path = tempfile.mkstemp(
-                    prefix='vaf_',
-                    suffix='.tmp',
-                    dir=temp_dir
-                )
-                
-                try:
-                    # Write to temp file
-                    # Bytes were prepared above (text encoded / base64 decoded);
-                    # writing bytes avoids platform newline translation breaking
-                    # the size verification.
-                    data = _data
-                    with os.fdopen(temp_fd, "wb") as f:
-                        f.write(data)
-                        f.flush()  # Ensure data is written
-                        os.fsync(f.fileno())  # Force write to disk (OS-independent)
-                    
-                    # Atomic rename (works on all OS)
-                    # On Windows, this will fail if file is locked
-                    if os.path.exists(res):
-                        # Remove existing file first (on Windows, rename fails if target exists)
-                        try:
-                            os.remove(res)
-                        except PermissionError:
-                            # File is locked - wait and retry
-                            os.remove(temp_path)  # Clean up temp file
-                            if attempt < max_retries - 1:
-                                time.sleep(retry_delay * (attempt + 1))  # Exponential backoff
-                                continue
-                            raise
-                    
-                    # Atomic rename
-                    try:
-                        shutil.move(temp_path, res)
-                    except PermissionError:
-                        # Desktop might not be writable, try Documents as fallback (cross-platform)
-                        from vaf.core.platform import Platform
-                        if "desktop" in res.lower():
-                            fallback = Path.home() / "Documents"
-                            if fallback.exists():
-                                # Replace Desktop with Documents in path
-                                filename = os.path.basename(res)
-                                fallback_path = str(fallback / filename)
-                                # Move temp file to Documents instead
-                                try:
-                                    shutil.move(temp_path, fallback_path)
-                                    res = fallback_path  # Update res for verification
-                                except Exception as e:
-                                    os.remove(temp_path)  # Clean up temp file
-                                    if attempt < max_retries - 1:
-                                        time.sleep(retry_delay * (attempt + 1))
-                                        continue
-                                    raise
-                        else:
-                            # Not a Desktop path, re-raise
-                            os.remove(temp_path)  # Clean up temp file
-                            raise
-                    
-                    # Verify file was written correctly
-                    # Check if we used Documents fallback (original path had Desktop but res now has Documents)
-                    used_fallback = "desktop" in path.lower() and "documents" in res.lower()
-                    success = False
-                    if os.path.exists(res) and os.path.getsize(res) == len(data):
-                        success = True
-                    else:
-                        try:
-                            if os.path.exists(res) and os.path.getsize(res) > 0:
-                                success = True
-                        except Exception:
-                            pass
-                    if success:
-                        # Emit file_created for all written files so Web UI shows a download/open link.
-                        # Session resolution order matters (emit-site scoping invariant): the
-                        # session injected for THIS call wins; the env var / process-global
-                        # fallback is only for legacy sub-agent processes, where it is
-                        # per-process anyway. On a multi-user server the global fallback could
-                        # attribute the file to another user's session.
-                        try:
-                            # One resolver: context first, process boundary second.
-                            from vaf.core.subagent_ipc import get_current_session_id
-                            _sid = kwargs.get('session_id') or get_current_session_id()
-                            if _sid:
-                                from vaf.core.agent_events import announce_file
-                                announce_file(_sid, res, title=os.path.basename(res))
-                        except Exception:
-                            pass
-                        # When a document file is saved, also open it in the Document Editor.
-                        # HTML files are NOT opened in the doc editor — they get the blue download chip instead.
-                        _doc_extensions = (".md", ".txt", ".docx")
-                        if res.lower().endswith(_doc_extensions):
-                            try:
-                                from vaf.core.subagent_ipc import get_current_session_id
-                                _sid2 = kwargs.get('session_id') or get_current_session_id()
-                                if _sid2:
-                                    from vaf.core.agent_events import announce_document
-                                    announce_document(
-                                        _sid2, res,
-                                        title=os.path.basename(res)
-                                    )
-                            except Exception:
-                                pass
-                        # Main-agent calls (workspace injected): flag writes that land
-                        # OUTSIDE the chat workspace in the same turn - the UI file
-                        # browser only shows the workspace, so the model can correct
-                        # itself before telling the user "the file is ready" (live
-                        # case: deliverable copied to the VAF_Projects root, invisible
-                        # to LAN clients). Informational only - explicit absolute
-                        # targets stay allowed for the admin.
-                        _ws_note = ""
-                        try:
-                            if _ws:
-                                _res_r = Path(res).resolve()
-                                _ws_r = Path(str(_ws)).resolve()
-                                if not (_res_r == _ws_r or _res_r.is_relative_to(_ws_r)):
-                                    _ws_note = (
-                                        " (WARNING: this file is OUTSIDE the chat workspace and "
-                                        "will NOT appear in the user's UI file browser. If it is "
-                                        "the user's deliverable, save it AGAIN now with just the "
-                                        "filename as a relative path so it lands in the workspace, "
-                                        "and report THAT path to the user)"
-                                    )
-                        except Exception:
-                            _ws_note = ""
-                        if used_fallback:
-                            return f"File written successfully to {res} (Desktop not writable, saved to Documents instead){_ws_note}"
-                        return f"File written successfully to {res}{_ws_note}"
-                    return f"⚠️ File written but size verification failed: {res}"
-                        
-                except Exception as e:
-                    # Clean up temp file on error
-                    try:
-                        if os.path.exists(temp_path):
-                            os.remove(temp_path)
-                    except:
-                        pass
+                refused = self._put(res, _data)
+            except WriteRefused:
+                raise
+            except PermissionError:
+                # A Desktop that takes no files (macOS asks for it, OneDrive can lock it): the
+                # Documents folder does.
+                fallback = Path.home() / "Documents"
+                if "desktop" not in res.lower() or not fallback.exists():
                     raise
-                    
-            except PermissionError as e:
-                if attempt < max_retries - 1:
-                    time.sleep(retry_delay * (attempt + 1))
-                    continue
-                # Final attempt failed - return detailed error
-                error_msg = str(e).lower()
-                if 'denied' in error_msg or 'permission' in error_msg:
-                    return (
-                        f"❌ Permission denied: Cannot write to {res}\n"
-                        f"Possible causes:\n"
-                        f"- File is open in another program (editor, browser, etc.)\n"
-                        f"- Insufficient file permissions\n"
-                        f"- File is read-only\n"
-                        f"Solution: Close any programs using this file and try again."
+                res, used_fallback = str(fallback / os.path.basename(res)), True
+                try:
+                    refused = self._put(res, _data)
+                except PermissionError:
+                    refused = ("❌ Permission error: Could not write to Desktop or Documents. "
+                               f"Path: {res}")
+            if refused:
+                return refused
+        except (FolderMoved, WriteRefused):
+            # Without the folder that was found instead: it may be somebody else's.
+            return (f"❌ Not saved: the folder of {res} was replaced by a link or another folder "
+                    "while the file was being saved. Check the folder with list_files, then save "
+                    "again.")
+        except PathEscape as e:
+            return f"❌ Not saved: {res}: {e}. Name a file in an ordinary folder."
+        except PermissionError as e:
+            error_msg = str(e).lower()
+            if 'denied' in error_msg or 'permission' in error_msg:
+                return (
+                    f"❌ Permission denied: Cannot write to {res}\n"
+                    f"Possible causes:\n"
+                    f"- File is open in another program (editor, browser, etc.)\n"
+                    f"- Insufficient file permissions\n"
+                    f"- File is read-only\n"
+                    f"Solution: Close any programs using this file and try again."
+                )
+            return f"❌ Permission error: {e}"
+        except OSError as e:
+            error_msg = str(e).lower()
+            if 'locked' in error_msg or 'in use' in error_msg or 'being used' in error_msg:
+                return (
+                    f"❌ File is locked: {res}\n"
+                    f"The file is currently being used by another program.\n"
+                    f"Please close any programs that have this file open and try again."
+                )
+            elif 'no space' in error_msg or 'disk full' in error_msg:
+                return f"❌ Disk full: Cannot write to {res}. Free up disk space and try again."
+            elif 'path too long' in error_msg:
+                return f"❌ Path too long: {res}. Use a shorter path."
+            return f"❌ OS error: {e}"
+        except Exception as e:
+            # Generic error with clear message
+            error_type = type(e).__name__
+            return f"❌ Error writing file ({error_type}): {e}\nFile: {res}"
+
+        # Emit file_created for all written files so Web UI shows a download/open link.
+        # Session resolution order matters (emit-site scoping invariant): the
+        # session injected for THIS call wins; the env var / process-global
+        # fallback is only for legacy sub-agent processes, where it is
+        # per-process anyway. On a multi-user server the global fallback could
+        # attribute the file to another user's session.
+        try:
+            # One resolver: context first, process boundary second.
+            from vaf.core.subagent_ipc import get_current_session_id
+            _sid = kwargs.get('session_id') or get_current_session_id()
+            if _sid:
+                from vaf.core.agent_events import announce_file
+                announce_file(_sid, res, title=os.path.basename(res))
+        except Exception:
+            pass
+        # When a document file is saved, also open it in the Document Editor.
+        # HTML files are NOT opened in the doc editor - they get the blue download chip instead.
+        _doc_extensions = (".md", ".txt", ".docx")
+        if res.lower().endswith(_doc_extensions):
+            try:
+                from vaf.core.subagent_ipc import get_current_session_id
+                _sid2 = kwargs.get('session_id') or get_current_session_id()
+                if _sid2:
+                    from vaf.core.agent_events import announce_document
+                    announce_document(
+                        _sid2, res,
+                        title=os.path.basename(res)
                     )
-                return f"❌ Permission error: {e}"
-            except OSError as e:
-                if attempt < max_retries - 1:
-                    time.sleep(retry_delay * (attempt + 1))
-                    continue
-                # Final attempt failed - return detailed error
-                error_msg = str(e).lower()
-                if 'locked' in error_msg or 'in use' in error_msg or 'being used' in error_msg:
-                    return (
-                        f"❌ File is locked: {res}\n"
-                        f"The file is currently being used by another program.\n"
-                        f"Please close any programs that have this file open and try again."
+            except Exception:
+                pass
+        # Main-agent calls (workspace injected): flag writes that land
+        # OUTSIDE the chat workspace in the same turn - the UI file
+        # browser only shows the workspace, so the model can correct
+        # itself before telling the user "the file is ready" (live
+        # case: deliverable copied to the VAF_Projects root, invisible
+        # to LAN clients). Informational only - explicit absolute
+        # targets stay allowed for the admin.
+        _ws_note = ""
+        try:
+            if _ws:
+                _res_r = Path(res).resolve()
+                _ws_r = Path(str(_ws)).resolve()
+                if not (_res_r == _ws_r or _res_r.is_relative_to(_ws_r)):
+                    _ws_note = (
+                        " (WARNING: this file is OUTSIDE the chat workspace and "
+                        "will NOT appear in the user's UI file browser. If it is "
+                        "the user's deliverable, save it AGAIN now with just the "
+                        "filename as a relative path so it lands in the workspace, "
+                        "and report THAT path to the user)"
                     )
-                elif 'no space' in error_msg or 'disk full' in error_msg:
-                    return f"❌ Disk full: Cannot write to {res}. Free up disk space and try again."
-                elif 'path too long' in error_msg:
-                    return f"❌ Path too long: {res}. Use a shorter path."
-                return f"❌ OS error: {e}"
-            except Exception as e:
-                # Generic error with clear message
-                error_type = type(e).__name__
-                return f"❌ Error writing file ({error_type}): {e}\nFile: {res}"
+        except Exception:
+            _ws_note = ""
+        if used_fallback:
+            return f"File written successfully to {res} (Desktop not writable, saved to Documents instead){_ws_note}"
+        return f"File written successfully to {res}{_ws_note}"
+
+    @staticmethod
+    def _put(path: str, data: bytes) -> str:
+        """Put the finished file at ``path``, into the very folder this asks about: "" when it is
+        there, else the refusal. The folder and its missing levels are named without a link
+        (`place_for_write`), that text is judged by the same rule as the path itself, and
+        `replace_below` writes into that folder or not at all. A file that is replaced keeps its
+        permissions, a new one is this account's alone."""
+        try:
+            folder, name = place_for_write(path)
+        except WriteRefused as e:
+            return f"❌ Not saved: {e}."
+        place = os.path.join(folder, name)
+        ok, answer = is_safe_path(place)
+        if not ok or answer != place:
+            return f"❌ Not saved: {'Invalid path' if ok else answer}"
+        replace_below(folder, name, data, create=True, new_mode=0o600)
+        return ""
 
 
 class EditFileTool(BaseTool):
@@ -1847,9 +1762,10 @@ class EditFileTool(BaseTool):
     whole file with write_file. Modeled on Claude Code's exact old->new string replacement:
     each edit's `search` must match the file EXACTLY and UNIQUELY. All edits are applied
     all-or-nothing against the original buffer, then written once via WriteFileTool (so the
-    home-reroute and atomic write are inherited). The per-user jail is installed by run()
-    around the whole body - it cannot be left to the inner WriteFileTool call, which is
-    handed no scope and would run unconfined."""
+    home-reroute and atomic write are inherited). The file is read as the one that was judged
+    (`open_allowed`) and written into the folder that was judged (`WriteFileTool._put`). The
+    per-user jail is installed by run() around the whole body - it cannot be left to the inner
+    WriteFileTool call, which is handed no scope and would run unconfined."""
 
 
     identity_kwargs = ("user_role", "user_scope_id")
@@ -1883,6 +1799,12 @@ class EditFileTool(BaseTool):
         },
         "required": ["path", "edits"],
     }
+
+    @staticmethod
+    def _written(answer) -> bool:
+        """Whether the inner write says that it wrote. Every other answer is a refusal and is
+        passed on: some of them (`is_safe_path`'s) open with plain words."""
+        return str(answer).startswith("File written successfully")
 
     @staticmethod
     def _nearby(text: str, needle_first_line: str) -> str:
@@ -1946,7 +1868,7 @@ class EditFileTool(BaseTool):
             return (f"Error: edit_file target does not exist: {path}. "
                     "edit_file changes an EXISTING file; use write_file to create a new one.")
         try:
-            with open(res, "r", encoding="utf-8") as f:
+            with io.TextIOWrapper(open_allowed(res), encoding="utf-8") as f:
                 original = f.read()
         except Exception as e:
             return f"Error: could not read {path}: {e}"
@@ -1977,8 +1899,7 @@ class EditFileTool(BaseTool):
                 # the rest of the file (there is nothing safe to rescue there).
                 if len(edits) == 1 and replace.strip() and len(search) >= 0.9 * max(1, len(original)):
                     write_res = WriteFileTool().run(path=res, content=replace)
-                    _wr = str(write_res)
-                    if _wr.startswith("❌") or _wr.startswith("Error"):
+                    if not self._written(write_res):
                         return write_res
                     return (f"Edited {os.path.basename(res)}: the search covered essentially the whole "
                             f"file, so this was a full rewrite - applied via write_file. For a rewrite, "
@@ -2017,8 +1938,7 @@ class EditFileTool(BaseTool):
             return "Error: edit_file produced no change."
 
         write_res = WriteFileTool().run(path=res, content=new_content)
-        _wr = str(write_res)
-        if _wr.startswith("❌") or _wr.startswith("Error"):
+        if not self._written(write_res):
             return write_res
         return f"Edited {os.path.basename(res)}: applied {len(spans)} change(s), everything else preserved."
 

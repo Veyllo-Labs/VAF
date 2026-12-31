@@ -50,7 +50,8 @@ from typing import Optional, Tuple
 __all__ = ["FolderMoved", "JudgedEntry", "JudgedRoot", "JudgedWalk", "NAME_CHARS_MAX",
            "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
            "contained_path", "describe_error", "discard_written", "folder_below", "is_overlong_path",
-           "is_remote_path", "is_rooted", "links_without_end", "open_folder", "open_for_read", "open_for_write", "remove_below",
+           "is_remote_path", "is_rooted", "links_without_end", "open_folder", "open_for_read",
+           "open_for_write", "place_for_write", "remove_below",
            "replace_below", "safe_entry_name"]
 
 # Longer than any path a Linux or macOS system call opens: PATH_MAX is 4096 bytes on Linux
@@ -857,8 +858,9 @@ class JudgedRoot:
 
 def _open_checked(path, mode: str, protected, *, exclusive: bool = False,
                   encoding: Optional[str] = None, newline: Optional[str] = None,
-                  expect_folder=None, dir_fd: Optional[int] = None):
-    """The open of `open_for_write`; ``protected(path)`` names what a path must not be."""
+                  expect_folder=None, dir_fd: Optional[int] = None, perm: int = 0o666):
+    """The open of `open_for_write`; ``protected(path)`` names what a path must not be, ``perm``
+    is what a file this call creates may be used for (less the umask)."""
     if mode not in ("w", "wb", "a", "ab"):
         raise ValueError(f"open_for_write writes ('w', 'wb', 'a' or 'ab'), not {mode!r}")
     append = mode.startswith("a")
@@ -880,9 +882,9 @@ def _open_checked(path, mode: str, protected, *, exclusive: bool = False,
         raise ValueError("open_for_write(dir_fd=) needs folder handles")
     if _DIR_FD:
         fd = _open_in_folder(parent, name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, raw, expected,
-                             dir_fd=dir_fd, protected=protected)
+                             dir_fd=dir_fd, protected=protected, perm=perm)
     else:
-        fd = _open_without_dir_fd(raw, flags, expected, protected)
+        fd = _open_without_dir_fd(raw, flags, expected, protected, perm)
     try:
         info = os.fstat(fd)
         import stat as _stat
@@ -1064,34 +1066,137 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
         raise first
 
 
-def replace_below(folder, name, data: bytes) -> None:
-    """Write ``data`` as the file ``name`` in ``folder`` (a REAL path) in one step: whoever reads
-    it finds the old content or the new one, never a part. Written as ``name + ".tmp"`` first and
-    then put in place, or `PathEscape` or ``OSError`` (`WriteRefused` is one), ``name`` is as it
-    was and the temporary file is gone again. A link at ``name`` is replaced, never followed; one
-    at the temporary name is refused.
+def place_for_write(path) -> Tuple[str, str]:
+    """Where the file ``path`` is written: ``(folder, name)``, ``folder`` a REAL path (no links
+    on the way, spelled as the disk spells it), without making anything. Folders that do not
+    exist yet are part of the answer. ``name`` is kept as it is: a link there is not followed.
+
+    For a caller that judges a path and has the file put there by `replace_below`: judge
+    ``os.path.join(folder, name)`` and hand on the same ``folder``. A folder replaced by a link
+    at any moment then either changes the text that is judged, or is refused by the comparison
+    with the folder that is opened.
+
+    Raises `WriteRefused` with the reason where `open_for_write` refuses the folder: below
+    ``VAF_Projects`` the account's and the chat's folder must be ordinary ones
+    (`vaf.core.session.own_folder_for_write`). ``OSError`` for a folder that cannot be opened.
+
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: one caller outside the
+    core and the tools, the web server's file routes, as for `open_folder` and `open_for_read`.
+    An application passes its own folder's real path to ``vaf.open_for_write(expect_folder=)``."""
+    from vaf.core.session import own_folder_for_write
+    raw = os.path.abspath(os.path.expanduser(os.fspath(path)))
+    here, name = os.path.split(raw)
+    if "\0" in raw or not name:
+        raise WriteRefused("refusing to write a path that names no file")
+    missing: list = []
+    while True:
+        try:
+            real = own_folder_for_write(here) or real_folder(here)
+            return os.path.join(real, *reversed(missing)), name
+        except PathEscape as e:
+            raise WriteRefused(f"refusing to write {raw}: {e}") from None
+        except FileNotFoundError:
+            above, last = os.path.split(here)
+            if above == here:
+                raise
+            missing.append(last)
+            here = above
+
+
+def _make_folder(folder: str) -> None:
+    """Make the missing levels of ``folder`` (a REAL path) with `folder_below`, starting at the
+    nearest one that exists, so nothing is made behind a link."""
+    here, missing = os.path.abspath(folder), []
+    while True:
+        try:
+            folder_below(here, missing[::-1], create=True)
+            return
+        except FileNotFoundError:
+            above, last = os.path.split(here)
+            if above == here:
+                raise
+            missing.append(last)
+            here = above
+
+
+def replace_below(folder, name, data: bytes, *, create: bool = False,
+                  new_mode: Optional[int] = None, judged: bool = False) -> None:
+    """Write ``data`` as the file ``name`` in ``folder`` (a REAL path, `place_for_write`) in one
+    step: whoever reads it finds the old content or the new one, never a part. Written under a
+    temporary name of its own first and then put in place, or `PathEscape` or ``OSError``
+    (`WriteRefused` is one), ``name`` is as it was and the temporary file is gone again. A link
+    at ``name`` is replaced, never followed.
 
     For a file in a folder somebody else can change while it is written: the write and the
     replace are both relative to one handle of ``folder``, whose kernel path must be ``folder``.
 
-    NAMED BOUNDARY, Windows (no folder handles): the folder is judged by `folder_below` before
-    the write and again right before the replace, which goes by path, so only what is swapped in
-    between the last two is not seen.
+    - ``create`` makes the missing levels of ``folder`` first, never behind a link.
+    - ``new_mode``: a file that is replaced keeps its permissions and a new one gets these. The
+      temporary file can be read by this account alone until its content is complete.
+      Without it the file gets the permissions the system gives a new one.
+    - The place is asked for as in `open_for_write` (VAF's own state and code, the home
+      directory's configuration). ``judged`` is for a caller that asked a rule of its own about
+      the same folder and name: the web editors, where an administrator may save into VAF's
+      data directory (`vaf.core.file_revision.write_if_revision`).
 
-    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: one caller, inside
-    ``vaf/core`` (`vaf.core.session.write_workspace_label`). The code audit's state
-    (`vaf.core.code_audit`) keeps its own form: it holds its folder's handle across a
+    NAMED BOUNDARY, Windows (no folder handles): the folder is judged by `folder_below` before
+    the write and again right before every attempt to replace, which goes by path, so only what
+    is swapped in between those two is not seen. A replace refused because another program holds
+    the file is tried again for half a second. Permissions are the folder's there.
+
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: three callers, in
+    ``vaf/core`` (`vaf.core.session.write_workspace_label`, `write_if_revision`) and
+    ``vaf/tools`` (``write_file``). An application has ``vaf.open_for_write(expect_folder=)``
+    for the same containment; only the replace in one step is missing there. The code audit's
+    state (`vaf.core.code_audit`) keeps its own form: it holds its folder's handle across a
     comparison of the folder's identity, which a path cannot carry."""
-    entry = _entry_name(name)
-    temporary = entry + ".tmp"
+    import secrets
+    import stat as _stat
+    from vaf.core.secure_store import _on_windows, _retry_sharing_violation
+    entry = os.fspath(name)
+    if _on_windows():
+        _entry_name(entry)
+    elif entry in ("", ".", "..") or "/" in entry:
+        raise PathEscape("a file is named by one entry name")
+    target = os.path.join(os.path.abspath(os.fspath(folder)), entry)
+    what = "" if judged else _protected(target)
+    if what:
+        raise WriteRefused(f"refusing to write {target}: it is {what}; choose another folder")
+    if create:
+        _make_folder(folder)
+    # Not hidden: in the home folder a dot name counts as its configuration.
+    temporary = f"vaf_{secrets.token_hex(8)}.tmp"
+
+    def write(real: str, fd: Optional[int], look) -> None:
+        mode = None
+        if new_mode is not None and not _on_windows():
+            try:
+                old = look()
+                mode = old.st_mode & 0o777 if _stat.S_ISREG(old.st_mode) else new_mode
+            except FileNotFoundError:
+                mode = new_mode
+        # The folder was asked for above, with the name that counts.
+        with _open_checked(os.path.join(real, temporary), "wb", lambda _path: "",
+                           exclusive=True, expect_folder=real, dir_fd=fd,
+                           perm=0o666 if new_mode is None else 0o600) as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            if mode is not None:
+                try:
+                    os.fchmod(f.fileno(), mode)
+                except OSError:         # a file system without permissions
+                    pass
+
     if not _DIR_FD:
         real = folder_below(folder, ())
-        f = open_for_write(os.path.join(real, temporary), "wb", expect_folder=real)
+
+        def put() -> None:
+            again = folder_below(folder, ())
+            os.replace(os.path.join(again, temporary), os.path.join(again, entry))
         try:
-            with f:
-                f.write(data)
-            real = folder_below(folder, ())
-            os.replace(os.path.join(real, temporary), os.path.join(real, entry))
+            write(real, None, lambda: os.lstat(os.path.join(real, entry)))
+            _retry_sharing_violation(put)
         except BaseException:
             try:
                 remove_below(folder, temporary, file=True)
@@ -1101,10 +1206,8 @@ def replace_below(folder, name, data: bytes) -> None:
         return
     fd, real = open_folder(folder, expect_folder=folder)
     try:
-        f = open_for_write(os.path.join(real, temporary), "wb", expect_folder=real, dir_fd=fd)
         try:
-            with f:
-                f.write(data)
+            write(real, fd, lambda: os.stat(entry, dir_fd=fd, follow_symlinks=False))
             os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException:
             try:
@@ -1243,7 +1346,8 @@ def open_for_read(path, *, expect_folder=None):
     have decided before. The other public lane is ``vaf.code_audit(expect_folder=)``. Its users
     in the core are the project notes (`vaf.core.persistence`), the project's
     VAF.md (`vaf.core.project_context`), the code audit (`vaf.core.code_audit`), the office
-    reader (`vaf.core.office_package`) and the snapshots (`vaf.core.snapshot`)."""
+    reader (`vaf.core.office_package`), the editors' saves (`vaf.core.file_revision`) and the
+    snapshots (`vaf.core.snapshot`)."""
     import errno
     import stat as _stat
     raw = os.path.abspath(os.fspath(path))
@@ -1596,7 +1700,7 @@ class JudgedWalk:
 
 def _open_in_folder(parent: str, name: str, flags: int, raw: str,
                     expected: Optional[str] = None, dir_fd: Optional[int] = None,
-                    protected=_protected) -> int:
+                    protected=_protected, perm: int = 0o666) -> int:
     import errno
     try:
         # With the caller's handle the folder is reopened through it ("."), never by its path:
@@ -1615,7 +1719,7 @@ def _open_in_folder(parent: str, name: str, flags: int, raw: str,
             raise WriteRefused(f"refusing to write {raw}: it lands in {what} ({real}); "
                                "choose another folder")
         try:
-            return os.open(name, flags, 0o666, dir_fd=dfd)
+            return os.open(name, flags, perm, dir_fd=dfd)
         except OSError as e:
             if e.errno in (errno.ELOOP, errno.EMLINK):  # EMLINK: FreeBSD's O_NOFOLLOW
                 raise WriteRefused(f"refusing to write {raw}: it is a link") from None
@@ -1661,7 +1765,7 @@ def discard_written(path, fileobj) -> bool:
 
 
 def _open_without_dir_fd(raw: str, flags: int, expected: Optional[str] = None,
-                         protected=_protected) -> int:
+                         protected=_protected, perm: int = 0o666) -> int:
     """The Windows branch (see the named boundary in `open_for_write`)."""
     if os.path.islink(raw):
         raise WriteRefused(f"refusing to write {raw}: it is a link")
@@ -1671,11 +1775,11 @@ def _open_without_dir_fd(raw: str, flags: int, expected: Optional[str] = None,
             raise _folder_moved(raw, before, expected)
     # Created by THIS call or not: only a file this call created may be removed again below.
     try:
-        fd, created = os.open(raw, flags | os.O_EXCL, 0o666), True
+        fd, created = os.open(raw, flags | os.O_EXCL, perm), True
     except FileExistsError:
         if flags & os.O_EXCL:
             raise
-        fd, created = os.open(raw, flags & ~os.O_CREAT, 0o666), False
+        fd, created = os.open(raw, flags & ~os.O_CREAT, perm), False
     real = os.path.realpath(raw)
     moved = (expected is not None
              and os.path.normcase(os.path.dirname(real)) != expected)

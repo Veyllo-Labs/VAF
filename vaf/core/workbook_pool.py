@@ -403,6 +403,17 @@ def _guard() -> str:
     return "rlimit" if sys.platform.startswith("linux") else "watchdog"
 
 
+def _process_options(guard: str, platform: str = os.name) -> dict:
+    """How a worker is started. For the job guard it starts suspended and runs once it is in
+    the job (`win_job.CREATE_SUSPENDED`). NAMED BOUNDARY: a server that is killed between the
+    start and the assignment leaves a worker behind that never ran."""
+    if platform != "nt":
+        return {"start_new_session": True}
+    from vaf.core import win_job
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return {"creationflags": flags | (win_job.CREATE_SUSPENDED if guard == "job" else 0)}
+
+
 def _worker_env(kind: str = "workbook") -> dict:
     """What the worker inherits of this environment: the allowlist. For a workbook openpyxl's
     two parser switches are set to the state this process's openpyxl runs in, which it read
@@ -481,11 +492,7 @@ class _Worker:
         # at any other time is a worker that stopped.
         self.stream_open = False
         self._answered_at: Optional[float] = None
-        kwargs: dict = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        else:
-            kwargs["start_new_session"] = True
+        kwargs = _process_options(self.guard)
         # A working directory of its own, empty and readable by this account only: nothing
         # in it to import, and nothing of another account's in its way. Its path names no
         # account where a neutral folder exists: LibreOffice's scratch lies in it.
@@ -513,6 +520,7 @@ class _Worker:
                                               process_time_s=cpu_s)
                 if not self.job or not win_job.assign(self.job, self.proc):
                     raise self._not_started()
+                win_job.resume(self.proc)
             import json
             write_frame(self.proc.stdin, json.dumps(_worker_path()).encode("utf-8"))
             self._handshake(self._message(FRAME_MAX), cpu_s)
@@ -548,8 +556,9 @@ class _Worker:
             return True
 
     def _put_reader_in_job(self, pid: int) -> None:
-        """Behind a launcher the reader was started by the launcher, perhaps before the
-        launcher was in the job: it is put there itself, or the worker does not run."""
+        """Behind a launcher the reader was started by the launcher, which was in the job
+        before it ran, so the reader is too. Asked all the same: a reader outside is put
+        there itself, or the worker does not run."""
         from vaf.core import win_job
         if not win_job.contains_pid(self.job, pid) and not win_job.assign_pid(self.job, pid):
             raise self._not_started()

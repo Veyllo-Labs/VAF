@@ -1752,6 +1752,7 @@ def test_the_job_branch_against_a_fake_kernel32(tmp_path, monkeypatch):
             self._handle = 4242
 
     monkeypatch.setattr(workbook_pool.subprocess, "Popen", HandlePopen)
+    monkeypatch.setattr(win_job, "resume", lambda proc: log.append(("resume", (proc.pid,))))
     real_send = workbook_pool._send_package
     monkeypatch.setattr(workbook_pool, "_send_package",
                         lambda worker, package: (log.append(("bytes", ())),
@@ -1762,14 +1763,15 @@ def test_the_job_branch_against_a_fake_kernel32(tmp_path, monkeypatch):
     assert names[:2] == ["CreateJobObjectW", "SetInformationJobObject"]
     assert names[2] == "AssignProcessToJobObject" and log[2][1] == (77, 4242)
     worker = workers.started[0]
-    rest = 3
+    assert log[3] == ("resume", (worker.proc.pid,))
+    rest = 4
     if worker._watched.pid != worker.proc.pid:
         # Behind a launcher (the venv-launcher axis): the reader is asked for and put in the
         # job itself before any limit counts on it.
-        assert names[3:9] == ["OpenProcess", "IsProcessInJob", "CloseHandle", "OpenProcess",
+        assert names[4:10] == ["OpenProcess", "IsProcessInJob", "CloseHandle", "OpenProcess",
                               "AssignProcessToJobObject", "CloseHandle"]
-        assert log[6][1] == (0x101, False, worker._watched.pid)
-        rest = 9
+        assert log[7][1] == (0x101, False, worker._watched.pid)
+        rest = 10
     assert names[rest:rest + 2] == ["SetInformationJobObject", "bytes"]
     size, flags, memory, ticks = log[rest][1][2]
     if ctypes.sizeof(ctypes.c_void_p) == 8:
@@ -2330,6 +2332,30 @@ def test_the_admitted_settings_are_the_ones_the_load_runs_on(monkeypatch, fake_w
     for t in threads:
         t.join(10)
     assert started == [1024, 300], started
+
+
+def test_a_worker_for_the_job_starts_suspended():
+    """It is in the job before it runs: a launcher that ran first could start the reader
+    outside. MUTATION: start it running - red."""
+    held = workbook_pool._process_options("job", "nt")["creationflags"]
+    assert held == 0x08000000 | 0x4
+    assert workbook_pool._process_options("watchdog", "nt")["creationflags"] == 0x08000000
+    assert workbook_pool._process_options("rlimit", "posix") == {"start_new_session": True}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real job exists on Windows only")
+def test_a_slow_assignment_still_holds_the_reader(tmp_path, monkeypatch):
+    """The runner's Python is a virtual environment's: its launcher would start the reader
+    long before the job holds it. MUTATION (Windows only): start the worker running - red."""
+    from vaf.core import win_job
+    real, inside = win_job.assign, []
+    monkeypatch.setattr(win_job, "assign",
+                        lambda job, proc: (time.sleep(2), real(job, proc))[1])
+    contains = win_job.contains_pid
+    monkeypatch.setattr(win_job, "contains_pid",
+                        lambda job, pid: inside.append(contains(job, pid)) or inside[-1])
+    vaf.open_workbook(_write(tmp_path, _small()), mode="read")
+    assert False not in inside
 
 
 @pytest.mark.parametrize("assigned", [1, 0])

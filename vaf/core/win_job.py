@@ -21,6 +21,11 @@ it now, so it has no child to hold.)
   per process, in bytes of committed private memory; the time limit is user-mode CPU time
   per process.
 - `assign(job, process)`: a `subprocess.Popen` into the job, by its own process handle.
+- `CREATE_SUSPENDED` and `resume(process)`: a child started with that creation flag runs
+  nothing until it is resumed. Assigned in between, it is in the job before its first
+  instruction, and so is every process it starts. A process that is already in a job of its
+  own cannot be added later to a job that holds other processes (Windows nests jobs only from
+  the outside in), and a venv's ``python.exe`` puts the interpreter it starts into one.
 - `assign_pid(job, pid)`: a process by its id, through a handle opened for the job
   (``PROCESS_SET_QUOTA | PROCESS_TERMINATE``).
 - `contains_pid(job, pid)`: whether the process ``pid`` is in the job (``IsProcessInJob``);
@@ -46,7 +51,7 @@ from typing import Optional
 __all__ = ["JOBOBJECT_BASIC_ACCOUNTING_INFORMATION", "JOBOBJECT_BASIC_LIMIT_INFORMATION",
            "JOBOBJECT_EXTENDED_LIMIT_INFORMATION", "IO_COUNTERS", "assign", "assign_pid",
            "close", "contains_pid", "create_job", "limit_terminations", "set_limits",
-           "terminate"]
+           "resume", "terminate", "CREATE_SUSPENDED"]
 
 JOB_OBJECT_LIMIT_PROCESS_TIME = 0x0002
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
@@ -54,6 +59,7 @@ JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x0400
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+CREATE_SUSPENDED = 0x00000004
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -161,6 +167,13 @@ def create_job(name: Optional[str] = None, *, kill_on_close: bool = False,
 def assign(job, process) -> bool:
     """Put a started `subprocess.Popen` into the job, by the handle Popen holds for it."""
     return bool(_kernel32().AssignProcessToJobObject(job, int(process._handle)))
+
+
+def resume(process) -> None:
+    """Let a `subprocess.Popen` started with `CREATE_SUSPENDED` run. Through psutil: Popen
+    closes the handle of the first thread, which ``ResumeThread`` would need."""
+    import psutil
+    psutil.Process(process.pid).resume()
 
 
 def assign_pid(job, pid: int) -> bool:

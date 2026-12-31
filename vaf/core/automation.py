@@ -1317,6 +1317,40 @@ def _read_task_record(path: Path, strict: bool = False) -> Optional[Dict[str, An
     return data
 
 
+def _is_scope_name(name: Any) -> bool:
+    """Whether `name` is an account's directory name in the store: a UUID."""
+    try:
+        uuid.UUID(name)
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _scope_dirs(base_dir: Path) -> List[Path]:
+    """The accounts' directories of a store."""
+    if not base_dir.exists():
+        return []
+    return [d for d in base_dir.iterdir() if d.is_dir() and _is_scope_name(d.name)]
+
+
+def _record_in_directory(record: Dict[str, Any], scope: Optional[str]) -> Dict[str, Any]:
+    """A task's record as its directory makes it: the directory decides the account, never what
+    the record says. `scope` is the account whose directory holds the file, None for the root
+    directory, whose tasks are the machine owner's.
+
+    A root file that names another account (a restored backup, an edit by hand; VAF writes such
+    a task into that account's directory) reads as switched off: it runs under no guessed
+    account, and the machine owner still sees it. The file itself is not touched; the first
+    change the owner makes, such as switching it on, saves it as the owner's."""
+    from vaf.core.config import get_local_admin_scope_id
+    named = record.get("user_scope_id")
+    out = dict(record, user_scope_id=scope)
+    if scope is None and isinstance(named, str) and named \
+            and named != get_local_admin_scope_id():
+        out["enabled"] = False
+    return out
+
+
 # Every write of a task file holds the lock of the directory it lives in,
 # `<dir>/.automations.lock` (neither `_task_files` nor the slot count reads it). One lock per
 # directory, not per task: a holder keeps it for well under a millisecond for a task of a few
@@ -1689,37 +1723,19 @@ def _slot_occupancy(base_dir: Path) -> Dict[tuple, set]:
     if not base_dir.exists():
         return {}
     occupancy: Dict[tuple, set] = {}
-    # Root-level tasks (legacy/admin)
-    for filepath in _task_files(base_dir):
-        try:
-            data = _read_task_record(filepath)
-            if data is None or not data.get("enabled", True):
-                continue
-            t = data.get("time") or "06:00"
-            freq = data.get("frequency") or "daily"
-            if ":" in t:
-                key = (t, freq)
-                occupancy.setdefault(key, set()).add("__global__")
-        except Exception:
-            continue
-    # Per-user subdirs
-    for subdir in base_dir.iterdir():
-        if not subdir.is_dir():
-            continue
-        try:
-            uuid.UUID(subdir.name)
-        except (ValueError, TypeError):
-            continue
-        for filepath in _task_files(subdir):
+    for directory, scope in [(base_dir, None)] + [(d, d.name) for d in _scope_dirs(base_dir)]:
+        for filepath in _task_files(directory):
             try:
                 data = _read_task_record(filepath)
-                if data is None or not data.get("enabled", True):
+                if data is None:
+                    continue
+                data = _record_in_directory(data, scope)
+                if not read_enabled(data.get("enabled", True)):
                     continue
                 t = data.get("time") or "06:00"
                 freq = data.get("frequency") or "daily"
                 if ":" in t:
-                    key = (t, freq)
-                    occupancy.setdefault(key, set()).add(subdir.name)
+                    occupancy.setdefault((t, freq), set()).add(scope or "__global__")
             except Exception:
                 continue
     return occupancy
@@ -2035,7 +2051,9 @@ vaf automation run <id>      # Run manually
 vaf automation start         # Start scheduler daemon
 vaf automation enable <id>   # Enable task
 vaf automation disable <id>  # Disable task
-vaf automation delete <id>   # Delete task
+vaf automation delete <id>   # Move to the trash
+vaf automation trash         # View the trash
+vaf automation restore <id>  # Bring back from the trash
 ```
 
 ## Tips
@@ -2057,44 +2075,31 @@ vaf automation delete <id>   # Delete task
         self.tasks.clear()
         self._load_tasks()
     
-    def _is_uuid_dir(self, name: str) -> bool:
-        """Return True if name looks like a UUID (user scope subdir)."""
-        try:
-            uuid.UUID(name)
-            return True
-        except (ValueError, TypeError):
-            return False
+    def _scope_of(self, directory: Path) -> Optional[str]:
+        """The account whose tasks `directory` holds, None for the root directory."""
+        if directory == self.storage_dir:
+            return self.user_scope_id or None
+        return None if directory == self.base_dir else directory.name
+
+    def _directories(self) -> List[Path]:
+        """The directories this manager loads: its own, and for the global one (the CLI, the
+        scheduler) every account's after it."""
+        return [self.storage_dir] + (
+            _scope_dirs(self.base_dir) if self.user_scope_id is None else [])
 
     def _load_tasks(self):
-        """Load all tasks from storage. When manager is global (no user_scope_id), also load from user subdirs."""
-        # Load from current storage_dir (global dir or this user's dir)
-        for filepath in _task_files(self.storage_dir):
-            try:
-                data = _read_task_record(filepath)
-                if data is None:
+        """Load all tasks of `_directories`. An account's task wins over a root one of its id."""
+        for directory in self._directories():
+            for filepath in _task_files(directory):
+                try:
+                    data = _read_task_record(filepath)
+                    if data is None:
+                        continue
+                    task = AutomationTask.from_dict(
+                        _record_in_directory(data, self._scope_of(directory)))
+                    self.tasks[task.id] = task
+                except Exception:
                     continue
-                task = AutomationTask.from_dict(data)
-                # Ensure task has scope when loaded from user-scoped manager
-                if self.user_scope_id and not task.user_scope_id:
-                    task.user_scope_id = self.user_scope_id
-                self.tasks[task.id] = task
-            except Exception:
-                continue
-        # When global manager: also load from each user scope subdir so CLI/scheduler see all
-        if self.user_scope_id is None and self.base_dir.exists():
-            for subdir in self.base_dir.iterdir():
-                if subdir.is_dir() and self._is_uuid_dir(subdir.name):
-                    for filepath in _task_files(subdir):
-                        try:
-                            data = _read_task_record(filepath)
-                            if data is None:
-                                continue
-                            task = AutomationTask.from_dict(data)
-                            if not task.user_scope_id:
-                                task.user_scope_id = subdir.name
-                            self.tasks[task.id] = task
-                        except Exception:
-                            continue
     
     def _path_for_task(self, task: AutomationTask) -> Path:
         """Return the filesystem path where this task is or should be stored."""
@@ -2201,6 +2206,7 @@ vaf automation delete <id>   # Delete task
             if record is None or str(record.get("id")).strip() != str(task.id):
                 tasks.pop(task.id, None)
                 return None
+            record = _record_in_directory(record, self._scope_of(path.parent))
             if same_incarnation and _incarnation(record.get("incarnation")) != task.incarnation:
                 tasks[task.id] = self._task_from_record(record, task, path)
                 return None
@@ -2214,17 +2220,14 @@ vaf automation delete <id>   # Delete task
     def _task_from_record(self, record: Dict[str, Any], task: AutomationTask,
                           path: Path) -> AutomationTask:
         """The task a record read from `path` is. It keeps its path: the scope comes from
-        where the task lives, as `_load_tasks` stamps it on a file that does not carry one,
-        and the id is the task's own. Every caller has matched the record's id to it read
+        where the task lives, as in `_load_tasks`, and the id is the task's own. Every caller
+        has matched the record's id to it read
         stripped, so an id written with spaces around it or as a number names this task; kept
         as the record spells it, a write went to a second file (`" abc123 .json"`) and the
         cache got a second key."""
-        fresh = AutomationTask.from_dict(record)
+        fresh = AutomationTask.from_dict(
+            _record_in_directory(record, self._scope_of(path.parent)))
         fresh.id = task.id
-        fresh.user_scope_id = (task.user_scope_id or fresh.user_scope_id
-                               or getattr(self, "user_scope_id", None))
-        if self._path_for_task(fresh) != path:
-            fresh.user_scope_id = task.user_scope_id
         return fresh
 
     def _record_successful_run(self, task: AutomationTask) -> Optional[AutomationTask]:
@@ -2535,7 +2538,8 @@ vaf automation delete <id>   # Delete task
                 only_this_incarnation: bool = False) -> bool:
         task_id = task.id
         filepath = self._path_for_task(task)
-        trash_path = self.trash_dir / f"{task_id}.json"
+        # The trash of the account whose task it is, whoever deletes it: that account looks there.
+        trash_path = filepath.parent / "trash" / f"{task_id}.json"
 
         # Under the store lock: a change that took the lock first is written before the file
         # goes, and one that comes after finds no file and writes nothing (`_mutate_record`).
@@ -2553,6 +2557,12 @@ vaf automation delete <id>   # Delete task
                 else:
                     # Move to trash
                     import shutil
+                    trash_path.parent.mkdir(parents=True, exist_ok=True)
+                    if self._scope_of(filepath.parent) is None \
+                            and (_read_task_record(filepath) or {}).get("user_scope_id"):
+                        # The root trash believes the account a record names (`_trash_task`);
+                        # a root task is the machine owner's, so it goes there without one.
+                        self._mutate_record(task, lambda record: None)
                     _waiting_out_another_lane(
                         lambda: shutil.move(str(filepath), str(trash_path)))
 
@@ -2584,17 +2594,15 @@ vaf automation delete <id>   # Delete task
         return self.delete(task_id, permanent=False)
     
     def restore_from_trash(self, task_id: str) -> bool:
-        """Restore a task from trash. False, with the task left in the trash, when there is none,
-        a live task holds the id, or it is a one-time task that has already run
-        (`_once_already_ran`)."""
-        trash_path = self.trash_dir / f"{task_id}.json"
-        if not trash_path.exists():
+        """Restore a task from trash into its account's directory. False, with the task left in
+        the trash, when there is none, a live task holds the id, or it is a one-time task that
+        has already run (`_once_already_ran`)."""
+        trash_path, task = next(((path, task) for path, task in self._trashed()
+                                 if path.stem == task_id), (None, None))
+        if trash_path is None:
             return False
         
         try:
-            # Load task from trash (preserves user_scope_id so we restore to correct dir)
-            data = _read_json(trash_path)
-            task = AutomationTask.from_dict(data)
             if _once_already_ran(task):
                 # A one-time task that fired (moved to the trash while its run went, so the
                 # trash copy carries its mark): restored, the scheduler would delete it at once
@@ -2603,14 +2611,15 @@ vaf automation delete <id>   # Delete task
                                              f"automation that has already run stays in the trash")
                 return False
 
-            # Move back to storage (user scope dir if task has user_scope_id)
-            filepath = self._path_for_task(task)
+            filepath = self._path_for_task(task).parent / trash_path.name
             filepath.parent.mkdir(parents=True, exist_ok=True)
             import shutil
             with self._store_lock(filepath.parent):
                 # The trash copy as it is NOW: while this restore waited for the lock, another
                 # lane may have restored it, run it and moved it back with its mark.
-                task = AutomationTask.from_dict(_read_json(trash_path))
+                task = self._trash_task(trash_path)
+                if task is None or self._path_for_task(task).parent != filepath.parent:
+                    return False
                 if _once_already_ran(task):
                     append_domain_log("backend", f"[AUTOMATION] {task_id} not restored: a one-time "
                                                  f"automation that has already run stays in the trash")
@@ -2648,34 +2657,36 @@ vaf automation delete <id>   # Delete task
             self._log_scheduler_event(f"RESTORE_ARM_FAILED task_id={task_id} error={e!r}")
         return True
     
+    def _trash_task(self, path: Path) -> Optional[AutomationTask]:
+        """The task a trash file holds, None when it holds none. As in the store, the directory
+        decides the account, with one exception: a record in the ROOT trash that names an account
+        is that account's. Deletes in the terminal used to put every account's task there."""
+        try:
+            record = _read_task_record(path)
+            if record is None:
+                return None
+            scope = self._scope_of(path.parent.parent)
+            if scope is not None or not _is_scope_name(record.get("user_scope_id")):
+                record = _record_in_directory(record, scope)
+            return AutomationTask.from_dict(record)
+        except Exception:
+            return None
+
+    def _trashed(self) -> List[Tuple[Path, AutomationTask]]:
+        """Every trashed task of this manager's account (of every account, for the global
+        manager), with its file: those of its own directories first, then its tasks in the root
+        trash."""
+        directories = self._directories()
+        if self.base_dir not in directories:
+            directories.append(self.base_dir)
+        found = [(path, self._trash_task(path)) for directory in directories
+                 for path in _task_files(directory / "trash")]
+        return [(path, task) for path, task in found if task is not None
+                and (not self.user_scope_id or task.user_scope_id == self.user_scope_id)]
+
     def list_trash(self) -> List[AutomationTask]:
-        """List all tasks in trash."""
-        tasks = []
-        for filepath in _task_files(self.trash_dir):
-            try:
-                data = _read_task_record(filepath)
-                if data is None:
-                    continue
-                task = AutomationTask.from_dict(data)
-                # Same stamp as `_load_tasks`: a scoped manager's trash holds only its own
-                # scope's tasks, and a record written without a scope still belongs to it.
-                if self.user_scope_id and not task.user_scope_id:
-                    task.user_scope_id = self.user_scope_id
-                tasks.append(task)
-            except Exception:
-                continue
-        return tasks
-    
-    def empty_trash(self) -> int:
-        """Permanently delete all tasks in trash. Returns number of deleted tasks."""
-        count = 0
-        for filepath in self.trash_dir.glob("*.json"):
-            try:
-                filepath.unlink()
-                count += 1
-            except Exception:
-                continue
-        return count
+        """List all tasks in trash (`_trashed`)."""
+        return [task for _path, task in self._trashed()]
     
     def get(self, task_id: str) -> Optional[AutomationTask]:
         """Get a task by ID."""
@@ -3999,12 +4010,11 @@ class AutomationAccess:
     def sees(self, task: Any) -> bool:
         """Whether this caller may see (and therefore act on) `task`.
 
-        A record whose stored scope carries surrounding whitespace (`" <scope>"`, or a
-        scope that is only a no-break space) is visible to nobody: this rule would read it
-        stripped, as the machine owner's or a root task, while `_path_for_task` and the
-        scheduler use the raw value, so a change would land in a directory named by that
-        string and the run would carry it as its scope. Every lane stamps the scope from the signed identity, so such a
-        record is never written by VAF; it is refused rather than guessed at."""
+        A task whose scope carries surrounding whitespace (`" <scope>"`, or a scope that is
+        only a no-break space) is visible to nobody: this rule would read it stripped, as the
+        machine owner's or a root task, while `_path_for_task` and the scheduler use the raw
+        value. A task loaded from the store never has one: its directory names the account
+        (`_record_in_directory`)."""
         raw = getattr(task, "user_scope_id", None)
         if raw is not None and str(raw) != str(raw).strip():
             return False

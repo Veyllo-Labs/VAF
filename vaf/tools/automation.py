@@ -1369,9 +1369,7 @@ The automation with ID '{task_id}' does not exist (already deleted or never exis
 **Name:** {task.name}
 **ID:** {task_id}
 
-The automation has been moved to trash and can be restored using `restore_automation` with the same ID.
-
-**To permanently delete:** Use `empty_trash` command (CLI only)"""
+The automation has been moved to trash and can be restored using `restore_automation` with the same ID."""
             else:
                 return f"Error: Failed to delete automation '{task_id}'."
                 
@@ -1439,7 +1437,7 @@ Use this when user wants to recover a previously deleted automation."""
 **Schedule:** {task.schedule_label}
 **Next Run:** {task.next_run_label}
 
-The automation has been restored and is now active again."""
+The automation is back and {'switched on' if task.enabled else 'still switched off'}."""
             else:
                 return f"Error: Failed to restore automation '{task_id}'."
                 

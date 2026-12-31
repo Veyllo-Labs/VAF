@@ -344,7 +344,7 @@ vaf update check     # Check if a newer release is available
 
 vaf session list|load|delete|export|search
 vaf snapshot create|list|restore|undo
-vaf automation list|create|run|enable|disable|delete
+vaf automation list|create|run|enable|disable|delete|trash|restore
 vaf a2a create|invite|join|say|report|vote|wait   # Agent rooms (A2A), also for non-VAF agents
 vaf env list|create|exec|shell|ps|logs|kill|preview|stop|delete|prune   # Sandbox environments
 vaf ssh key|hosts|forget        # The SSH key and servers your agent uses

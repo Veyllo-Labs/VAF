@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""`vaf automation`: scheduled automations from the terminal (list, create, run, delete,
-start, enable, disable, reload).
+"""`vaf automation`: scheduled automations from the terminal (list, create, run, delete, trash,
+restore, start, enable, disable, reload).
 
 The work is the engine's, `vaf.core.automation`: the store, the scheduler and the run. This
 module is the CLI around it, like every other command group under `vaf/cli/cmd`. `run` is also
@@ -210,7 +210,7 @@ def delete_automation(
     task_id: str = typer.Argument(..., help="Task ID to delete"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation")
 ):
-    """Delete an automation task."""
+    """Delete an automation task (it goes to the trash)."""
     from vaf.core.terminal_text import TerminalConsole, escape_markup
     
     console = TerminalConsole()
@@ -229,6 +229,62 @@ def delete_automation(
     
     manager.delete(task_id)
     console.print(f"[green]✓ Deleted: {escape_markup(task.name)}[/green]")
+    console.print(f"[dim]It is in the trash. Bring it back with: vaf automation restore "
+                  f"{escape_markup(task.id)}[/dim]")
+
+
+@automation_app.command("trash")
+def list_trash():
+    """List the deleted automations that can be restored."""
+    from vaf.core.terminal_text import TerminalConsole
+    from rich.table import Table
+    from rich.text import Text
+
+    console = TerminalConsole()
+    tasks = get_manager().list_trash()
+    if not tasks:
+        console.print("[yellow]The trash is empty.[/yellow]")
+        return
+
+    table = Table(title="Deleted Automations", show_header=True)
+    for heading in ("ID", "Name", "When", "Status"):
+        table.add_column(heading)
+    for task in tasks:
+        # The names come from files a person or a model wrote: text, never markup.
+        table.add_row(Text(task.id), Text(task.name[:40]), Text(task.schedule_label),
+                      "Active" if task.enabled else "Disabled")
+    console.print(table)
+    console.print("[dim]Bring one back with: vaf automation restore <id>[/dim]")
+
+
+@automation_app.command("restore")
+def restore_automation(task_id: str = typer.Argument(..., help="Task ID to restore")):
+    """Bring a deleted automation back from the trash."""
+    from vaf.core.automation import _once_already_ran
+    from vaf.core.terminal_text import TerminalConsole, escape_markup
+
+    console = TerminalConsole()
+    manager = get_manager()
+    trashed = next((t for t in manager.list_trash() if t.id == task_id), None)
+    if trashed is None:
+        console.print(f"[red]Not in the trash: {escape_markup(task_id)}[/red]")
+        raise typer.Exit(1)
+    if _once_already_ran(trashed):
+        console.print(f"[red]Not restored: {escape_markup(trashed.name)} is a one-time automation "
+                      f"that has already run. Create it again to run it once more.[/red]")
+        raise typer.Exit(1)
+    if not manager.restore_from_trash(task_id):
+        reason = ("an automation with this ID exists" if manager.get(task_id)
+                  else "its file could not be moved")
+        console.print(f"[red]Not restored: {reason}.[/red]")
+        raise typer.Exit(1)
+    task = manager.get(task_id)
+    console.print(f"[green]✓ Restored: {escape_markup(task.name)}[/green]")
+    if task.enabled:
+        console.print(f"It is switched on. Next run: {escape_markup(task.next_run_label)}")
+    else:
+        console.print(f"It is still switched off. Switch it on with: vaf automation enable "
+                      f"{escape_markup(task.id)}")
 
 
 @automation_app.command("start")

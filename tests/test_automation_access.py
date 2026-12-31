@@ -242,6 +242,178 @@ def test_admin_reaches_root_local_and_own_not_tenant(store, monkeypatch, role, s
 
 # ── AC5: the list, also as the first frame ────────────────────────────────────
 
+@pytest.mark.parametrize("deleter", ["terminal", "an older terminal"])
+def test_a_deleted_task_stays_its_accounts(store, monkeypatch, deleter):
+    """Deleted in the terminal, a task is in its account's own trash; terminals used to put it
+    into the root trash, where it is found as well. Its account and the terminal list and restore
+    it, no other account does. MUTATIONS: delete into the manager's own `trash_dir`; do not look
+    into the root trash; do not compare the scope in `_trashed`."""
+    from vaf.tools.automation import ListTrashTool, RestoreAutomationTool
+    file = _path(store, A_ID)
+    before = json.loads(file.read_text(encoding="utf-8"))
+    if deleter == "terminal":
+        assert AutomationManager().delete(A_ID)
+        assert (file.parent / "trash" / file.name).exists()
+        assert not (store / "trash" / file.name).exists()
+    else:
+        (store / "trash").mkdir(exist_ok=True)
+        file.replace(store / "trash" / file.name)
+
+    mine = {"user_scope_id": TENANT_A, "user_role": "user"}
+    for other in ({"user_scope_id": TENANT_B, "user_role": "user"},
+                  {"user_scope_id": LOCAL, "user_role": None}):
+        assert A_ID not in ListTrashTool().run(**other)
+        assert "not found in trash" in RestoreAutomationTool().run(task_id=A_ID, **other)
+    assert AutomationManager(user_scope_id=TENANT_B).restore_from_trash(A_ID) is False
+    assert A_ID in ListTrashTool().run(**mine)
+    assert [t.user_scope_id for t in AutomationManager().list_trash()] == [TENANT_A]
+
+    assert "Restored" in RestoreAutomationTool().run(task_id=A_ID, **mine)
+    assert json.loads(file.read_text(encoding="utf-8")) == before
+    assert not (store / "trash" / file.name).exists()
+
+    AutomationManager().delete(A_ID)
+    assert AutomationManager().restore_from_trash(A_ID) and file.exists()
+
+
+def test_a_restored_task_that_is_off_is_reported_as_off(store):
+    """MUTATION: the fixed sentence that it is active again."""
+    from vaf.tools.automation import RestoreAutomationTool
+    mine = {"user_scope_id": TENANT_A, "user_role": "user"}
+    AutomationManager().update(A_ID, enabled=False)
+    AutomationManager().delete(A_ID)
+    out = RestoreAutomationTool().run(task_id=A_ID, **mine)
+    assert "still switched off" in out and "active" not in out.lower(), out
+    AutomationManager().update(A_ID, enabled=True)
+    AutomationManager().delete(A_ID)
+    assert "switched on" in RestoreAutomationTool().run(task_id=A_ID, **mine)
+
+
+def test_the_terminal_lists_and_restores_the_trash(store, monkeypatch):
+    """MUTATIONS: print the same sentence whether it is on or off; drop either command."""
+    from typer.testing import CliRunner
+    import vaf.cli.cmd.automation as cli
+
+    def run(*args):
+        monkeypatch.setattr(cli, "_manager", None)
+        return CliRunner().invoke(cli.automation_app, list(args))
+
+    assert "empty" in run("trash").output
+    AutomationManager().update(A_ID, enabled=False)
+    deleted = run("delete", A_ID, "--force")
+    assert "trash" in deleted.output and f"restore {A_ID}" in " ".join(deleted.output.split())
+    shown = run("trash")
+    assert A_ID in shown.output and "Disabled" in shown.output
+    back = run("restore", A_ID)
+    assert back.exit_code == 0 and "still switched off" in back.output, back.output
+    assert _path(store, A_ID).exists()
+    missing = run("restore", UNKNOWN_ID)
+    assert missing.exit_code == 1 and "Not in the trash" in missing.output
+
+    AutomationManager().update(A_ID, enabled=True)
+    AutomationManager().delete(A_ID)
+    assert "switched on" in run("restore", A_ID).output
+    AutomationManager().delete(A_ID)
+    _write(store, AutomationTask(id=A_ID, name="Another", prompt="p", user_scope_id=TENANT_A))
+    taken = run("restore", A_ID)
+    assert taken.exit_code == 1 and "this ID exists" in taken.output
+
+
+# ── the directory decides the account ────────────────────────────────────────
+
+@pytest.mark.parametrize("named, on", [
+    (".", False), ("../x", False), (TENANT_A, False), ("bob", False), (ADMIN2, False),
+    (LOCAL, True), (None, True), ("", True)])
+def test_a_root_file_is_the_machine_owners_whatever_it_names(store, monkeypatch, named, on):
+    """It is listed, a foreign name switches it off, no clock starts it and the file stays as it
+    is. Deleted and brought back it is still the owner's. MUTATIONS: believe the record's scope;
+    leave a foreign name switched on; delete without taking the name out."""
+    file = store / "0dd00002.json"
+    record = AutomationTask(id="0dd00002", name="odd", prompt="p", time="13:30").to_dict()
+    file.write_text(json.dumps(dict(record, user_scope_id=named)), encoding="utf-8")
+    before = _snapshot(store.parent)
+
+    [shown] = [t for t in AutomationAccess(LOCAL).list() if t.id == "0dd00002"]
+    assert shown.user_scope_id is None and shown.enabled is on
+    assert "0dd00002" not in {t.id for t in AutomationAccess(TENANT_A, "user").list()}
+    assert ("0dd00002" in {t.id for t in AutomationManager().list(enabled_only=True)}) is on
+    assert ("__global__" in auto_mod._slot_occupancy(store).get(("13:30", "daily"), set())) is on
+    assert _snapshot(store.parent) == before
+
+    assert AutomationManager().delete("0dd00002")
+    assert AutomationManager(user_scope_id=TENANT_A).list_trash() == []
+    [trashed] = AutomationManager().list_trash()
+    assert trashed.user_scope_id is None and trashed.enabled is on
+    assert AutomationManager().restore_from_trash("0dd00002") and file.exists()
+
+    assert AutomationManager().update("0dd00002", enabled=True)
+    assert AutomationManager().get("0dd00002").enabled is True
+    assert not list(store.parent.rglob("x/*.json"))
+
+
+@pytest.mark.parametrize("named", [TENANT_B, LOCAL, ".", None, f" {TENANT_A}"])
+def test_an_accounts_file_belongs_to_its_folder(store, named):
+    """MUTATION: believe the record's scope."""
+    file = _path(store, A_ID)
+    file.write_text(json.dumps(dict(json.loads(file.read_text(encoding="utf-8")),
+                                    user_scope_id=named)), encoding="utf-8")
+    assert AutomationManager().get(A_ID).user_scope_id == TENANT_A
+    assert [t.id for t in AutomationAccess(TENANT_A, "user").list()] == [A_ID]
+    assert A_ID not in {t.id for t in AutomationAccess(TENANT_B, "user").list()}
+    assert A_ID not in {t.id for t in AutomationAccess(LOCAL).list()}
+    AutomationManager().update(A_ID, name="renamed")
+    assert json.loads(file.read_text(encoding="utf-8"))["user_scope_id"] == TENANT_A
+
+
+def test_a_task_that_reads_as_off_takes_no_slot(store):
+    """MUTATION: ask the raw value for its truth."""
+    file = _path(store, A_ID)
+    file.write_text(json.dumps(dict(json.loads(file.read_text(encoding="utf-8")),
+                                    enabled="aus")), encoding="utf-8")
+    assert AutomationManager().get(A_ID).enabled is False
+    assert ("10:00", "daily") not in auto_mod._slot_occupancy(store)
+    assert auto_mod._slot_occupancy(store)[("11:00", "daily")] == {TENANT_B}
+
+
+# ── what the agent is told about today ───────────────────────────────────────
+
+def test_a_run_that_failed_today_is_shown_as_failed(store, monkeypatch):
+    """The day is the owner's: their clock is twelve hours from the server's here, so the dates
+    differ. MUTATIONS: compare the server's date; do not hand the task's file over in the list
+    tool; let an earlier failure stand after a success."""
+    from datetime import timezone
+    import vaf.core.user_time as user_time
+    from vaf.tools.automation import ListAutomationsTool
+
+    here = datetime(2026, 12, 10, 18, 5).astimezone()
+    offset = here.utcoffset()
+    ahead = offset <= timedelta(0)
+    if not ahead:
+        here = here.replace(hour=6)
+    owner = timezone(offset + timedelta(hours=12 if ahead else -12))
+    seen = here.astimezone(owner)
+    assert seen.date() != here.date()
+    monkeypatch.setattr(user_time, "user_now", lambda *a, **k: seen + timedelta(minutes=30))
+    file = _path(store, A_ID)
+    AutomationManager().update(A_ID, time="00:01")
+
+    def status():
+        listing = ListAutomationsTool().run(user_scope_id=TENANT_A, user_role="user")
+        assert A_ID in listing
+        return listing
+
+    def ran(result, at):
+        auto_mod.append_run_log(file, status=result, started_at=at.replace(tzinfo=None).isoformat(),
+                                duration_seconds=1)
+
+    ran("error", here - timedelta(days=1))
+    assert "Failed today" not in status() and "Due (not yet run today)" in status()
+    ran("error", here)
+    assert f"Failed today ({seen:%H:%M})" in status()
+    ran("success", here + timedelta(minutes=5))
+    assert "Failed today" not in status()
+
+
 @pytest.mark.parametrize("role,scope,expected", [
     ("admin", ADMIN2, {ROOT_ID, LOCAL_ID, ADM2_ID}),
     (None, LOCAL, {ROOT_ID, LOCAL_ID}),
@@ -375,7 +547,7 @@ def test_admin_restores_a_task_the_machine_owner_deleted(store):
 
 def test_tenant_trash_round_trip_unchanged(store):
     """A tenant's own trash, including a record written without a scope, still lists and
-    restores. MUTATION: drop the scope stamp in `AutomationManager.list_trash`."""
+    restores. MUTATION: believe the record's scope in `AutomationManager._trash_task`."""
     from vaf.tools.automation import DeleteAutomationTool, ListTrashTool, RestoreAutomationTool
 
     _write(store, AutomationTask(id="aaaa0009", name="Old A", prompt="a"), trash=False)
@@ -454,20 +626,22 @@ def test_admin_sees_root_own_and_local_only(store):
 
 @pytest.mark.parametrize("raw", ["\xa0", " ", "\t", f" {LOCAL}", f"{LOCAL} ", f" {ADMIN2}\n",
                                  f" {TENANT_A}"])
-def test_padded_or_blank_record_scope_is_seen_by_nobody(store, raw):
-    """A stored scope this rule would read stripped while `_path_for_task` and the scheduler
-    use it raw: a blank one would pass as root, a padded one as its owner, and a change would
-    land in a directory named by the raw string. MUTATION: drop the raw-scope check in
-    `AutomationAccess.sees`."""
+def test_a_padded_or_blank_scope_names_no_account(store, raw):
+    """The rule would read such a scope stripped while `_path_for_task` and the scheduler use it
+    raw, so a task that carries one is seen by nobody. A root FILE that names one is the machine
+    owner's, switched off, and never the account's it nearly names. MUTATIONS: drop the raw-scope
+    check in `AutomationAccess.sees`; believe the record in `_record_in_directory`."""
     callers = [AutomationAccess(None), AutomationAccess(LOCAL), AutomationAccess(ADMIN2, "admin"),
                AutomationAccess(TENANT_A, "user")]
     for access in callers:
         assert not access.sees(_T(raw)), (access.own, raw)
     task = AutomationTask(id="0dd00001", name="odd", prompt="p", time="13:30", user_scope_id=raw)
     (store / "0dd00001.json").write_text(json.dumps(task.to_dict()), encoding="utf-8")
-    for access in callers:
-        assert "0dd00001" not in {t.id for t in access.list()}
-        assert access.get("0dd00001") == (None, None)
+    for access in callers[:3]:
+        [shown] = [t for t in access.list() if t.id == "0dd00001"]
+        assert shown.user_scope_id is None and shown.enabled is False
+    assert "0dd00001" not in {t.id for t in callers[3].list()}
+    assert callers[3].get("0dd00001") == (None, None)
 
 
 def test_blank_scope_sees_nothing_and_builds_no_manager(store, monkeypatch):

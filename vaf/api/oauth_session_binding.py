@@ -63,14 +63,21 @@ async def undo_if_account_gone(state_scope_id: Optional[str], forget: Callable[[
 
 
 def without_account(config: Dict[str, Any], account_id: str, save: Callable[[Dict[str, Any]], Any],
-                    *, name: str = "", before: Optional[Dict[str, Any]] = None) -> None:
+                    *, name: str = "", before: Optional[Dict[str, Any]] = None,
+                    wrote: Optional[Dict[str, Any]] = None) -> None:
     """Take one connection out of a list of connections, and save it when it was there.
 
     A list that is kept by account name can be somebody else's by now: the name may have been
-    given again. ``name`` is that name and ``before`` the entry as the callback found it. While an
-    account of the name stands, or nobody can say, that entry comes back instead."""
+    given again. ``name`` is that name, ``before`` the entry as the callback found it and
+    ``wrote`` the one it stored. An entry that is no longer the stored one is somebody's later
+    sign-in and stays. While an account of the name stands, or nobody can say, ``before`` comes
+    back instead."""
     accounts = list(config.get("accounts") or [])
-    kept = [a for a in accounts if a.get("account_id") != account_id]
+
+    def mine(entry: Dict[str, Any]) -> bool:
+        return entry == wrote if wrote is not None else entry.get("account_id") == account_id
+
+    kept = [a for a in accounts if not mine(a)]
     if len(kept) == len(accounts):
         return
     if before is not None:
@@ -79,7 +86,7 @@ def without_account(config: Dict[str, Any], account_id: str, save: Callable[[Dic
         rows = _read_account_directory()
         key = portable_name_key(name)
         if not rows or any(portable_name_key(r["username"]) == key for r in rows):
-            kept = [before if a.get("account_id") == account_id else a for a in accounts]
+            kept = [before if mine(a) else a for a in accounts]
     save({**config, "accounts": kept})
 
 

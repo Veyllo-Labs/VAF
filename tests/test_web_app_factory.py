@@ -227,15 +227,18 @@ def test_one_time_repairs_run_once_per_process(monkeypatch):
         ends.append("started")
         if len(ends) == 1:
             await asyncio.sleep(3600)           # unfinished when the tray stops this loop
+        return len(ends) > 2                    # the second gives up, the third finishes
     monkeypatch.setattr(ws, "_resume_account_ends", account_ends)
     monkeypatch.setattr(ws, "_account_end_task", None)
 
     _run_lifespans(ws.create_app())
     _run_lifespans(ws.create_app())
     assert calls == ["claim", "run_once", "reembed", "broadcast"]
-    assert ends == ["started", "started"], "the recovery of the stopped loop is replaced"
+    assert ends == ["started"] * 2, "the recovery of the stopped loop is replaced"
     _run_lifespans(ws.create_app())
-    assert ends == ["started", "started"], "one that has finished is not"
+    assert ends == ["started"] * 3, "one that gave up is replaced too"
+    _run_lifespans(ws.create_app())
+    assert ends == ["started"] * 3, "one that has finished is not"
 
 
 def test_a_recovery_on_a_stopped_loop_is_replaced(monkeypatch):

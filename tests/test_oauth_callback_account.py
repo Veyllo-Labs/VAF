@@ -167,6 +167,39 @@ def test_the_entry_of_a_new_account_of_the_name_stays(callbacks, monkeypatch, tm
     assert Config.get(key)["alice"]["accounts"] == ([theirs] if name_stands else [])
 
 
+@pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize("which, key", [("github", "github_config_by_user"), ("cloud", "cloud_config_by_user")])
+def test_a_later_sign_in_of_the_new_account_stays(callbacks, monkeypatch, tmp_path, which, key, found):
+    """The new account of the name signs in at the same place with the same answer after the late
+    callback stored its entry and before it takes it back. MUTATION: go by the connection's id - red;
+    leave the scope out of the entry - red."""
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    module, new = callbacks[which], SCOPE[:-1] + "2"
+    Config.save({**Config.load(), "local_admin_username": "olga", key: {"alice": {"accounts": [
+        {"account_id": "a@example.com", "enabled": False}] if found else []}}})
+    rows = [{"username": "alice", "user_scope_id": SCOPE, "active": True, "role": "user"}]
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: rows)
+    stored, real = [], module.undo_if_account_gone
+
+    async def later(scope, forget):
+        rows[0] = {**rows[0], "user_scope_id": new}
+        config = Config.load()
+        entry = config[key]["alice"]["accounts"][0]
+        assert entry["user_scope_id"] == SCOPE
+        entry["user_scope_id"] = new
+        Config.save(config)
+        stored.append(entry)
+        await real(scope, forget)
+    monkeypatch.setattr(module, "exchange_code_for_tokens",
+                        lambda *_a, **_k: {"account_id": "a@example.com", "allow_write": True})
+    monkeypatch.setattr(module, f"delete_{which}_credentials", lambda *a, **k: None)
+    monkeypatch.setattr(module, "undo_if_account_gone", later)
+    with pytest.raises(HTTPException):
+        _call(module)
+    assert Config.get(key)["alice"]["accounts"] == stored
+
+
 def test_every_callback_route_asks():
     """A fifth provider's callback needs its case above. MUTATION: add such a route - red."""
     from pathlib import Path

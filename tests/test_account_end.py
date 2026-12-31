@@ -515,6 +515,19 @@ def test_a_folder_somebodys_link_leads_into_stays(world, tmp_path, way):
 
 
 @posix_only
+def test_a_long_way_of_links_is_followed_to_its_end(tmp_path):
+    """Windows opens a way of up to 63 links. MUTATION: stop after 40 - red."""
+    entry = tmp_path / "alice"
+    entry.mkdir()
+    before = entry
+    for n in range(account_end._MOST_LINKS):
+        link = tmp_path / f"way{n}"
+        os.symlink(before.name, link)
+        before = link
+    assert account_end._MOST_LINKS >= 63 and account_end._leads_through(before, entry)
+
+
+@posix_only
 def test_a_link_in_a_circle_holds_nothing(world):
     """It opens nothing. MUTATION: take it for one that leads through - red."""
     world.add("alice")
@@ -916,17 +929,21 @@ def test_a_name_that_waits_for_the_keyring_says_so(world, monkeypatch):
     name the entry - red."""
     _no_keyring(monkeypatch)
     _github_list()
+    _edit_config(lambda c: c["github_config_by_user"].update(bob={"accounts": [{"account_id": "bob-gh"}]}))
     for _ in range(2):
         with pytest.raises(UserAdminError) as refused:
             world.create("alice")
         assert refused.value.code == "keyring_silent" and "keyring" in refused.value.message
         assert refused.value.entry == "github_config_by_user > alice"
         assert refused.value.entry in refused.value.message
+        assert "belong to other accounts" in refused.value.message
         assert account_end.ended_accounts() == [], "a name that was only tried leaves no record"
     from vaf.api.user_routes import _refusal
     assert json.loads(_refusal(refused.value).body)["entry"] == refused.value.entry
-    _edit_config(lambda c: c.__setitem__("github_config_by_user", {}))      # the way out it names
+    key, _, who = refused.value.entry.partition(" > ")
+    _edit_config(lambda c: c[key].pop(who))                                  # the way out it names
     world.create("alice")
+    assert list(Config.get(key)) == ["bob"], "one account's entry was named, not the shared list"
 
 
 def test_a_machine_without_a_keyring_ends_an_account_completely(world, monkeypatch):

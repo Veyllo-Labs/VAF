@@ -475,7 +475,9 @@ def test_the_terminal_agent_does_not_read_the_choice(monkeypatch):
     from vaf.core.agent import Agent
     readers = [p.relative_to(ROOT).as_posix() for p in (ROOT / "vaf").rglob("*.py")
                if '"tts_auto_speak' in p.read_text(encoding="utf-8")]
-    assert readers == ["vaf/core/config.py"]
+    # The end of an account only names the stored choices, to remove the account's own.
+    assert sorted(readers) == ["vaf/core/account_end.py", "vaf/core/config.py"]
+    assert '"tts_auto_speak"' not in (ROOT / "vaf/core/account_end.py").read_text(encoding="utf-8")
     for choice in (True, False):
         for on in (True, False):
             said = []

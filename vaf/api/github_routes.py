@@ -267,6 +267,7 @@ async def oauth_callback(
                 acc["scopes"] = scope_str
                 acc["allow_write"] = allow_write
                 acc["enabled"] = True
+                acc["user_scope_id"] = state_scope
                 found = True
                 break
         if not found:
@@ -276,13 +277,17 @@ async def oauth_callback(
                 "scopes": scope_str,
                 "allow_write": allow_write,
                 "enabled": True,
+                # Whose sign-in it is: the list is kept by name, and a name can be given again.
+                "user_scope_id": state_scope,
             })
+        wrote = next(dict(a) for a in accounts if a.get("account_id") == account_id)
         gc["accounts"] = accounts
         _save_github_config(gc, username)
 
         def forget() -> None:
             without_account(_get_github_config(username), account_id,
-                            lambda c: _save_github_config(c, username), name=username, before=before)
+                            lambda c: _save_github_config(c, username), name=username, before=before,
+                            wrote=wrote)
             delete_github_credentials(account_id, username=cred_username, user_scope_id=cred_scope)
         await undo_if_account_gone(state_scope, forget)
         return _redirect_success(account_id, redirect_base)

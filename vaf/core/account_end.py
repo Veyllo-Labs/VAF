@@ -360,6 +360,11 @@ class _Folders:
         return self.shared.get(portable_name_key(path.name))
 
 
+# The most links one path may lead through: Windows follows 63, Linux 40, macOS 32. The highest
+# counts everywhere: a way too long for one system only makes a folder stay.
+_MOST_LINKS = 63
+
+
 def _leads_through(link: Path, entry: Path) -> bool:
     """Whether following `link` passes `entry`, a folder or itself a link: at the end of the way
     or anywhere on it, also when a folder in the middle is a link again. Compared by what the
@@ -385,7 +390,7 @@ def _leads_through(link: Path, entry: Path) -> bool:
             here = step
             continue
         links += 1
-        if links > 40:
+        if links > _MOST_LINKS:
             return False                        # a circle, which opens nothing
         anchor, rest = os.path.splitdrive(target)
         if anchor or rest.startswith(("/", os.sep)):

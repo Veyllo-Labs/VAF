@@ -165,7 +165,8 @@ def _name_refusal(e: Exception) -> UserAdminError:
             "The keyring of this computer does not answer, and it may still hold passwords and "
             "sign-ins of an earlier account with this user name. Start VAF where the keyring is "
             "unlocked and create the account again. If that keyring is gone for good, quit VAF "
-            f"and remove this entry from config.json: {entry}. Or choose another user name.", 500,
+            f"and remove this entry from config.json: {entry}. Remove only that; the other entries "
+            "of the same list belong to other accounts. Or choose another user name.", 500,
             entry=entry)
     return UserAdminError(
         "login_leftover",

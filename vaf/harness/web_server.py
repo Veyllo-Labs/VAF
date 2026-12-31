@@ -2885,30 +2885,33 @@ async def _init_auth_db(spawn_retry: bool) -> None:
                 log("WebServer", "Auth DB background retry already running - not spawning a duplicate")
 
 
-async def _resume_account_ends() -> None:
+async def _resume_account_ends() -> bool:
     """Finish deletions of accounts that a crash cut short (vaf/core/account_end.py). Tried a
     few times: the account store can still be starting, and while it answers nothing nothing is
     decided. A try that raises (the lock is busy, the record is refused for a moment) is a try
-    like one that found nothing."""
+    like one that found nothing. Whether nothing is left to finish."""
     import vaf.api.whatsapp_bridge  # noqa: F401  registers its step at the end of an account
     from vaf import resume_account_ends
     for wait in (0, 30, 120, 600):
         await asyncio.sleep(wait)
         try:
             if not await asyncio.to_thread(resume_account_ends):
-                return
+                return True
         except Exception as e:
             log("WebServer", f"Unfinished account deletions not resumed yet: {e}")
     log("WebServer", "An account deletion is still not finished; the next start tries again")
+    return False
 
 
 def _spawn_account_ends() -> None:
     """One recovery per process, but a living one: a task that a stopped loop (a tray restart)
-    left behind, or that was cancelled, is replaced, like the auth database's retry."""
+    left behind, that was cancelled or that gave up is replaced, like the auth database's retry."""
     global _account_end_task
     with _auth_db_init_gate:
         t = _account_end_task
-        if t is None or t.cancelled() or not (t.done() or t.get_loop().is_running()):
+        if t is None or t.cancelled() or (
+                t.exception() is not None or not t.result() if t.done()
+                else not t.get_loop().is_running()):
             _account_end_task = asyncio.create_task(_resume_account_ends())
 
 

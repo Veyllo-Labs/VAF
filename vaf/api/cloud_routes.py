@@ -267,6 +267,7 @@ async def oauth_callback(
                 acc["provider"] = provider
                 acc["sync_enabled"] = True
                 acc["display_name"] = data.get("display_name", provider)
+                acc["user_scope_id"] = state_scope
                 found = True
                 break
 
@@ -285,12 +286,14 @@ async def oauth_callback(
                 "user_scope_id": state_scope,
             })
 
+        wrote = next(dict(a) for a in accounts if a.get("account_id") == account_id)
         cc["accounts"] = accounts
         _save_cloud_config(cc, username)
 
         def forget() -> None:
             without_account(_get_cloud_config(username), account_id,
-                            lambda c: _save_cloud_config(c, username), name=username, before=before)
+                            lambda c: _save_cloud_config(c, username), name=username, before=before,
+                            wrote=wrote)
             delete_cloud_credentials(account_id, provider, username=cred_username,
                                      user_scope_id=state_scope)
         await undo_if_account_gone(state_scope, forget)

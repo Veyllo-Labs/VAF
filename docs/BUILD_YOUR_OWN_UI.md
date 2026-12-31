@@ -83,6 +83,29 @@ When `needs_setup` is true, `POST /api/auth/bootstrap` with `{username, password
 and with `setup_code` too when `setup_code_required` is true (`vaf setup code` shows it on VAF's machine).
 You get `{temp_token, user}`; go on with `setup-2fa`.
 
+### Deleting an account
+
+Only if your interface manages accounts; an administrator's sign-in is needed.
+`DELETE /api/users/{id}?data=keep` or `?data=delete` deletes one. **Ask the person every time, with
+"keep" chosen beforehand,** and say before that a deletion for good takes chats, files, memories and
+the project folder and cannot be undone. Without `data` the data is kept.
+
+- `GET /api/users` has `data_can_be_deleted` in every row. Where it is false, offer only "keep": the
+  data belongs to the owner of the computer.
+- The answer has `data` (`"kept"`, `"deleted"`, `"partly_deleted"`) and `left`, a list of what is not
+  gone. Each row has `part`, for a text of your own (`sign_ins`, `connections`, `chats`, `rooms`,
+  `browser`, `environments`, `memories`, `projects`, `files`, `other`), `what` and `why` in English,
+  and `shared: true` when another account uses it too, so that it stays.
+- A refusal has a `code`: `own_account`, `last_admin`, `owners_data`, `end_not_recorded`,
+  `ended_accounts_unreadable`. No answer, 502 or 504 says nothing: the deletion goes on in VAF.
+- `GET /api/users/ended` lists the kept and the unfinished ones: `{accounts: [{id, name, at, state,
+  left, can_be_deleted, name_only}]}`, `state` being `kept`, `ending` (access is left) or `deleting`
+  (data is left). `DELETE /api/users/ended/{id}` deletes one for good, or tries again;
+  `POST /api/users/ended/retry` tries the unfinished ones again and deletes no kept data.
+- A new account can answer `code: "keyring_silent"` with `entries`, old connections whose passwords
+  are in a keyring that does not answer. `POST /api/users/ended/forget-connection` with `{entry}`
+  removes one, after you asked.
+
 ## Connect
 
 Open a WebSocket to `/ws` at the address your page came from. The cookie signs it in:

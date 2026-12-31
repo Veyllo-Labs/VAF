@@ -350,6 +350,7 @@ vaf env list|create|exec|shell|ps|logs|kill|preview|stop|delete|prune   # Sandbo
 vaf ssh key|hosts|forget        # The SSH key and servers your agent uses
 vaf ftp servers|forget          # The FTP servers your agent confirmed
 vaf users list|reset-password   # The accounts; a new admin password with the recovery key
+vaf users delete|kept|delete-kept  # Delete an account and keep its data or not; kept data later
 vaf users sessions|sign-out|token  # Signed-in devices, sign out everywhere, a token for a script
 
 vaf secure status       # Where every at-rest key lives, and what is still open

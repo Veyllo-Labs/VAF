@@ -174,6 +174,14 @@ write it - what lets a scheduled backup run unattended:
 - Entries in VAF's folders that are not in the list (old copies, debris, other
   tools' files) are listed as skipped, never taken.
 
+### A deleted account in a backup
+
+Deleting an account, also with its data for good, changes no backup. The backups written before
+still hold the account and what it stored until they are removed: with the default retention
+(7 daily, 4 weekly, 6 monthly) up to about six months, and longer without a schedule or for copies
+kept elsewhere. Restoring one brings the account back, with its data and its sign-in. Remove the
+older backups by hand when the data has to be gone, and write a new one.
+
 ## Backups on a schedule
 
 ```

@@ -371,6 +371,11 @@ Rejections from the layers above are recorded in an always-on security event log
   and a terminal on the machine does the same with `vaf users sessions NAME` and
   `vaf users sign-out NAME` (behind the terminal door; the command asks the running VAF to
   close the open chats, as after a reset).
+- **Deleting an account** is an administrator's, in the user table or in a terminal on the machine
+  with `vaf users delete NAME`. It asks whether the data is kept (chosen beforehand) or deleted for
+  good (`--delete-data`, and the name typed). `vaf users kept` lists what deleted accounts left,
+  `vaf users delete-kept NUMBER` deletes it. See "The end of an account" in
+  [USER_ISOLATION.md](../security/USER_ISOLATION.md#the-end-of-an-account).
 - **Tokens for programs**: the browser keeps no readable token, so a script or a program on
   another machine gets one of its own: in Settings, Account (`POST /api/auth/tokens` with a
   name, a lifetime of 7, 30, 90 or 365 days and the account's 2FA code; the tokenless desktop

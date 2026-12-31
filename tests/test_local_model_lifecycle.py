@@ -373,11 +373,14 @@ def test_a_voice_call_entry_alone_does_not_pin_the_model(monkeypatch):
 
 
 def test_the_call_state_is_dropped_on_socket_teardown():
-    """Both teardown paths, not just the graceful one."""
+    """Every way the socket handler ends drops it: the client left, the server ends the
+    connection, an error. MUTATION: drop one of the three - red."""
     src = _source("vaf/harness/web_server.py")
-    assert src.count("_VOICE_CALLS.pop(id(websocket), None)") == 2, (
-        "the disconnect handler and the error handler must both drop the call state"
-    )
+    ends = src.split("    except WebSocketDisconnect:\n        manager.disconnect(websocket)\n", 1)[1]
+    ends = ends.split("manager.disconnect(websocket)\n")
+    assert len(ends) == 3
+    for end in ends:
+        assert "_VOICE_CALLS.pop(id(websocket), None)" in end
 
 
 def test_the_busy_state_is_visible_in_the_idle_log():

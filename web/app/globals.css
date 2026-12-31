@@ -180,6 +180,15 @@
   --acc-slate-800t: 30 41 59;
 }
 
+/* Text on the paper that names no colour of its own (a table cell) inherits it from <body>,
+   already computed from the DARK --foreground: nearly white on white. The paper states the
+   colour again, from the light theme's value (the test holds it to the one in `:root` above).
+   `:where` keeps it at no specificity, so any class on the paper element still wins. */
+:where(.dark .vaf-doc-paper) {
+  --foreground: 222.2 84% 4.9%;
+  color: hsl(var(--foreground));
+}
+
 .dark {
   color-scheme: dark; /* native selects, date pickers, scrollbars */
 

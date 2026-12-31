@@ -168,7 +168,13 @@ These deliberately keep their light appearance:
   Do NOT try to protect such a surface by overriding individual utilities: the swap folds
   text and surfaces in OPPOSITE directions, so restoring only the background leaves the text
   folded light on white, i.e. unreadable. Pinned by
-  `tests/test_dark_mode_protected_surfaces.py`. The spreadsheet viewer's paper (formula bar,
+  `tests/test_dark_mode_protected_surfaces.py`.
+  Folding the ramps back does not reach text that names NO colour: it inherits the colour
+  `<body>` already computed from the dark `--foreground` (a table cell in the Word editor was
+  nearly white on white). `:where(.dark .vaf-doc-paper)` therefore sets `--foreground` and
+  `color` again, with the light theme's value, and at no specificity, so a colour class on the
+  paper element still wins. The same test holds the two values together.
+  The spreadsheet viewer's paper (formula bar,
   grid, sheet tabs) carries it too; its cells draw the workbook's own colours, and its dark
   header stays dark in both themes, like the HTML Viewer's.
 - Monaco editor (uses its own `vs-dark` theme).

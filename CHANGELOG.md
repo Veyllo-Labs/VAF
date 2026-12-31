@@ -193,6 +193,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   there is one. Before, a `/clear` at the wrong moment also hid the reply to your next message.
 - The workspace window says why a file could not be uploaded, or a file, folder or workspace could not
   be renamed or deleted. Before, nothing happened on screen.
+- Word editor: text in tables is readable in the dark design, the buttons and hints are in your
+  language, and on a phone the whole page fits the screen; a button switches to the original size.
 
 ### Security
 

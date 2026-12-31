@@ -66,3 +66,21 @@ def test_the_docx_page_actually_uses_it():
     assert page_lines, "could not find the page element in NativeDocxEditor"
     for ln in page_lines:
         assert _PAPER_CLASS in ln, f"the document page is not protected: {ln.strip()[:120]}"
+
+
+def test_text_without_a_colour_of_its_own_is_dark_on_the_paper():
+    """A table cell names no colour and inherits it from <body>, already computed from the dark
+    `--foreground`: folding the ramps back does not reach it. The paper states the colour again,
+    with the light theme's value."""
+    css = _css()
+    rule = re.search(r":where\(\.dark \.%s\)\s*\{(.*?)\}" % re.escape(_PAPER_CLASS), css, re.S)
+    assert rule, "the paper no longer sets the inherited text colour"
+    assert "color: hsl(var(--foreground));" in rule.group(1)
+
+    def foreground(block):
+        return re.search(r"--foreground:\s*([^;]+);", block).group(1)
+
+    root = css[css.index(":root {"):]
+    light = foreground(root[:root.index("}")])
+    dark = foreground(css[css.index("\n.dark {"):])
+    assert foreground(rule.group(1)) == light != dark

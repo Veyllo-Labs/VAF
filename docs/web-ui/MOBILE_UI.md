@@ -148,6 +148,19 @@ notice after a save sits on its first line in a box of the line's height, and it
 area is laid over the row, centred on that box, so the one-line notice stays one line tall.
 The desktop is unchanged.
 
+## The Word editor
+
+The sheet in `NativeDocxEditor.tsx` is 210 mm wide (794 px), so on a phone only its left part
+showed. Under `useIsMobile()` the pages are scaled to the width of the scroll area (a
+`ResizeObserver` follows a turned phone), about 0.47 at 390 px, and the padding around them is
+`max-md:p-2`. Text is small at that size, so a `md:hidden` toolbar button switches to the
+original size (the desktop's view, with sideways scrolling) and back to the whole page.
+
+The scale is CSS `zoom` on the preview element, not a transform: `zoom` shrinks the layout box
+too, so no empty space is left to scroll. It is on that element only. Print and PDF take the
+element's content, and the page breaks are measured in a host outside it, so neither is scaled.
+Off a phone no `zoom` is set at all.
+
 ## The code viewer and the custom tool editor
 
 The Code Viewer (`web/components/CodeViewer.tsx`, section 7 of [WEB_UI.md](WEB_UI.md)) lives in

@@ -6,10 +6,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter, AlignLeft, AlignRight, Bold, ChevronDown, ChevronUp, Download, FileText,
-  Italic, List, ListOrdered, Loader2, MessageSquare, Plus, Printer, Redo2, Save, Trash2, Type, Underline, Undo2, X,
+  Italic, List, ListOrdered, Loader2, Maximize2, MessageSquare, Minimize2, Plus, Printer, Redo2, Save, Trash2, Type, Underline, Undo2, X,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useEditShortcuts } from '@/hooks/useEditShortcuts';
+import { useIsMobile } from '@/hooks/useIsMobile';
 
 import { cn, getApiBase } from '@/lib/utils';
 import EditorFileBanner from '@/components/EditorFileBanner';
@@ -758,6 +759,7 @@ export default function NativeDocxEditor({
 }: NativeDocxEditorProps) {
   const tc = useTranslations('common');
   const tf = useTranslations('editorFile');
+  const t = useTranslations('wordEditor');
   const shortcuts = useEditShortcuts(tc('ctrlKey'));
   // The model and its undo history change together: an edit records the model it
   // replaces, undo and redo move between the recorded snapshots. One state object keeps
@@ -829,7 +831,7 @@ export default function NativeDocxEditor({
     try {
       const res = await fetch(`${getApiBase()}/api/file/docx-model?path=${encodeURIComponent(filePath.replace(/\\/g, '/'))}`);
       const payload = await res.json();
-      if (!res.ok) throw new Error(payload?.detail || 'Failed to load DOCX model');
+      if (!res.ok) throw new Error(payload?.detail || t('loadError'));
       if (isCancelled()) return;
       const info = fileInfoFromResponse(res);
       const model = payload as NativeDocxDocument;
@@ -843,9 +845,9 @@ export default function NativeDocxEditor({
       onExternalChangeHandledRef.current?.();
     } catch (e) {
       // Never an empty model in place of the file: saved, it would erase the document.
-      if (!isCancelled()) { setError(e instanceof Error ? e.message : 'Load failed'); setLoadFailed(true); }
+      if (!isCancelled()) { setError(e instanceof Error ? e.message : t('loadError')); setLoadFailed(true); }
     } finally { if (!isCancelled()) setIsLoading(false); }
-  }, [filePath, adoptModel]);
+  }, [filePath, adoptModel, t]);
 
   useEffect(() => {
     if (documentModel || !filePath) return;
@@ -941,6 +943,28 @@ export default function NativeDocxEditor({
     });
   };
 
+  // On a phone the sheet (210 mm) is wider than the screen: it is shown scaled to the width of
+  // the scroll area until the person asks for the original size. `zoom` and not a transform,
+  // because it shrinks the layout box as well, so nothing empty is left to scroll. It sits on
+  // the preview element alone: Print and PDF take that element's CONTENT, and the page
+  // measuring has a host of its own, so neither ever sees it. Off a phone it is null.
+  const isMobile = useIsMobile();
+  const [scrollArea, setScrollArea] = useState<HTMLDivElement | null>(null);
+  const [actualSize, setActualSize] = useState(false);
+  const [pageZoom, setPageZoom] = useState<number | null>(null);
+  useEffect(() => {
+    if (!isMobile || actualSize || !scrollArea) { setPageZoom(null); return; }
+    const fit = () => {
+      const style = window.getComputedStyle(scrollArea);
+      const room = scrollArea.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      if (room > 0) setPageZoom(Math.min(1, room / (A4_WIDTH_MM * MM_TO_PX)));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(scrollArea);
+    return () => observer.disconnect();
+  }, [isMobile, actualSize, scrollArea]);
+
   const rootRef = useRef<HTMLDivElement>(null);
   const stepHistory = (direction: 'undo' | 'redo') => {
     // A focused field inside the editor gives up focus first. The paragraph box commits
@@ -985,7 +1009,7 @@ export default function NativeDocxEditor({
         // Worded by its code where the document reader refused; the table's other sentences
         // speak of a workbook.
         const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
-        throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || 'Save failed'));
+        throw new Error(failure?.ns === 'editorFile' ? tf(failure.key) : (outcome.error || t('saveError')));
       }
       setConflict(null);
       const info: EditorFileInfo = { revision: outcome.revision, loss: [], editCopy: null };
@@ -1009,7 +1033,7 @@ export default function NativeDocxEditor({
         onFileInfo?.(next);
       }
       setSaveMessage(outcome.path || filePath); setTimeout(() => setSaveMessage(null), 5000);
-    } catch (e) { setSaveError(e instanceof Error ? e.message : 'Save failed'); }
+    } catch (e) { setSaveError(e instanceof Error ? e.message : t('saveError')); }
     finally { setIsSaving(false); }
   };
 
@@ -1071,7 +1095,7 @@ export default function NativeDocxEditor({
       const desktop = getDesktopApi();
       if (desktop?.render_pdf) {
         const res = (await desktop.render_pdf(html, name, mode)) as { ok?: boolean; error?: string } | undefined;
-        if (res && res.ok === false) setError(res.error || 'PDF/print unavailable');
+        if (res && res.ok === false) setError(res.error || t('printUnavailable'));
         return;
       }
 
@@ -1094,7 +1118,7 @@ export default function NativeDocxEditor({
       }, 300);
     } catch (e) {
       console.error('[NativeDocxEditor] PDF/print failed:', e);
-      setError(e instanceof Error ? `PDF/print failed: ${e.message}` : 'PDF/print failed');
+      setError(e instanceof Error ? t('printErrorReason', { reason: e.message }) : t('printError'));
     } finally {
       if (mode === 'pdf') setIsExportingPdf(false);
     }
@@ -1258,7 +1282,7 @@ export default function NativeDocxEditor({
         <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4 shrink-0">
           <span className="truncate text-xs font-semibold text-gray-900">{title}</span>
           {canClose && onClose && (
-            <button type="button" onClick={onClose} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
+            <button type="button" onClick={onClose} title={tc('close')} aria-label={tc('close')} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
           )}
         </div>
         <EditorFileBanner info={null} conflict={null} loadFailed onReload={() => void loadModel()} />
@@ -1268,7 +1292,7 @@ export default function NativeDocxEditor({
   }
 
   if (isLoading || !documentModel) {
-    return <div className="flex h-full items-center justify-center bg-[#F9FAFB] text-sm text-gray-500"><Loader2 size={18} className="mr-2 animate-spin" />Loading...</div>;
+    return <div className="flex h-full items-center justify-center bg-[#F9FAFB] text-sm text-gray-500"><Loader2 size={18} className="mr-2 animate-spin" />{tc('loading')}</div>;
   }
 
   return (
@@ -1290,13 +1314,13 @@ export default function NativeDocxEditor({
             <div className="flex items-center gap-2 text-[10px] text-gray-500">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-gray-400" />
               {error ? <span className="truncate max-w-[240px] text-red-600">{error}</span>
-                : saveMessage ? <span className="text-emerald-600">Gespeichert</span>
-                  : <span className="uppercase">Ready</span>}
+                : saveMessage ? <span className="text-emerald-600">{t('saved')}</span>
+                  : <span className="uppercase">{t('ready')}</span>}
             </div>
           </div>
         </div>
         {canClose && onClose && (
-          <button type="button" onClick={onClose} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
+          <button type="button" onClick={onClose} title={tc('close')} aria-label={tc('close')} className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"><X size={14} /></button>
         )}
       </div>
 
@@ -1306,43 +1330,47 @@ export default function NativeDocxEditor({
         <button type="button" onClick={() => stepHistory('undo')} disabled={!canUndo(editState.history)} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('undoWithShortcut', { shortcut: shortcuts.undo })} aria-label={tc('undo')}><Undo2 size={16} /></button>
         <button type="button" onClick={() => stepHistory('redo')} disabled={!canRedo(editState.history)} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={tc('redoWithShortcut', { shortcut: shortcuts.redo })} aria-label={tc('redo')}><Redo2 size={16} /></button>
         <Sep />
-        <ToggleBtn active={!!selRun?.bold} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, bold: !r.bold }))} title="Bold"><Bold size={16} /></ToggleBtn>
-        <ToggleBtn active={!!selRun?.italic} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, italic: !r.italic }))} title="Italic"><Italic size={16} /></ToggleBtn>
-        <ToggleBtn active={!!selRun?.underline} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, underline: !r.underline }))} title="Underline"><Underline size={16} /></ToggleBtn>
+        <ToggleBtn active={!!selRun?.bold} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, bold: !r.bold }))} title={t('bold')}><Bold size={16} /></ToggleBtn>
+        <ToggleBtn active={!!selRun?.italic} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, italic: !r.italic }))} title={t('italic')}><Italic size={16} /></ToggleBtn>
+        <ToggleBtn active={!!selRun?.underline} disabled={!selectedParagraph} onClick={() => setSelRun((r) => ({ ...r, underline: !r.underline }))} title={t('underline')}><Underline size={16} /></ToggleBtn>
         <Sep />
-        <ToggleBtn active={selPara?.alignment === 'left'} disabled={!selectedParagraph} onClick={() => setSelPara({ alignment: 'left' })} title="Left"><AlignLeft size={16} /></ToggleBtn>
-        <ToggleBtn active={selPara?.alignment === 'center'} disabled={!selectedParagraph} onClick={() => setSelPara({ alignment: 'center' })} title="Center"><AlignCenter size={16} /></ToggleBtn>
-        <ToggleBtn active={selPara?.alignment === 'right'} disabled={!selectedParagraph} onClick={() => setSelPara({ alignment: 'right' })} title="Right"><AlignRight size={16} /></ToggleBtn>
+        <ToggleBtn active={selPara?.alignment === 'left'} disabled={!selectedParagraph} onClick={() => setSelPara({ alignment: 'left' })} title={t('alignLeft')}><AlignLeft size={16} /></ToggleBtn>
+        <ToggleBtn active={selPara?.alignment === 'center'} disabled={!selectedParagraph} onClick={() => setSelPara({ alignment: 'center' })} title={t('alignCenter')}><AlignCenter size={16} /></ToggleBtn>
+        <ToggleBtn active={selPara?.alignment === 'right'} disabled={!selectedParagraph} onClick={() => setSelPara({ alignment: 'right' })} title={t('alignRight')}><AlignRight size={16} /></ToggleBtn>
         <Sep />
-        <ToggleBtn active={selPara?.list_kind === 'bullet'} disabled={!selectedParagraph} onClick={() => setSelPara({ list_kind: selPara?.list_kind === 'bullet' ? 'none' : 'bullet' })} title="Bulleted list"><List size={16} /></ToggleBtn>
-        <ToggleBtn active={selPara?.list_kind === 'numbered'} disabled={!selectedParagraph} onClick={() => setSelPara({ list_kind: selPara?.list_kind === 'numbered' ? 'none' : 'numbered' })} title="Numbered list"><ListOrdered size={16} /></ToggleBtn>
+        <ToggleBtn active={selPara?.list_kind === 'bullet'} disabled={!selectedParagraph} onClick={() => setSelPara({ list_kind: selPara?.list_kind === 'bullet' ? 'none' : 'bullet' })} title={t('bulletedList')}><List size={16} /></ToggleBtn>
+        <ToggleBtn active={selPara?.list_kind === 'numbered'} disabled={!selectedParagraph} onClick={() => setSelPara({ list_kind: selPara?.list_kind === 'numbered' ? 'none' : 'numbered' })} title={t('numberedList')}><ListOrdered size={16} /></ToggleBtn>
         <Sep />
-        <select value={selPara?.style_name ?? 'Normal'} disabled={!selectedParagraph} onChange={(e) => setSelPara({ style_name: e.target.value })} className="h-7 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title="Paragraph style">
-          <option value="Normal">Normal</option>
-          <option value="Title">Title</option>
-          <option value="Heading 1">Heading 1</option>
-          <option value="Heading 2">Heading 2</option>
-          <option value="Heading 3">Heading 3</option>
+        <select value={selPara?.style_name ?? 'Normal'} disabled={!selectedParagraph} onChange={(e) => setSelPara({ style_name: e.target.value })} className="h-7 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title={t('paragraphStyle')}>
+          <option value="Normal">{t('styleNormal')}</option>
+          <option value="Title">{t('styleTitle')}</option>
+          <option value="Heading 1">{t('styleHeading', { level: 1 })}</option>
+          <option value="Heading 2">{t('styleHeading', { level: 2 })}</option>
+          <option value="Heading 3">{t('styleHeading', { level: 3 })}</option>
         </select>
-        <select value={String(selRun?.font_size_pt ?? 11)} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_size_pt: normalizeFontSize(e.target.value) }))} className="h-7 w-14 rounded border border-gray-200 bg-white px-1 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title="Font size">
+        <select value={String(selRun?.font_size_pt ?? 11)} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_size_pt: normalizeFontSize(e.target.value) }))} className="h-7 w-14 rounded border border-gray-200 bg-white px-1 text-xs text-gray-700 focus:outline-none disabled:opacity-40" title={t('fontSize')}>
           {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
-        <input value={selRun?.font_name || 'Arial'} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_name: e.target.value }), `font-name:${selectedBlock?.kind ?? ''}:${selectedBlock?.sectionIndex ?? ''}:${selectedBlock?.kind === 'block' ? selectedBlock.blockIndex : (selectedBlock?.paragraphIndex ?? '')}`)} className="h-7 w-24 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" placeholder="Font" title="Font family" />
+        <input value={selRun?.font_name || 'Arial'} disabled={!selectedParagraph} onChange={(e) => setSelRun((r) => ({ ...r, font_name: e.target.value }), `font-name:${selectedBlock?.kind ?? ''}:${selectedBlock?.sectionIndex ?? ''}:${selectedBlock?.kind === 'block' ? selectedBlock.blockIndex : (selectedBlock?.paragraphIndex ?? '')}`)} className="h-7 w-24 rounded border border-gray-200 bg-white px-1.5 text-xs text-gray-700 focus:outline-none disabled:opacity-40" placeholder={t('font')} title={t('fontFamily')} />
         <Sep />
-        <button type="button" disabled={!selectedBlock || selectedBlock.kind !== 'block'} onClick={deleteSelectedBlock} className="rounded border border-gray-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:hover:bg-white" title="Delete block"><Trash2 size={16} /></button>
-        {onInsertSelection && <button type="button" disabled={!selectedParagraph} onClick={insertSelectedBlockIntoChat} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title="To chat"><MessageSquare size={16} /></button>}
+        <button type="button" disabled={!selectedBlock || selectedBlock.kind !== 'block'} onClick={deleteSelectedBlock} className="rounded border border-gray-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:hover:bg-white" title={t('deleteBlock')}><Trash2 size={16} /></button>
+        {onInsertSelection && <button type="button" disabled={!selectedParagraph} onClick={insertSelectedBlockIntoChat} className="rounded border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-white" title={t('toChat')}><MessageSquare size={16} /></button>}
         <Sep />
-        <button type="button" onClick={() => addBlock('paragraph')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200 inline-flex items-center gap-1" title="Add paragraph"><Plus size={14} />Paragraph</button>
-        <button type="button" onClick={() => addBlock('table')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title="Add table">Table</button>
-        <button type="button" onClick={() => addBlock('page_break')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title="Page break">Break</button>
+        <button type="button" onClick={() => addBlock('paragraph')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200 inline-flex items-center gap-1" title={t('addParagraph')}><Plus size={14} />{t('paragraph')}</button>
+        <button type="button" onClick={() => addBlock('table')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title={t('addTable')}>{t('table')}</button>
+        <button type="button" onClick={() => addBlock('page_break')} className="px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200" title={t('pageBreak')}>{t('break')}</button>
+        {/* Names what a tap does, so it carries no pressed state beside the changing label. */}
+        <button type="button" onClick={() => setActualSize((v) => !v)} className="touch-target px-2 py-1 rounded text-xs text-gray-600 hover:bg-gray-200 inline-flex items-center justify-center gap-1 md:hidden">
+          {actualSize ? <Minimize2 size={14} /> : <Maximize2 size={14} />}{actualSize ? t('fitWidth') : t('actualSize')}
+        </button>
         <span className="ml-auto" />
-        <button type="button" onClick={() => void saveDocument()} disabled={isSaving || loadFailed || !documentModel} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100 disabled:opacity-50" title="Save">
-          {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
+        <button type="button" onClick={() => void saveDocument()} disabled={isSaving || loadFailed || !documentModel} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100 disabled:opacity-50" title={tc('save')}>
+          {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{tc('save')}
         </button>
-        <button type="button" onClick={printDocument} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title="Print">
-          <Printer size={14} /> Print
+        <button type="button" onClick={printDocument} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-gray-600 bg-white border border-gray-300 hover:bg-gray-100" title={t('print')}>
+          <Printer size={14} />{t('print')}
         </button>
-        <button type="button" onClick={exportPdf} disabled={isExportingPdf} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" title="Save as PDF">
+        <button type="button" onClick={exportPdf} disabled={isExportingPdf} className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" title={t('saveAsPdf')}>
           {isExportingPdf ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} PDF
         </button>
       </div>
@@ -1366,8 +1394,7 @@ export default function NativeDocxEditor({
       {/* Warnings banner */}
       {documentModel.warnings.length > 0 && (
         <button type="button" onClick={() => setShowWarnings(!showWarnings)} className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-[11px] text-amber-800 hover:bg-amber-100">
-          {showWarnings ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          {documentModel.warnings.length} import warning{documentModel.warnings.length > 1 ? 's' : ''}
+          {showWarnings ? <ChevronUp size={12} /> : <ChevronDown size={12} />}{t('importWarnings', { count: documentModel.warnings.length })}
           {showWarnings && (
             <ul className="ml-4 list-disc text-left">
               {documentModel.warnings.map((w) => <li key={w.id}>{w.message}</li>)}
@@ -1377,8 +1404,8 @@ export default function NativeDocxEditor({
       )}
 
       {/* Document area -- full width, A4 pages on the same gray canvas as the A4 editor */}
-      <div className="min-h-0 flex-1 overflow-auto bg-[#e5e7eb] p-4" onClick={(e) => { if (e.target === e.currentTarget) setSelectedBlock(null); }}>
-        <div ref={previewRef} className="mx-auto flex w-[210mm] flex-col gap-6">
+      <div ref={setScrollArea} className="min-h-0 flex-1 overflow-auto bg-[#e5e7eb] p-4 max-md:p-2" onClick={(e) => { if (e.target === e.currentTarget) setSelectedBlock(null); }}>
+        <div ref={previewRef} className="mx-auto flex w-[210mm] flex-col gap-6" style={pageZoom === null ? undefined : { zoom: pageZoom }}>
           {allPages.map((page, pageIdx) => {
             const { sectionIndex: si, section, pageIndexInSection, totalPagesInSection, globalPageNumber, blocks: pageBlocks } = page;
             const isFirstPage = pageIndexInSection === 0;
@@ -1447,8 +1474,8 @@ export default function NativeDocxEditor({
                         )}
                         {sel && block.type === 'unsupported' && (
                           <div data-export-ignore="true" className="mt-2 flex items-center gap-2">
-                            <button type="button" onClick={deleteSelectedBlock} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />Delete</button>
-                            {onInsertSelection && <button type="button" onClick={insertSelectedBlockIntoChat} className="rounded border border-gray-300 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />To chat</button>}
+                            <button type="button" onClick={deleteSelectedBlock} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{tc('delete')}</button>
+                            {onInsertSelection && <button type="button" onClick={insertSelectedBlockIntoChat} className="rounded border border-gray-300 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
                           </div>
                         )}
                       </InlineEditableBlock>
@@ -1521,6 +1548,7 @@ function InlineTableEditor({ table, onChange, onDelete, onInsertToChat }: {
   // `onChange` names the edited cell so consecutive keystrokes into it coalesce into one undo step.
   table: NativeDocxTable; onChange: (t: NativeDocxTable, cellKey?: string) => void; onDelete?: () => void; onInsertToChat?: () => void;
 }) {
+  const t = useTranslations('wordEditor');
   const updateCell = (ri: number, ci: number, val: string) => {
     onChange({ ...table, rows: table.rows.map((row, rIdx) => rIdx !== ri ? row : { ...row, cells: row.cells.map((cell, cIdx) => cIdx !== ci ? cell : { ...cell, paragraphs: cell.paragraphs.map((p, pIdx) => pIdx !== 0 ? p : { ...p, runs: p.runs.map((r, rI) => rI !== 0 ? r : { ...r, text: val }) }) }) }) }, `${ri}:${ci}`);
   };
@@ -1536,8 +1564,8 @@ function InlineTableEditor({ table, onChange, onDelete, onInsertToChat }: {
         ))}
       </div>
       <div className="mt-2 flex items-center gap-2">
-        {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />Delete table</button>}
-        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />To chat</button>}
+        {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{t('deleteTable')}</button>}
+        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
       </div>
     </div>
   );
@@ -1546,12 +1574,14 @@ function InlineTableEditor({ table, onChange, onDelete, onInsertToChat }: {
 function InlineImageEditor({ image, onChange, onDelete, onInsertToChat }: {
   image: NativeDocxImage; onChange: (i: NativeDocxImage) => void; onDelete?: () => void; onInsertToChat?: () => void;
 }) {
+  const t = useTranslations('wordEditor');
+  const tc = useTranslations('common');
   return (
     <div data-export-ignore="true" className="mt-2 rounded-xl border border-gray-200 bg-white p-3 shadow-lg" onClick={(e) => e.stopPropagation()}>
-      <input value={image.alt_text} onChange={(e) => onChange({ ...image, alt_text: e.target.value })} className="w-full rounded border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs text-gray-800 focus:border-blue-400 focus:outline-none" placeholder="Alt text" />
+      <input value={image.alt_text} onChange={(e) => onChange({ ...image, alt_text: e.target.value })} className="w-full rounded border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs text-gray-800 focus:border-blue-400 focus:outline-none" placeholder={t('altText')} />
       <div className="mt-2 flex items-center gap-2">
-        {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />Delete</button>}
-        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />To chat</button>}
+        {onDelete && <button type="button" onClick={onDelete} className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700 hover:bg-red-100"><Trash2 size={12} className="inline mr-1" />{tc('delete')}</button>}
+        {onInsertToChat && <button type="button" onClick={onInsertToChat} className="rounded border border-gray-200 bg-white px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-100"><MessageSquare size={12} className="inline mr-1" />{t('toChat')}</button>}
       </div>
     </div>
   );
@@ -1567,6 +1597,7 @@ function DocxBlockPreview({
   editableParagraph?: NativeDocxParagraph | null;
   onParagraphChange?: (paragraph: NativeDocxParagraph) => void;
 }) {
+  const t = useTranslations('wordEditor');
   const editableSafe = editableParagraph ? ensureParagraphHasRun(editableParagraph) : null;
   const editableRun = editableSafe?.runs[0] ?? null;
   const [draftText, setDraftText] = useState(editableRun?.text ?? '');
@@ -1672,12 +1703,12 @@ function DocxBlockPreview({
   if (block.type === 'image') {
     return block.base64_data
       ? <img src={`data:${block.content_type || 'image/png'};base64,${block.base64_data}`} alt={block.alt_text || block.filename} className="max-h-64 rounded object-contain" />
-      : <div className="rounded border border-dashed border-gray-300 px-4 py-6 text-center text-xs text-gray-400">Image: {block.alt_text || block.filename}</div>;
+      : <div className="rounded border border-dashed border-gray-300 px-4 py-6 text-center text-xs text-gray-400">{t('image', { name: block.alt_text || block.filename })}</div>;
   }
   if (block.type === 'page_break') {
-    return <div className="my-2 border-t-2 border-dashed border-gray-300 py-1 text-center text-[10px] uppercase tracking-widest text-gray-400">Page break</div>;
+    return <div className="my-2 border-t-2 border-dashed border-gray-300 py-1 text-center text-[10px] uppercase tracking-widest text-gray-400">{t('pageBreak')}</div>;
   }
-  return <div className="rounded border border-dashed border-gray-300 bg-gray-50 px-3 py-2 text-xs text-gray-500">{(block as any).label || 'Unsupported block'}</div>;
+  return <div className="rounded border border-dashed border-gray-300 bg-gray-50 px-3 py-2 text-xs text-gray-500">{(block as any).label || t('unsupportedBlock')}</div>;
 }
 
 function ToggleBtn({ active, onClick, title, children, disabled }: { active: boolean; onClick: () => void; title: string; children: React.ReactNode; disabled?: boolean }) {

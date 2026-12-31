@@ -769,14 +769,16 @@ def append_message(
     channel: messaging channel ('whatsapp' default, 'telegram', 'discord', ...). `keep_existing`
     leaves a row with the same key as it is (a history import must not relabel what the send
     path stored, the person's compose-box row included); the default replaces it."""
-    import time
     import sqlite3
     init_store(username, user_scope_id)
     conn = _get_conn(username, user_scope_id)
     try:
+        # Without a message_id the key is made of the time. A time the caller gave names the same
+        # message again (a history import); the clock's own does not: two messages can come within
+        # one step of it (15.6 ms on Windows), and the second would replace the first.
+        unique = "" if ts is not None else f"_{uuid.uuid4().hex[:12]}"
         ts = float(ts) if ts is not None else time.time()
-        # Use chat_id+ts+direction as fallback unique key when message_id missing
-        mid = message_id or f"_{ts}_{direction}"
+        mid = message_id or f"_{ts}_{direction}{unique}"
         conn.execute(
             f"""
             INSERT OR {'IGNORE' if keep_existing else 'REPLACE'} INTO channel_messages
@@ -1248,7 +1250,7 @@ def get_chat_messages(
     (contacts_store.whatsapp_lid_map) joins them, so either key reads all of them. The rows stay
     where they are, and a message stored under both keys is answered once (same id and
     direction), the row under the number first.
-    Each row carries its message_id (the channel's own id, or the store's `_<ts>_<dir>` fallback key),
+    Each row carries its message_id (the channel's own id, or the store's own `_<ts>_<dir>...` key),
     so a reader that pages by time can tell two messages of the same second apart.
     channel: filter to one channel ('whatsapp' default, 'telegram', ...); None/'' = all channels.
     before_ts: only rows at or before this unix time (inclusive), the cursor a paged reader
@@ -1268,7 +1270,7 @@ def get_chat_messages(
                 SELECT chat_id, chat_name, body, direction, ts, content_type, channel, message_id, sender_jid
                 FROM channel_messages
                 WHERE username = ? AND chat_id = ?{chan_clause}{ts_clause}
-                ORDER BY ts DESC
+                ORDER BY ts DESC, rowid DESC
                 LIMIT ?
                 """,
                 ((username or "").strip() or "", cid, *chan_param, *ts_param, min(max(limit, 1), 200)),
@@ -1277,7 +1279,7 @@ def get_chat_messages(
         kept = {}
         for row in all_rows:
             mid = str(row.get("message_id") or "")
-            # The store's own `_<ts>_<dir>` id is a time and no WhatsApp id: two different
+            # The store's own `_<ts>_<dir>...` id is a time and no WhatsApp id: two different
             # messages of one moment must both stay, so time, text and whether the person wrote
             # it themselves decide instead. Not the sender's address: one incoming message can
             # carry the number under one key and the LID under the other.
@@ -1332,8 +1334,8 @@ def oldest_message(
     This is the cursor an on-demand history fetch starts from: a channel that can ask
     the network for "messages before X" (WhatsApp's per-chat history sync) needs the
     key of the oldest message it already holds, and the store is where every message
-    that passed the bridge is recorded. Rows without a real id (the `_<ts>_<dir>`
-    fallback key) are skipped, because the network would not know them."""
+    that passed the bridge is recorded. Rows without a real id (the `_<ts>_<dir>...`
+    key) are skipped, because the network would not know them."""
     init_store(username, user_scope_id)
     conn = _get_conn(username, user_scope_id)
     try:

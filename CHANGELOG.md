@@ -421,6 +421,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   said before that a folder cannot be moved into itself.
 - On Windows, a file that cannot be saved because a folder name in its path is too long no longer
   leaves the empty folders before that name behind.
+- On Windows, two messages the agent sends to the same chat within the same moment both stay in the
+  stored chat history. The second one could replace the first there; both were always sent.
 
 ### Security
 

@@ -807,3 +807,26 @@ def test_a_macos_case_variant_of_the_data_root_is_state(monkeypatch):
         "config": support, "projects": "/Users/alice/Documents/VAF_Projects"})
     assert data_stores.is_vaf_state("/Users/alice/Library/Application Support/VAF/custom_tools/x.py")
     assert data_stores.is_vaf_state("/users/ALICE/.Vaf/skills/demo/SKILL.md")
+
+
+def test_messages_of_one_clock_tick_all_stay(tmp_path, monkeypatch):
+    """Windows' clock stands still for 15.6 ms at a time (`time.time()` before Python 3.13).
+    MUTATION: the key of time and direction alone in `append_message` - one row of five, red.
+    A time the caller gives still names one message: MUTATION: a new key each time - two, red."""
+    from types import SimpleNamespace
+
+    from vaf.core import channel_message_store as store
+    from vaf.core.platform import Platform
+    scope = "ab12cd34-0000-4000-8000-000000000001"
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: 1767225600.5))
+    for n in range(5):
+        store.append_message("bob", "42", f"message {n}", direction="out", user_scope_id=scope,
+                             channel="telegram")
+    rows = store.get_chat_messages("bob", "42", user_scope_id=scope, channel="telegram")
+    assert [row["body"] for row in rows] == [f"message {n}" for n in (4, 3, 2, 1, 0)]
+    assert all(row["message_id"].startswith("_1767225600.5_out") for row in rows)
+    for _ in range(2):
+        store.append_message("bob", "43", "imported", ts=1767225000, user_scope_id=scope)
+    found = store.search_messages("bob", "imported", user_scope_id=scope)   # as the store holds them
+    assert [row["body"] for row in found] == ["imported"]

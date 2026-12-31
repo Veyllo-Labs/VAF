@@ -69,7 +69,7 @@ def _telegram_seams(monkeypatch, calls):
     # Platform.documents_dir at call time.
     from vaf.core.session import folder_where_it_lies, get_user_projects_root
 
-    def fake_direct(chat_id, text, *, voice_lang=None, file_path=None):
+    def fake_direct(chat_id, text, *, voice_lang=None, file_path=None, **_asked):
         calls["chat_id"] = chat_id
         calls["file_path"] = sent_file(file_path)
         return True, ""

@@ -15,6 +15,7 @@ import time
 
 import pytest
 from test_checked_file_is_opened import accounts  # noqa: F401
+from timing import wait_until
 
 from vaf.core import channel_message_store as store
 from vaf.core import outbound_hold
@@ -173,7 +174,8 @@ def test_a_new_chat_with_the_same_id_keeps_its_own_drafts():
     manager = _chat()
     old, later = {f"call:{_call()[0]}", f"mail:{_mail()}"}, []
     assert manager.delete(CHAT, later=later.append) is True
-    time.sleep(0.05)                                 # a clock with steps of 16 ms
+    removed = time.time()
+    assert wait_until(lambda: time.time() > removed)      # the clock can stand still for 16 ms
     _chat()
     new = {f"call:{_call()[0]}", f"mail:{_mail()}"}
     later[0]()

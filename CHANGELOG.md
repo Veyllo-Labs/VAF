@@ -53,15 +53,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **`tts_state` has no field `text`, and `state_full` always says `idle`.** Affected: an interface of
   your own that reads one of the two. The spoken text is in the chat's own messages, and a turn's
   state is in `status_update` and in `isActive` of `history_update`.
-- **A settings save by an ordinary account changes no shared setting, and a save above 4 MB is
-  refused.** Affected: an interface or script of your own that saves settings such as
-  `default_language`, `theme`, `memory_enabled` or `memory_rag_k` through `PATCH /api/config` or
-  `save_config` as an ordinary account. They are left out and the save still answers success. Save
 - **A settings save by an ordinary account changes no shared setting, and a save above 4 MB, for an
   ordinary account above 512 KB, is refused.** Affected: an interface or script of your own that
   saves settings such as `default_language`, `theme`, `memory_enabled` or `memory_rag_k` through
-  `PATCH /api/config` or `save_config` as an ordinary account. They are left out and the save still answers success. Save
-  them as an administrator. `tts_auto_speak` and the account's own switches under Connections are
+  `PATCH /api/config` or `save_config` as an ordinary account. They are left out and the save still
+  answers success. Save them as an administrator. `tts_auto_speak` and the account's own switches under Connections are
   saved for that account. An administrator's `tts_auto_speak` is also only their own: it no longer
   changes the value of the other accounts.
 - **`PATCH /api/config` answers 400 for a sign-in that names no account, and `/ws` closes with

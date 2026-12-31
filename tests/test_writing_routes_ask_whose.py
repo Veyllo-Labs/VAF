@@ -58,9 +58,6 @@ ROUTES = {
 COMMANDS = {
     "contact_reply_decision": "finds nothing: no code stores a pending reply (tested below)",
 }
-# The list of trusted sources, one for the installation. Its own test holds its check
-# (tests/test_trusted_sources_admin_only.py).
-TRUSTED_SOURCES = {"add_trusted_source", "remove_trusted_source", "create_trusted_category", "delete_trusted_category"}
 
 
 def _names_here(node) -> set:
@@ -173,7 +170,7 @@ def test_every_writing_command_asks_who_is_calling():
     """MUTATIONS: take the check off one command; add a branch without one - each red."""
     open_, found = _unasked_commands(Path(ws.__file__).read_bytes())
     assert set(wire_contract.extract_client_to_server()) <= found, "a command was not found"
-    assert open_ - TRUSTED_SOURCES == set(COMMANDS), \
+    assert open_ == set(COMMANDS), \
         "a command that asks nobody, or an entry that is no longer needed"
     assert all(len(why) > 20 for why in COMMANDS.values())
 

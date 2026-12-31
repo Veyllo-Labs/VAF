@@ -166,7 +166,8 @@ class LearnOutcome:
             elif self.batches_done < self.batches_total:
                 where = f"at batch {self.batches_done + 1} of {self.batches_total}"
             else:
-                where = f"while finishing, after all {self.batches_total} batches"
+                where = ("while finishing, after its only batch" if self.batches_total == 1
+                         else f"while finishing, after all {self.batches_total} batches")
             base = f'Learning "{t}" failed {where}: {self.error} '
             if self.sections_stored:
                 base += (f"{self.sections_stored} section(s) covering ~{self.pages_learned} "

@@ -263,6 +263,12 @@ def test_a_learn_that_fails_while_finishing_names_no_batch(pdf, rig, monkeypatch
         "30 section(s) covering ~100 page(s) are already stored")
 
 
+def test_the_only_batch_is_not_counted_as_all():
+    """MUTATION: leave out the wording for one batch in `LearnOutcome.message` - red."""
+    out = lj.LearnOutcome(status="failed", doc_title="Book", batches_done=1, batches_total=1, error="E")
+    assert out.message().startswith('Learning "Book" failed while finishing, after its only batch: E ')
+
+
 def test_resume_skips_done_batches_and_cuts_orphans(pdf, rig):
     from vaf.core.learn_ledger import LearnBatch, file_sha256
     led = LearnLedger(doc_tag="doc-book", source_path=str(pdf),

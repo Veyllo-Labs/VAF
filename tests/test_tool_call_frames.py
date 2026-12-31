@@ -38,11 +38,13 @@ def openai_agent(new_agent):  # noqa: F811
 
     def build(*calls, streamed=False):
         asked = {"whole": 0}
+        sent = []
 
         def serve(request):
             body = json.loads(request.content)
             if "tools" not in body:
                 return httpx.Response(200, json=answer({"role": "assistant", "content": "ok"}))
+            sent.append(body["messages"])
             if body.get("stream"):
                 delta, lines = None, ""
                 if asked["whole"]:
@@ -68,6 +70,7 @@ def openai_agent(new_agent):  # noqa: F811
         provider.client = OpenAI(api_key="not-a-key", base_url="http://gateway.invalid/v1",
                                  http_client=httpx.Client(transport=httpx.MockTransport(serve)))
         agent.api_backend.provider = provider
+        agent.sent = sent
         return agent
     return build
 
@@ -79,6 +82,15 @@ def test_the_arguments_arrive_as_text_or_as_an_object(openai_agent, arguments):
     agent = openai_agent(_tc(arguments))
     assert "Done." in _ask(agent)
     assert agent.tools["web_search"].calls == ["cats"]
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_call_goes_back_without_its_stream_index(openai_agent, streamed):
+    """MUTATION: keep `index` in the call _collect_tool_calls builds."""
+    agent = openai_agent(_tc('{"q": "cats"}', index=0), streamed=streamed)
+    assert "Done." in _ask(agent)
+    call, = [tc for m in agent.sent[-1] for tc in (m.get("tool_calls") or [])]
+    assert set(call) == {"id", "type", "function"}
 
 
 @pytest.mark.parametrize("arguments,kind", [([1], "list"), (7, "int"), (0, "int"),

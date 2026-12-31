@@ -708,7 +708,8 @@ provider switch cannot substitute the machine's value for yours.
 
 A model id in this dict is sent as you wrote it. VAF moves a model its provider has shut down to
 the successor only in the saved machine configuration, so follow your provider's shutdown dates
-yourself, or leave `api_model_<provider>` out: each VAF release brings a current default.
+yourself, or leave `api_model_<provider>` out. Then the model saved on the machine counts, which VAF
+does move, and where none is saved the default of the installed VAF release.
 
 Two consequences worth knowing before you rely on it:
 

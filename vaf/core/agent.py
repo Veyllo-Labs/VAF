@@ -1178,7 +1178,8 @@ def _collect_tool_calls(calls: dict, frame: list, *, whole: bool = False,
                         signed: bool = False) -> None:
     """Add one `tool_calls` frame of a provider to `calls` (index -> call), in place. A
     streamed call arrives in pieces that share an index; with `whole` (stream=False) every
-    item is a complete call of its own, whatever index a gateway wrote on it.
+    item is a complete call of its own, whatever index a gateway wrote on it. The index
+    stays out of the call: OpenAI defines it for streamed pieces, not for the history.
 
     The frame is checked before anything is added: a malformed one raises ValueError and
     leaves `calls` as it was, because a half-built call would run with arguments the model
@@ -1215,7 +1216,7 @@ def _collect_tool_calls(calls: dict, frame: list, *, whole: bool = False,
                        google if signed and isinstance(google, dict) else None))
     for idx, call_id, name, args, kind, google in pieces:
         call = calls.setdefault(idx, {
-            "index": idx, "id": None, "type": kind, "function": {"name": None, "arguments": ""}})
+            "id": None, "type": kind, "function": {"name": None, "arguments": ""}})
         call["id"] = call_id or call["id"]
         call["function"]["name"] = name or call["function"]["name"]
         call["function"]["arguments"] += args

@@ -169,7 +169,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   configuration is damaged. Register your number again then.
 - On Linux, WhatsApp no longer runs twice for one account when a second login folder has the
   account's name in other letter case.
-- A settings page left open no longer brings back a Telegram or Discord bot you disconnected.
+- A settings page left open no longer brings back a Telegram or Discord bot you disconnected. Adding a
+  relay contact while no Telegram bot is set up is refused.
 - A change VAF makes itself while you save the settings is no longer lost.
 - A new Discord admin is in the security log whichever way the settings were saved.
 - When you add your first Veyllo key in the settings and chose no speech recognition yet, Veyllo's is

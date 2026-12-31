@@ -721,7 +721,7 @@ def test_removing_a_contact_of_a_bot_that_is_not_set_up_writes_no_block(world, b
     """A page open since before the disconnect still lists the contact. A block written here would
     show the bot as connected. MUTATION: start from an empty block - red."""
     _store(telegram_config=block)
-    answer = _client(ADMIN).post("/api/telegram/relay-whitelist-remove", json={"telegram_user_id": "777"})
+    answer = _client({"user": ADMIN}).post("/api/telegram/relay-whitelist-remove", json={"telegram_user_id": "777"})
     assert (answer.status_code, answer.json()) == (200, {"status": "ok", "relay_whitelist_count": 0})
     assert world.on_disk()["telegram_config"] == block and world.events == []
 
@@ -754,3 +754,28 @@ def test_the_bots_name_is_cached_only_in_a_bot_that_is_still_there(world, monkey
     else:
         assert after["telegram_config"] is None
     assert after["speech_language"] == "de-DE"
+
+
+@pytest.mark.parametrize("token, block, status", [
+    (False, None, 409), (True, None, 200), (False, {"verified": True}, 200)],
+    ids=["neither", "only_the_token", "only_the_settings"])
+def test_a_relay_contact_is_added_only_to_a_bot_that_is_set_up(world, monkeypatch, token, block, status):
+    """A window open since before the disconnect still offers the form. With the block it wrote, a
+    stale settings page showed the bot as connected again. MUTATIONS: write whatever is stored;
+    refuse although a token is there - red."""
+    from vaf.api import telegram_bridge as tb
+    from vaf.core import channel_pairing as cp
+    from vaf.core import channel_secrets
+    monkeypatch.setattr(channel_secrets, "may_hold_channel_secret", lambda channel: token)
+    _store(telegram_config=block)
+    answer = _client({"user": ADMIN}).post("/api/telegram/relay-whitelist-add", json={"telegram_user_id": "777"})
+    assert answer.status_code == status
+    if status == 200:
+        assert [e["telegram_user_id"] for e in world.relay()] == ["777"]
+        return
+    assert "not set up" in answer.json()["detail"]
+    # The other caller of the writer: a relay code the bot still redeems.
+    code = cp.issue_pairing_code(cp.RELAY_PAIRING_CHANNEL, ALICE_SCOPE, "alice")
+    assert "not set up" in tb._pair_with_code(CONTACT_TG, None, code)
+    assert world.on_disk()["telegram_config"] is None and world.events == []
+    assert not world.on_disk().get("connection_enabled_by_scope")

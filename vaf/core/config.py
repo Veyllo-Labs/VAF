@@ -2329,8 +2329,9 @@ class Config:
         before a refused write stays stored."""
         from vaf.core.api_keys import absorb_config_keys
         cls.require_save_body(body)
-        # A save that brings a Veyllo key while no speech provider is chosen may be the first key.
-        maybe_first_key = bool(body.get("api_key_veyllo")) and not cls.load().get("speech_stt_provider")
+        # A save that brings a Veyllo key while no speech provider is chosen may be the first key
+        # (an admin's: from anybody else no key is stored).
+        maybe_first_key = is_admin and bool(body.get("api_key_veyllo")) and not cls.load().get("speech_stt_provider")
         body = absorb_config_keys(body, is_admin=is_admin)
         with_login = cls._blocks_with_a_login(body)
         with cls._locked():
@@ -2348,14 +2349,14 @@ class Config:
             body = {k: v for k, v in body.items()
                     if k in with_login or not cls._needs_a_login(k, before)}
             merged = cls.merge_preserving_nonempty_sensitive(current, body)
-            if maybe_first_key and before.get("speech_stt_provider") == "veyllo":
+            if (maybe_first_key and before.get("speech_stt_provider") == "veyllo"
+                    and "speech_stt_provider" in body and not body["speech_stt_provider"]):
                 # Storing the key has just set the speech default, and a whole page still carries
-                # the empty value from before it. Decided over what this save itself says, by the
-                # one rule (the key itself is in the store, so its place is marked here): a
-                # provider or a local engine chosen in the same save wins.
+                # the empty value from before it. Decided by the one rule (the key itself is in
+                # the store, so its place is marked here): the local engine chosen in the same
+                # save wins, as a provider in it does. A save without this field keeps what is stored.
                 merged["speech_stt_provider"] = cls.apply_veyllo_stt_default({}, {
-                    **merged, "api_key_veyllo": "present",
-                    "speech_stt_provider": body.get("speech_stt_provider") or ""})["speech_stt_provider"]
+                    **merged, "api_key_veyllo": "present", "speech_stt_provider": ""})["speech_stt_provider"]
             cls.save(merged)
         merged = cls._without_blocks_that_lost_their_login(merged, with_login)
         from vaf.core.channel_pairing import note_discord_admin_change
@@ -2371,7 +2372,12 @@ class Config:
         bot shown as connected that has no login. So the login is asked for once more, for the
         blocks that were saved on its word. Asked again under the lock before a block goes: a
         login stored since then belongs to a new setup, whose block is still to come or this
-        one. That reaches the key ring under the lock, only in this case."""
+        one. That reaches the key ring under the lock, only in this case.
+
+        Lock order: this takes the config lock and then the key ring's; a ring operation that
+        moves an old key out of config.json takes them the other way round. The two can only wait
+        for each other until a lock timeout ends it, and the questions before the lock have
+        normally made that move already."""
         from vaf.core.channel_secrets import may_hold_channel_secret
         for key in with_login:
             channel = key[: -len("_config")]

@@ -25,6 +25,7 @@ from test_whatsapp_lid_binding_rights import SECOND_ADMIN_SCOPE
 from vaf.core import channel_secrets as cs
 from vaf.core import data_keyring as dk
 from vaf.core.config import Config
+from vaf.core.security_events import log_security_event as REAL_SECURITY_LOG   # the fixture silences it
 
 LANES = pytest.mark.parametrize("lane", ["patch", "ws"])
 TOKEN = "123456789:" + "A" * 35
@@ -273,6 +274,46 @@ def test_a_speech_provider_another_window_picked_is_not_read_as_the_default(stor
         lambda cls, body: (Config.set("speech_stt_provider", "veyllo"), real(cls, body))[1]))
     _patch({"speech_stt_provider": "", "default_language": "de"}, LOCAL_ADMIN)
     assert stored.raw()["speech_stt_provider"] == ""
+
+
+@pytest.mark.parametrize("user, body", [
+    (LOCAL_ADMIN, {"api_key_veyllo": "vk-synthetic-2"}),
+    (NON_ADMIN, {"api_key_veyllo": "vk-synthetic-2", "speech_stt_provider": ""}),
+], ids=["only_a_key", "not_an_admin"])
+def test_a_speech_provider_stored_meanwhile_stays(stored, monkeypatch, user, body):
+    """With the local engine stored, another window picks Veyllo between this save's first look and
+    its lock. The save says nothing about it, or has no say. MUTATION: decide the default again
+    without the field in the body - red (for the account too when the admin question goes with it:
+    its speech settings leave the body before)."""
+    _patch({"api_key_veyllo": "vk-synthetic"}, LOCAL_ADMIN)
+    stored.write({**stored.raw(), "speech_stt_engine": "local", "speech_stt_provider": ""})
+    real = Config._blocks_with_a_login.__func__
+    monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(
+        lambda cls, b: (Config.set("speech_stt_provider", "veyllo"), real(cls, b))[1]))
+    _patch({**body, "default_language": "de"}, user)
+    raw = stored.raw()
+    assert (raw["speech_stt_provider"], raw["default_language"]) == ("veyllo", "de")
+
+
+@LANES
+def test_a_security_log_that_cannot_be_written_does_not_refuse_the_save(stored, monkeypatch, lane):
+    """The settings are stored by then: the lane says so, and the running agents hear of it.
+    MUTATION: let the error out of `log_security_event` - red."""
+    from vaf.core import security_events, task_queue
+    asked, told = [], []
+
+    def full():
+        asked.append(1)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(security_events, "log_security_event", REAL_SECURITY_LOG)
+    monkeypatch.setattr(security_events, "get_app_log_dir", full)
+    monkeypatch.setattr(security_events, "_last_emit", {})
+    monkeypatch.setattr(task_queue, "enqueue_system_command", lambda command, **k: told.append(command))
+    block = stored.raw()["discord_config"]
+    _save(lane, monkeypatch, LOCAL_ADMIN, {"discord_config": {**block, "admin_user_id": "4343"}})
+    assert asked and stored.raw()["discord_config"]["admin_user_id"] == "4343"
+    assert told == (["RELOAD_CONFIG"] if lane == "ws" else [])
 
 
 @LANES

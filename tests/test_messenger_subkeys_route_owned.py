@@ -399,17 +399,36 @@ def test_a_disconnect_that_lands_during_a_save_wins(stored, monkeypatch, block):
 
 def _then(monkeypatch, step):
     """Run `step` after the save asked for the login and before it takes the lock: another
-    request, so a thread of its own (this one runs the save's event loop)."""
+    request, so a thread of its own (this one runs the save's event loop). What goes wrong in it
+    is raised here: pytest only warns about an exception in a thread."""
     real = Config._blocks_with_a_login.__func__
+
+    failed = []
+
+    def guarded():
+        try:
+            step()
+        except BaseException as e:  # noqa: BLE001 - `pytest.fail` is no Exception; raised below
+            failed.append(e)
 
     def asked(cls, body):
         found = real(cls, body)
-        other = threading.Thread(target=step)
+        other = threading.Thread(target=guarded, daemon=True)
         other.start()
         other.join(20)
+        if failed:
+            raise failed[0]
+        assert not other.is_alive(), "the other request did not finish"
         return found
 
     monkeypatch.setattr(Config, "_blocks_with_a_login", classmethod(asked))
+
+
+def test_a_failure_of_the_other_request_fails_the_test(stored, monkeypatch):
+    """MUTATION: start the thread on `step` itself - red."""
+    _then(monkeypatch, lambda: pytest.fail("the other request failed"))
+    with pytest.raises(pytest.fail.Exception, match="the other request failed"):
+        _patch({"default_language": "de"}, LOCAL_ADMIN)
 
 
 @pytest.mark.parametrize("lane", ["patch", "ws"])

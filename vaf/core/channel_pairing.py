@@ -224,6 +224,9 @@ def pair_telegram_relay(telegram_user_id: str, telegram_username: Optional[str],
       may move one).
     - "unchanged": the same entry again.
     - "paired": the entry is written, replacing an earlier one with this id.
+    - "not_set_up": there is no bot, neither its settings nor its token. Nothing is written: the
+      settings would show a disconnected bot as set up. The owner writer does not refuse,
+      because the setup wizard writes the admin's entry before it saves the bot.
 
     `paired_by` ("code" or "admin") records how the id was proven, so an entry written before
     this rule (it has none) stays recognisable. `switch_on` turns the account's own Telegram
@@ -241,7 +244,11 @@ def pair_telegram_relay(telegram_user_id: str, telegram_username: Optional[str],
     with Config._locked():
         config = Config.load()
         block = config.get("telegram_config")
-        block = block if isinstance(block, dict) else {}
+        if not isinstance(block, dict):
+            from vaf.core.channel_secrets import may_hold_channel_secret
+            if not may_hold_channel_secret("telegram"):
+                return "not_set_up"
+            block = {}
         if any(isinstance(e, dict) and str(e.get("telegram_user_id") or "").strip() == tid
                for e in (block.get("whitelist") or [])):
             return "owner"

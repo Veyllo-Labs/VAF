@@ -28,6 +28,9 @@ logger = logging.getLogger("vaf.api.telegram")
 
 router = APIRouter(prefix="/api/telegram", tags=["telegram"])
 
+_NOT_SET_UP = ("Telegram is not set up on this installation. "
+                "An admin sets it up in Settings, Connections, Telegram.")
+
 # Global state for verification process (bot token check + code verification)
 _verification_state: Dict[str, Any] = {
     "pending_code": None,
@@ -202,7 +205,7 @@ async def _pairing_offer(request: Request, channel: str) -> Dict[str, Any]:
     caller = request_account(request)
     telegram_config = Config.get("telegram_config") or {}
     if not isinstance(telegram_config, dict) or not telegram_config.get("verified") or not has_channel_secret("telegram"):
-        raise HTTPException(status_code=409, detail="Telegram is not set up on this installation. An admin sets it up in Settings, Connections, Telegram.")
+        raise HTTPException(status_code=409, detail=_NOT_SET_UP)
     if not is_bridge_running():
         raise HTTPException(status_code=409, detail="The Telegram bot is not running. An admin switches it on in Settings, Connections.")
     code = issue_pairing_code(channel, caller["user_scope_id"], caller["username"])
@@ -531,7 +534,7 @@ async def relay_whitelist_add(request: Request, body: RelayWhitelistAddRequest,
     in its window. An admin is trusted with it as with the setup wizard, and may move
     another account's relay contact; every other account invites the person by a one-time
     code they send to the bot (`POST /relay-pair`). An id that is any account's owner
-    pairing is refused (409). The write is `channel_pairing.pair_telegram_relay`."""
+    pairing is refused (409), and so is every id while no bot is set up. The write is `channel_pairing.pair_telegram_relay`."""
     from vaf.core.channel_pairing import pair_telegram_relay
 
     current_user = request_account(request)
@@ -541,6 +544,8 @@ async def relay_whitelist_add(request: Request, body: RelayWhitelistAddRequest,
                                      username=current_user["username"], may_take_over=True, paired_by="admin")
     except ValueError:
         raise HTTPException(status_code=400, detail="A Telegram user ID is a number.")
+    if result == "not_set_up":
+        raise HTTPException(status_code=409, detail=_NOT_SET_UP)
     if result == "owner":
         raise HTTPException(status_code=409,
                             detail="This Telegram account is paired with a VAF account, so it cannot be a relay contact.")

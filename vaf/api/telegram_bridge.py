@@ -268,6 +268,8 @@ def _pair_with_code(telegram_user_id: str, telegram_username: Optional[str], cod
     if result == "taken":
         return ("This Telegram account is already a relay contact of another VAF account. "
                 "An admin can move it in Settings, Connections, Telegram.")
+    if result == "not_set_up":      # disconnected while this message was on its way
+        return "Telegram is not set up on this VAF any more."
     if result == "owner":
         return "This Telegram account is paired with a VAF account, so it cannot be a relay contact."
     return (f"Done: what you write here is now passed on to {username} (VAF account). "

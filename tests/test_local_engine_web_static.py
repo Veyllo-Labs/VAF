@@ -78,7 +78,7 @@ def test_engine_choice_above_model_field():
     render = body[body.index("return (\n        <div className=\"mb-5\" data-local-engine"):]
     assert render.index("<EngineChoice") < render.index("{children}")
     assert "t('appliesNow')" in render
-    assert "import { Input, Select } from './settings/SettingsFields';" in _src(_MODAL)
+    assert "import { Input, NumberInput, Select } from './settings/SettingsFields';" in _src(_MODAL)
     assert "const Select = (" not in _src(_MODAL) and "const Input = (" not in _src(_MODAL)
 
 

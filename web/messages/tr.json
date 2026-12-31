@@ -1874,6 +1874,7 @@
       "elevenKeyHint": "ElevenLabs bir API anahtarı gerektirir. Genel > API anahtarları altında tanımla.",
       "openaiKeyHint": "OpenAI konuşma sağlayıcısı OpenAI API anahtarını gerektirir. Genel > API anahtarları altında tanımla.",
       "veylloKeyHint": "Veyllo transkripsiyonu bir Veyllo API anahtarı gerektirir. Genel > API anahtarları altında tanımla.",
+      "voiceOutputOff": "Seslendirme kapalı. Bir yönetici açabilir.",
       "managedByAdmin": "Konuşma sağlayıcısı ayarları bir yönetici tarafından yönetiliyor.",
       "voiceProfile": "Ses profili",
       "profileActive": "Etkin",
@@ -1977,7 +1978,7 @@
       "autoOpenLinksDesc": "Ajanın andığı bağlantıları varsayılan tarayıcıda aç.",
       "autoOpenOutputs": "Çıktıları otomatik aç",
       "autoOpenOutputsDesc": "Oluşturulan dosyaları (örn. HTML) çalıştırmadan sonra aç.",
-      "maxLimit": "Üst sınır",
+      "maxLimit": "Arama başına en fazla sekme",
       "separateTerminals": "Alt ajanlar ayrı terminallerde",
       "separateTerminalsDesc": "Alt ajanları ayrı terminal pencerelerinde çalıştır (CLI/iş akışları)."
     },

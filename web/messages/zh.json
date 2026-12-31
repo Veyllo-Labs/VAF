@@ -1874,6 +1874,7 @@
       "elevenKeyHint": "ElevenLabs 需要 API Key。请在“常规 > API Key”里填写。",
       "openaiKeyHint": "OpenAI 语音服务需要 OpenAI 的 API Key。请在“常规 > API Key”里填写。",
       "veylloKeyHint": "Veyllo 转写需要 Veyllo API Key。请在“常规 > API Key”里填写。",
+      "voiceOutputOff": "语音合成已关闭。管理员可以开启。",
       "managedByAdmin": "语音服务商的设置由管理员统一管理。",
       "voiceProfile": "声纹档案",
       "profileActive": "已启用",
@@ -1977,7 +1978,7 @@
       "autoOpenLinksDesc": "在默认浏览器里打开智能体提到的链接。",
       "autoOpenOutputs": "自动打开生成的文件",
       "autoOpenOutputsDesc": "执行完成后打开生成的文件（例如 HTML）。",
-      "maxLimit": "数量上限",
+      "maxLimit": "每次搜索最多打开的标签页数",
       "separateTerminals": "子智能体使用独立终端",
       "separateTerminalsDesc": "在单独的终端窗口里运行子智能体（CLI / 工作流）。"
     },

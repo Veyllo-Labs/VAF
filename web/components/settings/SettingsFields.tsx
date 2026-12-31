@@ -3,7 +3,7 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 'use client';
 //
-// The two form fields of the Settings window, shared by the sections that live in their own file
+// The form fields of the Settings window, shared by the sections that live in their own file
 // (LocalEngineSection) and SettingsModal itself, so a field drawn in a section cannot drift from
 // the ones beside it.
 
@@ -54,6 +54,38 @@ export const Input = ({ label, value, onChange, type = "text", placeholder, disa
         />
     </div>
 );
+
+export interface NumberInputProps {
+    label: string;
+    value: number;
+    onChange: (value: number) => void;
+    min: number;
+    max?: number;
+    disabled?: boolean;
+}
+
+/** A whole number with limits. What is typed stays in the field until it is left, so it can be
+ *  emptied and typed anew; the setting follows every number in it, held to the limits, and an empty
+ *  field leaves the setting alone. A field that wrote a number of its own into an emptied one made
+ *  83 out of a 3 typed after deleting an 8. */
+export const NumberInput = ({ label, value, onChange, min, max = Infinity, disabled }: NumberInputProps) => {
+    const [typed, setTyped] = React.useState<string | null>(null);
+    return (
+        <div onBlur={() => setTyped(null)}>
+            <Input
+                label={label}
+                type="number"
+                disabled={disabled}
+                value={typed ?? value}
+                onChange={(text) => {
+                    setTyped(text);
+                    const n = parseInt(text, 10);
+                    if (!Number.isNaN(n)) onChange(Math.max(min, Math.min(max, n)));
+                }}
+            />
+        </div>
+    );
+};
 
 export interface SelectProps {
     label: string;

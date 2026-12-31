@@ -1874,6 +1874,7 @@
       "elevenKeyHint": "ElevenLabsにはAPIキーが必要です。「全般＞APIキー」で登録してください。",
       "openaiKeyHint": "OpenAIの音声サービスにはOpenAIのAPIキーが必要です。「全般＞APIキー」で登録してください。",
       "veylloKeyHint": "Veylloの文字起こしにはVeyllo APIキーが必要です。「全般＞APIキー」で登録してください。",
+      "voiceOutputOff": "読み上げはオフになっています。管理者がオンにできます。",
       "managedByAdmin": "音声プロバイダーの設定は管理者が管理しています。",
       "voiceProfile": "声のプロフィール",
       "profileActive": "有効",
@@ -1977,7 +1978,7 @@
       "autoOpenLinksDesc": "エージェントが挙げたリンクをデフォルトのブラウザーで開きます。",
       "autoOpenOutputs": "生成したファイルを自動で開く",
       "autoOpenOutputsDesc": "実行後に、生成されたファイル（HTMLなど）を開きます。",
-      "maxLimit": "ファイル数の上限",
+      "maxLimit": "1回の検索で開くタブの上限",
       "separateTerminals": "サブエージェントを別のターミナルで実行",
       "separateTerminalsDesc": "サブエージェントを別のターミナルウィンドウで実行します（CLIとワークフロー）。"
     },

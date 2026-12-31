@@ -419,7 +419,8 @@ explicit opt-in: the seed just writes that explicit value, and any later choice
 
 Settings > Voice shows an ordinary account its own switch **Auto-speak responses**
 (`tts_auto_speak`, stored per account in `tts_auto_speak_by_scope`) while voice output is on
-and has a voice, and the note that an administrator manages the rest. Turning voice output on
+and has a voice, or a sentence that voice output is off and who can turn it on, and the note that
+an administrator manages the rest. Turning voice output on
 or off, the provider and the Piper language manager hold for the whole installation, so only an
 admin is offered them.
 
@@ -728,10 +729,10 @@ short notice.
 { "type": "stop_speech" }
 ```
 
----
 The page stops its own sound itself; this frame stops the machine's player, which only the terminal
 starts. It is an administrator's, and ignored from any other account.
 
+---
 
 ## Telegram Voice Messages
 

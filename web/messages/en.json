@@ -1874,6 +1874,7 @@
       "elevenKeyHint": "ElevenLabs requires an API key. Set it under General > API Keys.",
       "openaiKeyHint": "The OpenAI voice provider requires the OpenAI API key. Set it under General > API Keys.",
       "veylloKeyHint": "Veyllo transcription requires a Veyllo API key. Set it under General > API Keys.",
+      "voiceOutputOff": "Voice output is off. An administrator can turn it on.",
       "managedByAdmin": "Voice provider settings are managed by an administrator.",
       "voiceProfile": "Voice profile",
       "profileActive": "Active",
@@ -1977,7 +1978,7 @@
       "autoOpenLinksDesc": "Open links mentioned by the agent in the default browser.",
       "autoOpenOutputs": "Auto-open outputs",
       "autoOpenOutputsDesc": "Open generated files (e.g. HTML) after execution.",
-      "maxLimit": "Max limit",
+      "maxLimit": "Maximum tabs per search",
       "separateTerminals": "Sub-agents in separate terminals",
       "separateTerminalsDesc": "Run sub-agents in separate terminal windows (CLI/workflows)."
     },

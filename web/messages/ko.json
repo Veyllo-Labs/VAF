@@ -1874,6 +1874,7 @@
       "elevenKeyHint": "ElevenLabs에는 API 키가 필요해요. 일반 > API 키에서 넣어 주세요.",
       "openaiKeyHint": "OpenAI 음성 서비스에는 OpenAI API 키가 필요해요. 일반 > API 키에서 넣어 주세요.",
       "veylloKeyHint": "Veyllo 받아쓰기에는 Veyllo API 키가 필요해요. 일반 > API 키에서 넣어 주세요.",
+      "voiceOutputOff": "읽어주기가 꺼져 있어요. 관리자가 켤 수 있어요.",
       "managedByAdmin": "음성 공급자 설정은 관리자가 관리해요.",
       "voiceProfile": "음성 프로필",
       "profileActive": "사용 중",
@@ -1977,7 +1978,7 @@
       "autoOpenLinksDesc": "에이전트가 알려준 링크를 기본 브라우저에서 열어요.",
       "autoOpenOutputs": "만든 파일 자동으로 열기",
       "autoOpenOutputsDesc": "실행한 뒤 만들어진 파일(예: HTML)을 열어요.",
-      "maxLimit": "최대 개수",
+      "maxLimit": "검색 한 번에 여는 탭의 최대 개수",
       "separateTerminals": "하위 에이전트를 별도 터미널에서 실행",
       "separateTerminalsDesc": "하위 에이전트를 따로 열린 터미널 창에서 실행해요(CLI, 워크플로)."
     },

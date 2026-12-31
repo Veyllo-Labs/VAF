@@ -47,7 +47,7 @@ import SandboxSection from './settings/SandboxSection';
 import RemoteAccessSection from './settings/RemoteAccessSection';
 import CertificateSection from './settings/CertificateSection';
 import StandingGrantsSection from './settings/StandingGrantsSection';
-import { Input, Select } from './settings/SettingsFields';
+import { Input, NumberInput, Select } from './settings/SettingsFields';
 import LocalEngineSection from './settings/LocalEngineSection';
 import { PickerSelect } from '@/components/ui/PickerDialog';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -587,6 +587,9 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     // An installation without local models (inference_profile = api, vaf/core/inference_profile.py):
     // the local options stay listed but cannot be picked, so the page says what this machine runs.
     const leanProfile = localConfig.inference_profile === 'api';
+    // Voice output is on and has a voice: without local models the local provider has none.
+    const voiceOutputWorks = Boolean(localConfig.speech_tts_enabled)
+        && !(leanProfile && (localConfig.speech_tts_provider || 'local') === 'local');
     const [appVersion, setAppVersion] = useState<string>('');
     const [activeTab, setActiveTab] = useState('general');
 
@@ -5084,18 +5087,19 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                     {currentUser?.role !== 'admin' ? (
                                         // Whether replies are read aloud is each person's own choice, everything
                                         // else here is one setting for all accounts. The switch is offered where
-                                        // it does something (voice output is on and has a voice), and while it is
-                                        // on, so it can always be turned off.
+                                        // it does something, and while it is on, so it can always be turned off.
+                                        // Where it does nothing, the first sentence says why.
                                         <div className="space-y-4">
-                                            {((localConfig.speech_tts_enabled
-                                                && !(leanProfile && (localConfig.speech_tts_provider || 'local') === 'local'))
-                                                || config?.tts_auto_speak || localConfig.tts_auto_speak) && (
+                                            {(voiceOutputWorks || config?.tts_auto_speak || localConfig.tts_auto_speak) && (
                                                 <Switch
                                                     label={tVoice('autoSpeak')}
                                                     description={tVoice('autoSpeakDesc')}
                                                     checked={localConfig.tts_auto_speak || false}
                                                     onChange={(v: boolean) => handleChange('tts_auto_speak', v)}
                                                 />
+                                            )}
+                                            {!voiceOutputWorks && (
+                                                <p className="text-xs text-gray-500">{tVoice('voiceOutputOff')}</p>
                                             )}
                                             <p className="text-xs text-gray-500">{tVoice('managedByAdmin')}</p>
                                         </div>
@@ -5234,6 +5238,17 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             checked={localConfig.ux_auto_open_links ?? false}
                                             onChange={(v: boolean) => handleChange('ux_auto_open_links', v)}
                                         />
+                                        {localConfig.ux_auto_open_links && (
+                                            <div className="mt-2 pl-4 border-l-2 border-gray-100 animate-in slide-in-from-top-1 fade-in">
+                                                <NumberInput
+                                                    label={tInterface('maxLimit')}
+                                                    value={localConfig.ux_auto_open_max_tabs ?? 8}
+                                                    min={1}
+                                                    max={20}
+                                                    onChange={(n: number) => handleChange('ux_auto_open_max_tabs', n)}
+                                                />
+                                            </div>
+                                        )}
                                         <div className="h-4" />
                                         <Switch
                                             label={tInterface('autoOpenOutputs')}
@@ -5241,16 +5256,6 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             checked={localConfig.ux_auto_open_outputs ?? true}
                                             onChange={(v: boolean) => handleChange('ux_auto_open_outputs', v)}
                                         />
-                                        {localConfig.ux_auto_open_outputs && (
-                                            <div className="mt-2 pl-4 border-l-2 border-gray-100 animate-in slide-in-from-top-1 fade-in">
-                                                <Input
-                                                    label={tInterface('maxLimit')}
-                                                    value={localConfig.ux_auto_open_max_tabs ?? 8}
-                                                    onChange={(v: string) => handleChange('ux_auto_open_max_tabs', Math.max(1, Math.min(20, parseInt(v) || 8)))}
-                                                    type="number"
-                                                />
-                                            </div>
-                                        )}
                                         <div className="h-4" />
                                         <Switch
                                             label={tInterface('separateTerminals')}
@@ -5843,11 +5848,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         key, so a config with a legacy false is not a dead end (the
                                         earlier incident that once forced the switch back into the UI). */}
                                     <div className="h-4" />
-                                    <Input
+                                    <NumberInput
                                         label={tAdvanced('toolTurnCap')}
                                         value={localConfig.max_tool_turns_per_step ?? 75}
-                                        onChange={(v: string) => handleChange('max_tool_turns_per_step', Math.max(5, parseInt(v) || 75))}
-                                        type="number"
+                                        min={5}
+                                        onChange={(n: number) => handleChange('max_tool_turns_per_step', n)}
                                         disabled={localConfig.tool_loop_unlimited ?? false}
                                     />
                                     <p className="text-xs text-gray-500 mt-1">{tAdvanced('toolTurnCapDesc')}</p>
@@ -5973,29 +5978,30 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                     <div className="h-4" />
                                     {!browserPoolIsAuto(localConfig.browser_pool_max ?? 'auto') && (
                                         <>
-                                            <Input
+                                            <NumberInput
                                                 label={tAdvanced('browserPoolMax')}
                                                 value={localConfig.browser_pool_max}
-                                                onChange={(v: string) => handleChange('browser_pool_max', Math.max(0, Math.min(16, parseInt(v) || 0)))}
-                                                type="number"
+                                                min={0}
+                                                max={16}
+                                                onChange={(n: number) => handleChange('browser_pool_max', n)}
                                             />
                                             <p className="text-xs text-gray-500 mt-1">{tAdvanced('browserPoolMaxDesc')}</p>
                                             <div className="h-4" />
                                         </>
                                     )}
-                                    <Input
+                                    <NumberInput
                                         label={tAdvanced('browserPoolMinFree')}
                                         value={localConfig.browser_pool_min_free_mb ?? 2500}
-                                        onChange={(v: string) => handleChange('browser_pool_min_free_mb', Math.max(0, parseInt(v) || 0))}
-                                        type="number"
+                                        min={0}
+                                        onChange={(n: number) => handleChange('browser_pool_min_free_mb', n)}
                                     />
                                     <p className="text-xs text-gray-500 mt-1">{tAdvanced('browserPoolMinFreeDesc')}</p>
                                     <div className="h-4" />
-                                    <Input
+                                    <NumberInput
                                         label={tAdvanced('browserPoolIdle')}
                                         value={localConfig.browser_pool_idle_seconds ?? 900}
-                                        onChange={(v: string) => handleChange('browser_pool_idle_seconds', Math.max(60, parseInt(v) || 900))}
-                                        type="number"
+                                        min={60}
+                                        onChange={(n: number) => handleChange('browser_pool_idle_seconds', n)}
                                     />
                                     <p className="text-xs text-gray-500 mt-1">{tAdvanced('browserPoolIdleDesc')}</p>
                                     <div className="h-4" />
@@ -6006,11 +6012,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         onChange={(v: boolean) => handleChange('browser_pool_strict', v)}
                                     />
                                     <div className="h-4" />
-                                    <Input
+                                    <NumberInput
                                         label={tAdvanced('browserImageMaxAge')}
                                         value={localConfig.browser_image_max_age_days ?? 14}
-                                        onChange={(v: string) => handleChange('browser_image_max_age_days', Math.max(0, parseInt(v) || 0))}
-                                        type="number"
+                                        min={0}
+                                        onChange={(n: number) => handleChange('browser_image_max_age_days', n)}
                                     />
                                     <p className="text-xs text-gray-500 mt-1">{tAdvanced('browserImageMaxAgeDesc')}</p>
                                 </Section>

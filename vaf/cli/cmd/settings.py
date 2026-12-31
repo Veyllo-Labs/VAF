@@ -1183,8 +1183,8 @@ def main_menu(agent=None):
         web_ui_enabled = bool(Config.get("web_ui_enabled", True))
         web_ui_label = f"🌐 Web UI Dashboard [{'ON' if web_ui_enabled else 'OFF'}]"
 
-        links_label = f"🔗 Auto-Open Links [{'ON' if auto_links else 'OFF'}]"
-        outputs_label = f"📄 Auto-Open Outputs [{'ON' if auto_outputs else 'OFF'}] (max {max_tabs})"
+        links_label = f"🔗 Auto-Open Links [{'ON' if auto_links else 'OFF'}] (max {max_tabs} tabs)"
+        outputs_label = f"📄 Auto-Open Outputs [{'ON' if auto_outputs else 'OFF'}]"
         terminals_label = f"💻 Separate Terminals [{'ON' if separate_terminals else 'OFF'}]"
         timeout_label = f"⏱️ Sub-Agent Timeout [{'ON' if timeout_enabled else 'OFF'}] ({timeout_minutes}m)"
 

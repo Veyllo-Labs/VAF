@@ -1874,6 +1874,7 @@
       "elevenKeyHint": "ElevenLabs benötigt einen API-Schlüssel. Hinterlege ihn unter Allgemein > API-Schlüssel.",
       "openaiKeyHint": "Der OpenAI-Sprachanbieter benötigt den OpenAI API-Schlüssel. Hinterlege ihn unter Allgemein > API-Schlüssel.",
       "veylloKeyHint": "Die Veyllo-Transkription benötigt einen Veyllo API-Schlüssel. Hinterlege ihn unter Allgemein > API-Schlüssel.",
+      "voiceOutputOff": "Die Sprachausgabe ist ausgeschaltet. Ein Administrator kann sie einschalten.",
       "managedByAdmin": "Sprachanbieter-Einstellungen werden von einem Administrator verwaltet.",
       "voiceProfile": "Stimmprofil",
       "profileActive": "Aktiv",
@@ -1977,7 +1978,7 @@
       "autoOpenLinksDesc": "Vom Agenten genannte Links im Standardbrowser öffnen.",
       "autoOpenOutputs": "Ausgaben automatisch öffnen",
       "autoOpenOutputsDesc": "Erstellte Dateien (z. B. HTML) nach der Ausführung öffnen.",
-      "maxLimit": "Höchstanzahl",
+      "maxLimit": "Höchstens so viele Tabs pro Suche",
       "separateTerminals": "Sub-Agenten in eigenen Terminals",
       "separateTerminalsDesc": "Sub-Agenten in separaten Terminal-Fenstern ausführen (CLI/Workflows)."
     },

@@ -8,18 +8,24 @@ When tags A and B are linked:
 - All memories with A automatically get B (and vice versa)
 - New memories saved with A get B, new memories with B get A
 - Applies to existing memories on link creation (sync)
+
+Tags are personal, so links are too: each account links its own tags, and only its own memories
+follow. Every function takes the account as `user_scope_id`; None (nobody known) has no links.
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import json
 import logging
 import re
-from vaf.core.config import Config
+import threading
+from vaf.core.config import Config, get_local_admin_scope_id
+from vaf.core.secure_store import atomic_write_bytes, read_past_a_writer
 
 logger = logging.getLogger(__name__)
 
 _TAG_LINKS_FILE = "tag_links.json"
+_lock = threading.Lock()
 
 
 def _path() -> Path:
@@ -27,76 +33,100 @@ def _path() -> Path:
     return Path(Config.APP_DIR) / _TAG_LINKS_FILE
 
 
-def _load() -> List[Tuple[str, str]]:
-    """Load tag links from file. Returns list of (tag_a, tag_b) pairs, normalized lowercase."""
+def _pairs(links: Any) -> List[Tuple[str, str]]:
+    """The valid pairs of one stored list, lowercase, each once."""
+    out = []
+    for pair in links if isinstance(links, list) else []:
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+            a, b = str(pair[0]).strip().lower(), str(pair[1]).strip().lower()
+            if a and b and a != b:
+                out.append((a, b) if a < b else (b, a))
+    return list(dict.fromkeys(out))
+
+
+def _read() -> Dict[str, Any]:
+    """The whole file. Raises when it is there and cannot be read: a write over it would lose
+    every account's links."""
     path = _path()
-    if not path.exists():
+    try:
+        data = json.loads(read_past_a_writer(path))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("links_by_scope", {}), dict):
+        raise ValueError(f"{path.name} does not hold tag links")
+    return data
+
+
+def _own_key(user_scope_id: Any) -> Optional[str]:
+    """The account's key in `links_by_scope`, or None for the machine owner, whose links are the
+    top-level `links`: the file's only list before links were kept per account. Raises without
+    an account, which would otherwise read as the owner."""
+    scope = str(user_scope_id or "").strip().lower()
+    if not scope:
+        raise ValueError("tag links need an account")
+    return None if scope == str(get_local_admin_scope_id()).strip().lower() else scope
+
+
+def _load(user_scope_id: Any) -> List[Tuple[str, str]]:
+    """One account's links as normalized (tag_a, tag_b) pairs; none when the file cannot be read."""
+    if not user_scope_id:
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        links = data.get("links", [])
-        out = []
-        for pair in links:
-            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
-                a, b = str(pair[0]).strip().lower(), str(pair[1]).strip().lower()
-                if a and b and a != b:
-                    out.append((a, b) if a < b else (b, a))
-        return list(dict.fromkeys(out))
+        data, key = _read(), _own_key(user_scope_id)
+        return _pairs(data.get("links") if key is None else data.get("links_by_scope", {}).get(key))
     except Exception as e:
         logger.warning("Failed to load tag links: %s", e)
         return []
 
 
-def _save(links: List[Tuple[str, str]]) -> None:
-    """Save tag links to file."""
-    path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"links": [[a, b] for a, b in links]}, indent=2),
-        encoding="utf-8",
-    )
+def _change(user_scope_id: Any, change: Callable[[List[Tuple[str, str]]], bool]) -> bool:
+    """Apply `change` to one account's list and store the file when it says it changed something.
+    From the read to the write under one lock, and replaced whole, so neither a parallel change
+    nor a crash costs another account its links."""
+    with _lock:
+        data, key = _read(), _own_key(user_scope_id)
+        by_scope = data.setdefault("links_by_scope", {})
+        links = _pairs(data.get("links") if key is None else by_scope.get(key))
+        if not change(links):
+            return False
+        stored = [[a, b] for a, b in links]
+        if key is None:
+            data["links"] = stored
+        elif stored:
+            by_scope[key] = stored
+        else:
+            by_scope.pop(key, None)
+        path = _path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(path, json.dumps(data, indent=2).encode("utf-8"), keep_mode=True)
+        return True
 
 
-def get_linked_tags(tag: str) -> Set[str]:
+def get_linked_tags(tag: str, user_scope_id: Any) -> Set[str]:
     """
-    Get all tags linked to the given tag (bidirectional).
+    Get all tags the account linked to the given tag (bidirectional).
 
     Returns:
         Set of linked tags (excluding the input tag).
     """
     tag = (tag or "").strip().lower()
-    if not tag:
-        return set()
-    result = set()
-    for a, b in _load():
-        if a == tag:
-            result.add(b)
-        elif b == tag:
-            result.add(a)
-    return result
+    return {b if a == tag else a for a, b in _load(user_scope_id) if tag in (a, b)} if tag else set()
 
 
-def expand_tags_with_links(tags: List[str]) -> List[str]:
+def expand_tags_with_links(tags: List[str], user_scope_id: Any) -> List[str]:
     """
-    Expand a list of tags with all linked tags.
+    Expand a list of tags with all tags the account linked to them.
 
     Given tags [A, B] and link A-C, returns [A, B, C] (sorted, unique, lowercase).
     """
-    if not tags:
-        return []
-    result = set()
-    for t in tags:
-        t = (t or "").strip().lower()
-        if not t:
-            continue
-        result.add(t)
-        result.update(get_linked_tags(t))
-    return sorted(result)
+    own = {t.strip().lower() for t in tags or [] if t and t.strip()}
+    linked = {tag for pair in (_load(user_scope_id) if own else []) if own & set(pair) for tag in pair}
+    return sorted(own | linked)
 
 
-def add_link(tag_a: str, tag_b: str) -> bool:
+def add_link(tag_a: str, tag_b: str, user_scope_id: Any) -> bool:
     """
-    Add a bidirectional link between two tags.
+    Add a bidirectional link between two tags for one account.
 
     Returns True if link was added, False if already existed.
     """
@@ -104,35 +134,29 @@ def add_link(tag_a: str, tag_b: str) -> bool:
     if not a or not b or a == b:
         return False
     pair = (a, b) if a < b else (b, a)
-    links = _load()
-    if pair in links:
-        return False
-    links.append(pair)
-    _save(links)
-    logger.info("Tag link added: %s <-> %s", a, b)
-    return True
+    added = _change(user_scope_id, lambda links: pair not in links and (links.append(pair) or True))
+    if added:
+        logger.info("Tag link added: %s <-> %s", a, b)
+    return added
 
 
-def remove_link(tag_a: str, tag_b: str) -> bool:
+def remove_link(tag_a: str, tag_b: str, user_scope_id: Any) -> bool:
     """
-    Remove the link between two tags.
+    Remove one account's link between two tags.
 
     Returns True if link was removed.
     """
     a, b = (tag_a or "").strip().lower(), (tag_b or "").strip().lower()
     pair = (a, b) if a < b else (b, a)
-    links = _load()
-    if pair not in links:
-        return False
-    links = [p for p in links if p != pair]
-    _save(links)
-    logger.info("Tag link removed: %s <-> %s", a, b)
-    return True
+    removed = _change(user_scope_id, lambda links: pair in links and (links.remove(pair) or True))
+    if removed:
+        logger.info("Tag link removed: %s <-> %s", a, b)
+    return removed
 
 
-def list_links() -> List[Tuple[str, str]]:
-    """Return all tag links as list of (tag_a, tag_b) pairs."""
-    return _load()
+def list_links(user_scope_id: Any) -> List[Tuple[str, str]]:
+    """Return one account's tag links as list of (tag_a, tag_b) pairs."""
+    return _load(user_scope_id)
 
 
 _VARIANT_KEY_INPUT_CAP = 128
@@ -182,10 +206,3 @@ def tag_variant_groups(tag_counts: Dict[str, int]) -> List[Dict[str, Any]]:
                 out.append({"from": t, "to": target, "count_from": n})
     out.sort(key=lambda g: (g["to"], g["from"]))
     return out
-
-
-def has_link(tag_a: str, tag_b: str) -> bool:
-    """Check if two tags are linked."""
-    a, b = (tag_a or "").strip().lower(), (tag_b or "").strip().lower()
-    pair = (a, b) if a < b else (b, a)
-    return pair in _load()

@@ -301,7 +301,7 @@ class RagPipeline:
         # Normalize tags and expand with linked tags (tag A↔B: memories get both)
         if "tags" in metadata and isinstance(metadata["tags"], list):
             raw = [t.strip().lower() for t in metadata["tags"] if t and t.strip()]
-            metadata["tags"] = expand_tags_with_links(raw)
+            metadata["tags"] = expand_tags_with_links(raw, user_scope_id)
 
         # No content preview in meta: it was an unencrypted copy of the
         # content with zero consumers (display previews are derived from the
@@ -947,7 +947,7 @@ Always cite which source(s) you used."""
             # Normalize tags and expand with linked tags
             if "tags" in metadata and isinstance(metadata["tags"], list):
                 raw = [t.strip().lower() for t in metadata["tags"] if t and t.strip()]
-                metadata["tags"] = expand_tags_with_links(raw)
+                metadata["tags"] = expand_tags_with_links(raw, memory.user_scope_id)
             # The lane is set at ingest and an update cannot move a memory across it.
             before = dict(memory.meta or {})
             memory.meta = pin_namespace(before, {**before, **metadata})
@@ -1283,7 +1283,7 @@ Always cite which source(s) you used."""
                 t = str(t or "").strip().lower()
                 if t and t not in tags:
                     tags.append(t)
-        tags = expand_tags_with_links(tags)
+        tags = expand_tags_with_links(tags, user_scope_id)
         before = dict(keeper.meta or {})
         merged_from = [str(x) for x in (before.get("merged_from") or [])]
         merged_from += [str(d) for d in drops if str(d) not in merged_from]
@@ -1307,9 +1307,7 @@ Always cite which source(s) you used."""
     async def retag(self, user_scope_id: Optional[UUID], from_tag: str, to_tag: str) -> int:
         """Replace `from_tag` with `to_tag` on the tidy-able memories of ONE scope; returns how
         many changed. Metadata only: tags are normalised as `update_memory` normalises them, and the
-        memory-level vector is recomputed because its text is content head plus tags. Per scope on
-        purpose: a tag LINK (`tag_links.py`) is one global file, so linking would retag every
-        account's memories."""
+        memory-level vector is recomputed because its text is content head plus tags. Per scope."""
         if user_scope_id is None:
             raise ValueError("retag needs a user scope")
         src = str(from_tag or "").strip().lower()
@@ -1336,7 +1334,8 @@ Always cite which source(s) you used."""
             old = [str(t or "").strip().lower() for t in before.get("tags") or []]
             if src not in old:
                 continue
-            tags = expand_tags_with_links([dst if t == src else t for t in old if t])
+            tags = expand_tags_with_links([dst if t == src else t for t in old if t],
+                                          user_scope_id)
             m.meta = pin_namespace(before, {**before, "tags": tags})
             await self._reembed_memory_level(m)
             m.updated_at = datetime.utcnow()

@@ -248,9 +248,10 @@ When `attachment_rag_hierarchical_enabled=true`, large structured documents (pat
 
 ### Tag Links
 
-**Tag links** create bidirectional associations between tags. When tags A and B are linked:
+**Tag links** create bidirectional associations between tags. They are each account's own: they show in
+that account's dialog only and change only its memories. When an account links tags A and B:
 
-- All memories with tag A automatically get tag B (and vice versa)
+- All its memories with tag A automatically get tag B (and vice versa)
 - New memories saved with tag A get tag B added; new memories with tag B get tag A added
 - Applies to memory_save, compaction ingest, and manual tag adds
 
@@ -261,9 +262,12 @@ When `attachment_rag_hierarchical_enabled=true`, large structured documents (pat
 The graph renderer has no draw-an-edge gesture: linking runs through the Link
 Tags dialog or the API.
 
-**Storage:** Tag links are stored in `~/.vaf/tag_links.json` (or Docker config dir). No database migration required.
+**Storage:** `~/.vaf/tag_links.json` (or Docker config dir): `links` holds the machine owner's, which
+is the only list the file had while links were shared, and `links_by_scope` every other account's
+(`vaf/memory/tag_links.py`). A file that cannot be read is never written over. No database migration
+required.
 
-**Sync:** When a link is created, existing memories with either tag are updated to include the other tag.
+**Sync:** When a link is created, the account's existing memories with either tag are updated to include the other tag.
 
 ### Document memories (learn_document)
 

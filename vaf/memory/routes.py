@@ -275,11 +275,17 @@ async def list_memories(
         raise HTTPException(status_code=500, detail=describe_error(e))
 
 
-# Tag links (connect tags: A↔B means memories with A get B and vice versa)
+def _require_scope(user_scope_id: Optional[UUID]) -> None:
+    """A tag link belongs to an account."""
+    if user_scope_id is None:
+        raise HTTPException(status_code=403, detail="Sign in to change tag links.")
+
+
+# Tag links (connect tags: A↔B means the account's memories with A get B and vice versa)
 @memory_router.get("/tag-links")
-async def get_tag_links():
-    """List all tag links."""
-    links = list_links()
+async def get_tag_links(user_scope_id: Optional[UUID] = Depends(get_current_user_scope)):
+    """List the calling account's tag links."""
+    links = list_links(user_scope_id)
     return {"links": [{"tag_a": a, "tag_b": b} for a, b in links]}
 
 
@@ -288,11 +294,12 @@ async def create_tag_link(
     request: TagLinkRequest,
     user_scope_id: Optional[UUID] = Depends(get_current_user_scope),
 ):
-    """Create a tag link and sync existing memories."""
+    """Create a tag link of the calling account and sync its existing memories."""
+    _require_scope(user_scope_id)
     a, b = request.tag_a.strip().lower(), request.tag_b.strip().lower()
     if not a or not b or a == b:
         raise HTTPException(status_code=400, detail="Invalid tags: must be two different non-empty tags")
-    if not add_link(a, b):
+    if not add_link(a, b, user_scope_id):
         raise HTTPException(status_code=409, detail="Tag link already exists")
     updated = await sync_memories_for_tag_link(a, b, user_scope_id=user_scope_id)
     await get_cache().invalidate_graph()
@@ -300,9 +307,14 @@ async def create_tag_link(
 
 
 @memory_router.delete("/tag-links")
-async def delete_tag_link(tag_a: str = Query(...), tag_b: str = Query(...)):
-    """Remove a tag link."""
-    if not remove_link(tag_a, tag_b):
+async def delete_tag_link(
+    tag_a: str = Query(...),
+    tag_b: str = Query(...),
+    user_scope_id: Optional[UUID] = Depends(get_current_user_scope),
+):
+    """Remove a tag link of the calling account."""
+    _require_scope(user_scope_id)
+    if not remove_link(tag_a, tag_b, user_scope_id):
         raise HTTPException(status_code=404, detail="Tag link not found")
     await get_cache().invalidate_graph()
     return {"status": "removed"}
@@ -619,7 +631,7 @@ async def add_tag_to_memory(
 
             # Normalize new tag and expand with linked tags (tag links: A↔B means both get both)
             new_tag = request.tag.strip().lower()
-            tags_to_add = [new_tag] + list(get_linked_tags(new_tag))
+            tags_to_add = [new_tag] + list(get_linked_tags(new_tag, user_scope_id))
             for t in tags_to_add:
                 if t and t not in current_tags:
                     current_tags.append(t)

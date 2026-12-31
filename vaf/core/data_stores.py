@@ -130,7 +130,7 @@ STORES: Tuple[Store, ...] = (
        "the login before Baileys 7 first connects with it, removed once it has"),
     _s("app", "users/*/whatsapp_avatars", DERIVED, "vaf/core/whatsapp_auth.py"),
     _s("app", "user_profile_cache", DERIVED, "vaf/memory/rag.py", harden=True),
-    _s("app", "tag_links.json", DATA, "vaf/memory/tag_links.py"),
+    _s("app", "tag_links.json", DATA, "vaf/memory/tag_links.py", "each account's own tag links"),
     _s("app", "compaction_state.json", DERIVED, "vaf/memory/rag.py"),
     _s("app", "maintenance", RUNTIME, "vaf/memory/reembed.py",
        "the re-embed status and lock; the journal of an unfinished context state repair "

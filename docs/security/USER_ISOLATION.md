@@ -166,8 +166,8 @@ and the namespace is deleted hard, as one unit, from the Memory page.
 mandatory scope and raise on a missing one, filter every query on `Memory.user_scope_id`, and select only
 live general-lane rows (one eligibility rule, `RagPipeline._tidy_rows`): never a chat namespace, the Front
 Office knowledge, the attachment lane, learned document text or a row stored on another agent's request.
-Only a chat agent loads the tool. Every id a merge is given must be the caller's (a foreign id reads as not found, nothing is written). A retag is per scope and
-never goes through tag links, which are one global file shared by every account. The decrypted texts the
+Only a chat agent loads the tool. Every id a merge is given must be the caller's (a foreign id reads as not found, nothing is written). A retag is per scope, and
+the tag links it follows, as every save of a memory does, are the account's own (`vaf/memory/tag_links.py`). The decrypted texts the
 tidy offer hands the background run's model are the account's own memories, for that account's own run;
 the request store keeps only their ids.
 

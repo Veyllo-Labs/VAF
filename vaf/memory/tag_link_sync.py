@@ -63,6 +63,7 @@ async def sync_memories_for_tag_link(
                             await pipeline.update_memory(
                                 UUID(m["id"]),
                                 metadata=meta,
+                                user_scope_id=user_scope_id,
                             )
                             updated += 1
                         except Exception as e:

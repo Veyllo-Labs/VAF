@@ -1651,6 +1651,7 @@ class MailStore:
         `attempts` when that try is still the last one (guards against clobbering a
         row another actor changed meanwhile, e.g. overwriting 'cancelled' with
         'done'). attempts is NOT incremented here - that happens at claim_op.
+        An empty `error` takes the reason of an earlier try away.
 
         A final state takes the message bytes (`raw_b64`, attachments included) along in the
         same UPDATE, so a crash leaves both or neither. What the card shows stays: the
@@ -1658,9 +1659,11 @@ class MailStore:
         conn = self._conn()
         payload = "payload"
         args: List[Any] = [state, _now()]
-        if error is not None:
+        if error:
             payload = "json_set(payload, '$.last_error', ?)"
             args.append(error[:500])
+        elif error is not None:
+            payload = "json_remove(payload, '$.last_error')"
         if state in _FINAL_STATES:
             payload = f"json_remove({payload}, '$.raw_b64')"
         args.append(op_id)

@@ -360,9 +360,11 @@ const DATE_TIME_TIME_FORMATS: { value: string; label: string }[] = [
  *  form: this section ticks and counts without the reserved entry, and reports every change through
  *  `asStored`, so a selection somebody emptied is never saved as "no restriction". */
 function AccessPresetSection({
-    tools, workflows, preset, storedTools, storedWorkflows, onPresetChange, onToolsChange, onWorkflowsChange,
+    role, tools, workflows, preset, storedTools, storedWorkflows, onPresetChange, onToolsChange, onWorkflowsChange,
     universe, onRetryUniverse,
 }: {
+    /** The role the form will save: an administrator is never limited by either list. */
+    role: string;
     tools: { name: string; description?: string }[];
     workflows: { id: string; name: string; steps: number }[];
     preset: AccessPreset;
@@ -379,8 +381,9 @@ function AccessPresetSection({
     const tCommon = useTranslations('common');
     const selectedTools = ticked(storedTools);
     const selectedWorkflows = ticked(storedWorkflows);
-    const toolsMeaning = emptyListMeaning(storedTools);
-    const workflowsMeaning = emptyListMeaning(storedWorkflows);
+    const isAdmin = role.trim().toLowerCase() === 'admin';
+    const toolsMeaning = isAdmin ? null : emptyListMeaning(storedTools);
+    const workflowsMeaning = isAdmin ? null : emptyListMeaning(storedWorkflows);
     // Search over 117+ tools; purely visual - selection state and "Select All" keep
     // operating on the FULL list, so a filter can never silently shrink what a preset or
     // the button applies to.
@@ -401,12 +404,11 @@ function AccessPresetSection({
                 </div>
                 {/* Both halves are enforced now: TOOLS per turn in the dispatch funnel (chat,
                     coder child, non-spawn workflow steps), WORKFLOWS at the engine's start gate
-                    (saved-template ids, checked where every entry lane converges). Named limits
-                    live server-side: spawn-mode sub-agent steps bypass the step funnel (their
-                    inner tools stay constrained), and the workflow confirmation gate is off.
+                    (saved-template ids, checked where every entry lane converges).
+                    An administrator is exempt from both, so the banner says that instead.
                     Amber 50/200/700 fold for dark mode via tailwind.config.ts. */}
                 <div className="text-xs text-amber-700 px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-xl">
-                    {tModals('addUser.accessNotEnforced')}
+                    {isAdmin ? tModals('addUser.accessAdmin') : tModals('addUser.accessNotEnforced')}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(['standard', 'full', 'readonly', 'custom'] as const).map(p => (
@@ -539,7 +541,7 @@ function AccessPresetSection({
                                     />
                                     <div className="flex-1 min-w-0">
                                         <span className="text-sm text-gray-700 truncate block">{workflow.name}</span>
-                                        <span className="text-xs text-gray-400">{workflow.steps} steps</span>
+                                        <span className="text-xs text-gray-400">{tModals('addUser.workflowSteps', { count: workflow.steps })}</span>
                                     </div>
                                 </label>
                             )) : (
@@ -8370,6 +8372,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             </div>
 
                             <AccessPresetSection
+                                role={newUser.role}
                                 tools={pickerTools}
                                 workflows={workflows}
                                 universe={toolUniverse.state}
@@ -8489,6 +8492,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             <Section title={tModals('addUser.access')}>
                                 <div className="space-y-4">
                                     <AccessPresetSection
+                                        role={editingUser.role}
                                         tools={pickerTools}
                                         workflows={workflows}
                                         universe={toolUniverse.state}

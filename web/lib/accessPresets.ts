@@ -29,9 +29,10 @@ export function asStored(names: string[]): string[] {
     return names.length > 0 ? names : [NOTHING_ALLOWED];
 }
 
-/** The names a stored list ticks: the list without the reserved entry. */
+/** The names a stored list ticks: the list without the reserved entry and without an entry
+ *  that names nothing, which the server does not count either. */
 export function ticked(stored: string[]): string[] {
-    return stored.filter(name => name !== NOTHING_ALLOWED);
+    return stored.filter(name => typeof name === 'string' && name.trim() !== '' && name.trim() !== NOTHING_ALLOWED);
 }
 
 /** What a stored list says when it ticks nothing: 'noLimit' (never restricted), 'nothing'

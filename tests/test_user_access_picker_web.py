@@ -414,7 +414,7 @@ for (const locale of input.locales) {
   out[locale] = {};
   for (const universe of ['idle', 'loading', 'failed', 'ready']) {
     out[locale][universe] = renderToStaticMarkup(h(section.AccessPresetSection, {
-      tools: [{name: 'git_status'}], workflows: [], preset: 'standard', storedTools: ['git_status'],
+      role: 'User', tools: [{name: 'git_status'}], workflows: [], preset: 'standard', storedTools: ['git_status'],
       storedWorkflows: [], onPresetChange: noop, onToolsChange: noop, onWorkflowsChange: noop,
       universe, onRetryUniverse: noop}));
   }
@@ -432,7 +432,7 @@ const section = load(src, {'next-intl': {useTranslations: () => (key, args) => k
 // The section's own element tree: what it shows and what its controls report.
 function open(stored) {
   const saved = {tools: stored.tools, workflows: stored.workflows};
-  const props = () => ({tools: [{name: 'a'}, {name: 'b'}], workflows: input.workflows, preset: 'custom',
+  const props = () => ({role: stored.role || 'User', tools: [{name: 'a'}, {name: 'b'}], workflows: input.workflows, preset: 'custom',
     storedTools: saved.tools, storedWorkflows: saved.workflows, onPresetChange: noop,
     onToolsChange: (t) => { saved.tools = t; }, onWorkflowsChange: (w) => { saved.workflows = w; },
     universe: 'ready', onRetryUniverse: noop});
@@ -453,6 +453,7 @@ function open(stored) {
   return {
     saved,
     shows: () => tree().map(text).filter((t) => /^addUser\.(no(Tool|Workflow)|toolsSelected|workflowsSelected)/.test(t)),
+    says: () => tree().map(text).filter((t) => /^addUser\.(access(Admin|NotEnforced)|no(Tool|Workflow)|workflowSteps)/.test(t)),
     toggle: (index, checked) => tree().filter((n) => n.type === 'input' && n.props.type === 'checkbox')[index]
       .props.onChange({target: {checked}}),
     all: (index) => tree().filter((n) => n.type === 'button' && /electAll$/.test(text(n)))[index],
@@ -471,6 +472,10 @@ const deselected = open({tools: ['a', 'b'], workflows: ['w']});
 deselected.all(0).props.onClick();
 deselected.all(1).props.onClick();
 out.deselected = {...deselected.saved};
+out.says = {};
+for (const role of ['User', 'Guest', 'Admin', 'admin']) {
+  out.says[role] = [[], ['!none'], ['']].map((stored) => open({role, tools: stored, workflows: stored}).says());
+}
 input.workflows = [];
 out.nothingToSelect = open({tools: [], workflows: []}).all(1).props.disabled;
 return out;
@@ -493,6 +498,27 @@ def test_the_custom_selection_says_and_saves_what_it_means():
     assert out["again"] == {"tools": ["b"], "workflows": ["!none"]}
     assert out["deselected"] == {"tools": ["!none"], "workflows": ["!none"]}
     assert out["nothingToSelect"] is True
+
+
+def test_an_administrator_is_told_that_no_list_applies():
+    """The two lists never limit an administrator (`policy_admin_flag`), whatever they hold:
+    one line says so and no other claims a limit. A blank stored entry names nothing, as on
+    the server. MUTATIONS: read the meaning for every role; count a blank entry as a name -
+    red."""
+    says = _node(_CUSTOM, {"section": _cut_section(_source(SETTINGS)), "workflows": [
+        {"id": "w", "name": "W", "steps": 1}]})["says"]
+    steps = 'addUser.workflowSteps{"count":1}'
+    free = ["addUser.accessNotEnforced", "addUser.noToolLimit", steps, "addUser.noWorkflowLimit"]
+    nothing = ["addUser.accessNotEnforced", "addUser.noToolsChosen", steps, "addUser.noWorkflowsChosen"]
+    assert says["User"] == says["Guest"] == [free, nothing, nothing]
+    assert says["Admin"] == says["admin"] == [["addUser.accessAdmin", steps]] * 3
+
+
+def test_both_forms_hand_over_the_role_they_save():
+    """MUTATION: drop the role from one form, or hand over the other form's - red."""
+    code = strip_js_comments(_source(SETTINGS))
+    calls = [code[m.end():].split("/>")[0] for m in re.finditer("<AccessPresetSection", code)]
+    assert [re.findall(r"role=\{(\w+)\.role\}", c) for c in calls] == [["newUser"], ["editingUser"]]
 
 
 def test_the_section_is_cut_out_the_same_from_a_crlf_checkout():

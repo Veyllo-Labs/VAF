@@ -564,7 +564,7 @@ def test_a_document_over_the_limit_is_refused_before_it_is_copied(accounts, worl
 
 def test_a_document_over_the_limit_is_not_reported_as_sent(accounts, world, monkeypatch):  # noqa: F811
     """MUTATION: leave out the question in `SendToUserTool.run` - red; the line in
-    `_to_main_messenger` - red."""
+    `_tell_file_error` - red."""
     monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 1024 * 1024)
     monkeypatch.setattr("vaf.core.log_helper.append_domain_log", lambda _d, line: world.log.append(line))
     path = _pair(accounts, "big.bin")
@@ -573,7 +573,7 @@ def test_a_document_over_the_limit_is_not_reported_as_sent(accounts, world, monk
            "file or a link to it.")
     assert LANES["main whatsapp"](world, path) == (
         f"Message sent to the user via WhatsApp. WARNING: big.bin was not sent. {why}")
-    assert world.texts == ["whatsapp"] and world.sent == []
+    assert world.texts == ["whatsapp"] * 2 and world.sent == []     # the text, and what is missing
     assert world.log == [f"[MESSENGER] 'big.bin' does not go out over WhatsApp: {why}"]
     # an automation whose text went out in the run hands over the file alone
     world.log.clear()

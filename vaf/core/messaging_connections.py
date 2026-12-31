@@ -19,15 +19,17 @@ call site has to remember it. The stored WhatsApp chat of an account is never an
 account's registered number: its reader drops one it finds (`get_whatsapp_chat_jid`).
 """
 import json
+import os
 import threading
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, is_admin_account, is_local_admin_lane  # noqa: F401 (is_local_admin_lane re-exported)
 from vaf.core.config import is_local_admin_name, messenger_lane_identity
 from vaf.core.outgoing_file import OutgoingFile
-from vaf.core.path_jail import PathEscape
+from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.platform import Platform
 from vaf.core.channel_secrets import channel_secret, has_channel_secret
 from vaf.core.contacts_store import phone_digits_canonical, whatsapp_lid_map
@@ -39,6 +41,7 @@ from vaf.core.contacts_store import whatsapp_send_jid
 # callers that always read them here. ROUTABLE_CHANNELS are the channels
 # send_to_main_messenger dispatches to: exactly the ones with a bridge.
 from vaf.core.channels import CHANNEL_SEND_TOOLS, KNOWN_CHANNELS, MAIN_MESSENGERS  # noqa: F401 (re-exported)
+from vaf.core.channels import channel_label
 from vaf.core.channels import CHAT_CHANNELS as ROUTABLE_CHANNELS  # noqa: F401 (re-exported)
 
 
@@ -1043,6 +1046,18 @@ def _record_outbound(
             pass
 
 
+@dataclass(frozen=True)
+class Delivery:
+    """What became of one delivery to the main messenger."""
+    sent: bool
+    channel: Optional[str]
+    """Where it went; None when it was not sent."""
+    file_error: str = ""
+    """Why the file did not go out although a send was tried; "" when there was no file, when it
+    arrived, and when the text itself did not go out. `whatsapp_send.SEND_UNCONFIRMED` means it
+    may have arrived."""
+
+
 def send_to_main_messenger(
     user_scope_id: Optional[Any],
     username: Optional[str],
@@ -1051,13 +1066,28 @@ def send_to_main_messenger(
     record: bool = True,
     kind: Optional[str] = None,
 ) -> "tuple[bool, Optional[str]]":
-    """Send ``text`` to the user's configured ``main_messenger`` (Telegram/WhatsApp/Discord).
-
-    Single source of truth for "reach the user on their main channel", reused by the thinking-mode
-    nudge, the proactive-question delivery AND proactive automation results. Returns ``(sent, channel)``:
-      * ``(True, "telegram"|"whatsapp"|"discord")`` on success,
+    """`deliver_to_main_messenger` for a caller that needs only ``(sent, channel)``:
+      * ``(True, "telegram"|"whatsapp"|"discord"|"veyllo_app")`` on success,
       * ``(False, None)`` when no main_messenger is configured, the channel id is missing, or the
         send fails.
+    """
+    done = deliver_to_main_messenger(user_scope_id, username, text, file_path=file_path,
+                                     record=record, kind=kind)
+    return done.sent, done.channel
+
+
+def deliver_to_main_messenger(
+    user_scope_id: Optional[Any],
+    username: Optional[str],
+    text: str,
+    file_path: "str | OutgoingFile | None" = None,
+    record: bool = True,
+    kind: Optional[str] = None,
+) -> Delivery:
+    """Send ``text`` to the user's configured ``main_messenger`` (a chat channel of `vaf.core.channels`).
+
+    Single source of truth for "reach the user on their main channel", reused by the thinking-mode
+    nudge, the proactive-question delivery AND proactive automation results. Returns a `Delivery`.
     Never raises. (E-mail is intentionally NOT a valid main_messenger here.)
 
     ``file_path`` (optional, a path or an `OutgoingFile`): when given and the file exists, it is
@@ -1066,7 +1096,10 @@ def send_to_main_messenger(
     separately (rather than as the text's caption) avoids the per-channel caption length limit
     (Telegram 1024 chars) so the full text AND the file always arrive. The attachment is
     best-effort: overall success is decided by the text send, so a too-large/failed attachment
-    never reports the whole delivery as failed (the Web UI still carries the file link).
+    never reports the whole delivery as failed. `Delivery.file_error` says why the file did not
+    go out, and the person reads it on the same channel ("report.pdf could not be sent: ..."),
+    which is recorded like the message. Only a WhatsApp document whose arrival is unknown is
+    reported to the caller alone.
 
     ``text`` may be EMPTY when ``file_path`` names an existing file: the delivery is then
     attachment-only - the document goes out as the only message (filename caption) and its
@@ -1090,21 +1123,81 @@ def send_to_main_messenger(
     """
     from vaf.core.terminal_text import own_links_as_labels
     text = own_links_as_labels(text).strip()
+    lost = ""
     try:
         file = OutgoingFile.of(file_path)
-    except (PathEscape, OSError):
-        file = None
+    except (PathEscape, OSError) as e:
+        file, lost = None, describe_error(e)
+    if file_path and not file and not lost:
+        lost = "there is no such file"
+        if not text:
+            return Delivery(False, None, lost)
+    name = file.name if file else os.path.basename(str(file_path or ""))
     with file or nullcontext():
-        return _to_main_messenger(user_scope_id, username, text, file, record, kind)
+        return _to_main_messenger(user_scope_id, username, text, file, name, lost, record, kind)
+
+
+def _via_telegram(chat_id: str, with_file: bool) -> "tuple[Callable, Callable]":
+    from vaf.core.telegram_reply import has_telegram_reply_callback, send_telegram_reply
+    from vaf.core.telegram_send import send_telegram_message
+
+    def send_text(text: str) -> bool:
+        if not with_file:
+            return bool(send_telegram_reply(chat_id, text))
+        # With a file everything goes directly and in order, never through the bridge's queue:
+        # no open file waits there, and its text cannot arrive after the document. A bridge
+        # that is switched off (no callback) sends nothing, as for a text alone.
+        return has_telegram_reply_callback() and send_telegram_message(chat_id, text)[0]
+
+    def send_file(caption: str, file: OutgoingFile) -> str:
+        if not has_telegram_reply_callback():
+            return "the Telegram connection is not running"
+        ok, error = send_telegram_message(chat_id, caption, file_path=file)
+        return "" if ok else error or "Telegram did not accept it"
+
+    return send_text, send_file
+
+
+def _via_whatsapp(uname: str, jid: str, user_scope_id: Any) -> "tuple[Callable, Callable]":
+    from vaf.core import whatsapp_send
+    from vaf.core.whatsapp_reply import send_whatsapp_reply
+
+    def send_text(text: str) -> bool:
+        # False when the bridge is down (callback unset), so a dead bridge degrades to "not
+        # sent" and the caller falls back to the web UI, instead of reporting success and
+        # silently swallowing the message.
+        return bool(send_whatsapp_reply(uname, jid, text, user_scope_id=user_scope_id))
+
+    def send_file(caption: str, file: OutgoingFile) -> str:
+        # The outcome is a sentence; only the three "... sent via WhatsApp." ones are success.
+        result = str(whatsapp_send.send_with_confirmation(
+            uname, jid, caption, document_path=file, user_scope_id=user_scope_id) or "")
+        return "" if result in whatsapp_send.SENT_TEXTS else result or "WhatsApp did not accept it"
+
+    return send_text, send_file
+
+
+def _via_discord(bot_token: str, user_id: str) -> "tuple[Callable, Callable]":
+    from vaf.core.discord_send import send_discord_dm
+
+    def send_text(text: str) -> bool:
+        return bool(send_discord_dm(bot_token, user_id, text, chunk=True))
+
+    def send_file(caption: str, file: OutgoingFile) -> str:
+        return "" if send_discord_dm(bot_token, user_id, caption, file_path=file) else \
+            "Discord did not accept it"
+
+    return send_text, send_file
 
 
 def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], text: str,
-                       attach: "OutgoingFile | None", record: bool,
-                       kind: Optional[str]) -> "tuple[bool, Optional[str]]":
-    """`send_to_main_messenger` with its file open."""
-    caption = f"\U0001F4CE {attach.name}" if attach else ""
-    if not text and not attach:
-        return False, None
+                       attach: "OutgoingFile | None", name: str, lost: str, record: bool,
+                       kind: Optional[str]) -> Delivery:
+    """`deliver_to_main_messenger` with its file open. ``name`` is the file's, and ``lost`` says
+    why it could not be opened ("" when it could, or when there is none)."""
+    caption = f"\U0001F4CE {name}"
+    if not text and not attach and not lost:
+        return Delivery(False, None)
     # Whose delivery this is, before any lane reads a name: a request without a scope (the
     # Discord bridge's turn, a reminder saved by an older version) is the local admin's and
     # goes out under the admin's own scope and name, so the connections, the endpoint, the
@@ -1113,7 +1206,7 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
     # by its name instead, the literal "admin" reached an ordinary account named "admin".
     ident = messenger_lane_identity(user_scope_id, username)
     if ident is None:
-        return False, None
+        return Delivery(False, None)
     user_scope_id, username = ident
     # One name for the whole delivery, resolved from the scope when none was given: a nameless
     # caller is not the local admin (`resolve_caller_username`). Every lane below used to read
@@ -1126,94 +1219,77 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
     try:
         conn = get_messaging_connections(username=uname, user_scope_id=user_scope_id)
         main = (conn.get("main_messenger") or "").strip().lower()
+        endpoint = lane = None
         if main == "telegram":
-            chat_id = get_telegram_chat_id(user_scope_id, username)
-            if chat_id:
-                from vaf.core.telegram_reply import has_telegram_reply_callback, send_telegram_reply
-                if not attach:
-                    delivered = bool(send_telegram_reply(chat_id, text))
-                elif not has_telegram_reply_callback():
-                    delivered = False       # the bridge is switched off, as for a text
-                else:
-                    # Both directly and in this order, never through the bridge's queue: no
-                    # open file waits there, and its text cannot arrive after the document.
-                    from vaf.core.telegram_send import send_telegram_message
-                    delivered = not text or send_telegram_message(chat_id, text)[0]
-                    if delivered:
-                        file_sent, _error = send_telegram_message(chat_id, caption, file_path=attach)
-                        # Attachment-only: the document IS the message, so its send decides.
-                        delivered = bool(text) or file_sent
-                if delivered:
-                    if record:
-                        _record_outbound("telegram", str(chat_id), text or caption, uname, user_scope_id, attach, kind=kind)
-                    return True, "telegram"
+            endpoint = get_telegram_chat_id(user_scope_id, username)
+            if endpoint:
+                lane = _via_telegram(endpoint, bool(attach))
         elif main == "whatsapp":
-            jid = get_whatsapp_chat_jid(user_scope_id, uname)
-            if jid:
-                from vaf.core.whatsapp_reply import send_whatsapp_reply
-                refusal = attach.refusal_for("whatsapp") if attach else ""
-                if refusal:
-                    from vaf.core.log_helper import append_domain_log
-                    append_domain_log("backend", f"[MESSENGER] {attach.name!r} does not go out over "
-                                                 f"WhatsApp: {refusal}")
-                # send_whatsapp_reply returns False when the bridge is down (callback unset), so a dead
-                # bridge correctly degrades to (False, None) -> the caller falls back to the Web UI,
-                # instead of falsely reporting success and silently swallowing the message.
-                if text:
-                    delivered = bool(send_whatsapp_reply(uname, jid, text, user_scope_id=user_scope_id))
-                    if delivered and attach:
-                        try:
-                            from vaf.core.whatsapp_send import send_with_confirmation
-                            send_with_confirmation(
-                                uname, jid, caption, document_path=attach, user_scope_id=user_scope_id
-                            )
-                        except Exception:
-                            pass
-                else:
-                    # Attachment-only: the send returns a prose result string, never raises the
-                    # outcome - only its three "... sent via WhatsApp." forms count as success.
-                    from vaf.core.whatsapp_send import send_with_confirmation
-                    _wa_result = send_with_confirmation(
-                        uname, jid, caption, document_path=attach, user_scope_id=user_scope_id
-                    )
-                    delivered = "sent via whatsapp" in str(_wa_result or "").lower()
-                if delivered:
-                    if record:
-                        _record_outbound("whatsapp", str(jid), text or caption, uname, user_scope_id, attach, kind=kind)
-                    return True, "whatsapp"
+            endpoint = get_whatsapp_chat_jid(user_scope_id, uname)
+            if endpoint:
+                lane = _via_whatsapp(uname, endpoint, user_scope_id)
         elif main == "discord":
-            user_id = get_discord_user_id(user_scope_id, username)
-            if user_id:
-                bot_token = channel_secret("discord")
-                if bot_token:
-                    from vaf.core.discord_send import send_discord_dm
-                    if text:
-                        delivered = bool(send_discord_dm(bot_token, user_id, text, chunk=True))
-                        if delivered and attach:
-                            try:
-                                send_discord_dm(bot_token, user_id, caption, file_path=attach)
-                            except Exception:
-                                pass
-                    else:
-                        # Attachment-only: the document IS the message, so its send decides success.
-                        delivered = bool(send_discord_dm(bot_token, user_id, caption, file_path=attach))
-                    if delivered:
-                        if record:
-                            _record_outbound("discord", str(user_id), text or caption, uname, user_scope_id, attach, kind=kind)
-                        return True, "discord"
+            endpoint = get_discord_user_id(user_scope_id, username)
+            bot_token = channel_secret("discord") if endpoint else ""
+            if bot_token:
+                lane = _via_discord(bot_token, endpoint)
         elif main == "veyllo_app":
             # Stored once with an outbox entry per device and sent to the connected ones; a
             # device that is away gets it after its next connection (app_link.bridge).
             from vaf.core.app_link import bridge as app_bridge
             from vaf.core.app_link import devices as app_devices
-            if app_bridge.deliver(user_scope_id, username, text, attach):
-                if record:
-                    _record_outbound("veyllo_app", app_devices.chat_key(user_scope_id),
-                                     text or caption, uname, user_scope_id, attach, kind=kind)
-                return True, "veyllo_app"
+            endpoint = app_devices.chat_key(user_scope_id)
+            lane = (lambda words: app_bridge.deliver(user_scope_id, username, words),
+                    lambda _caption, file: "" if app_bridge.deliver(
+                        user_scope_id, username, text, file) else "the Veyllo App did not take it")
+        if not lane:
+            return Delivery(False, None)
+        send_text, send_file = lane
+        error = lost or (attach.refusal_for(main) if attach else "")
+
+        def try_file() -> str:
+            try:
+                return send_file(caption, attach)
+            except Exception as e:
+                return describe_error(e)
+
+        # The Veyllo App takes text and file as one message; the text goes out alone when the
+        # file cannot travel with it.
+        together = main == "veyllo_app" and attach is not None and not error
+        if together:
+            error = try_file()
+        delivered = bool((together and not error) or (text and send_text(text)))
+        if text and not delivered:
+            return Delivery(False, None)
+        if attach and not error and not together:
+            error = try_file()
+            delivered = bool(text) or not error
+        if delivered and record:
+            _record_outbound(main, str(endpoint), text or caption, uname, user_scope_id,
+                             None if error else attach, kind=kind)
+        if error:
+            _tell_file_error(main, str(endpoint), name, error, send_text, uname, user_scope_id, record)
+        return Delivery(delivered, main if delivered else None, error)
+    except Exception:
+        return Delivery(False, None)
+
+
+def _tell_file_error(channel: str, endpoint: str, name: str, error: str, send_text: Callable,
+                     uname: str, user_scope_id: Any, record: bool) -> None:
+    """The person reads on the same channel that a file did not come, and why. Best effort. Not
+    for a document that may have arrived: only the caller is told."""
+    from vaf.core.log_helper import append_domain_log
+    from vaf.core.whatsapp_send import SEND_UNCONFIRMED
+    if error == SEND_UNCONFIRMED:
+        return
+    append_domain_log("backend", f"[MESSENGER] {name!r} does not go out over "
+                                 f"{channel_label(channel)}: {error}")
+    note = f"{name} could not be sent: {error}"
+    try:
+        if send_text(note) and record:
+            _record_outbound(channel, endpoint, note, uname, user_scope_id)
     except Exception:
         pass
-    return False, None
 
 
 def get_contact_whitelist_telegram_entry(telegram_user_id: str) -> Optional[Dict[str, Any]]:

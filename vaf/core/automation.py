@@ -768,6 +768,8 @@ def _push_result_to_web_ui(
     prompt lane the file is written after the run, so an in-run send can never have attached
     it (live 2026-08-21: a weather automation's Telegram text arrived without the produced
     report file).
+    A file the messenger did not get is named in the stored notification with the reason; the
+    router tells the person on the messenger itself.
     Returns True once the result is stored in a chat (and published for it).
 
     VAF's own file link in ``summary`` (a workflow names its folder and report with one) is
@@ -776,8 +778,10 @@ def _push_result_to_web_ui(
     """
     from vaf.core.terminal_text import own_links_as_labels
     summary = own_links_as_labels(summary)
-    attachment = (_open_sendable(output_file, task.user_scope_id)
-                  if output_file and (deliver_messenger or not file_delivered_in_run) else None)
+    wants_file = bool(output_file) and (deliver_messenger or not file_delivered_in_run)
+    attachment = _open_sendable(output_file, task.user_scope_id) if wants_file else None
+    # What the notification adds when the file did not reach the messenger.
+    file_note = ""
     status_icon = "\u2705" if status == "success" else "\u274c"
     msg = f"{status_icon} **Automation: {task.name}**\n\n{(summary or '').strip()[:1200]}"
     # Web UI gets a note about the saved file (the messenger receives the file itself as an
@@ -839,16 +843,23 @@ def _push_result_to_web_ui(
     # the file would reach nobody on the messenger, since only THIS push can attach it.
     if deliver_messenger or attachment:
         try:
-            from vaf.core.messaging_connections import send_to_main_messenger
+            from vaf.core.messaging_connections import deliver_to_main_messenger
             username = _resolve_username(task.user_scope_id)
             with attachment or nullcontext():
-                send_to_main_messenger(
+                done = deliver_to_main_messenger(
                     task.user_scope_id, username,
                     msg if deliver_messenger else "",
                     file_path=attachment,
                 )
+            if attachment and done.file_error:
+                file_note = _file_note(attachment.name, done.file_error)
+            elif wants_file and not attachment and done.sent:
+                file_note = _file_note(os.path.basename(output_file), "it could not be opened")
         except Exception as _e:
             append_domain_log("backend", f"[AUTOMATION] Messenger delivery failed: {_e}")
+    elif wants_file:
+        # The text already went out in the run, so there is a messenger the file did not reach.
+        file_note = _file_note(os.path.basename(output_file), "it could not be opened")
 
     # 3. Notification store — surface the result in the WebUI NotificationsModal (kind 'automation',
     # already understood by the frontend) so it appears alongside other proactive results.
@@ -859,13 +870,21 @@ def _push_result_to_web_ui(
             kind="automation",
             title=f"Automation: {task.name}",
             status=status,
-            summary=(summary or "").strip()[:500],
+            summary=(summary or "").strip()[:500] + (f"\n\n{file_note}" if file_note else ""),
             task_name=task.name,
         )
     except Exception:
         pass
 
     return web_ok
+
+
+def _file_note(name: str, reason: str) -> str:
+    """The notification's sentence about a result file the messenger did not get."""
+    from vaf.core.whatsapp_send import SEND_UNCONFIRMED
+    what = ("may not have arrived on your messenger" if reason == SEND_UNCONFIRMED
+            else "was not sent to your messenger")
+    return f"{name} {what}: {reason}"
 
 
 def _minutes_since_midnight(time_str: str) -> int:

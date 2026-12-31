@@ -15,7 +15,7 @@ fourth channel). `tests/test_channel_registry_sync.py` fails when a hand-written
 list appears again.
 
 Adding a channel is a row here plus the parts that genuinely differ per channel: the
-bridge, its dispatch branch in `messaging_connections.send_to_main_messenger`, its tools
+bridge, its dispatch branch in `messaging_connections.deliver_to_main_messenger`, its tools
 and its window (docs/integrations/CONNECTIONS.md, "Channel model"). A row with
 `bridge=False` is known (its send tool exists and says it cannot send yet) but is not a
 chat source, not a place to deliver to and not a main messenger; flipping it to True is

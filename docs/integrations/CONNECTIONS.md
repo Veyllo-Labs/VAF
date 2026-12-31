@@ -651,7 +651,7 @@ delivery RULE is channel-agnostic and exists exactly once:
   (User Identity); it is never chosen by the model and never frozen into a stored
   automation/workflow definition, so switching your main messenger later retargets
   every existing automation automatically.
-- **The adapter**: `send_to_main_messenger` in `vaf/core/messaging_connections.py` is
+- **The adapter**: `deliver_to_main_messenger` in `vaf/core/messaging_connections.py` is
   the single dispatch point mapping `main_messenger` to a concrete channel send
   (Telegram/WhatsApp/Discord/Veyllo App today). VAF's own file link in the text (a
   workflow answer naming its folder) is sent as the path it opens (`own_links_as_labels`),
@@ -660,7 +660,12 @@ delivery RULE is channel-agnostic and exists exactly once:
   attached best-effort as a separate message (avoids per-channel caption limits).
   How large a file may be is the channel's `file_limit` in `vaf/core/channels.py`: 100 MiB for
   WhatsApp, 50 MB for Telegram, 20 MiB for Discord, 25 MiB for the Veyllo App. Every sender
-  asks it before it reads the file (`OutgoingFile.refusal_for`).
+  asks it before it reads the file (`OutgoingFile.refusal_for`). The answer is a `Delivery`
+  (`sent`, `channel`, `file_error`): a file that did not go out leaves its reason in
+  `file_error`, and the person reads "<name> could not be sent: <reason>" on the same channel,
+  recorded like the message. `send_to_user` and an automation's notification pass the reason
+  on; a WhatsApp document whose arrival is unknown is reported to the caller alone.
+  `send_to_main_messenger` is the same call for a caller that needs only `(sent, channel)`.
   An EMPTY text with an existing file delivers attachment-only - the document goes
   out as the only message (filename caption) and its send decides success; the
   automation result lane uses this to hand over a produced file when an in-run
@@ -764,7 +769,7 @@ What a new channel still needs, because it differs per channel:
    `get_messaging_connections()` and its paired-endpoint count in the security perimeter
    (`security_routes.collect_channels_status`, which reads each channel's own config
    shape), then `bridge=True` in its row.
-2. A dispatch branch in `send_to_main_messenger` - this is all `send_to_user` needs. The
+2. A dispatch branch in `deliver_to_main_messenger` (`_to_main_messenger`) - this is all `send_to_user` needs. The
    channel's send half lives in the engine (`vaf/core/<platform>_send.py`, its reply hook in
    `vaf/core/<platform>_reply.py`), never only in the bridge module: the engine imports
    nothing from `vaf/api` (`tests/test_engine_upward_calls_ratchet.py`). Each sender needs a

@@ -8,7 +8,7 @@ Covers three fixes:
      hallucinated {date} killed a whole scheduled automation: "Missing variable: 'date'").
      Now temporal built-ins are always seeded and unknown simple vars pass through literally.
   B) Automation results are delivered to the configured main messenger with the output FILE
-     attached (Telegram/WhatsApp/Discord), via the canonical send_to_main_messenger, resolving the
+     attached (Telegram/WhatsApp/Discord), via the canonical deliver_to_main_messenger, resolving the
      TASK OWNER (never the local admin) — no cross-user leak.
   C) File output is conditional (chat-only unless the user wants a file) and the create_scheduled_task
      workflow prompt is file-NEUTRAL so it drives neither the file gate nor the workflow-gen by itself.
@@ -234,9 +234,11 @@ def test_push_result_forwards_file_and_task_scope(monkeypatch, tmp_path):
     f = tmp_path / "out.html"
     f.write_text("<html>")
     captured = {}
-    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
+    from vaf.core.messaging_connections import Delivery
+    monkeypatch.setattr("vaf.core.messaging_connections.deliver_to_main_messenger",
                         lambda scope, username, text, file_path=None:
-                        (captured.update(scope=scope, text=text, file_path=sent_file(file_path)), (True, "telegram"))[1])
+                        (captured.update(scope=scope, text=text, file_path=sent_file(file_path)),
+                         Delivery(True, "telegram"))[1])
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: {})
     # short-circuit the Web UI half quickly (it is wrapped in try/except anyway)
     monkeypatch.setattr(session_mod, "SessionManager",
@@ -342,15 +344,17 @@ def test_send_to_main_messenger_whatsapp_error_string_is_failure(monkeypatch, tm
 
 # ── lane: suppressed text push still hands over the produced file ────────────────────────────────
 
-def _push_env(monkeypatch):
+def _push_env(monkeypatch, delivery=(True, "telegram"), notes=None):
     """Silence Web UI + notifications; capture messenger sends."""
     import vaf.core.session as session_mod
+    from vaf.core.messaging_connections import Delivery
     sends = []
-    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
+    monkeypatch.setattr("vaf.core.messaging_connections.deliver_to_main_messenger",
                         lambda scope, username, text, file_path=None:
                         (sends.append({"scope": scope, "text": text, "file_path": sent_file(file_path)}),
-                         (True, "telegram"))[1])
-    monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: {})
+                         Delivery(*delivery))[1])
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda *a, **k: (notes if notes is not None else []).append(k["summary"]))
     monkeypatch.setattr(session_mod, "SessionManager",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no web")))
     return sends
@@ -387,6 +391,60 @@ def test_push_result_no_second_document_when_file_sent_in_run(monkeypatch, tmp_p
     auto._push_result_to_web_ui(task, "success", "Summary body", output_file=str(f),
                                 deliver_messenger=False, file_delivered_in_run=True)
     assert sends == []                           # a workflow send step already attached the document
+
+
+@pytest.mark.parametrize("deliver_messenger", [True, False], ids=["text and file", "file alone"])
+def test_the_notification_names_a_file_the_messenger_did_not_get(monkeypatch, tmp_path, deliver_messenger):
+    """Also one that could not be opened, and never with its path. MUTATION: leave either note out
+    in `_push_result_to_web_ui` - red; put ``output_file`` in for the name - red."""
+    import vaf.core.automation as auto
+    from vaf.core.whatsapp_send import SEND_UNCONFIRMED
+    f = tmp_path / "out.html"
+    f.write_text("<html>")
+    task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
+    failed = (True, "telegram") if deliver_messenger else (False, None)
+
+    def note(delivery, path, **more):
+        notes = []
+        _push_env(monkeypatch, delivery, notes)
+        auto._push_result_to_web_ui(task, "success", "Summary body", output_file=str(path),
+                                    deliver_messenger=deliver_messenger, **more)
+        return notes
+    assert note((*failed, "it is too large"), f) == [
+        "Summary body\n\nout.html was not sent to your messenger: it is too large"]
+    assert note((*failed, SEND_UNCONFIRMED), f) == [
+        f"Summary body\n\nout.html may not have arrived on your messenger: {SEND_UNCONFIRMED}"]
+    assert note((True, "telegram"), tmp_path / "gone.html") == [
+        "Summary body\n\ngone.html was not sent to your messenger: it could not be opened"]
+    # nothing to say: it arrived, it went out in the run, or there is no messenger at all
+    assert note((True, "telegram"), f) == ["Summary body"]
+    assert note((False, None), f) == ["Summary body"]
+    if deliver_messenger:
+        assert note((False, None), tmp_path / "gone.html") == ["Summary body"]
+    else:
+        assert note((True, "telegram"), tmp_path / "gone.html", file_delivered_in_run=True) == ["Summary body"]
+
+
+def test_a_send_in_the_run_that_lost_its_file_does_not_stand_for_the_file(monkeypatch, tmp_path):
+    """What the tool answers then, read by the automation: the text went out, the file did not,
+    so the result's own push tries it once more. MUTATION: answer "Message and document ..." in
+    `SendToUserTool.run` for a file with an error - red."""
+    import vaf.core.automation as auto
+    import vaf.core.messaging_connections as mc
+    from vaf.core.outgoing_file import OutgoingFile
+    from vaf.tools import send_to_user
+    f = tmp_path / "out.html"
+    f.write_text("<html>")
+    monkeypatch.setattr(mc, "deliver_to_main_messenger",
+                        lambda *a, **k: mc.Delivery(True, "telegram", "it is too large"))
+    monkeypatch.setattr(send_to_user, "outgoing_allowed",
+                        lambda path: (OutgoingFile.of(path), path, ""))
+    answer = send_to_user.SendToUserTool().run(message="done", file_path=str(f))
+    steps = [{"tool": "send_to_user", "status": "success", "result": answer}]
+    history = [{"role": "tool", "tool_call_id": "1", "name": "send_to_user", "content": answer}]
+    assert auto._delivered_via_send_step(steps) and auto._delivered_via_agent_history(history)
+    assert not auto._file_delivered_via_send_step(steps)
+    assert not auto._file_delivered_via_agent_history(history)
 
 
 def test_run_task_wires_file_dedup_flags():

@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Guards for the channel-agnostic send_to_user delivery tool.
 
-The tool wraps the one canonical send_to_main_messenger router: the platform is
+The tool wraps the one canonical deliver_to_main_messenger router: the platform is
 resolved at RUN time from main_messenger, never chosen by the model (live
 incident f9efc6d6: a generated automation hardwired send_telegram and dumped
 raw tool output). These tests pin the tool contract, every registry copy the
@@ -11,8 +11,13 @@ tool must join (thinking-mode strip set, agent/engine scope injection, router
 pin, engine path map), the front-office default-deny, and the automation-lane
 double-delivery dedup.
 """
+import os
 import pytest
 from pathlib import Path
+from types import SimpleNamespace
+
+from test_checked_file_is_opened import ALICE, _pair, accounts  # noqa: F401
+from test_sent_file_is_the_checked_file import CALLER, _main, world  # noqa: F401
 
 import vaf.core.agent as agent_mod
 import vaf.workflows.engine as engine_mod
@@ -44,7 +49,7 @@ def test_thinking_mode_strips_send_to_user():
 
 
 def test_agent_dispatch_injects_user_scope():
-    # Without the injection branch, send_to_main_messenger falls back to
+    # Without the injection branch, deliver_to_main_messenger falls back to
     # username="admin" - a non-admin automation would deliver to the admin's
     # messenger (cross-user leak).
     src = Path(agent_mod.__file__).read_text(encoding="utf-8")
@@ -87,10 +92,10 @@ def _run(monkeypatch, router_result, notifications, **kwargs):
 
     def fake_send(user_scope_id, username, text, file_path=None):
         calls["args"] = (user_scope_id, username, text, file_path)
-        return router_result
+        return mc.Delivery(*router_result)
 
     import vaf.core.messaging_connections as mc
-    monkeypatch.setattr(mc, "send_to_main_messenger", fake_send)
+    monkeypatch.setattr(mc, "deliver_to_main_messenger", fake_send)
     import vaf.core.user_notifications as un
     monkeypatch.setattr(un, "append_notification",
                         lambda *a, **k: notifications.append((a, k)) or {})
@@ -358,3 +363,140 @@ def test_file_dedup_survives_squash_and_ignores_warning_paths():
                     " WARNING: attachment skipped - file not found: /home/user/documents/x.pdf"),
     }])
     assert _file_delivered_via_agent_history(warn) is False
+
+
+# ── a file that did not arrive is said, to the agent and to the person ───────
+
+LABELS = {"telegram": "Telegram", "discord": "Discord", "whatsapp": "WhatsApp",
+          "veyllo_app": "Veyllo App"}
+
+
+@pytest.fixture
+def said(world, monkeypatch):  # noqa: F811
+    """Everything a person reads on the channel, and what the channel's session keeps, while no
+    file gets through (``world.outcome``; the app has no answer of its own, so it refuses)."""
+    import vaf.core.messaging_connections as mc
+    from vaf.core import telegram_send
+    from vaf.core.app_link import bridge
+    out = SimpleNamespace(read=[], kept=[], world=world)
+    post, deliver = telegram_send.requests.post, bridge.deliver
+
+    def posting(url, json=None, **kw):
+        if json and "recipient_id" not in json:
+            out.read.append(json.get("text") or json.get("content"))
+        return post(url, json=json, **kw)
+
+    def delivering(scope, username, text, file_path=None):
+        if file_path is not None and world.outcome != "ok":
+            return False
+        if text:
+            out.read.append(text)
+        return deliver(scope, username, text, file_path)
+
+    monkeypatch.setattr(telegram_send.requests, "post", posting)
+    monkeypatch.setattr(bridge, "deliver", delivering)
+    monkeypatch.setattr("vaf.core.whatsapp_reply.send_whatsapp_reply",
+                        lambda _u, _j, text, **_k: out.read.append(text) or True)
+    monkeypatch.setattr("vaf.core.session.SessionManager.append_background_message",
+                        lambda _s, sid, text, **_k: out.kept.append((sid, text)))
+    out.push = lambda channel, text, path: _main_lane(world, channel, lambda: (
+        mc.deliver_to_main_messenger(ALICE, "alice", text, file_path=str(path))))
+    return out
+
+
+def _main_lane(w, channel, call):
+    """``call`` with ``channel`` as the main messenger and its bridge running."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SendToUserTool, "run", lambda _self, **_k: call())
+        return _main(channel)(w, "")
+
+
+@pytest.mark.parametrize("channel", LABELS)
+def test_a_failed_file_is_reported_and_the_person_told(accounts, said, channel):  # noqa: F811
+    """MUTATION, one per channel: `return ""` from its ``send_file`` whatever happened - red.
+    MUTATION: leave out the note in `_tell_file_error` - red; send it for an arrived file - red."""
+    path = _pair(accounts, "f.txt")
+    said.world.outcome = "fail"
+    answer = _main(channel)(said.world, path)
+    assert answer.startswith(f"Message sent to the user via {LABELS[channel]}. WARNING: f.txt was not sent. ")
+    assert "Message and document" not in answer
+    text, note = said.read
+    assert text == CALLER["message"] and note.startswith("f.txt could not be sent: ") and len(note) > 30
+    assert [kept for _sid, kept in said.kept] == [text, note]
+    assert len({sid for sid, _kept in said.kept}) == 1
+    said.read.clear(), said.kept.clear()
+    said.world.outcome = "ok"
+    answer = _main(channel)(said.world, path)
+    assert answer == f"Message and document f.txt sent to the user via {LABELS[channel]}."
+    assert said.read == [CALLER["message"]] and len(said.kept) == 1
+
+
+@pytest.mark.parametrize("channel", LABELS)
+def test_a_file_over_the_channels_limit_goes_the_same_way(accounts, said, monkeypatch, channel):  # noqa: F811
+    """The text arrives, on the Veyllo App too. MUTATION: leave out `refusal_for` in the router -
+    red (nothing goes to the app but the text, and no reason names the limit)."""
+    from vaf.core import channels
+    monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, channel, 1024 * 1024)
+    path = _pair(accounts, "big.bin")
+    path.write_bytes(b"x" * (1024 * 1024 + 1))
+    done = said.push(channel, "here it is", path)
+    why = (f"The document is larger than 1 MiB, the most VAF sends over {LABELS[channel]}. "
+           "Send a smaller file or a link to it.")
+    assert (done.sent, done.channel, done.file_error) == (True, channel, why)
+    assert said.read == ["here it is", f"big.bin could not be sent: {why}"]
+    assert said.world.sent == []
+
+
+@pytest.mark.parametrize("channel", LABELS)
+def test_a_file_that_was_the_whole_message_fails_with_it(accounts, said, channel):  # noqa: F811
+    """The person reads the note in its place. MUTATION: return the note's result as the
+    delivery's - red."""
+    import vaf.core.messaging_connections as mc
+    path = _pair(accounts, "f.txt")
+    said.world.outcome = "fail"
+    done = said.push(channel, "", path)
+    assert (done.sent, done.channel) == (False, None) and done.file_error
+    assert [text.split(":")[0] for text in said.read] == ["f.txt could not be sent"]
+    assert [text for _sid, text in said.kept] == said.read
+    said.world.outcome = "ok"
+    assert said.push(channel, "", path) == mc.Delivery(True, channel)
+    assert len(said.read) == 1
+
+
+def test_a_document_that_may_have_arrived_is_told_to_the_caller_alone(accounts, said, monkeypatch):  # noqa: F811
+    """MUTATION: treat an unconfirmed send as a failed one in `_tell_file_error`, or in the
+    tool's answer - red."""
+    from vaf.core import whatsapp_send
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender",
+                        lambda *_a, **_k: whatsapp_send.SEND_UNCONFIRMED)
+    answer = _main("whatsapp")(said.world, _pair(accounts, "f.txt"))
+    assert answer == ("Message sent to the user via WhatsApp. WARNING: f.txt may not have arrived. "
+                      f"{whatsapp_send.SEND_UNCONFIRMED}")
+    assert said.read == [CALLER["message"]]
+
+
+@pytest.mark.parametrize("text", ["here it is", ""])
+def test_a_file_that_cannot_be_opened_is_named_without_its_path(accounts, said, monkeypatch, text):  # noqa: F811
+    """MUTATION: drop the error of `OutgoingFile.of` in `deliver_to_main_messenger` - red; hand on
+    ``str(e)`` - red."""
+    from vaf.core.outgoing_file import OutgoingFile
+    path = _pair(accounts, "f.txt")
+
+    def broken(value):
+        if not value:
+            return None
+        raise PermissionError(13, "Permission denied", str(path))
+    monkeypatch.setattr(OutgoingFile, "of", broken)
+    done = said.push("discord", text, path)
+    assert (done.sent, done.file_error) == (bool(text), os.strerror(13))
+    assert said.read == ([text] if text else []) + [f"f.txt could not be sent: {os.strerror(13)}"]
+
+
+def test_the_old_entry_still_answers_a_pair(accounts, said, monkeypatch):  # noqa: F811
+    """MUTATION: return the `Delivery` from `send_to_main_messenger` - red."""
+    import vaf.core.messaging_connections as mc
+    said.world.main("discord")
+    said.world.outcome = "fail"
+    path = str(_pair(accounts, "f.txt"))
+    assert mc.send_to_main_messenger(ALICE, "alice", "x", file_path=path) == (True, "discord")
+    assert mc.send_to_main_messenger(ALICE, "alice", "", file_path=path) == (False, None)

@@ -5,14 +5,15 @@
 Channel-agnostic proactive delivery to the session owner.
 
 Thin wrapper over the one canonical "reach the user on their main channel"
-helper (vaf/core/messaging_connections.send_to_main_messenger): the concrete
+helper (vaf/core/messaging_connections.deliver_to_main_messenger): the concrete
 platform (Telegram/WhatsApp/Discord) is resolved at RUN time from the user's
 main_messenger identity field, never chosen by the model. This is the channel
 model's rule side: workflows and automations teach ONE delivery step; adding a
 messaging platform means extending the router adapter, not any prompt.
 
 Delivery contract (inherited from the router): the text send decides success,
-a file attachment is best-effort and sent separately. When no messenger is
+a file attachment is best-effort and sent separately; one that did not arrive is named in the
+result with the reason, never reported as sent. When no messenger is
 reachable the tool never drops the content silently: it posts a Web UI
 notification preview and reports the fallback honestly in its result string.
 """
@@ -90,7 +91,8 @@ class SendToUserTool(BaseTool):
             )
 
         try:
-            from vaf.core.messaging_connections import send_to_main_messenger
+            from vaf.core.messaging_connections import deliver_to_main_messenger
+            from vaf.core.whatsapp_send import SEND_UNCONFIRMED
         except ImportError as e:
             return f"Messenger delivery unavailable: {e}"
 
@@ -107,14 +109,14 @@ class SendToUserTool(BaseTool):
                 attach_warning = f" WARNING: attachment skipped - file not found: {file_path_str}"
 
         with attach or nullcontext():
-            sent, channel = send_to_main_messenger(user_scope_id, username, out, file_path=attach)
-            if attach and channel == "whatsapp":
-                refusal = attach.refusal_for(channel)
-                if refusal:
-                    attach_warning = f" WARNING: {attach.name} was not sent. {refusal}"
-                    attach = None
-        if sent and channel:
+            done = deliver_to_main_messenger(user_scope_id, username, out, file_path=attach)
+        channel = done.channel
+        if done.sent and channel:
             label = channel_label(channel)
+            if attach and done.file_error:
+                what = "may not have arrived" if done.file_error == SEND_UNCONFIRMED else "was not sent"
+                attach_warning = f" WARNING: {attach.name} {what}. {done.file_error}"
+                attach = None
             # The Veyllo App keeps a message no device took at once: say so, with whether a
             # push notice goes out, so the model does not send it again.
             kept = ""

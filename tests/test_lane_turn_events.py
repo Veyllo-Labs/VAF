@@ -473,8 +473,9 @@ class _Store:
 
 
 def _quiet_delivery(monkeypatch):
-    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
-                        lambda *a, **k: (False, ""))
+    from vaf.core.messaging_connections import Delivery
+    monkeypatch.setattr("vaf.core.messaging_connections.deliver_to_main_messenger",
+                        lambda *a, **k: Delivery(False, None))
     monkeypatch.setattr("vaf.core.user_notifications.append_notification",
                         lambda *a, **k: {})
 
@@ -768,7 +769,7 @@ def test_the_background_bubbles_are_the_old_frames(web, monkeypatch):
     order = []
     monkeypatch.setattr(session_mod, "SessionManager",
                         _Store(order, [{"id": "web-chat-newest"}]))
-    monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **k: (False, ""))
+    monkeypatch.setattr(mc, "deliver_to_main_messenger", lambda *a, **k: mc.Delivery(False, None))
     monkeypatch.setattr("vaf.core.user_notifications.append_notification",
                         lambda *a, **k: {})
     monkeypatch.setattr(agent_events, "_chat_in_view_resolver", web_interface._chat_in_view)

@@ -148,6 +148,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A file path that cannot exist because it holds a null byte is refused as an invalid path on every
   system.
 - On Windows with Python 3.10 and 3.11, `vaf server ui try` starts no other program while it serves.
+- When a file could not be sent to your messenger, VAF tells you there, and the agent no longer
+  reports it as sent. This also holds for automations.
+- A message to the Veyllo App arrives even when its file is too large.
 
 ### Security
 

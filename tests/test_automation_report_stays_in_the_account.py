@@ -138,9 +138,10 @@ def world(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr("vaf.core.agent_events.chat_in_view", lambda scope: None)
     monkeypatch.setattr("vaf.core.agent_events.publish", lambda *a, **k: None)
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: None)
-    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
+    from vaf.core.messaging_connections import Delivery
+    monkeypatch.setattr("vaf.core.messaging_connections.deliver_to_main_messenger",
                         lambda scope, name, text, file_path=None: w.sent.append(
-                            (text, sent_file(file_path))))
+                            (text, sent_file(file_path))) or Delivery(True, "telegram"))
     monkeypatch.setattr(automation, "_push_result_to_web_ui", _REAL_PUSH)
     return w
 
@@ -483,10 +484,11 @@ def test_the_generated_steps_get_the_accounts_own_folder(world, tools, monkeypat
 def _steps_run(world, monkeypatch, path, file_path, scope=TENANT):
     """A stored write_file step and the send step after it; returns what was sent in the run."""
     sent = []
-    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
+    from vaf.core.messaging_connections import Delivery
+    monkeypatch.setattr("vaf.core.messaging_connections.deliver_to_main_messenger",
                         lambda scope, name, text, file_path=None: sent.append(
                             sent_file(file_path))
-                        or (True, "telegram"))
+                        or Delivery(True, "telegram"))
     world.run(result="", scope=scope, real_engine=True, steps=[
         {"tool": "write_file", "args": {"path": path, "content": "x"}},
         {"tool": "send_to_user", "args": {"message": "done", "file_path": file_path}}])

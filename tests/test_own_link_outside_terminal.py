@@ -270,8 +270,10 @@ def test_a_stored_automation_result_holds_the_path(monkeypatch):
         emit_agent_message_append=lambda content, **kw: shown_live.append(content))
     monkeypatch.setattr(session_mod, "SessionManager", _SM)
     monkeypatch.setattr(wifc, "get_web_interface", lambda: wi)
-    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
-                        lambda scope, username, body, file_path=None: messenger.append(body))
+    from vaf.core.messaging_connections import Delivery
+    monkeypatch.setattr("vaf.core.messaging_connections.deliver_to_main_messenger",
+                        lambda scope, username, body, file_path=None:
+                        messenger.append(body) or Delivery(True, "telegram"))
     monkeypatch.setattr("vaf.core.user_notifications.append_notification",
                         lambda *a, **k: notes.append(k["summary"]))
     task = types.SimpleNamespace(name="Report", user_scope_id="scope-a")

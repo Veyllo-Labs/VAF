@@ -19,6 +19,7 @@ from vaf.core.completion import open_reasoning_closer, split_control_head
 from vaf import list_sessions, returned_turn_copy, stored_turn_copy
 from vaf.markers import ASYNC_ACK, GENERATION_STOPPED
 from vaf.cli.ui import UI
+from vaf.core.helper_answer import person_text
 from vaf.core.log_helper import append_crash_log
 from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
 from vaf import own_links_as_labels, terminal_text
@@ -266,8 +267,9 @@ def _check_subagent_results(tui, agent):
                 elif is_workflow:
                     # Workflow completed in separate terminal
                     workflow_name = task.agent_type.split(":", 1)[1] if ":" in task.agent_type else task.agent_type
-                    result_preview = task.result[:500] if task.result else ""
-                    has_more = len(str(task.result)) > 500 if task.result else False
+                    result_preview = person_text(task.result)
+                    has_more = len(result_preview) > 500
+                    result_preview = result_preview[:500]
                     
                     tui.console.print()
                     tui.console.print(Panel(
@@ -290,8 +292,9 @@ def _check_subagent_results(tui, agent):
                     found_results_text.append(f"Workflow '{workflow_name}' completed:\n{task.result}")
                 else:
                     # Regular sub-agent result (not part of workflow)
-                    result_preview = task.result[:500] if task.result else ""
-                    has_more = len(str(task.result)) > 500 if task.result else False
+                    result_preview = person_text(task.result)
+                    has_more = len(result_preview) > 500
+                    result_preview = result_preview[:500]
                     
                     tui.console.print()
                     tui.console.print(Panel(
@@ -417,8 +420,9 @@ def _resume_paused_workflow(tui, agent, paused_wf, subagent_result: str):
         elif result.success:
             # Workflow completed!
             output_str = str(result.final_output) if result.final_output else ""
-            output_preview = output_str[:500]
-            has_more = len(output_str) > 500
+            shown = person_text(result.final_output) if result.final_output else ""
+            output_preview = shown[:500]
+            has_more = len(shown) > 500
             
             tui.console.print()
             tui.console.print(Panel(

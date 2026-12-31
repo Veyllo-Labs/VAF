@@ -21,6 +21,8 @@ from enum import Enum
 
 from vaf.core.narration import Narration as UI
 from vaf.core.channels import ALL_SEND_TOOLS
+from vaf.core.helper_answer import HelperAnswer, person_text
+from vaf.core.terminal_text import own_links_as_labels
 
 _log = logging.getLogger(__name__)
 
@@ -240,16 +242,18 @@ def summarize_run_steps(steps) -> str:
     model read that next to "completed successfully", concluded the workflow
     produced nothing, and redid all the work manually (live incident). With
     every step's real result in view, one weird step can no longer hide the
-    actual deliverables."""
-    lines = []
+    actual deliverables. Each head is also cut from the step's version for a person."""
+    lines, shown = [], []
     try:
         for i, s in enumerate(steps or [], 1):
             status = getattr(getattr(s, "status", None), "value", None) or str(getattr(s, "status", "?"))
-            head = _strip_rich_links(str(getattr(s, "result", "") or "")).replace("\n", " ").strip()[:120]
-            lines.append(f"{i}. {getattr(s, 'tool', '?')} [{status}] {head}")
+            result = getattr(s, "result", "") or ""
+            for out, text in ((lines, str(result)), (shown, person_text(result))):
+                head = _strip_rich_links(text).replace("\n", " ").strip()[:120]
+                out.append(f"{i}. {getattr(s, 'tool', '?')} [{status}] {head}")
     except Exception:
         return ""
-    return "\n".join(lines)
+    return HelperAnswer("\n".join(lines), "\n".join(shown))
 
 
 # Step tools that get the sub-agent environment (VAF_AGENT_TYPE / VAF_TASK_ID / the
@@ -639,14 +643,17 @@ def _step_answer_failed(tool, result) -> bool:
     return tool_call_failed(tool, result, content_carrying=True)
 
 
+_STATUS_TAG_RE = re.compile(r"^\[VAF_CODING_AGENT_STATUS:[^\]\n]*\]\s*")
+
+
 def _step_failure_reason(result) -> str:
     """The failed step's error as a person reads it (the run's `error`, shown as the reason
-    a workflow stopped): one line, at most 200 characters. A report's status tag, its notes
-    for the model (`person_text`) and its markdown heading marks are dropped ("### ❌ Repeated Error Detected" reads "Repeated
-    Error Detected. ..."), and an answer that already opens with "Error:" is not prefixed
-    a second time."""
-    from vaf.core.terminal_text import person_text
-    text = person_text(str(result or "").strip())
+    a workflow stopped): one line, at most 200 characters, from the answer's version for a
+    person (`person_text`; one read back from a stored record may have none, so a report's
+    status tag is dropped here too). Markdown heading marks go ("### ❌ Repeated Error
+    Detected" reads "Repeated Error Detected. ..."), and an answer that already opens with
+    "Error:" is not prefixed a second time."""
+    text = _STATUS_TAG_RE.sub("", own_links_as_labels(person_text(result)).strip())
     lines = [ln.strip().lstrip("#❌ \t").strip() for ln in text.splitlines()]
     lines = [ln for ln in lines if ln]
     if len(lines) > 1 and not lines[0].endswith((".", ":", "!", "?")):
@@ -1941,7 +1948,7 @@ class WorkflowEngine:
 
                 if is_error_result:
                     step.status = StepStatus.FAILED
-                    step.error = _step_failure_reason(result_str)
+                    step.error = _step_failure_reason(result)
                     step.result = result
                     step.duration = time.time() - step_start
                     error = step.error

@@ -37,6 +37,7 @@ from datetime import datetime
 from dataclasses import dataclass, asdict, field, fields
 from enum import Enum
 
+from vaf.core.helper_answer import HelperAnswer
 from vaf.core.platform import Platform
 
 import threading
@@ -205,6 +206,9 @@ class SubAgentTask:
     # user_scope_id (`SubAgentIPC.mark_automation`). Such a record names no chat; this says
     # whose result it is.
     automation: Optional[Dict[str, Any]] = None
+    # The result as a person reads it, where the helper wrote one (`vaf.core.helper_answer`).
+    # `result` stays the model's text, whole; loading a record puts the two together again.
+    result_for_person: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -222,6 +226,9 @@ class SubAgentTask:
         record = cls(**{k: v for k, v in (data or {}).items() if k in known})
         if not isinstance(record.automation, dict):
             record.automation = None
+        if isinstance(record.result, str):
+            record.result = HelperAnswer(record.result, record.result_for_person)
+        record.result_for_person = getattr(record.result, 'person', None)
         return record
 
 
@@ -270,6 +277,9 @@ class PausedWorkflow:
 
 # The error of an automation's helper that had not finished when VAF stopped (clear_unfinished).
 INTERRUPTED = "interrupted by a restart of VAF"
+# How the error of a helper opens that stopped answering, or that never began (check_zombies).
+CRASHED = "CRASH DETECTED"
+NEVER_STARTED = "STARTUP FAILED"
 
 
 def _deliverable(record: Dict[str, Any]) -> bool:
@@ -283,6 +293,26 @@ def _deliverable(record: Dict[str, Any]) -> bool:
         told += (SubAgentStatus.TIMEOUT.value,)
     return bool(record.get('completed_at') and record.get('status') in told
                 and (record.get('session_id') or automation))
+
+
+def heartbeat_timeout_seconds(configured: Any) -> int:
+    """`subagent_heartbeat_timeout_seconds` as every lane applies it: how long a helper may be
+    silent before it counts as gone."""
+    try:
+        seconds = int(configured or 90)
+    except (TypeError, ValueError):
+        seconds = 90
+    return max(20, min(600, seconds))
+
+
+def _silent_for(task: Dict[str, Any]) -> Optional[float]:
+    """Seconds since a task's last sign of life (its heartbeat, or its start), None when the
+    record names no readable time."""
+    try:
+        seen = datetime.fromisoformat(task.get('last_heartbeat') or task.get('created_at'))
+        return (datetime.now() - seen).total_seconds()
+    except (TypeError, ValueError):
+        return None
 
 
 def _queue_log(message: str) -> None:
@@ -987,6 +1017,9 @@ class SubAgentIPC:
             task_data['status'] = SubAgentStatus.COMPLETED.value
             task_data['completed_at'] = completed_at
             task_data['result'] = result
+            # JSON keeps the characters of a string alone, so the version for a person gets a
+            # field of its own. Never one a record already carried: it belongs to this result.
+            task_data['result_for_person'] = getattr(result, 'person', None)
             results.append(task_data)
 
             # Write with retry
@@ -1101,22 +1134,15 @@ class SubAgentIPC:
         # Check active tasks
         still_active = []
         for task in active:
-            # Use last_heartbeat if available, else created_at
-            last_seen_str = task.get('last_heartbeat') or task.get('created_at')
-            try:
-                last_seen = datetime.fromisoformat(last_seen_str)
-                age = (now - last_seen).total_seconds()
-                
-                if age > timeout_seconds:
-                    # It's a zombie!
-                    task['status'] = SubAgentStatus.FAILED.value
-                    task['completed_at'] = now.isoformat()
-                    task['error'] = f"CRASH DETECTED: Sub-agent stopped responding (no heartbeat for {int(age)}s). The terminal likely closed unexpectedly."
-                    results.append(task)
-                    zombies_found = True
-                else:
-                    still_active.append(task)
-            except:
+            age = _silent_for(task)
+            if age is not None and age > timeout_seconds:
+                # It's a zombie!
+                task['status'] = SubAgentStatus.FAILED.value
+                task['completed_at'] = now.isoformat()
+                task['error'] = f"{CRASHED}: Sub-agent stopped responding (no heartbeat for {int(age)}s). The terminal likely closed unexpectedly."
+                results.append(task)
+                zombies_found = True
+            else:
                 still_active.append(task)
 
         if zombies_found:
@@ -1136,7 +1162,7 @@ class SubAgentIPC:
                      # It never started
                     task['status'] = SubAgentStatus.FAILED.value
                     task['completed_at'] = now.isoformat()
-                    task['error'] = f"STARTUP FAILED: Sub-agent never started (timeout {int(age)}s). Check if 'vaf' command works in new terminal."
+                    task['error'] = f"{NEVER_STARTED}: Sub-agent never started (timeout {int(age)}s). Check if 'vaf' command works in new terminal."
                     results.append(task)
                     pending_zombies = True
                 else:
@@ -1230,14 +1256,21 @@ class SubAgentIPC:
             self._write_json(self.active_file, still_active)
             self._write_json(self.results_file, results)
     
-    def clear_unfinished(self) -> Dict[str, int]:
+    def clear_unfinished(self, heartbeat_timeout: int = 90) -> Dict[str, int]:
         """Drop what no process works on any more, at the start of the process that delivers
         results. Finished results that name a chat or an automation stay (`_deliverable`), and
         so do the paused workflows waiting for one of them. An automation's unfinished task
         becomes a failed result (`INTERRUPTED`), which the drain delivers like any other: its
-        run already said that the work has started. How many were kept and dropped."""
+        run already said that the work has started. One whose helper gave a sign of life within
+        `heartbeat_timeout` seconds stays active: that helper is a process of its own and may
+        have outlived the restart, so `check_zombies` judges it and its late answer still finds
+        its automation. How many were kept and dropped."""
         with self._mutation_guard():
-            unfinished = self._read_json(self.pending_file) + self._read_json(self.active_file)
+            running, unfinished = [], self._read_json(self.pending_file)
+            for task in self._read_json(self.active_file):
+                silent = _silent_for(task) if isinstance(task.get('automation'), dict) else None
+                alive = silent is not None and silent <= heartbeat_timeout
+                (running if alive else unfinished).append(task)
             interrupted = [dict(t, status=SubAgentStatus.FAILED.value, error=INTERRUPTED,
                                 completed_at=datetime.now().isoformat())
                            for t in unfinished if isinstance(t.get('automation'), dict)]
@@ -1250,9 +1283,10 @@ class SubAgentIPC:
             # never loses one.
             self._write_json(self.results_file, kept + interrupted)
             self._write_json(self.pending_file, [])
-            self._write_json(self.active_file, [])
+            self._write_json(self.active_file, running)
             self._write_json(self.paused_workflows_file, waiting)
         return {"unfinished": len(unfinished), "interrupted_reported": len(interrupted),
+                "still_running": len(running),
                 "results_kept": len(kept),
                 "results_dropped": len(results) - len(kept),
                 "workflows_kept": len(waiting),

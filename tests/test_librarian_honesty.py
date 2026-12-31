@@ -9,6 +9,8 @@ keyword-matched 'document' inside the PATH '/home/user/Documents/...'. The
 canned answer neither did nor refused anything, which fueled the caller's
 escalating retries. Fixtures below are the four REAL task payloads.
 """
+import pytest
+
 from vaf.core.fs_map import FilesystemMap
 from vaf.tools.librarian import LibrarianTool, _is_destruction_request
 
@@ -68,7 +70,11 @@ def test_refusal_is_honest_and_not_retry_bait():
     assert "cannot delete" in out.lower()
     assert "Nothing was deleted" in out
     assert "do not re-delegate" in out.lower()
-    assert not out.startswith("[ERROR]")          # error-styled results invite retries
+    # A refusal is a failure: a workflow step or an automation must not report it as done. It
+    # says for good what it cannot do, so nothing in it invites a retry.
+    assert out.startswith("Error: I cannot delete")
+    from vaf.core.helper_answer import person_text
+    assert "main agent" in out and "delegate" not in person_text(out)
     assert "try again" not in out.lower()
     assert "Filesystem Map Answer" not in out     # the incident's canned answer
 
@@ -106,3 +112,39 @@ def test_genuine_folder_questions_still_fast_answer():
 
 def test_tool_description_forbids_delete_delegation():
     assert "CANNOT delete" in LibrarianTool.description
+
+
+# ── answers that say the work was not done ───────────────────────────────────
+
+@pytest.mark.parametrize("task", ["rename the file {missing} to {other}",
+                                  "rename file gone7q.pdf to new7q.pdf"])
+def test_a_rename_of_a_missing_file_is_a_failure(tmp_path, monkeypatch, task):
+    """Both ways to name the file. A workflow step or an automation reads the answer's opening.
+    MUTATION: open either answer without "Error:"."""
+    from vaf.core.tool_dispatch import tool_call_failed
+    import vaf.tools.librarian as librarian
+    monkeypatch.setattr(librarian, "is_safe_path", lambda p: (True, p), raising=False)
+    monkeypatch.setattr(LibrarianTool, "_extract_path", lambda self, text: tmp_path)
+    task = task.format(missing=(tmp_path / "gone7q.pdf").as_posix(),
+                       other=(tmp_path / "new7q.pdf").as_posix())
+    out = LibrarianTool()._try_direct_execution(task, None)
+    assert out.startswith("Error: The file you want to rename does not exist"), out
+    assert "gone7q.pdf" in out and tool_call_failed(None, out, content_carrying=True)
+
+
+def test_a_person_reads_the_error_reports_without_the_advice_to_the_model():
+    """MUTATION: return either report as one text."""
+    from vaf.core.helper_answer import person_text
+
+    class _Response:
+        status_code, text = 500, ""
+
+        def json(self):
+            return {"error": {"message": "boom7q", "type": "server"}}
+    librarian = LibrarianTool()
+    for out in (librarian._format_error_response(_Response(), "count files", [], []),
+                librarian._format_connection_error("boom7q", "count files")):
+        assert "Main Agent" in out
+        shown = person_text(out)
+        assert "boom7q" in shown and "count files" in shown
+        assert "Main Agent" not in shown and "Available Tools" not in shown, shown

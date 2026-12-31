@@ -168,8 +168,22 @@ active **push**, modelled on the harness `<task-notification>`:
   An account without access (`account_stands`) gets nothing, and the result is dropped. While a
   registered account directory names no account at all, a result for another account than the
   machine owner's stays in the queue (`account_unknown`). Whether the helper succeeded is read
-  from its answer (`tool_call_failed`), and the person gets that answer without its status tag
-  and its notes for the model (`person_text`; a helper writes such a note with `for_model`).
+  from its answer (`tool_call_failed`), and the person gets that answer in its version for a person
+  (below).
+- **One answer, two readers.** A helper's result also says what only the model can use: the call
+  that continues a project, a status tag the lanes match on, what not to do again. The helper
+  writes both texts itself (`helper_answer` in `vaf/core/helper_answer.py`): the string it
+  returns is the model's, whole, and the text for a person travels beside it (`HelperAnswer`, a
+  `str`). `complete_task` stores the second one in the record as `result_for_person`, and loading
+  a record puts the two together again. Everything that shows a result to a person asks
+  `person_text`, before it cuts or frames the text: the child's own window (its output is also
+  the lines of the web Sub-Agent window), `subagent_output`, the drain's fallback message, a live
+  tool card, the panels of `vaf run`, an automation's delivery, a workflow's report and the
+  reason a workflow stopped. An answer without a second text (another helper, an older record) is
+  shown whole. Nothing is marked inside a text, so what a helper repeats from a page or a file
+  cannot hide a line from a reader. Any string operation keeps the model's text alone, so a place
+  that forgets to ask shows too much, never too little. Named boundary: a chat's stored tool
+  message is the model's, so a tool card rebuilt after a reload shows that text.
 - A result that names neither a session nor an automation (started in an agent room's turn, which
   carries the room instead) is delivered into no chat. The drain leaves it pending,
   logged once as `[DRAIN] no chat for this result`, and shows its running state in no chat's
@@ -443,7 +457,7 @@ own file link shown as its path (`_clean_drain_text`); a reply a guard retracted
 lane, and the stream, the stored copy and the messenger all address the chat the turn was bound to. When
 sanitization empties the summary, a deterministic localized fallback (head + result excerpt,
 one helper for the chat and the messenger, `_drain_fallback_message`, with VAF's own file
-link shown as its path and the notes for the model left out before the excerpt is cut at 2000 characters) is sent instead - never a noise placeholder, never a skipped send (the drain owns delivery).
+link shown as its path and the version for a person taken before the excerpt is cut at 2000 characters) is sent instead - never a noise placeholder, never a skipped send (the drain owns delivery).
 The WebUI/session lane is exempt from the new guard: the browser already streamed the
 original text and must not see it retro-edited. On `provider=local` the block and hint
 are simply absent (no new gating of messages): the single llama server would otherwise serve
@@ -957,13 +971,18 @@ start (below) stays: a finished result that names a chat or an automation, an au
 tasks, and a paused workflow that waits for a kept result.
 
 **What a start of the service keeps:** the runner's first worker clears what no process works on
-any more (`SubAgentIPC.clear_unfinished`): every pending and active task, and every result that
-names neither a chat nor an automation. A finished result (`completed` or `failed`) of a chat or
-an automation stays and the drain delivers it, with the paused workflow that waits for it, so
+any more (`SubAgentIPC.clear_unfinished`): every pending and active task (but an automation's
+that still shows life, below), and every result that names neither a chat nor an automation. A
+finished result (`completed` or `failed`) of a chat or an automation stays and the drain delivers it, with the paused workflow that waits for it, so
 what was finished before a restart or while VAF was off is not lost. Results older than seven days
 (`RESULT_KEEP_HOURS`) go first. A chat's `timeout` record does not stay: a clean-up wrote it about
 work that never ended. An automation's does, and its unfinished tasks become failed results
-(`INTERRUPTED`): its run said that the work had started, and nobody watched the helper. One log line says what was kept and dropped.
+(`INTERRUPTED`): its run said that the work had started, and nobody watched the helper. One
+exception: an automation's active task with a heartbeat inside
+`subagent_heartbeat_timeout_seconds` stays active, because a helper is a process of its own and
+may have outlived the restart. `check_zombies` judges it from then on (`CRASH DETECTED` once it
+is silent that long), and a late answer is delivered under its automation. One log line says what
+was kept and dropped.
 
 ---
 

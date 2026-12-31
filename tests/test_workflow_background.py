@@ -344,6 +344,10 @@ def test_the_child_runs_the_plan_with_its_checks_and_reports_once(rig, monkeypat
     assert len(ipc.completed) == 1 and ipc.completed[0][0] == "tidX"
     assert "Temporary workflow 'Bericht' completed." in ipc.completed[0][1]
     assert "THE WORK IS DONE" in ipc.completed[0][1]
+    # The person's version has the outcome without the orders to the model.
+    from vaf.core.helper_answer import person_text
+    shown = person_text(ipc.completed[0][1])
+    assert "Do NOT" not in shown and "completed.\n\nFertig: Bericht.docx" in shown
 
 
 # ---- one implementation -----------------------------------------------------------------

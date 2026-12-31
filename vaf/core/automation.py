@@ -26,12 +26,14 @@ from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Any, Callable, Tuple
 from dataclasses import dataclass, field, asdict, replace
 from enum import Enum
+from vaf.core.helper_answer import person_text
 from vaf.core.identity_binding import bind_identity, resolve_scope_identity
 from vaf.core.channels import ALL_SEND_TOOLS
 from vaf.core.log_helper import append_domain_log, append_domain_log_always
 from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.path_jail import JudgedWalk, PathEscape, describe_error
 from vaf.core.subagent_ipc import get_current_session_id, set_current_session_id
+from vaf.core.terminal_text import own_links_as_labels
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -796,12 +798,10 @@ def _push_result_to_web_ui(
     Returns True once the result is stored in a chat (and published for it).
 
     VAF's own file link in ``summary`` (a workflow names its folder and report with one) is
-    shown as the path it opens before anything is cut, stored, shown or sent, and a helper's
-    notes for the model stay out (``person_text``), so the stored chat copy holds what the
-    browser showed.
+    shown as the path it opens before anything is cut, stored, shown or sent, so the stored
+    chat copy holds what the browser showed.
     """
-    from vaf.core.terminal_text import person_text
-    summary = person_text(summary)
+    summary = own_links_as_labels(summary)
     wants_file = bool(output_file) and (deliver_messenger or not file_delivered_in_run)
     attachment = _open_sendable(output_file, task.user_scope_id) if wants_file else None
     # What the notification adds when the file did not reach the messenger.
@@ -916,10 +916,12 @@ def deliver_helper_result(record) -> bool:
     (`account_unknown`).
 
     Whether the helper did its work is read from its answer, as every loop reads it
-    (`tool_call_failed`): one that gives up completes its task with the reason as its answer."""
+    (`tool_call_failed`): one that gives up completes its task with the reason as its answer.
+    What goes out is the answer's version for a person (`person_text`)."""
     from vaf.core.completion import strip_think_blocks
     from vaf.core.revocation import account_stands, account_unknown
-    from vaf.core.subagent_ipc import INTERRUPTED, SubAgentStatus, get_ipc
+    from vaf.core.subagent_ipc import (CRASHED, INTERRUPTED, NEVER_STARTED,
+                                      SubAgentStatus, get_ipc)
     from vaf.core.tool_dispatch import tool_call_failed
 
     mark = record.automation
@@ -937,20 +939,27 @@ def deliver_helper_result(record) -> bool:
                                             f"account has no access.")
         return False
     done = record.status == SubAgentStatus.COMPLETED.value
-    answer = strip_think_blocks(str((record.result if done else record.error) or "")).strip()
-    if done and not tool_call_failed(None, answer, content_carrying=True):
+    result = record.result if done else record.error
+    answer = strip_think_blocks(person_text(result)).strip()
+    if done and not tool_call_failed(None, strip_think_blocks(str(result or "")).strip(),
+                                     content_carrying=True):
         return _push_result_to_web_ui(task, "success", answer or "Completed")
     if record.status == SubAgentStatus.TIMEOUT.value:
         reason = "Er wurde nicht rechtzeitig fertig."
     elif not done and answer == INTERRUPTED:
         reason = "VAF wurde neu gestartet, bevor sein Ergebnis da war."
+    elif not done and answer.startswith(CRASHED):
+        # A helper that ended with a restart shortly before is found this way too.
+        reason = "Er antwortet nicht mehr. Vermutlich wurde er oder VAF unerwartet beendet."
+    elif not done and answer.startswith(NEVER_STARTED):
+        reason = "Er ist nie gestartet, die Arbeit wurde also nicht begonnen."
     else:
         reason = answer.removeprefix("[ERROR]").strip() or "Er nannte keinen Grund."
     kind = str(record.agent_type or "")
     name = _HELPER_NAMES.get("workflow" if kind.startswith("workflow:") else kind, "ein Helfer")
     text = (f"Die Automation hatte Arbeit weitergegeben, die nicht fertig wurde ({name})."
             f"\n\n{reason}")
-    hint = _helper_run_hint(task.id, mark.get("frequency"))
+    hint = _helper_run_hint(task, mark.get("frequency"))
     return _push_result_to_web_ui(task, "error", f"{text}\n\n{hint}" if hint else text)
 
 
@@ -962,17 +971,24 @@ _HELPER_NAMES = {
 }
 
 
-def _helper_run_hint(task_id: str, frequency) -> str:
+def _helper_run_hint(marked: "AutomationTask", frequency) -> str:
     """`_next_run_hint` for an automation whose own run ended a while ago: as the task stands
-    now. Nothing for one that is gone or switched off meanwhile, because it does not run again
-    (a one-time task is always gone by now, and says so)."""
+    now in its own account's store, never another account's task of the same id. Nothing for one
+    that is gone or switched off meanwhile, because it does not run again (a one-time task is
+    always gone by now, and says so)."""
     if frequency == Frequency.ONCE:
         return _next_run_hint(frequency)
+    scope = marked.user_scope_id or None
+    if scope and not _is_scope_name(scope):
+        return ""
     try:
-        task = AutomationManager().get(task_id)
+        task = AutomationManager(user_scope_id=scope).get(marked.id)
     except OSError:
         return ""           # the result is out of the queue by now: told without the hint
-    return _next_run_hint(task.frequency) if task is not None and task.enabled else ""
+    # The manager without an account sees every account's tasks.
+    if task is None or not task.enabled or (task.user_scope_id or None) != scope:
+        return ""
+    return _next_run_hint(task.frequency)
 
 
 def _file_note(name: str, reason: str) -> str:
@@ -3097,7 +3113,8 @@ vaf automation restore <id>  # Bring back from the trash
                             callback(f"\n{step_info}\n")
                     elif event == "success":
                         step_results[-1]["status"] = "success"
-                        step_results[-1]["result"] = str(step.result)[:200] if step.result else "Completed"
+                        step_results[-1]["result"] = (own_links_as_labels(person_text(step.result))[:200]
+                                                      if step.result else "Completed")
                     elif event == "error":
                         step_results[-1]["status"] = "failed"
                         step_results[-1]["error"] = str(step.error) if step.error else "Unknown error"
@@ -3146,7 +3163,7 @@ vaf automation restore <id>  # Bring back from the trash
                     if workflow_result.final_output:
                         result_parts.append("---\n")
                         result_parts.append("## Final Output\n")
-                        result_parts.append(str(workflow_result.final_output))
+                        result_parts.append(person_text(workflow_result.final_output))
                     
                     result = "".join(result_parts)
                     # IMPORTANT: If workflow has write_file step, it already saved the output

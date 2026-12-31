@@ -4504,13 +4504,10 @@ class Agent:
         Returns dicts: {task_id, agent_type, task_description, running_seconds}.
         """
         try:
-            from vaf.core.subagent_ipc import get_ipc
+            from vaf.core.subagent_ipc import get_ipc, heartbeat_timeout_seconds
             ipc = get_ipc()
-            try:
-                hb_timeout = int(self.config.get("subagent_heartbeat_timeout_seconds", 90) or 90)
-            except Exception:
-                hb_timeout = 90
-            hb_timeout = max(20, min(600, hb_timeout))
+            hb_timeout = heartbeat_timeout_seconds(
+                self.config.get("subagent_heartbeat_timeout_seconds", 90))
             try:
                 ipc.check_zombies(timeout_seconds=hb_timeout)
             except Exception:
@@ -5830,8 +5827,9 @@ class Agent:
             # 0. Liveness Check (Detect Crashed Sub-Agents)
             # 20s is too aggressive on some systems (e.g. browser launch / heavy tool finalization)
             # and can produce false positives. Keep configurable with a safe default.
-            hb_timeout = int(self.config.get("subagent_heartbeat_timeout_seconds", 90) or 90)
-            hb_timeout = max(20, min(600, hb_timeout))
+            from vaf.core.subagent_ipc import heartbeat_timeout_seconds
+            hb_timeout = heartbeat_timeout_seconds(
+                self.config.get("subagent_heartbeat_timeout_seconds", 90))
             ipc.check_zombies(timeout_seconds=hb_timeout)
             
             # An in-lane check takes its own chat's results, or with no chat only the tasks
@@ -13907,8 +13905,12 @@ class Agent:
                         if not _tool_session:
                             from vaf.core.subagent_ipc import get_current_session_id
                             _tool_session = get_current_session_id()
+                        # The card is for a person: a helper's version for one, before the cut.
+                        from vaf.core.helper_answer import person_text
+                        _r_shown = person_text(result) if result else ""
                         # Truncate + sanitize: remove surrogate chars that break json.dumps
-                        _r_raw = r_str[:800] + (f"\n[…+{len(r_str)-800} chars]" if len(r_str) > 800 else "")
+                        _r_raw = _r_shown[:800] + (
+                            f"\n[…+{len(_r_shown)-800} chars]" if len(_r_shown) > 800 else "")
                         _r_ui = _r_raw.encode('utf-8', errors='replace').decode('utf-8')
                         # A background run (scheduled automation) stays silent — see the Tool Start note:
                         # its tool bubbles must not broadcast into the active web user's chat. Mark it

@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from vaf.core.helper_answer import helper_answer
 from vaf.core.learn_ledger import LearnBatch, LearnLedger, file_sha256
 
 # Cancel flag files: one writer (the WS cancel handler), one reader (the job).
@@ -161,7 +162,8 @@ class LearnOutcome:
 
     def message(self) -> str:
         """The completion text. Explicit numbers: the runner drain feeds this
-        through a model turn, so the facts must survive a relay."""
+        through a model turn, so the facts must survive a relay. The call that goes on with
+        an unfinished document is for the model alone (`helper_answer`)."""
         t = self.doc_title or self.doc_tag
         if self.status == "refused":
             return self.error
@@ -173,11 +175,13 @@ class LearnOutcome:
             else:
                 where = ("while finishing, after its only batch" if self.batches_total == 1
                          else f"while finishing, after all {self.batches_total} batches")
-            base = f'Learning "{t}" failed {where}: {self.error} '
-            if self.sections_stored:
-                base += (f"{self.sections_stored} section(s) covering ~{self.pages_learned} "
-                         f"page(s) are already stored and will be kept - ")
-            return base + f'resume with learn_document(path="{self._path_hint}").'
+            base = f'Learning "{t}" failed {where}: {self.error}'
+            resume = f'resume with learn_document(path="{self._path_hint}").'
+            if not self.sections_stored:
+                return helper_answer(base, (f" {resume}", ""))
+            return helper_answer(
+                f"{base} {self.sections_stored} section(s) covering ~{self.pages_learned} "
+                "page(s) are already stored and will be kept", (f" - {resume}", "."))
         parts = [f'Learned "{t}" into long-term memory:']
         if self.status == "complete":
             parts.append(f"{self.pages_learned} of {self.total_pages} page(s),")
@@ -192,14 +196,16 @@ class LearnOutcome:
             parts.append(f"Skipped {self.sections_skipped_toc} "
                          "table-of-contents section(s).")
         if self.status == "capped":
-            parts.append(
-                "Stopped at the configured limit learn_max_sections - raise the key "
-                f'or re-run learn_document(path="{self._path_hint}") after raising it '
-                "to continue where it stopped.")
+            return helper_answer(
+                " ".join(parts), " Stopped at the configured limit learn_max_sections",
+                (" - raise the key "
+                 f'or re-run learn_document(path="{self._path_hint}") after raising it '
+                 "to continue where it stopped.", ". Raise it to learn the rest."))
         elif self.status == "stopped":
-            parts.append(
-                f"Stopped by you at batch {self.batches_done} of {self.batches_total} - "
-                f'resume with learn_document(path="{self._path_hint}").')
+            return helper_answer(
+                " ".join(parts),
+                f" Stopped by you at batch {self.batches_done} of {self.batches_total}",
+                (f' - resume with learn_document(path="{self._path_hint}").', "."))
         return " ".join(parts)
 
     _path_hint: str = ""

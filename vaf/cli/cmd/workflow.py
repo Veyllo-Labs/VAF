@@ -19,6 +19,7 @@ from typing import Annotated, Optional
 # The ONE web mirror/ticker for the whole codebase (vaf/core/web_ticker.py). This lane
 # used to own the only hardened copy; three other lanes had unfiltered ones.
 from vaf.core.web_ticker import MirroredStdout
+from vaf.core.helper_answer import HelperAnswer, helper_answer, person_text
 
 # Fix Windows encoding issues - must be done BEFORE any output
 if sys.platform == "win32":
@@ -372,6 +373,12 @@ def run_workflow(
         elif result.success:
             # Extract final output summary
             final_output = str(result.final_output) if result.final_output else ""
+            shown = person_text(result.final_output) if result.final_output else ""
+
+            def head(limit: int) -> HelperAnswer:
+                """The start of the last step's output, for the agent and for a person."""
+                return HelperAnswer(*(t[:limit] + ("..." if len(t) > limit else "")
+                                      for t in (final_output, shown)))
 
             # Resolve output path: prefer workflow outputs (e.g. output_file from deep_research)
             output_path = None
@@ -402,21 +409,25 @@ def run_workflow(
                                           user_role=getattr(engine, "user_role", None),
                                           preexisting=getattr(result, "preexisting_files", ()))
                 _steps_summary = summarize_run_steps(steps)
-                final_summary = (
-                    f"Temporary workflow '{template['name']}' completed.\n"
-                    "THE WORK IS DONE. Do NOT redo any step, do NOT re-run searches, do NOT "
-                    "rebuild files. Present the results below to the user, including any file "
-                    f"path shown.\n\n{final_output[:1500]}{'...' if len(final_output) > 1500 else ''}"
-                    + (f"\n\nStep results:\n{_steps_summary}" if _steps_summary else "")
-                    + project_folder_note(result))
+                final_summary = helper_answer(
+                    f"Temporary workflow '{template['name']}' completed.\n",
+                    ("THE WORK IS DONE. Do NOT redo any step, do NOT re-run searches, do NOT "
+                     "rebuild files. Present the results below to the user, including any file "
+                     "path shown.\n", ""),
+                    "\n", head(1500),
+                    "\n\nStep results:\n" if _steps_summary else "", _steps_summary,
+                    (project_folder_note(result), ""))
             elif output_path:
                 final_summary = f"Workflow '{template['name']}' completed successfully.\nOutput saved to: {output_path}"
             elif "written successfully" in final_output.lower() or "saved" in final_output.lower():
-                final_summary = f"Workflow '{template['name']}' completed successfully.\n{final_output[:200]}"
+                final_summary = helper_answer(
+                    f"Workflow '{template['name']}' completed successfully.\n",
+                    (final_output[:200], shown[:200]))
             else:
-                final_summary = f"Workflow '{template['name']}' completed successfully.\nResult: {final_output[:200]}{'...' if len(final_output) > 200 else ''}"
+                final_summary = helper_answer(
+                    f"Workflow '{template['name']}' completed successfully.\nResult: ", head(200))
 
-            UI.success(f"\n[OK] {final_summary}")
+            UI.success(f"\n[OK] {person_text(final_summary)}")
             success = True
 
             # Report SUCCESS with SHORT summary (not full content!)

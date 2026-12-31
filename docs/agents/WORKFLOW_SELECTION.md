@@ -275,9 +275,9 @@ work.
   three times). When those runs are used up, the last answer is booked as a failed step like
   any other.
 
-The run's `error` is the failed step's answer in one line, at most 200 characters, with a
-report's status tag, notes for the model and heading marks dropped (`Repeated Error Detected. The same error
-occurred ...`); an answer that does not open with `Error:` gets `Tool returned error message: `
+The run's `error` is the failed step's answer in one line, at most 200 characters: a helper's
+answer in its version for a person (`person_text`), without heading marks (`Repeated Error
+Detected. The same error occurred ...`); an answer that does not open with `Error:` gets `Tool returned error message: `
 in front. A failed step then does what the step says: the run stops (`stop_on_error`), goes on
 (`optional`, the step stays failed and the run reports failed), or jumps (`on_failure`, the
 step counts as handled and the run can still succeed).

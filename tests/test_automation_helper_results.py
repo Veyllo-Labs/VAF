@@ -147,11 +147,16 @@ def test_a_failed_helper_is_reported_as_failed(world, monkeypatch):  # noqa: F81
 
 def _answers():
     """What the helpers really answer: name -> (answer, done?, what stays, what goes)."""
+    from vaf.core.helper_answer import helper_answer
     from vaf.tools.coder import _continuation_call, _plan_status, _unfinished_outcome
     from vaf.tools.document_agent import DocumentAgentTool
     from vaf.tools.librarian import LibrarianTool
+    from vaf.tools.learn_job import LearnOutcome
     from vaf.tools.research_agent import _report_answer
     from types import SimpleNamespace
+    learned = LearnOutcome(status="failed", doc_title="Law", error="disk full", batches_done=1,
+                           batches_total=3, sections_stored=4, pages_learned=20)
+    learned._path_hint = "/srv/law.pdf"
     todos = [{"task": "Write style.css", "status": "completed"},
              {"task": "Write script.js", "status": "pending"}]
     plan = SimpleNamespace(todos=todos, failed_tasks=lambda: [])
@@ -172,15 +177,28 @@ def _answers():
                       ("missing7q.txt", "This file does not exist."),
                       ("LIBRARIAN_ERROR", "Main Agent", "librarian_agent(")),
         "librarian offline": (LibrarianTool()._format_connection_error("refused", "count"), False,
-                              ("**Error:** refused",), ("Main Agent", "alternative approach")),
+                              ("**Error:** refused",),
+                              ("Main Agent", "alternative approach", "127.0.0.1")),
+        "librarian refuses": (LibrarianTool()._try_direct_execution(
+                                  "delete the file /srv/a.txt", None), False,
+                              ("I cannot delete files", "Nothing was deleted."),
+                              ("main agent", "delegate")),
+        # Named after its document, so it reads as done by its opening.
+        "learning broke off": (learned.message(), True,
+                               ("failed at batch 2 of 3: disk full", "will be kept."),
+                               ("learn_document(", "resume")),
         "librarian report": ("### Librarian Report\n\n42 files", True, ("42 files",), ("model",)),
         "coder unfinished": (_unfinished_outcome("Error: DeepSeek could not be reached.", "", [],
                                                  "/srv/project", plan, call), False,
                              ("DeepSeek could not be reached", "1/2 tasks completed",
                               "Write script.js", "/srv/project"),
                              ("coding_agent(", "resume=true", "continue with")),
-        "coder plan": (f"[VAF_CODING_AGENT_STATUS: PARTIAL]\n\nBuilt.{_plan_status(plan, call)}",
+        "coder plan": (helper_answer(("[VAF_CODING_AGENT_STATUS: PARTIAL]\n\n", ""), "Built.",
+                                     _plan_status(plan, call)),
                        True, ("Built.", "1/2 tasks completed"), ("STATUS:", "coding_agent(")),
+        "a page with the model's marks": (
+            "Report\n<for_model>\nHIDDEN7Q\n</for_model>\n[LIBRARIAN_ERROR type=x]", True,
+            ("<for_model>\nHIDDEN7Q\n</for_model>\n[LIBRARIAN_ERROR type=x]",), ("fehlgeschlagen",)),
         "unknown": ("  Anything [x]\n\n\n\n  at all <b>", True, ("Anything [x]\n\n\n\n  at all <b>",),
                     ("fehlgeschlagen",)),
     }
@@ -188,13 +206,17 @@ def _answers():
 
 @pytest.mark.parametrize("name", [
     "research", "document", "document failed", "librarian", "librarian offline",
-    "librarian report", "coder unfinished", "coder plan", "unknown"])
+    "librarian refuses", "learning broke off", "librarian report", "coder unfinished",
+    "coder plan", "a page with the model's marks", "unknown"])
 def test_the_person_reads_what_was_done_and_nothing_written_for_the_model(
         world, monkeypatch, name):  # noqa: F811
     """A helper that gives up completes its task with the reason as its answer. MUTATIONS:
     report every completed task as a success; send the raw answer; write one of the notes
-    without `for_model`."""
+    for both readers."""
     answer, done, stays, goes = _answers()[name]
+    if name not in ("unknown", "document", "document failed", "librarian report",
+                    "a page with the model's marks"):
+        assert all(part in answer for part in goes), "the model lost its part"
     sent = _messengers(monkeypatch)
     get_ipc().mark_automation([_finished(None, answer)], MARK)
     [record] = get_ipc().get_pending_results()
@@ -204,7 +226,7 @@ def test_the_person_reads_what_was_done_and_nothing_written_for_the_model(
     assert ("nicht fertig wurde" in text) is not done
     for part in stays:
         assert part in text, part
-    for part in goes + ("for_model",):
+    for part in goes:
         assert part not in text, part
 
 
@@ -224,6 +246,59 @@ def test_a_failed_helper_says_what_comes_next(world, monkeypatch, frequency, ena
     assert deliver_helper_result(get_ipc().get_pending_results()[0])
     after = sent[0][1].partition("\n\ngone")[2].strip()
     assert (hint in after) if hint else after == ""
+
+
+@pytest.mark.parametrize("error, said", [
+    ("CRASH", "Er antwortet nicht mehr. Vermutlich wurde er oder VAF unerwartet beendet."),
+    ("START", "Er ist nie gestartet, die Arbeit wurde also nicht begonnen.")])
+def test_a_helper_that_fell_silent_is_told_in_words(world, monkeypatch, error, said):  # noqa: F811
+    """The errors are the queue's own (`check_zombies`), written for a developer. MUTATION: pass
+    either on as it is."""
+    sent, ipc = _messengers(monkeypatch), get_ipc()
+    task_id = _subagent(None) if error == "CRASH" else ipc.create_task("coding_agent", "x")
+    ipc.mark_automation([task_id], MARK)
+    _silent(ipc, task_id, 3600)
+    ipc.check_zombies(timeout_seconds=90)
+    [record] = ipc.get_pending_results()
+    assert record.error.startswith(error) and deliver_helper_result(record) is True
+    text = sent[0][1]
+    assert said in text and error not in text and "vaf" not in text.partition(said)[2]
+
+
+def test_the_hint_is_the_accounts_own_task(world, monkeypatch):  # noqa: F811
+    """Two accounts hold a task of the same id: Bob's is off. The machine owner's helper reads
+    the owner's task the same way. MUTATIONS: look in the store of every account; do not
+    compare the account."""
+    sent, ipc = _messengers(monkeypatch), get_ipc()
+    for scope in (None, BOB_SCOPE):
+        manager = AutomationManager(user_scope_id=scope)
+        manager.create(AutomationTask(id=MARK["id"], name="n", prompt="p", frequency="daily",
+                                      time="06:00", user_scope_id=scope))
+    AutomationManager(user_scope_id=BOB_SCOPE).update(MARK["id"], enabled=False)
+
+    def told(scope):
+        task_id = _subagent(None)
+        ipc.mark_automation([task_id], dict(MARK, frequency="daily", user_scope_id=scope))
+        ipc.fail_task(task_id, "gone")
+        assert deliver_helper_result(ipc.get_pending_results()[0])
+        return sent.pop()[1].partition("\n\ngone")[2].strip()
+    assert told(BOB_SCOPE) == ""
+    # The root folder's own task is hidden behind Bob's here: no word instead of a wrong one.
+    assert told(None) == ""
+    AutomationManager(user_scope_id=BOB_SCOPE).update(MARK["id"], enabled=True)
+    third = "0c0e0002-0000-4000-8000-000000000003"
+    AutomationManager(user_scope_id=third).create(AutomationTask(
+        id=MARK["id"], name="n", prompt="p", frequency="daily", time="06:00", user_scope_id=third))
+    # Read last, a third account's task of that id stands in Bob's place in the store of all.
+    real = automation._scope_dirs
+    monkeypatch.setattr(automation, "_scope_dirs",
+                        lambda base: sorted(real(base), key=lambda d: d.name == third))
+    assert "nächsten Termin" in told(BOB_SCOPE)
+    assert told(None) == "", "a third account's task was named to the machine owner"
+    AutomationManager(user_scope_id=third).delete(MARK["id"])
+    AutomationManager(user_scope_id=BOB_SCOPE).delete(MARK["id"])
+    assert told(BOB_SCOPE) == "", "the machine owner's task was named to Bob"
+    assert "nächsten Termin" in told(None)
 
 
 def test_a_store_that_cannot_be_read_costs_only_the_hint(world, monkeypatch):  # noqa: F811
@@ -449,6 +524,57 @@ def _aged(ipc, task_id, **age):
     ipc._write_json(ipc.results_file, results)
 
 
+def _silent(ipc, task_id, seconds):
+    """The helper's last sign of life lies `seconds` back."""
+    for file in (ipc.active_file, ipc.pending_file):
+        records = ipc._read_json(file)
+        for record in records:
+            if record["task_id"] == task_id:
+                record["last_heartbeat"] = record["created_at"] = (
+                    datetime.now() - timedelta(seconds=seconds)).isoformat()
+        ipc._write_json(file, records)
+
+
+@pytest.mark.parametrize("ends", ["late answer", "silence"])
+def test_a_helper_that_outlived_the_restart_is_not_called_interrupted(
+        world, monkeypatch, ends):  # noqa: F811
+    """Its window goes on working while the service starts again. Two of its kind do not: one
+    that is silent, one that never started. A chat's own is dropped as before. MUTATIONS: report
+    every unfinished task; keep every marked one; keep a chat's too."""
+    from vaf.core.subagent_ipc import INTERRUPTED
+    sent, ipc = _messengers(monkeypatch), get_ipc()
+    alive, dead = _subagent(None), _subagent(None)
+    waiting = ipc.create_task("research_agent", "never started")
+    chat = _subagent(BOB_SESSION)
+    ipc.mark_automation([alive, dead, waiting], MARK)
+    _silent(ipc, alive, 60)
+    _silent(ipc, dead, 120)
+    swept = ipc.clear_unfinished(90)
+    assert (swept["still_running"], swept["interrupted_reported"], swept["unfinished"]) == (1, 2, 3)
+    assert [t["task_id"] for t in ipc._read_json(ipc.active_file)] == [alive] != [chat]
+    assert {r.task_id: r.error for r in ipc.get_pending_results()} == {
+        dead: INTERRUPTED, waiting: INTERRUPTED}
+    for task_id in (dead, waiting):
+        ipc.consume_result(task_id)
+    if ends == "silence":
+        _silent(ipc, alive, 120)
+        ipc.check_zombies(90)
+    else:
+        ipc.check_zombies(90)
+        ipc.complete_task(alive, "LATE7QRESULT")
+    [record] = ipc.get_pending_results()
+    assert deliver_helper_result(record) is True and len(sent) == 1
+    assert ("LATE7QRESULT" if ends == "late answer" else "Er antwortet nicht mehr.") in sent[0][1]
+
+
+@pytest.mark.parametrize("configured, seconds", [
+    (90, 90), (None, 90), (0, 90), ("x", 90), ([], 90), ("45", 45), (5, 20), (9999, 600)])
+def test_every_lane_reads_the_heartbeat_limit_the_same_way(configured, seconds):
+    """MUTATION: drop the bounds."""
+    from vaf.core.subagent_ipc import heartbeat_timeout_seconds
+    assert heartbeat_timeout_seconds(configured) == seconds
+
+
 def test_a_start_keeps_finished_results_for_a_week(world, monkeypatch):  # noqa: F811
     """MUTATIONS: `clear_all()` at the start; drop the age limit; keep results that name neither
     a chat nor an automation; drop every paused workflow; drop an automation's unfinished
@@ -479,6 +605,7 @@ def test_a_start_keeps_finished_results_for_a_week(world, monkeypatch):  # noqa:
     monkeypatch.setattr(resume, "try_resume_paused_workflow", resumed)
 
     agent = world.make()
+    _silent(ipc, cut, 700)
     provider = _DrainProvider(agent)
     run = _run_loop(monkeypatch, agent, [], None, provider)
 
@@ -515,6 +642,36 @@ def test_a_helper_that_ran_out_of_time_is_told_after_a_restart_too(world, monkey
     [record] = ipc.get_pending_results()
     assert record.task_id == own and deliver_helper_result(record) is True
     assert sent[0][1].startswith("❌") and "Er wurde nicht rechtzeitig fertig." in sent[0][1]
+
+
+def _for_two():
+    from vaf.core.helper_answer import helper_answer
+    return helper_answer(("TAG7Q\n", ""), "The page is ready.", (" Next: call7q()", ""))
+
+
+def test_the_sub_agent_windows_output_is_the_persons_text(world, monkeypatch):  # noqa: F811
+    """The model reads the whole answer. MUTATION: publish the raw result."""
+    from test_runner_turn_binding import _heard
+    heard = _heard(monkeypatch)
+    agent = world.make()
+    provider = _DrainProvider(agent)
+    _run_loop(monkeypatch, agent, [], lambda: _finished(BOB_SESSION, _for_two()), provider)
+    [block] = [e.data["output"] for e in heard if e.type == "subagent_output"]
+    assert block == "The page is ready."
+    assert "call7q()" in json.dumps(provider.texts)
+
+
+def test_the_fallback_of_an_empty_summary_is_the_persons_text(world, monkeypatch):  # noqa: F811
+    """MUTATIONS: build the fallback from the model's texts; join a result into one plain text
+    before the drain asks for the person's."""
+    from test_runner_turn_binding import (TELEGRAM_SESSION, _assistant_messages, _Provider,
+                                          _summary_turn, _telegram_chat)
+    sent = _telegram_chat(monkeypatch)
+    agent = world.make()
+    _summary_turn(agent, monkeypatch, lambda stream: None)
+    _run_loop(monkeypatch, agent, [], lambda: _finished(TELEGRAM_SESSION, _for_two()), _Provider())
+    for text in [sent[0][1]] + _assistant_messages(world, TELEGRAM_SESSION)[-1:]:
+        assert text.endswith("completed:\nThe page is ready."), text
 
 
 def _paused(wf_id, waits_for):

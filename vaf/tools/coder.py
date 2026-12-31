@@ -29,7 +29,8 @@ from dataclasses import asdict
 
 from vaf.core import agent_events
 from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
-from vaf.core.terminal_text import file_link, for_model, terminal_text
+from vaf.core.helper_answer import helper_answer, person_text
+from vaf.core.terminal_text import file_link, terminal_text
 from vaf.core.text_match import compile_de, fold, fold_all
 
 from vaf.tools.base import BaseTool
@@ -1364,13 +1365,15 @@ def _stopped_outcome(stop_report: str, outcome: str) -> str:
     that end, and this puts the report first. The report opens with the failure heading every
     lane reads as a failure (`### ❌`, `vaf.core.context`), so the run still counts as failed,
     and the summary after it keeps what the run did. The summary's own status tag goes,
-    because the lanes read a tag only at the start of the answer.
+    because the lanes read a tag only at the start of the answer. The version for a person
+    (`helper_answer`) is led by the same report.
     """
     if not stop_report:
         return outcome
+    said = person_text(outcome)
     if outcome.startswith(_STATUS_TAG):
         outcome = outcome.split("\n", 1)[1].lstrip("\n") if "\n" in outcome else ""
-    return f"{stop_report}\n\n{outcome}"
+    return helper_answer(f"{stop_report}\n\n", (outcome, said))
 
 
 class AgenticLoop:
@@ -3109,7 +3112,8 @@ _INSTRUCTIONS_MAX_CHARS = 24_000
 
 def _plan_status(task_mgr, continuation: str = "") -> str:
     """The plan's section of an answer: how many tasks are done, which failed, which are
-    open, and with open or failed ones the call that continues it. "" without a plan."""
+    open, and with open or failed ones, for the model alone, the call that continues it. ""
+    without a plan."""
     if not (task_mgr and task_mgr.todos):
         return ""
     todos = task_mgr.todos
@@ -3127,8 +3131,8 @@ def _plan_status(task_mgr, continuation: str = "") -> str:
         if len(remaining) > 5:
             text += f"\n- ... and {len(remaining) - 5} more"
     if (failed or remaining) and continuation:
-        text += "\n\n" + for_model(
-            f"**💡 To complete all tasks, continue with:**\n`{continuation}`")
+        return helper_answer(
+            text, (f"\n\n**💡 To complete all tasks, continue with:**\n`{continuation}`", ""))
     return text
 
 
@@ -3206,9 +3210,10 @@ def _unfinished_outcome(cause: str, detail: str, files: list, base_dir: str, tas
                     "in the folder.")
     plan = _plan_status(task_mgr, continuation)
     if continuation and continuation not in plan:
-        plan += "\n\n" + for_model(f"**💡 To continue:**\n`{continuation}`")
+        plan = helper_answer(plan, (f"\n\n**💡 To continue:**\n`{continuation}`", ""))
     detail = f"{detail}\n\n" if detail else ""
-    return f"{cause} {said}\n\n{detail}**Full Path**: `{base_dir}`\n{listed}{plan}"
+    return helper_answer(
+        f"{cause} {said}\n\n{detail}**Full Path**: `{base_dir}`\n{listed}", plan)
 
 
 def _bounded_instructions(text: str) -> str:
@@ -11448,16 +11453,17 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                     # A content-only run names no continuation call (its folder is temporary).
                     completion_note = "**Note**: Loop ended before all tasks were completed."
                 else:
-                    completion_note = ("**Note**: Loop ended before all tasks were completed.\n"
-                                       + for_model("Continue with the call above, which keeps the plan."))
+                    completion_note = helper_answer(
+                        "**Note**: Loop ended before all tasks were completed.",
+                        (" Continue with the call above, which keeps the plan.", ""))
                 status_signal = "[VAF_CODING_AGENT_STATUS: PARTIAL]"
             else:
                 completion_header = "### ✅ Task Completed"
                 completion_note = "**Note**: All tasks have been completed. Review files for any final adjustments."
                 status_signal = "[VAF_CODING_AGENT_STATUS: COMPLETE]"
             
-            return _stopped_outcome(_loop_stop_report, (
-                f"{status_signal}\n\n"  # Explicit signal for Main Agent parsing
+            return _stopped_outcome(_loop_stop_report, helper_answer(
+                (f"{status_signal}\n\n", ""),  # Explicit signal for Main Agent parsing
                 f"{completion_header}\n\n"
                 f"**📁 Project Directory**: {dir_link}\n"
                 f"**Full Path**: `{base_dir}`\n"
@@ -11466,12 +11472,13 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                 f"{open_instructions}\n\n"
                 f"**⏱️ Time**: {loop.get_elapsed_str()}\n"
                 f"**🔄 Loops**: {loop.loop_count}\n"
-                f"{git_line}"
-                f"{task_status}\n\n"
-                f"{completion_note}\n\n"
-                + for_model(f"**🔧 To continue working on this project, use:**\n"
-                            f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`")
-                + placeholder_warning
+                f"{git_line}",
+                task_status,
+                "\n\n",
+                completion_note,
+                (f"\n\n**🔧 To continue working on this project, use:**\n"
+                 f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`", ""),
+                placeholder_warning,
             ))
         else:
             # Even if no files were created, show the directory
@@ -11479,18 +11486,18 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
             folder_opened = Platform.open_path(base_dir)
             folder_status = "✅ Folder opened in file manager" if folder_opened else "📂 Folder ready"
             
-            return _stopped_outcome(_loop_stop_report, (
-                f"[VAF_CODING_AGENT_STATUS: FAILED]\n\n"  # Explicit signal for Main Agent
+            return _stopped_outcome(_loop_stop_report, helper_answer(
+                ("[VAF_CODING_AGENT_STATUS: FAILED]\n\n", ""),  # Explicit signal for Main Agent
                 f"### ❌ Task Failed\n\n"
                 f"**📁 Project Directory**: {dir_link}\n"
                 f"**Full Path**: `{base_dir}`\n"
                 f"{folder_status}\n"
                 f"{git_line}\n"
-                f"No files were created in {loop.loop_count} loops."
-                f"{task_status}\n\n"
-                f"**💡 Suggestion**: Try a more specific task description.\n\n"
-                + for_model(f"**🔧 To retry, use:**\n"
-                            f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`")
+                f"No files were created in {loop.loop_count} loops.",
+                task_status,
+                "\n\n**💡 Suggestion**: Try a more specific task description.",
+                (f"\n\n**🔧 To retry, use:**\n"
+                 f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`", ""),
             ))
 
 

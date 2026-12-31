@@ -41,7 +41,8 @@ from vaf.core.tray_context import TrayContext
 from vaf.core import agent_events
 from vaf.core.at_files import inline_at_files
 from vaf.core.narration import narrate, narrate_failed_turn
-from vaf.core.terminal_text import own_links_as_labels, person_text
+from vaf.core.helper_answer import helper_answer, person_text
+from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_crash_log, append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
 from vaf.core.config import Config, subagent_provider_override
@@ -1961,17 +1962,19 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
     except Exception as e:
         print(f"[Headless] Failed to write startup log: {e}")
 
-    # Clean up the IPC queues of the previous process: its active and pending tasks can never
-    # complete. Finished results that name a chat or an automation are delivered by this
+    # Clean up the IPC queues of the previous process: nobody waits for its active and pending
+    # tasks any more, but for an automation's helper that still works. Finished results that name a chat or an automation are delivered by this
     # loop's drain, however long the machine was off, up to a week.
     _lifecycle("IPC cleanup starting")
     if worker_id == 1:
         try:
-            from vaf.core.subagent_ipc import get_ipc
+            from vaf.core.config import Config
+            from vaf.core.subagent_ipc import get_ipc, heartbeat_timeout_seconds
             ipc = get_ipc()
             # The age first: a workflow waiting for a result that is too old goes with it.
             ipc.cleanup_old_tasks(max_age_hours=RESULT_KEEP_HOURS)
-            swept = ipc.clear_unfinished()
+            swept = ipc.clear_unfinished(heartbeat_timeout_seconds(
+                Config.get("subagent_heartbeat_timeout_seconds", 90)))
             if any(swept.values()):
                 append_domain_log_always(
                     "headless", "[STARTUP] sub-agent queue of the previous run: "
@@ -4317,7 +4320,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
 
                                 if result_task.status == "completed":
                                     try:
-                                        output_text = str(result_task.result or "")
+                                        output_text = person_text(result_task.result)
                                         if output_text:
                                             max_len = 8000
                                             if len(output_text) > max_len:
@@ -4339,9 +4342,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                                 }, session_id=session_id)
                                     except Exception:
                                         pass
-                                    found_results_text.append(
-                                        f"Sub-Agent '{result_task.agent_type}' completed:\n{result_task.result}"
-                                    )
+                                    found_results_text.append(helper_answer(
+                                        f"Sub-Agent '{result_task.agent_type}' completed:\n",
+                                        result_task.result))
                                 elif is_user_cancelled:
                                     try:
                                         if session_id:
@@ -4432,10 +4435,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 )
                                 _per_limit = 4000 if _is_coding_result else 1000
                                 combined_results = "\n\n---\n\n".join(r[:_per_limit] for r in found_results_text) if found_results_text else ""
-                                # The same for a person, cut after the notes for the model are
-                                # out: the limit would cut one open.
+                                # The same for a person. A cut text has only one version, so
+                                # the person's is asked for first.
                                 person_results = "\n\n---\n\n".join(
-                                    person_text(r)[:_per_limit] for r in found_results_text)
+                                    own_links_as_labels(person_text(r))[:_per_limit]
+                                    for r in found_results_text)
 
                                 if any_needs_retry and getattr(agent, "_pending_user_question", None):
                                     # Ask-first invariant (incident 2026-07-13): the agent asked the user a

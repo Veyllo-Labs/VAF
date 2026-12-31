@@ -13,9 +13,9 @@ import json
 import time
 import requests
 
+from vaf.core.helper_answer import helper_answer
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.progress import StatePublisher, resolve_ui_session_id
-from vaf.core.terminal_text import NOTE_CLOSE, NOTE_OPEN, for_model
 from vaf.core.text_match import compile_de
 import sys
 import subprocess
@@ -835,14 +835,16 @@ Remove duplicates and ensure smooth flow.
         # tasks were each "answered" with canned Documents statistics (the fs-map
         # fast path hijacked them), which fueled the caller's escalating retries.
         # Refuse honestly and deterministically instead - and never phrase it like
-        # a transient error, or the caller retries.
+        # a transient error, or the caller retries. "Error:" is how every lane reads
+        # that the work was not done (a workflow step, an automation's report).
         if _is_destruction_request(task):
-            return (
-                "I cannot delete files or folders: the librarian agent has no delete "
+            return helper_answer(
+                "Error: I cannot delete files or folders: the librarian agent has no delete "
                 "capability at all (it reads, lists, finds and analyzes; the sandbox "
-                "cannot modify host files). Nothing was deleted. If something must be "
-                "removed, the main agent has to do it itself with explicit user "
-                "confirmation - do not re-delegate deletion to this agent."
+                "cannot modify host files). Nothing was deleted.",
+                (" If something must be "
+                 "removed, the main agent has to do it itself with explicit user "
+                 "confirmation - do not re-delegate deletion to this agent.", ""),
             )
 
         # ─────────────────────────────────────────────────────────────────────
@@ -1128,7 +1130,7 @@ Remove duplicates and ensure smooth flow.
                         return f"[ERROR] {res_dst}"
                     if not Path(res_src).exists():
                         return (
-                            f"The file you want to rename does not exist:\n`{res_src}`\n\n"
+                            f"Error: The file you want to rename does not exist:\n`{res_src}`\n\n"
                             f"It may have been moved, deleted, or is in a different folder (e.g. user Downloads vs. project folder)."
                         )
                     # Say what is about to happen BEFORE doing it. The pipeline answers a
@@ -1156,7 +1158,7 @@ Remove duplicates and ensure smooth flow.
                         return f"[ERROR] {res_dst}"
                     if not Path(res_src).exists():
                         return (
-                            f"The file you want to rename does not exist:\n`{res_src}`\n\n"
+                            f"Error: The file you want to rename does not exist:\n`{res_src}`\n\n"
                             f"It may have been moved, deleted, or is in a different folder (e.g. user Downloads vs. project folder)."
                         )
                     # Say what is about to happen BEFORE doing it. The pipeline answers a
@@ -1659,30 +1661,26 @@ Remove duplicates and ensure smooth flow.
                         nearby = f"\nFiles in {parent}:\n" + "\n".join(f"  - {e}" for e in entries)
             except Exception:
                 pass
-            return (
-                f"[LIBRARIAN_ERROR type=file_not_found]\n"
-                f"Path: {file_path}\n"
-                f"This file does not exist.\n"
-                f"Home: {self.home}\n"
-                f"{nearby}\n"
-                + for_model(
-                    "Suggestions for Main Agent:\n"
-                    f"- Verify the exact filename and extension\n"
-                    f"- The path may contain spaces, pass it in quotes\n"
-                    f"- Use librarian_agent(task='list files in {parent}') to see what is there\n"
-                    f"- On Windows paths use backslash: C:\\Users\\...\\file.txt"
-                )
+            return helper_answer(
+                ("[LIBRARIAN_ERROR type=file_not_found]\n",
+                 "Error: This file does not exist.\n"),
+                f"Path: {file_path}\n",
+                (f"Home: {self.home}\n", ""),
+                nearby,
+                ("\nSuggestions for Main Agent:\n"
+                 "- Verify the exact filename and extension\n"
+                 "- The path may contain spaces, pass it in quotes\n"
+                 f"- Use librarian_agent(task='list files in {parent}') to see what is there\n"
+                 "- On Windows paths use backslash: C:\\Users\\...\\file.txt", ""),
             )
 
         if not entry.is_file:
-            return (
-                f"[LIBRARIAN_ERROR type=not_a_file]\n"
+            return helper_answer(
+                ("[LIBRARIAN_ERROR type=not_a_file]\n", "Error: This file cannot be read.\n"),
                 f"Path: {file_path}\n"
-                f"This path exists but is a directory, not a file.\n"
-                + for_model(
-                    "Suggestions for Main Agent:\n"
-                    f"- Use librarian_agent(task='list files in {file_path}') to list its contents"
-                )
+                "This path exists but is a directory, not a file.",
+                ("\nSuggestions for Main Agent:\n"
+                 f"- Use librarian_agent(task='list files in {file_path}') to list its contents", ""),
             )
         
         try:
@@ -1863,28 +1861,26 @@ Remove duplicates and ensure smooth flow.
         except PathEscape as e:
             return f"[ERROR] {e}"
         except PermissionError:
-            return (
-                f"[LIBRARIAN_ERROR type=permission_denied]\n"
+            return helper_answer(
+                ("[LIBRARIAN_ERROR type=permission_denied]\n",
+                 "Error: This file cannot be read.\n"),
                 f"Path: {file_path}\n"
-                f"The file exists but cannot be read (permission denied).\n"
-                + for_model(
-                    "Suggestions for Main Agent:\n"
-                    f"- This file is protected by the OS and cannot be opened\n"
-                    f"- Try a different file or ask the user to check permissions"
-                )
+                "The file exists but cannot be read (permission denied).",
+                ("\nSuggestions for Main Agent:\n"
+                 "- This file is protected by the OS and cannot be opened\n"
+                 "- Try a different file or ask the user to check permissions", ""),
             )
         except Exception as e:
             error_type = type(e).__name__
-            return (
-                f"[LIBRARIAN_ERROR type=read_failed error={error_type}]\n"
-                f"Path: {file_path}\n"
-                f"Error: {e}\n"
-                + for_model(
-                    "Suggestions for Main Agent:\n"
-                    f"- The file format may not be supported or the file may be corrupted\n"
-                    f"- Supported formats: PDF, DOCX, XLSX, PPTX, TXT, MD, JSON, XML, CSV and most text files\n"
-                    f"- Try: librarian_agent(task='list files in {file_path.parent}') to verify the file exists"
-                )
+            return helper_answer(
+                (f"[LIBRARIAN_ERROR type=read_failed error={error_type}]\n"
+                 f"Path: {file_path}\n"
+                 f"Error: {e}",
+                 f"Error: {e}\nPath: {file_path}"),
+                ("\nSuggestions for Main Agent:\n"
+                 "- The file format may not be supported or the file may be corrupted\n"
+                 "- Supported formats: PDF, DOCX, XLSX, PPTX, TXT, MD, JSON, XML, CSV and most text files\n"
+                 f"- Try: librarian_agent(task='list files in {file_path.parent}') to verify the file exists", ""),
             )
 
     def _read_file_chunked(self, entry, ext: str) -> str:
@@ -2308,7 +2304,7 @@ Remove duplicates and ensure smooth flow.
             )
 
         # Build helpful error message
-        error_report = f"""[ERROR] **Librarian Agent Error Report**
+        report = f"""[ERROR] **Librarian Agent Error Report**
 
 **Status Code:** {status_code}
 **Error Type:** {error_type or 'Unknown'}
@@ -2318,8 +2314,8 @@ Remove duplicates and ensure smooth flow.
 
 **What went wrong:**
 {chr(10).join(suggestions) if suggestions else "- Unable to determine specific issue"}
-
-{NOTE_OPEN}
+"""
+        advice = f"""
 **Available Tools:**
 {chr(10).join([f"- {t.name}: {t.description[:60]}..." for t in self.tools.values()])}
 
@@ -2333,31 +2329,34 @@ Remove duplicates and ensure smooth flow.
 **Context:**
 - Home directory: {self.home}
 - Available folder aliases: {', '.join(list(self.folder_aliases.keys())[:5])}...
-{NOTE_CLOSE}
 """
-        return error_report
+        return helper_answer(report, (advice, ""))
     
     def _format_connection_error(self, error: str, task: str) -> str:
         """Format connection error with helpful context."""
-        return f"""[ERROR] **Librarian Agent Connection Error**
+        report = f"""[ERROR] **Librarian Agent Connection Error**
 
 **Error:** {error}
 
 **Original Task:** "{task}"
 
 **What happened:**
-- Could not connect to the LLM server (http://127.0.0.1:8080)
-- The server might be down or not responding
-
-{NOTE_OPEN}
+- Could not connect to the LLM server"""
+        # The address is the local engine's; a person cannot do anything with it.
+        advice = """
 **Suggestions for Main Agent:**
 1. **Check server status** - Verify the LLM server is running
 2. **Try again later** - The server might be temporarily unavailable
 3. **Use alternative approach** - Consider using direct file operations if possible
-{NOTE_CLOSE}
 
-**Note:** The librarian agent needs the LLM server to process complex queries.
 """
+        return helper_answer(
+            report,
+            (" (http://127.0.0.1:8080)", ""),
+            "\n- The server might be down or not responding\n",
+            (advice, "\n"),
+            "**Note:** The librarian agent needs the LLM server to process complex queries.\n",
+        )
     
     # ═══════════════════════════════════════════════════════════════════════════
     # LLM EXECUTION (Slow Path - for complex queries)

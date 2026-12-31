@@ -38,6 +38,7 @@ from typing import Any
 
 from vaf.core.channels import (CHAT_CHANNELS, CHAT_SESSION_PREFIXES, HOLDER_DEVICE_CHANNELS,
                                HOLDER_DEVICE_SESSION_PREFIXES)
+from vaf.core.helper_answer import HelperAnswer
 from vaf.core.nesting import nesting_depth
 
 
@@ -2260,9 +2261,13 @@ class ToolCaller:
         text = str(result)
         if len(text) <= limit:
             return result
-        return clip_middle(text, limit, marker=(
+        clipped = clip_middle(text, limit, marker=(
             "... [Output Truncated. Total length: {total} chars; {left_out} chars in the "
             "middle are left out, the end follows. Use specific filters or read sub-parts.]"))
+        # The limit is the model's; a helper's version for a person goes on beside it.
+        if isinstance(result, HelperAnswer):
+            return HelperAnswer(clipped, result.person)
+        return clipped
 
 
 def arguments_as_dict(args: Any) -> dict | None:

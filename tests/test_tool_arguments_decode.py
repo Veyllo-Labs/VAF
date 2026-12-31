@@ -709,7 +709,7 @@ def test_a_stop_in_the_batch_leaves_through_the_common_end():
     built = [i for i, s in enumerate(tree.body) if _assigns(s, "task_status")]
     assert built and built[0] < tree.body.index(outcome), "task_status is built inside a branch"
     for answer in led:
-        assert "{task_status}" in answer, answer[-300:]
+        assert ", task_status, " in answer, answer[-300:]
 
     # A stopped run is never reported as complete, open tasks or not.
     partial = [n for n in ast.walk(outcome) if isinstance(n, ast.If)
@@ -722,6 +722,16 @@ def test_a_stop_in_the_batch_leaves_through_the_common_end():
                     and n.lineno > main.end_lineno and "skip_template" in ast.unparse(n.test)
                     and any(isinstance(r, ast.Return) for r in ast.walk(n))]
     assert content_only == ["skip_template and (not _loop_stop_report)"], content_only
+
+
+def test_a_stopped_outcome_leads_both_versions():
+    """MUTATION: keep the model's text for the person."""
+    from vaf.core.helper_answer import helper_answer, person_text
+    from vaf.tools.coder import _stopped_outcome
+    out = _stopped_outcome("### \u274c Stopped", helper_answer(
+        ("[VAF_CODING_AGENT_STATUS: PARTIAL]\n\n", ""), "Built.", (" call7q()", "")))
+    assert out == "### \u274c Stopped\n\nBuilt. call7q()"
+    assert person_text(out) == "### \u274c Stopped\n\nBuilt."
 
 
 def test_a_stopped_outcome_leads_with_the_stop_and_still_reads_as_failed():

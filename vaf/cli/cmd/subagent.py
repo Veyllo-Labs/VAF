@@ -35,6 +35,7 @@ app = typer.Typer()
 # --no-auto-close. Single implementation, shared with the workflow runner.
 from vaf.cli.autoclose import AUTO_CLOSE_DELAY, finish_terminal  # noqa: F401
 from vaf import terminal_text
+from vaf.core.helper_answer import person_text
 
 
 def _safe_print(*args, **kwargs):
@@ -249,7 +250,7 @@ def run_subagent(
             if resume:
                 kwargs["resume"] = True
             result = tool.run(**kwargs)
-            _safe_print(result)
+            _safe_print(person_text(result))
             
         elif agent_type == "librarian_agent":
             from vaf.tools.librarian import LibrarianTool
@@ -258,7 +259,7 @@ def run_subagent(
             # with or without a chat.
             with agent_panels.librarian_window():
                 result = tool.run(task=task)
-            _safe_print(result)
+            _safe_print(person_text(result))
             
         elif agent_type == "research_agent":
             from vaf.tools.research_agent import ResearchAgentTool
@@ -275,7 +276,7 @@ def run_subagent(
             
             _safe_print()
             _safe_print("="*70)
-            _safe_print(result)
+            _safe_print(person_text(result))
             _safe_print("="*70)
         
         elif agent_type == "document_agent":
@@ -285,7 +286,7 @@ def run_subagent(
 
             _safe_print()
             _safe_print("="*70)
-            _safe_print(result)
+            _safe_print(person_text(result))
             _safe_print("="*70)
 
         elif agent_type == "browser_agent":
@@ -295,7 +296,7 @@ def run_subagent(
             # executes browser-use in-process here (no re-spawn) and streams its live frames
             # via the web interface; the final result is written to IPC by complete_task below.
             result = tool.run(task=task)
-            _safe_print(result)
+            _safe_print(person_text(result))
 
         elif agent_type == "learn_agent":
             # Batched document learning. The task is the machine-readable job
@@ -305,7 +306,7 @@ def run_subagent(
             # below delivers the result exactly once via the runner drain.
             from vaf.tools.learn_job import run_learn_job
             result = run_learn_job(task)
-            _safe_print(result)
+            _safe_print(person_text(result))
 
         else:
             try:

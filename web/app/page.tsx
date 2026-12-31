@@ -31,6 +31,7 @@ import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
+import { refusalText as apiRefusalText } from '@/lib/apiRefusal';
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
@@ -3776,6 +3777,22 @@ function VAFDashboardContent() {
     } | null>(null);
     const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false);
     const [workspaceUploading, setWorkspaceUploading] = useState(false);
+    // What the last upload or rename could not do, one line per refusal. The strip under the
+    // window's header shows it. A delete says it in its own dialog, a new folder in its draft tile.
+    const [workspaceNotice, setWorkspaceNotice] = useState<string[]>([]);
+    // An answer can outlive the window it was asked from; read when it arrives, not when it was sent.
+    const isWorkspaceModalOpenRef = useRef(false);
+    useEffect(() => { isWorkspaceModalOpenRef.current = isWorkspaceModalOpen; }, [isWorkspaceModalOpen]);
+    /** The lines a person sees of a list of refusals: the first three, then how many more. */
+    const workspaceNoticeLines = useCallback((lines: string[]) => lines.length > 3
+        ? [...lines.slice(0, 3), tMain('workspaceMoreFailed', { count: lines.length - 3 })]
+        : lines, [tMain]);
+    const showWorkspaceRefusals = useCallback((lines: string[]) => {
+        if (!lines.length) return;
+        if (isWorkspaceModalOpenRef.current) { setWorkspaceNotice(prev => [...prev, ...lines]); return; }
+        setDownloadToast({ show: true, message: workspaceNoticeLines(lines).join(' '), success: false });
+        setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 8000);
+    }, [workspaceNoticeLines]);
     const workspaceFileInputRef = useRef<HTMLInputElement>(null);
     // Central Data Explorer: 'index' lists ALL of this user's workspaces (live + orphaned); 'folder' is the
     // per-chat view. Default 'folder' so opening from a chat keeps today's behavior.
@@ -3838,6 +3855,7 @@ function VAFDashboardContent() {
         workspaceSubpathRef.current = '';
         setWorkspaceNewFolder(null);
         setWorkspaceMenu(null);
+        setWorkspaceNotice([]);
         if (currentSessionId) refreshWorkspace(currentSessionId, '');
     }, [currentSessionId, refreshWorkspace]);
 
@@ -3849,17 +3867,29 @@ function VAFDashboardContent() {
         // navigation or a close, and re-reading the ref mid-flight sent the rest
         // of the batch wherever the window had moved to (the root, after a close).
         const wsSubpath = workspaceSubpathRef.current;
+        const maxFiles = 10;
+        const maxMb = 25;
+        const refused: string[] = [];
+        setWorkspaceNotice([]);
         setWorkspaceUploading(true);
-        try {
-            for (const file of files.slice(0, 10)) {
-                if (file.size > 25 * 1024 * 1024) continue;
+        for (const [index, file] of files.entries()) {
+            if (index >= maxFiles) {
+                refused.push(`${file.name}: ${tMain('workspaceUploadTooMany', { limit: maxFiles })}`);
+                continue;
+            }
+            if (file.size > maxMb * 1024 * 1024) {
+                refused.push(`${file.name}: ${tMain('workspaceUploadTooLarge', { limit: maxMb })}`);
+                continue;
+            }
+            // Per file, so one that cannot be read or sent does not take the rest with it.
+            try {
                 const base64 = await new Promise<string>((resolve, reject) => {
                     const reader = new FileReader();
                     reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
                     reader.onerror = reject;
                     reader.readAsDataURL(file);
                 });
-                await fetch(`${getApiBase()}/api/session/workspace/upload`, {
+                const res = await fetch(`${getApiBase()}/api/session/workspace/upload`, {
                     method: 'POST', credentials: 'include',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -3869,11 +3899,16 @@ function VAFDashboardContent() {
                         subpath: wsSubpath,
                     }),
                 });
+                const reason = apiRefusalText(res.ok, await res.json().catch(() => null), tMain('workspaceUploadFailed'));
+                if (reason) refused.push(`${file.name}: ${reason}`);
+            } catch {
+                refused.push(`${file.name}: ${tMain('workspaceUploadFailed')}`);
             }
-            await refreshWorkspace();
-        } catch { /* upload failed - list stays unchanged */ }
-        finally { setWorkspaceUploading(false); }
-    }, [currentSessionId, workspaceInfo?.path, refreshWorkspace]);
+        }
+        setWorkspaceUploading(false);
+        showWorkspaceRefusals(refused);
+        await refreshWorkspace();
+    }, [currentSessionId, workspaceInfo?.path, refreshWorkspace, showWorkspaceRefusals, tMain]);
     const [workspaceDragOver, setWorkspaceDragOver] = useState(false);
 
     // Right-click context menu + "New folder" draft tile for the folder view.
@@ -3918,12 +3953,9 @@ function VAFDashboardContent() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ sessionId: wsSid, subpath: workspaceSubpathRef.current, name }),
             });
-            if (!res.ok) {
-                let detail: unknown = null;
-                try { detail = (await res.json())?.detail; } catch { /* body not JSON */ }
-                setWorkspaceNewFolder(prev => prev
-                    ? { ...prev, error: typeof detail === 'string' ? detail : 'Could not create the folder' }
-                    : prev);
+            const reason = apiRefusalText(res.ok, await res.json().catch(() => null), tMain('workspaceCreateFailed'));
+            if (reason) {
+                setWorkspaceNewFolder(prev => prev ? { ...prev, error: reason } : prev);
                 return;
             }
             setWorkspaceNewFolder(null);
@@ -3931,9 +3963,9 @@ function VAFDashboardContent() {
             // stays correct even if the person navigated while the create ran.
             await refreshWorkspace();
         } catch {
-            setWorkspaceNewFolder(prev => prev ? { ...prev, error: 'Could not create the folder' } : prev);
+            setWorkspaceNewFolder(prev => prev ? { ...prev, error: tMain('workspaceCreateFailed') } : prev);
         }
-    }, [workspaceNewFolder, currentSessionId, refreshWorkspace]);
+    }, [workspaceNewFolder, currentSessionId, refreshWorkspace, tMain]);
 
     // Explorer-style navigation: history stack for the Back button, Up = parent folder
     const [workspaceNavHist, setWorkspaceNavHist] = useState<string[]>([]);
@@ -3943,12 +3975,14 @@ function VAFDashboardContent() {
         // create to a folder the person can no longer see.
         setWorkspaceNewFolder(null);
         setWorkspaceMenu(null);
+        setWorkspaceNotice([]);
         setWorkspaceNavHist(prev => [...prev, workspaceSubpathRef.current]);
         refreshWorkspace(undefined, sub);
     }, [refreshWorkspace]);
     const workspaceGoBack = useCallback(() => {
         setWorkspaceNewFolder(null);
         setWorkspaceMenu(null);
+        setWorkspaceNotice([]);
         setWorkspaceNavHist(prev => {
             if (prev.length === 0) return prev;
             const next = [...prev];
@@ -4011,53 +4045,57 @@ function VAFDashboardContent() {
         // pressed, so the folder would have been made where the name was never typed.
         setWorkspaceNewFolder(null);
         setWorkspaceMenu(null);
+        setWorkspaceNotice([]);
         refreshWorkspace(sid, '');
     }, [refreshWorkspace]);
     const renameWorkspace = useCallback(async (sid: string, current: string) => {
         const label = window.prompt('Workspace name', current || '');
         if (label == null) return;
+        setWorkspaceNotice([]);
+        let reason: string | null = tMain('workspaceRenameFailed');
         try {
-            await fetch(`${getApiBase()}/api/workspaces/rename`, {
+            const res = await fetch(`${getApiBase()}/api/workspaces/rename`, {
                 method: 'POST', credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ sessionId: sid, label: label.trim() }),
             });
-            await refreshAllWorkspaces();
-        } catch { /* keep current */ }
-    }, [refreshAllWorkspaces]);
-    // Delete with confirmation dialog (target held in state while the dialog is open)
-    const [workspaceDeleteTarget, setWorkspaceDeleteTarget] = useState<{ name: string; isDir: boolean; items?: number; kind?: 'workspace'; sessionId?: string } | null>(null);
+            reason = apiRefusalText(res.ok, await res.json().catch(() => null), reason);
+        } catch { /* no answer: the fallback above says so */ }
+        if (reason) showWorkspaceRefusals([`${current || sid}: ${reason}`]);
+        else await refreshAllWorkspaces();
+    }, [refreshAllWorkspaces, showWorkspaceRefusals, tMain]);
+    // Delete with confirmation dialog (target held in state while the dialog is open,
+    // and with it why the last attempt was refused, so another target never shows that reason)
+    const [workspaceDeleteTarget, setWorkspaceDeleteTarget] = useState<{ name: string; isDir: boolean; items?: number; kind?: 'workspace'; sessionId?: string; error?: string } | null>(null);
     const [workspaceDeleting, setWorkspaceDeleting] = useState(false);
     const deleteWorkspaceEntry = useCallback(async () => {
         if (!workspaceDeleteTarget) return;
+        const target = { ...workspaceDeleteTarget, error: undefined };
+        // The central index deletes a WHOLE workspace folder (orphans + manual cleanup).
+        const whole = target.kind === 'workspace' && !!target.sessionId;
+        const wsSid = whole ? target.sessionId : (viewedWorkspaceSidRef.current ?? currentSessionId);
+        if (!wsSid) { setWorkspaceDeleteTarget(null); return; }
+        setWorkspaceDeleteTarget(target);
         setWorkspaceDeleting(true);
+        let reason: string | null = tMain('workspaceDeleteFailed');
         try {
-            if (workspaceDeleteTarget.kind === 'workspace' && workspaceDeleteTarget.sessionId) {
-                // Delete a WHOLE workspace folder from the central index (orphans + manual cleanup).
-                await fetch(`${getApiBase()}/api/workspaces/delete`, {
-                    method: 'POST', credentials: 'include',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sessionId: workspaceDeleteTarget.sessionId }),
-                });
-                await refreshAllWorkspaces();
-            } else if (viewedWorkspaceSidRef.current ?? currentSessionId) {
-                await fetch(`${getApiBase()}/api/session/workspace/delete`, {
-                    method: 'POST', credentials: 'include',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        sessionId: viewedWorkspaceSidRef.current ?? currentSessionId,
-                        name: workspaceDeleteTarget.name,
-                        subpath: workspaceSubpathRef.current,
-                    }),
-                });
-                await refreshWorkspace();
-            }
-        } catch { /* delete failed - list stays unchanged */ }
-        finally {
-            setWorkspaceDeleting(false);
-            setWorkspaceDeleteTarget(null);
-        }
-    }, [currentSessionId, workspaceDeleteTarget, refreshWorkspace, refreshAllWorkspaces]);
+            const res = await fetch(`${getApiBase()}${whole ? '/api/workspaces/delete' : '/api/session/workspace/delete'}`, {
+                method: 'POST', credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(whole
+                    ? { sessionId: wsSid }
+                    : { sessionId: wsSid, name: target.name, subpath: workspaceSubpathRef.current }),
+            });
+            reason = apiRefusalText(res.ok, await res.json().catch(() => null), reason);
+        } catch { /* no answer: the fallback above says so */ }
+        setWorkspaceDeleting(false);
+        // The dialog closes only on what really was deleted; a refusal stands in it.
+        if (!reason) setWorkspaceDeleteTarget(null);
+        else if (isWorkspaceModalOpenRef.current) setWorkspaceDeleteTarget({ ...target, error: reason });
+        else showWorkspaceRefusals([`${target.name}: ${reason}`]);
+        // Also after a refusal: a folder may be gone in part, or have been gone already.
+        await (whole ? refreshAllWorkspaces() : refreshWorkspace());
+    }, [currentSessionId, workspaceDeleteTarget, refreshWorkspace, refreshAllWorkspaces, showWorkspaceRefusals, tMain]);
     // ONE way out of the explorer: the X, Escape, and the four places that close
     // it to show a file. Closing kept every piece of state it had, and the chip
     // that reopens it refreshes without naming a session, so the next opening
@@ -4076,6 +4114,7 @@ function VAFDashboardContent() {
         setWorkspaceMenu(null);
         setWorkspaceNewFolder(null);
         setWorkspaceDeleteTarget(null);
+        setWorkspaceNotice([]);
         setWorkspaceDragOver(false);
         workspaceSubpathRef.current = '';
         viewedWorkspaceSidRef.current = null;
@@ -13225,6 +13264,23 @@ function VAFDashboardContent() {
                             </div>
                         </div>
 
+                        {/* What an upload or a rename could not do, in both views */}
+                        {workspaceNotice.length > 0 && (
+                            <div role="alert" className="flex shrink-0 items-start gap-2 border-b border-red-200 bg-red-50 px-8 py-2.5 text-xs leading-relaxed text-red-800 max-md:px-4">
+                                <div className="min-w-0 flex-1 space-y-0.5 break-words">
+                                    {workspaceNoticeLines(workspaceNotice).map((line, i) => <p key={i}>{line}</p>)}
+                                </div>
+                                <button
+                                    onClick={() => setWorkspaceNotice([])}
+                                    className="touch-target flex shrink-0 items-center justify-center rounded p-1 text-red-700 hover:bg-red-100"
+                                    aria-label={tCommon('close')}
+                                    title={tCommon('close')}
+                                >
+                                    <X size={14} />
+                                </button>
+                            </div>
+                        )}
+
                         {/* Explorer toolbar: Back / Up / address bar / refresh / upload (folder view only) */}
                         {workspaceView === 'folder' && workspaceInfo?.path && (
                         <div className="shrink-0 flex items-center gap-2 border-b border-gray-100 bg-white px-6 py-2.5">
@@ -13235,6 +13291,7 @@ function VAFDashboardContent() {
                                         // draft row and the menu belong to the folder behind it.
                                         setWorkspaceNewFolder(null);
                                         setWorkspaceMenu(null);
+                                        setWorkspaceNotice([]);
                                         setWorkspaceView('index');
                                         refreshAllWorkspaces();
                                     }
@@ -13570,6 +13627,11 @@ function VAFDashboardContent() {
                                             </p>
                                         </div>
                                     </div>
+                                    {workspaceDeleteTarget.error && (
+                                        <p role="alert" className="mt-3 break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-800">
+                                            {workspaceDeleteTarget.error}
+                                        </p>
+                                    )}
                                     <div className="mt-4 flex justify-end gap-2">
                                         <button
                                             onClick={() => setWorkspaceDeleteTarget(null)}

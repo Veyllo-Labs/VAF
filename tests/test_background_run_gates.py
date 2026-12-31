@@ -138,17 +138,3 @@ def test_the_note_goes_to_the_caller_not_the_running_background_scope(monkeypatc
         f"the note landed in {seen}, which is the scope of whichever background run "
         "was in flight rather than the caller's"
     )
-
-
-# ── the flag that outlived every run ─────────────────────────────────────────
-
-def test_the_automation_flag_is_restored_not_left_behind() -> None:
-    """It was set unconditionally and never put back, so after the first automation
-    the process stopped prompting a human for the rest of its life - while the
-    comment at the cleanup already claimed the prior value was kept."""
-    from pathlib import Path
-
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core"
-           / "automation.py").read_text(encoding="utf-8")
-    assert "_prior_noninteractive = os.environ.get(\"VAF_NONINTERACTIVE\")" in src
-    assert "os.environ[\"VAF_NONINTERACTIVE\"] = _prior_noninteractive" in src

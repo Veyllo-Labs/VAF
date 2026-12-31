@@ -1058,6 +1058,38 @@ def test_outcome_is_decided_once():
     assert returns == [], "the workflow lane returns before the common tail again"
 
 
+# ── a run says nothing about the process ─────────────────────────────────────
+
+@pytest.mark.parametrize("before", [None, "0"])
+@pytest.mark.parametrize("lane", ["prompt", "workflow"])
+def test_a_run_leaves_the_process_free_to_ask(env, lane, before):
+    """A chat in the same process still asks its person while an automation runs; the run's own
+    agent and tools know from its declaration that nobody is there. MUTATION: set
+    `VAF_NONINTERACTIVE` in `run_task`, restored afterwards or not."""
+    name, seen = "VAF_NONINTERACTIVE", []
+    env.monkeypatch.delenv(name, raising=False)
+    if before is not None:
+        env.monkeypatch.setenv(name, before)
+
+    def look():
+        from vaf.core.subagent_ipc import in_automation_run
+        seen.append((os.environ.get(name), in_automation_run()))
+
+    if lane == "prompt":
+        _prompt_agent(env, returns="Fertig.", turn=ANSWERED_TWICE, during=look)
+        manager, task = _task(env)
+    else:
+        import vaf.workflows.engine as engine_mod
+        _workflow(env, success=True, final_output="done")
+        real = engine_mod.WorkflowEngine.execute
+        env.monkeypatch.setattr(engine_mod.WorkflowEngine, "execute",
+                                lambda self, *a, **k: (look(), real(self, *a, **k))[1])
+        manager, task = _task(env, workflow_steps=STEPS)
+    manager.run_task(task, new_terminal=False)
+    assert seen == [(before, True)]
+    assert os.environ.get(name) == before
+
+
 # ── the outcome itself ───────────────────────────────────────────────────────
 
 def test_run_outcome_coerces_at_the_boundary():

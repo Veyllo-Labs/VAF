@@ -2954,23 +2954,11 @@ vaf automation restore <id>  # Bring back from the trash
             # ... (Rest of the method logic) ...
 
             # The run declares itself in its own context: its calls, the workers that copy the
-            # context and the sub-agents it starts are the automation's (silent, the pro model,
-            # no workflow matching), and a chat turn or another automation running at the same
+            # context and the sub-agents it starts are the automation's (silent, nobody to ask,
+            # the pro model, no workflow matching), and a chat turn or another automation running at the same
             # time is not touched.
             set_current_background_run(BackgroundRun(kind="automation"))
 
-            # Set the environment variable for non-interactive automation mode
-            # This prevents user prompts during automation execution.
-            # It is process-global, so the PRIOR value is remembered and put back in the
-            # cleanup below. Without that, VAF_NONINTERACTIVE stayed set for the life of the
-            # process after the first automation, and a live chat turn - which reads it at
-            # agent.py:6330 and :6464, not only at construction - stopped asking the human
-            # it was waiting for. The comment there already said "keep it if it was set
-            # before"; nothing recorded what "before" was.
-            import os
-            _prior_noninteractive = os.environ.get("VAF_NONINTERACTIVE")
-            os.environ["VAF_NONINTERACTIVE"] = "1"
-            
             # If workflow_steps exist, use workflow engine (n8n-like)
             if task.workflow_steps and len(task.workflow_steps) > 0:
                 from vaf.workflows.engine import WorkflowEngine, WorkflowStep
@@ -3583,18 +3571,6 @@ vaf automation restore <id>  # Bring back from the trash
             # The run ends here for this context too: the delivery below is not its work.
             set_current_background_run(_prior_run)
 
-            # Clean up the environment variable: put back exactly what was there.
-            # NAMED BOUNDARY on the shape: two automations running at once still share the
-            # process-global VAF_NONINTERACTIVE, so a save/restore pair can interleave. Closing
-            # that means deciding per run whether VAF may ask a person, which is a change of
-            # its own; this one stops the permanent leak, which is the part that outlives
-            # every run and silently disarms a human's confirmation prompt.
-            import os
-            if _prior_noninteractive is None:
-                os.environ.pop("VAF_NONINTERACTIVE", None)
-            else:
-                os.environ["VAF_NONINTERACTIVE"] = _prior_noninteractive
-        
         if is_revoked(task.user_scope_id):
             return _revoked_run_note(task)
         if outcome is None:

@@ -105,6 +105,24 @@ class Checkout:
         return list(self.venv.iterdir())
 
 
+class _OsNamed:
+    """`os` with another name, and nothing else of it."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, attribute):
+        return getattr(os, attribute)
+
+
+@pytest.fixture(params=["posix", "nt"])
+def typed_vaf(request, monkeypatch):
+    """VAF's own command as a person types it in its folder. Under the name of either system: a
+    test that writes down one of them fails on the other system alone."""
+    monkeypatch.setattr(uc, "os", _OsNamed(request.param))
+    return r".\run_vaf.bat" if request.param == "nt" else "vaf"
+
+
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     c = Checkout(tmp_path, monkeypatch)

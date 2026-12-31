@@ -241,7 +241,7 @@ Start VAF - two ways:
 - **Easiest:** double-click the **VAF Agent** shortcut on your Desktop or in the Start Menu.
 - **From a terminal:** open the VAF folder in PowerShell and run `.\run_vaf.bat tray`.
 
-On macOS/Linux the terminal command is `vaf tray`; Windows doesn't add `vaf` to your PATH, so the equivalent is `.\run_vaf.bat tray` (use `.\run_vaf.bat start` to run it in the background instead). It works regardless of PowerShell's script policy. The web UI was already built during install, so the first launch is fast. VAF shows its dashboard (a desktop app window, or in your browser) at `http://localhost:8001` - continue with [First-run setup](#first-run-setup-all-platforms). The tray icon may be hidden under the **^** (up-arrow) near the clock.
+The terminal command is `vaf tray`, and the installer puts `vaf` on your PATH. On Windows only a terminal opened after the installation finds it; in the VAF folder `.\run_vaf.bat tray` does the same in any terminal (use `.\run_vaf.bat start` to run it in the background instead). It works regardless of PowerShell's script policy. The web UI was already built during install, so the first launch is fast. VAF shows its dashboard (a desktop app window, or in your browser) at `http://localhost:8001` - continue with [First-run setup](#first-run-setup-all-platforms). The tray icon may be hidden under the **^** (up-arrow) near the clock.
 
 ### Common Windows problems
 
@@ -250,7 +250,7 @@ On macOS/Linux the terminal command is `vaf tray`; Windows doesn't add `vaf` to 
 - **"Hardware virtualization is DISABLED" / WSL error 0x80370102** - the installer checks this first (no admin needed for the check): Intel VT-x / AMD-V must be enabled in the BIOS/UEFI. Reboot into the firmware setup (Settings > Recovery > Advanced startup > UEFI Firmware Settings, or F2/F10/DEL at boot), enable "Intel Virtualization Technology" or "SVM Mode" (often under Advanced / CPU Configuration), save, and run the installer again. On the full Hyper-V role: not required - VAF only needs the hypervisor platform (WSL2), which also works on Windows Home.
 - **The container engine never starts / "WSL2 is not enabled"** - open an **admin** PowerShell (right-click -> Run as administrator), run `wsl --install`, **reboot**, then run the normal (non-admin) installer again. This is the only step that needs admin and a reboot.
 - **A UAC "Run as Administrator?" pop-up appears mid-install** - expected when the Visual C++ runtime or Rancher Desktop need installing; just click **Yes**.
-- **`vaf` is not recognized** - use the **VAF Agent** shortcut or `run_vaf.bat <command>` (e.g. `run_vaf.bat tray`). The bare `vaf` command needs the venv active (`.\venv\Scripts\Activate.ps1`); if that activation is blocked by the script policy, stick with `run_vaf.bat`, which isn't affected.
+- **`vaf` is not recognized** - open a new terminal: the installer adds `vaf` to your PATH, and a terminal that was open before does not see it. The **VAF Agent** shortcut and `.\run_vaf.bat <command>` in the VAF folder (e.g. `.\run_vaf.bat tray`) always work.
 - **Tray icon doesn't appear** - it's probably hidden; click the **^** up-arrow near the clock to reveal it.
 - **Port 8001 already in use** - find the process with `netstat -ano | findstr :8001`, then `taskkill /F /PID <PID> /T`.
 
@@ -319,7 +319,7 @@ output.
 command exists inside the terminal app as `/repair`, and in the Web UI under
 **Settings -> Advanced -> Update and Repair**.
 
-On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn't found yet. On Windows, use the **VAF Agent** shortcut or `run_vaf.bat <command>` (for example `run_vaf.bat status`); the bare `vaf` command needs the virtual environment active first. In Server mode these same commands wrap the background service.
+On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn't found yet. On Windows it is on your PATH as well, also from a new terminal on; the **VAF Agent** shortcut and `.\run_vaf.bat <command>` in the VAF folder (for example `.\run_vaf.bat status`) work without that. In Server mode these same commands wrap the background service.
 
 > **Running the installer again?** Stop VAF first (`vaf stop`, on Windows `.\run_vaf.bat stop`)
 > and start it afterwards. The installer removes the web interface that was built before; on Linux

@@ -18,7 +18,15 @@ from pathlib import Path
 
 import pytest
 import typer
-from _update_checkout import LOCKS, TOOLS, checkout, files_of, run_git, snapshot  # noqa: F401
+from _update_checkout import (  # noqa: F401
+    LOCKS,
+    TOOLS,
+    checkout,
+    files_of,
+    run_git,
+    snapshot,
+    typed_vaf,
+)
 from test_install_lock import World
 
 import vaf.cli.cmd.update as upd
@@ -399,7 +407,7 @@ def test_packages_that_cannot_be_put_back_name_the_command(checkout, monkeypatch
     assert any(commands in m for m in checkout.said)
 
 
-def test_what_needs_powershell_is_said_below_the_commands(checkout, monkeypatch):  # noqa: F811
+def test_what_needs_powershell_is_said_below_the_commands(checkout, monkeypatch, typed_vaf):  # noqa: F811
     """On a line of its own, and only where it is so. MUTATION: drop the note; add it always - red."""
     from vaf.core import python_start
     checkout.release()
@@ -408,7 +416,7 @@ def test_what_needs_powershell_is_said_below_the_commands(checkout, monkeypatch)
         checkout.answers = [(0, []), (1, ["y"]), (5, ["z"])]
         _apply(1)
         lines = checkout.outcome["error"].splitlines()
-        assert lines[lines.index("vaf start") + 1:] == ([python_start.POWERSHELL_NOTE] if needed else [])
+        assert lines[lines.index(f"{typed_vaf} start") + 1:] == ([python_start.POWERSHELL_NOTE] if needed else [])
         assert uc.read_update_result()["by_hand"]["powershell"] is needed
 
 
@@ -508,7 +516,7 @@ def _killed_while_loading(archive, monkeypatch):
 
 
 @pytest.mark.parametrize("ran_again", [False, True])
-def test_an_archive_whose_update_was_killed_can_be_updated(archive, monkeypatch, ran_again):
+def test_an_archive_whose_update_was_killed_can_be_updated(archive, monkeypatch, ran_again, typed_vaf):  # noqa: F811
     """Also one where a run or `--recover` in between left a breadcrumb that names no commit.
     MUTATION: ask only whether there is a repository; take the failed `rev-parse HEAD` as its text;
     let the recovery go back to nothing - red."""
@@ -521,7 +529,7 @@ def test_an_archive_whose_update_was_killed_can_be_updated(archive, monkeypatch,
             upd._recover()
         assert ended.value.exit_code == 1 and files_of(archive.root) == before
         assert archive.outcome["outcome"] == "recover_needed" and archive.breadcrumb.exists()
-        assert archive.outcome["by_hand"]["commands"] == ["vaf update --tag v9.9.9"]
+        assert archive.outcome["by_hand"]["commands"] == [f"{typed_vaf} update --tag v9.9.9"]
     _apply()
     assert archive.events == ["check", "stop", "install", "start"]
     assert run_git(archive.root, "rev-parse", "HEAD") == run_git(archive.remote, "rev-parse", "v9.9.9")
@@ -537,7 +545,7 @@ def _cut_off_in_the_reset(archive):
     uc.write_breadcrumb({"recorded_head": "", "branch": "", "from_version": "1.0.0", "target_tag": "v9.9.9"})
 
 
-def test_an_archive_cut_off_in_the_reset_goes_on(archive, monkeypatch):
+def test_an_archive_cut_off_in_the_reset_goes_on(archive, monkeypatch, typed_vaf):  # noqa: F811
     """Its files are the new version's, and the release after it is out by now: the index is the
     one of the release it had fetched. MUTATION: ask for an empty index; compare with the newest
     release; take "up to date" for done - red."""
@@ -545,7 +553,7 @@ def test_an_archive_cut_off_in_the_reset_goes_on(archive, monkeypatch):
     monkeypatch.setattr(upd, "__version__", "9.9.9")
     _apply(1)
     assert archive.events == [] and archive.outcome["outcome"] == "recover_needed"
-    assert archive.outcome["by_hand"]["commands"] == ["vaf update --tag v9.9.9"]
+    assert archive.outcome["by_hand"]["commands"] == [f"{typed_vaf} update --tag v9.9.9"]
     archive.release("9.9.10")
     _apply(target_tag="v9.9.10")
     assert archive.events == ["check", "stop", "install", "start"]
@@ -690,7 +698,7 @@ def test_a_recovery_of_another_version_is_no_success(archive):
     assert archive.outcome["outcome"] == "rolled_back" and not archive.breadcrumb.exists()
 
 
-def test_an_archive_whose_packages_fail_names_what_finishes_it(archive, monkeypatch):
+def test_an_archive_whose_packages_fail_names_what_finishes_it(archive, monkeypatch, typed_vaf):  # noqa: F811
     """The new files lie there, VAF is stopped, and there is no way back. "Up to date" would leave
     it so. MUTATION: say `vaf update`; clear the breadcrumb; let the recovery record a way back it
     did not go - red."""
@@ -702,45 +710,45 @@ def test_an_archive_whose_packages_fail_names_what_finishes_it(archive, monkeypa
         assert left["outcome"] == "recover_needed" and archive.breadcrumb.exists()
         assert archive.events == ["check", "stop", "install"]
         if not again:
-            assert left["by_hand"]["commands"] == [typed, "vaf update --recover"]
+            assert left["by_hand"]["commands"] == [typed, f"{typed_vaf} update --recover"]
             assert left["by_hand"]["reason"] == "No connection." and left["by_hand"]["solve_first"] is True
             monkeypatch.setattr(upd, "__version__", "9.9.9")
             _apply(1)
-    assert left["by_hand"]["commands"] == ["vaf update --recover"]
+    assert left["by_hand"]["commands"] == [f"{typed_vaf} update --recover"]
     archive.answers = [(5, ["No connection."])]
     with pytest.raises(typer.Exit):
         upd._recover()
-    assert archive.outcome["by_hand"]["commands"] == [typed, "vaf update --recover"]
+    assert archive.outcome["by_hand"]["commands"] == [typed, f"{typed_vaf} update --recover"]
     assert archive.outcome["outcome"] == "recover_needed" and archive.breadcrumb.exists()
     upd._recover()
     assert archive.steps[-1].lock == "# requirements.lock of 9.9.9" and archive.events[-1] == "start"
     assert archive.outcome["outcome"] == "succeeded" and not archive.breadcrumb.exists()
 
 
-def test_an_archive_that_could_not_be_reset_names_the_version(archive, monkeypatch):
+def test_an_archive_that_could_not_be_reset_names_the_version(archive, monkeypatch, typed_vaf):  # noqa: F811
     """A part of its files may be the new version's. MUTATION: say `vaf update` alone - red."""
     real = upd.run_git
     with monkeypatch.context() as m:
         m.setattr(upd, "run_git", lambda args, **kw: (1, "", "disk full") if args[0] == "reset" else real(args, **kw))
         _apply(1)
     assert archive.events == ["check", "stop"] and archive.outcome["outcome"] == "recover_needed"
-    assert archive.outcome["by_hand"]["commands"] == ["vaf update --tag v9.9.9"]
+    assert archive.outcome["by_hand"]["commands"] == [f"{typed_vaf} update --tag v9.9.9"]
     assert "disk full" in archive.outcome["by_hand"]["reason"]
     _apply(target_tag="v9.9.9")
     assert archive.outcome["outcome"] == "succeeded"
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_up_to_date_does_not_hide_a_cut_off_update(checkout, monkeypatch, dry_run):  # noqa: F811
+def test_up_to_date_does_not_hide_a_cut_off_update(checkout, monkeypatch, dry_run, typed_vaf):  # noqa: F811
     """Killed after the checkout: the files are the new version's, the packages are not.
     MUTATION: say "Already up to date" - red."""
     monkeypatch.setattr(upd, "__version__", "9.9.9")
     uc.write_breadcrumb({"recorded_head": "x", "target_tag": "v9.9.9"})
     _apply(1, dry_run=dry_run)
-    assert any("vaf update --recover" in line for line in checkout.said)
+    assert any(f"{typed_vaf} update --recover" in line for line in checkout.said)
     assert not any("up to date" in line for line in checkout.said) and checkout.breadcrumb.exists()
     if not dry_run:
-        assert checkout.outcome["by_hand"]["commands"] == ["vaf update --recover"]
+        assert checkout.outcome["by_hand"]["commands"] == [f"{typed_vaf} update --recover"]
     uc.clear_breadcrumb()
     _apply(0, dry_run=dry_run)
     assert any("Already up to date" in line for line in checkout.said)

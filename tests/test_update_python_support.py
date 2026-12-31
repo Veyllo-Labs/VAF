@@ -11,7 +11,7 @@ import json
 import sys
 import types
 from collections import namedtuple
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 import typer
@@ -232,7 +232,9 @@ def test_the_check_reads_the_tag_the_remote_has_now(installation, monkeypatch):
     assert installation.events == []
 
 
-def test_the_stored_reason_keeps_every_command(installation, monkeypatch):
+@pytest.mark.parametrize("folder", [PurePosixPath("/" + "f" * 900), PureWindowsPath("C:/" + "f" * 900)],
+                         ids=["posix", "windows"])
+def test_the_stored_reason_keeps_every_command(installation, monkeypatch, folder):
     """The outcome file caps the text. The longest list (a git outside PATH in a folder with a
     space, both files of the updater's own) must survive it, whatever the folder is called.
     MUTATION: cut the text - red."""
@@ -242,12 +244,12 @@ def test_the_stored_reason_keeps_every_command(installation, monkeypatch):
     _python(monkeypatch, 3, 14, 10)
     monkeypatch.setattr(upd, "_target_pyproject", lambda *a, **k: _pyproject(">=3.10,<3.14"))
     with pytest.raises(typer.Exit):
-        upd._refuse_unsupported_python(Path("/" + "f" * 900), "v0.1.0a100", "0.1.0a100",
+        upd._refuse_unsupported_python(folder, "v0.1.0a100", "0.1.0a100",
                                        dry_run=False, git_checkout=True,
                                        churn_paths=list(upd._SELF_CHURN_PATHS))
     error = uc.read_update_result()["error"]
     commands = uc.replace_python_commands("v0.1.0a100", restore=upd._SELF_CHURN_PATHS)
-    assert error.endswith("\nVAF folder: /" + "f" * 900 + "\n" + "\n".join(commands))
+    assert error.endswith(f"\nVAF folder: {folder}\n" + "\n".join(commands))
 
 
 def test_a_long_command_stays_one_line_in_a_narrow_terminal(monkeypatch):

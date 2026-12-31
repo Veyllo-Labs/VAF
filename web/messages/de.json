@@ -2291,6 +2291,7 @@
       "noAutomationsDesc": "Lege Zeitpläne an, damit der Agent zu festen Zeiten aktiv wird.",
       "createNew": "Neue anlegen",
       "scheduled": "Geplante Automatisierungen",
+      "foreignRecord": "Ausgeschaltet, weil die Datei dieser Automatisierung ein anderes Konto nennt. Um sie zu übernehmen und einzuschalten, führe im Terminal aus: {command}",
       "frequency": "Wiederholung",
       "time": "Uhrzeit",
       "edit": "Bearbeiten",

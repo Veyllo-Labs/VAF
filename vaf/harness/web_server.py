@@ -519,7 +519,9 @@ def _automation_wire(task) -> Dict[str, Any]:
     """An automation as the browser reads it. ONE projection: it was three hand copies
     (the list, the create reply, the update reply), which is how a field added to one
     of them silently never reached the other two. `schedule` is the rule a person
-    reads; an event-driven task has no `time` and shows this instead."""
+    reads; an event-driven task has no `time` and shows this instead. `foreign_record` says
+    why a task nobody switched off is off: its file names another account. A flag and not
+    `task.off_reason`, whose sentence is English, so every interface can say it in its own."""
     return {
         "id": task.id,
         "name": task.name,
@@ -530,6 +532,7 @@ def _automation_wire(task) -> Dict[str, Any]:
         "weekday": task.weekday,
         "day": task.day,
         "enabled": task.enabled,
+        "foreign_record": bool(task.foreign_record) and not task.enabled,
         "next_run": task.next_run_iso,
         "last_run": task.last_run,
         "schedule": task.schedule_label,

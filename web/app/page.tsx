@@ -3604,7 +3604,7 @@ function VAFDashboardContent() {
     const [skillSavedTick, setSkillSavedTick]           = useState(0);
     const [trustedSources, setTrustedSources] = useState<{ categories: Array<{ id: string; name: string; description: string; sources: Array<{ name: string; url: string; domains: string[]; trust_score: number; is_custom: boolean }> }> }>({ categories: [] });
     const [trustedSourcesError, setTrustedSourcesError] = useState<string | null>(null);
-    const [automations, setAutomations] = useState<Array<{ id: string; name: string; description: string; prompt?: string; frequency: string; time: string; weekday?: string | null; day?: number | null; enabled: boolean; next_run?: string; schedule?: string }>>([]);
+    const [automations, setAutomations] = useState<Array<{ id: string; name: string; description: string; prompt?: string; frequency: string; time: string; weekday?: string | null; day?: number | null; enabled: boolean; foreign_record?: boolean; next_run?: string; schedule?: string }>>([]);
     const [deletingAutomationId, setDeletingAutomationId] = useState<string | null>(null);
     type AutomationNote = { id: string; title?: string | null; content: string; created_at: string };
     type AutomationTodo = { id: string; text: string; created_at: string; due_at?: string | null; done: boolean };

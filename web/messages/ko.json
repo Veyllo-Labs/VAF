@@ -2291,6 +2291,7 @@
       "noAutomationsDesc": "예약을 만들면 정해진 시각에 에이전트가 움직여요.",
       "createNew": "새로 만들기",
       "scheduled": "예약한 자동화",
+      "foreignRecord": "이 자동화의 파일에 다른 계정이 적혀 있어 꺼져 있습니다. 내 계정으로 가져와 켜려면 터미널에서 다음을 실행하세요: {command}",
       "frequency": "주기",
       "time": "시각",
       "edit": "편집",

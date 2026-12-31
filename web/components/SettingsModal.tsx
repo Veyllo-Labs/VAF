@@ -216,7 +216,7 @@ export interface SettingsModalProps {
     onRequestTrustedSources?: () => void;
     onCreateTrustedCategory?: (name: string) => void;
     trustedSourcesError?: string | null;
-    automations?: Array<{ id: string; name: string; description: string; prompt?: string; frequency: string; time: string; weekday?: string | null; day?: number | null; enabled: boolean; schedule?: string }>;
+    automations?: Array<{ id: string; name: string; description: string; prompt?: string; frequency: string; time: string; weekday?: string | null; day?: number | null; enabled: boolean; foreign_record?: boolean; schedule?: string }>;
     currentUser?: { id: string; username: string; role: string };
     onLogout?: () => void;
     apiBase?: string;
@@ -6047,6 +6047,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                                 </div>
                                                             </div>
                                                             <div className="text-sm text-gray-600 mt-1 line-clamp-2">{auto.description}</div>
+                                                            {auto.foreign_record && (
+                                                                <p className="text-xs text-amber-700 dark:text-amber-400 mt-1 break-words">
+                                                                    {tAutomations('foreignRecord', { command: `vaf automation enable ${auto.id}` })}
+                                                                </p>
+                                                            )}
                                                             <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
                                                                 <div className="flex items-center gap-1">
                                                                     <span className="font-medium">{tAutomations('frequency')}:</span>

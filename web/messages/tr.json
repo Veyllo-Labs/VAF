@@ -2291,6 +2291,7 @@
       "noAutomationsDesc": "Ajanın belirli saatlerde çalışması için zamanlamalar oluştur.",
       "createNew": "Yeni oluştur",
       "scheduled": "Zamanlanmış otomasyonlar",
+      "foreignRecord": "Bu otomasyonun dosyasında başka bir hesap yazdığı için kapatıldı. Kendi hesabına alıp açmak için terminalde şunu çalıştır: {command}",
       "frequency": "Tekrar",
       "time": "Saat",
       "edit": "Düzenle",

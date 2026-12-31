@@ -2291,6 +2291,7 @@
       "noAutomationsDesc": "建立定时计划，让智能体在固定时间开始工作。",
       "createNew": "新建",
       "scheduled": "已计划的自动化",
+      "foreignRecord": "已关闭，因为此自动化的文件写的是另一个账户。要将其归为己有并启用，请在终端中运行：{command}",
       "frequency": "频率",
       "time": "时间",
       "edit": "编辑",

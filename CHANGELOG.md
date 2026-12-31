@@ -210,7 +210,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   when it is ready, and a failure with its reason, also when a restart of VAF cut the work off.
 - A running automation no longer stops VAF from asking you for confirmation elsewhere.
 - An automation is switched off when its file names another account, for example after a restored
-  backup. The list says so and how to switch it on.
+  backup. The list in the settings and `vaf automation list` say so and how to switch it on.
 - Results of helpers that finished before a restart are delivered afterwards, for up to seven days.
 - A room message that arrives while the automation it starts is still running is handled right after
   that run.

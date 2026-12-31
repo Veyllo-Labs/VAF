@@ -343,6 +343,21 @@ def test_a_task_that_took_the_place_in_the_trash_is_not_restored(store, monkeypa
     assert not file.exists() and not _path(store, A_ID).exists()
 
 
+def test_the_browser_says_why_a_task_is_off(store):
+    """A root file that names another account. A task the person switched off carries no reason.
+    MUTATIONS: leave the field out; send the flag for a task that is on."""
+    from vaf.harness.web_server import _automation_wire
+    file = _path(store, A_ID)
+    record = json.loads(file.read_text(encoding="utf-8"))
+    (store / "0dd00007.json").write_text(
+        json.dumps(dict(record, id="0dd00007", user_scope_id=TENANT_B)), encoding="utf-8")
+    foreign = AutomationManager().get("0dd00007")
+    assert _automation_wire(foreign)["foreign_record"] is True and not foreign.enabled
+    assert _automation_wire(AutomationManager().update("0dd00007", enabled=True))["foreign_record"] is False
+    off = AutomationManager(user_scope_id=TENANT_A).update(A_ID, enabled=False)
+    assert _automation_wire(off)["foreign_record"] is False
+
+
 def test_the_terminal_lists_and_restores_the_trash(store, monkeypatch):
     """MUTATIONS: print the same sentence whether it is on or off; drop either command; say
     "Deleted" whatever `delete` answered."""

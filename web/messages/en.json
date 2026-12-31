@@ -2291,6 +2291,7 @@
       "noAutomationsDesc": "Create schedules so the agent runs at set times.",
       "createNew": "Create new",
       "scheduled": "Scheduled automations",
+      "foreignRecord": "Switched off because this automation's file names another account. To make it yours and switch it on, run this in a terminal: {command}",
       "frequency": "Frequency",
       "time": "Time",
       "edit": "Edit",

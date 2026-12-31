@@ -743,6 +743,33 @@ def test_an_admins_assignment_acts_on_its_own_lane_too(cfg, bob_turns_admin):
     assert contacts_store.whatsapp_chat_keys(CONTACT, ALICE_SCOPE) == [CONTACT, OTHER_LID]
 
 
+def test_a_pair_assigned_before_becoming_an_admin_is_heard_as_an_admin(cfg, bob_turns_admin):
+    """His own assignment already says it, so on his lane nothing is new; the other accounts have
+    not got it. MUTATION: stop at a pair that is the newest on the own lane - red."""
+    _assign(BOB, lid=CONTACT_LID, phone=CONTACT)
+    bob_turns_admin()
+    assert contacts_store.learn_whatsapp_lid(CONTACT_LID, CONTACT, BOB_SCOPE) is True
+    assert cfg["whatsapp_config"]["lid_to_e164"] == {CONTACT_LID: CONTACT}
+    assert contacts_store.whatsapp_send_jid(CONTACT, ALICE_SCOPE) == CONTACT_LID
+    assert contacts_store.learn_whatsapp_lid(CONTACT_LID, CONTACT, BOB_SCOPE) is False
+
+
+def test_an_assignment_that_changes_only_the_admins_own_lane_is_recorded(cfg, bob_turns_admin):
+    """The shared map says the pair already, his own from before says another number: whose messages
+    he reads there changes, so it is in the security log. The same again records nothing.
+    MUTATION: compare the shared map only - red."""
+    _assign(BOB, lid=OTHER_LID, phone=CONTACT)
+    _assign(LOCAL_ADMIN, lid=OTHER_LID, phone=ADMIN_PHONE)
+    bob_turns_admin()
+    cfg.events.clear()
+    for _ in range(2):
+        _assign(BOB, lid=OTHER_LID, phone=ADMIN_PHONE)
+        assert contacts_store.whatsapp_lid_map(BOB_SCOPE)[OTHER_LID] == ADMIN_PHONE
+    assert cfg.events == [("channel_paired", {
+        "channel": "whatsapp", "username": "bob", "path": OTHER_LID,
+        "detail": f"lid {OTHER_LID} as {ADMIN_PHONE} (was {CONTACT})"})]
+
+
 def _lid_sequences(cfg, bob_turns_admin, draws, seed=9070):
     """Random sequences of what Bob hears, what he assigns and what his role is. The oracle is two
     ordered maps, his assignments before everything else he was told. No LID of a number is lost

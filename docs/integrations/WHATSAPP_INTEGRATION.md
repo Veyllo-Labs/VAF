@@ -263,10 +263,11 @@ Office. So who may write one is a security question, and the answer depends on w
   oldest learned pair goes first, an assignment never.
 - **When such an account becomes an admin,** each pair its WhatsApp names or it assigns from then on
   goes to the shared map (`contacts_store.share_whatsapp_lid`). Its own maps from before still
-  outrank the shared one on its own lane, so the same write takes this LID out of them, whatever
-  number it stood for there. Earlier LIDs of the same number stay in them, because messages are
-  stored under them and belong in that person's chat; the new pair is then added behind them, so a
-  send goes to it. The earlier pairs are not moved to the shared map: they are one account's word
+  outrank the shared one on its own lane, so the same write settles this LID there too. A pair its
+  WhatsApp names changes only its learned map, and an assignment it made itself stays in force on its
+  own lane; an assignment it makes now changes both maps. Earlier LIDs of the same number stay in
+  them, because messages are stored under them and belong in that person's chat; the new pair is then
+  added behind them, so a send goes to it. The earlier pairs are not moved to the shared map: they are one account's word
   from a time it spoke for itself only. A LID an older version dropped from the chat comes back when
   WhatsApp names it again or with **Assign number**.
 - **Bindings made before this rule, and pairs a bridge learned before it,** stay in the shared

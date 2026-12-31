@@ -340,11 +340,14 @@ def _get_bot_username() -> Optional[str]:
             data = r.json()
             username = (data.get("result") or {}).get("username")
             if username:
-                config = Config.load()
-                if "telegram_config" not in config or not isinstance(config["telegram_config"], dict):
-                    config["telegram_config"] = {}
-                config["telegram_config"]["bot_username"] = username
-                Config.save(config)
+                # Loaded again under the lock: the answer took its time, and a bot disconnected
+                # meanwhile has no block, which a cached name must not bring back.
+                with Config._locked():
+                    config = Config.load()
+                    block = config.get("telegram_config")
+                    if isinstance(block, dict):
+                        config["telegram_config"] = {**block, "bot_username": username}
+                        Config.save(config)
                 return username
     except Exception:
         pass
@@ -654,9 +657,11 @@ async def relay_whitelist_remove(request: Request, body: WhitelistAddRequest):
     # redeems in between would otherwise be lost when this stale copy is saved.
     with Config._locked():
         config = Config.load()
-        telegram_config = config.get("telegram_config") or {}
+        telegram_config = config.get("telegram_config")
         if not isinstance(telegram_config, dict):
-            telegram_config = {}
+            # Not set up, or disconnected: there is no contact to remove, and a block written
+            # here would show the bot as connected again.
+            return {"status": "ok", "relay_whitelist_count": 0}
         before = len(telegram_config.get("relay_whitelist") or [])
         relay_whitelist = []
         for e in (telegram_config.get("relay_whitelist") or []):

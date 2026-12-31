@@ -1335,7 +1335,8 @@ def get_contacts_denied_assistant(username: Optional[str] = None, user_scope_id:
 # keys, so the dashboard, the bridge, the cross-chat filter and the timeline never build
 # a key by hand again.
 
-def whatsapp_lid_map(user_scope_id: Optional[str] = None) -> Dict[str, Any]:
+def whatsapp_lid_map(user_scope_id: Optional[str] = None, *,
+                     whatsapp_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The LID -> number map one account's WhatsApp lane reads: the installation's shared map
     (`whatsapp_config.lid_to_e164`), overlaid with what WhatsApp told that account's own bridge
     (`lid_learned_by_scope[user_scope_id]`, `learn_whatsapp_lid`), overlaid with the account's
@@ -1353,12 +1354,16 @@ def whatsapp_lid_map(user_scope_id: Optional[str] = None) -> Dict[str, Any]:
     bridge answered that sender as the admin, and every send to the admin's number went to it.
 
     The order is oldest to newest (`bind_whatsapp_lid`), the account's own bindings last, so
-    the account's own assignment is the one a send picks (`newest_lid_for_digits`)."""
-    try:
-        from vaf.core.config import Config
-        wc = Config.get("whatsapp_config") or {}
-    except Exception:
-        return {}
+    the account's own assignment is the one a send picks (`newest_lid_for_digits`).
+
+    `whatsapp_config`: the block to read, for a writer that holds it; the stored one otherwise."""
+    wc = whatsapp_config
+    if wc is None:
+        try:
+            from vaf.core.config import Config
+            wc = Config.get("whatsapp_config") or {}
+        except Exception:
+            return {}
     if not isinstance(wc, dict):
         return {}
     shared = wc.get("lid_to_e164")

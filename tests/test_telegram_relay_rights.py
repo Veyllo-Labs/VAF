@@ -708,3 +708,49 @@ def test_relay_writes_match_the_model(config_in_memory):
                 others = lambda m: {k: v for k, v in m.items()
                                     if v["user_scope_id"] != caller["user_scope_id"] and k not in replaced}
                 assert others(after) == others(disk_before), (draw, step, op)
+
+
+def _store(**values):
+    """Write these keys as they are (`world.seed` merges into the block)."""
+    data = json.loads(Config.CONFIG_FILE.read_text(encoding="utf-8"))
+    Config.CONFIG_FILE.write_text(json.dumps({**data, **values}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("block", [None, "broken"])
+def test_removing_a_contact_of_a_bot_that_is_not_set_up_writes_no_block(world, block):
+    """A page open since before the disconnect still lists the contact. A block written here would
+    show the bot as connected. MUTATION: start from an empty block - red."""
+    _store(telegram_config=block)
+    answer = _client(ADMIN).post("/api/telegram/relay-whitelist-remove", json={"telegram_user_id": "777"})
+    assert (answer.status_code, answer.json()) == (200, {"status": "ok", "relay_whitelist_count": 0})
+    assert world.on_disk()["telegram_config"] == block and world.events == []
+
+
+@pytest.mark.parametrize("meanwhile", ["connected", "disconnected"])
+def test_the_bots_name_is_cached_only_in_a_bot_that_is_still_there(world, monkeypatch, meanwhile):
+    """Telegram takes a moment to answer; what is stored in that moment stays. MUTATIONS: create a
+    missing block; save the config loaded before the answer - red."""
+    import requests
+
+    from vaf.api import telegram_routes as routes
+    _store(telegram_config={"verified": True})
+    monkeypatch.setattr(routes, "channel_secret", lambda *a, **k: "123456789:synthetic")
+    held = []
+
+    def get_me(url, timeout=None):
+        now = {"verified": True, "enabled": True} if meanwhile == "connected" else None
+        _store(telegram_config=now, speech_language="de-DE")
+        return SimpleNamespace(ok=True, json=lambda: {"result": {"username": "vaf_bot"}})
+
+    real_save = Config.save
+    monkeypatch.setattr(Config, "save", lambda config: (held.append(getattr(Config._held, "depth", 0)),
+                                                        real_save(config))[1])
+    monkeypatch.setattr(requests, "get", get_me)
+    assert routes._get_bot_username() == "vaf_bot"
+    after = world.on_disk()
+    if meanwhile == "connected":
+        assert after["telegram_config"] == {"verified": True, "enabled": True, "bot_username": "vaf_bot"}
+        assert held[-1] == 1, "written without the config lock"
+    else:
+        assert after["telegram_config"] is None
+    assert after["speech_language"] == "de-DE"

@@ -151,6 +151,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   web UI for a reminder or result. If WhatsApp delivers it late, you see it twice.
 - A WhatsApp message that VAF reported as not sent is never sent later, for example when WhatsApp
   starts again.
+- The notification "Message sent via WhatsApp" appears only for a message that was sent. When nobody
+  confirmed it, the notification says so.
 - A reminder waiting for WhatsApp no longer holds up the reminders of other accounts.
 - A WhatsApp number registered for an account counts for that account alone. If the agent no longer
   knows your number, register it again under Settings, Connections, WhatsApp.

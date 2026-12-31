@@ -548,6 +548,37 @@ def test_a_whatsapp_text_nobody_confirmed(accounts, said, monkeypatch, answer, u
         assert done.file_error == (mc.TEXT_UNCONFIRMED if unclear else mc.TEXT_REFUSED)
 
 
+def test_a_refused_text_leaves_the_files_own_reason(accounts, said, monkeypatch):  # noqa: F811
+    """A file that could not go anyway keeps the reason that helps. MUTATION: write the text's
+    refusal over it -> red."""
+    from vaf.core import channels, whatsapp_send
+    monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 1)
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
+                        lambda *_a, **_k: whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN))
+    done = said.push("whatsapp", "here it is", _pair(accounts, "f.txt"))
+    assert not done.sent and "The document is larger than" in done.file_error
+
+
+@pytest.mark.parametrize("answer, notice", [
+    ("Message sent via WhatsApp.", ("Message sent via WhatsApp", "success")),
+    ("SEND_UNCONFIRMED", ("WhatsApp did not confirm this message", "skipped")),
+    ("NOT_TAKEN", None),
+])
+def test_send_whatsapp_posts_what_happened(accounts, said, monkeypatch, answer, notice):  # noqa: F811
+    """MUTATION: post "Message sent" whatever the answer -> the last two rows go red. MUTATION:
+    warn about a second send only for a document -> the unconfirmed row goes red."""
+    from vaf.core import whatsapp_send
+    word = {"SEND_UNCONFIRMED": whatsapp_send.SEND_UNCONFIRMED,
+            "NOT_TAKEN": whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)}.get(answer, answer)
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation", lambda *_a, **_k: word)
+    notes = []
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda scope, **k: notes.append((k["title"], k["status"])))
+    heard = LANES["send_whatsapp"](said.world, "")
+    assert notes == ([notice] if notice else [])
+    assert heard == (f"{word} Send it again only if it did not arrive." if answer == "SEND_UNCONFIRMED" else word)
+
+
 @pytest.mark.parametrize("tool", ["send_telegram", "send_discord", "send_whatsapp"])
 def test_the_channels_own_tool_says_so_as_well(accounts, said, monkeypatch, tool):  # noqa: F811
     """MUTATION: let `ArrivalUnknown` through, or answer it as a failure, in `SendTelegramTool` or
@@ -1015,6 +1046,8 @@ def test_the_person_never_reads_what_is_meant_for_the_sender():
     from vaf.core import whatsapp_send as ws
     for text in (ws.REPLY_NOT_ALLOWED, ws.SERVER_WITHOUT_REPLY_RULE, ws.NO_ACCOUNT_FOR_REQUEST):
         assert ws.plain_reason(text) == "WhatsApp did not accept it."
+    # Nobody asked WhatsApp. MUTATION: leave `NOT_TAKEN` out in `plain_reason` - red.
+    assert ws.plain_reason(ws.failure_text(ws.NOT_TAKEN)) == ws.NOT_TAKEN
     assert ws.plain_reason("WhatsApp bridge is not running.") == "WhatsApp bridge is not running."
 
 

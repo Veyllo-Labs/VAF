@@ -93,7 +93,7 @@ class SendWhatsAppTool(BaseTool):
 
         try:
             from vaf.core.messaging_connections import get_whatsapp_chat_jid
-            from vaf.core.whatsapp_send import SEND_UNCONFIRMED, send_with_confirmation
+            from vaf.core.whatsapp_send import SEND_UNCONFIRMED, SENT_TEXTS, send_with_confirmation
             from vaf.core.contacts_store import phone_digits_canonical
             from vaf.core.contacts_store import whatsapp_send_jid
         except ImportError as e:
@@ -216,21 +216,24 @@ class SendWhatsAppTool(BaseTool):
                 except Exception:
                     pass
 
-        try:
-            from vaf.core.user_notifications import append_notification
-            preview = (out[:100] + "…") if len(out) > 100 else out
-            append_notification(
-                user_scope_id,
-                kind="channel_reply",
-                title="Message sent via WhatsApp",
-                status="success",
-                summary=preview,
-                channel="WhatsApp",
-            )
-        except Exception:
-            pass
+        # One that did not go out is told to the agent alone, by the result.
+        unclear = result == SEND_UNCONFIRMED
+        if unclear or result in SENT_TEXTS:
+            try:
+                from vaf.core.user_notifications import append_notification
+                preview = (out[:100] + "…") if len(out) > 100 else out
+                append_notification(
+                    user_scope_id,
+                    kind="channel_reply",
+                    title="WhatsApp did not confirm this message" if unclear else "Message sent via WhatsApp",
+                    status="skipped" if unclear else "success",
+                    summary=preview,
+                    channel="WhatsApp",
+                )
+            except Exception:
+                pass
 
-        if document and result == SEND_UNCONFIRMED:
+        if unclear:
             return f"{result} Send it again only if it did not arrive."
         return result
 

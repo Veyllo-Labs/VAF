@@ -408,6 +408,12 @@ def test_a_send_given_up_in_this_process_is_not_sent_later(admin_node, monkeypat
     out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
     if taken:
         assert out == whatsapp_send.SEND_UNCONFIRMED and len(_sent_to_node(admin_node)) == 1
+        # The delivery hears it from this sender too, not only from a constant.
+        from vaf.core.messaging_connections import _via_whatsapp
+        from vaf.core.outgoing_file import ArrivalUnknown
+        monkeypatch.setattr(whatsapp_send, "LONGEST_WAIT", 0.05)
+        with pytest.raises(ArrivalUnknown):
+            _via_whatsapp("admin", JID, ADMIN_SCOPE)[0]("hi")
     else:
         assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)
         wa._outgoing_queue.put(None)

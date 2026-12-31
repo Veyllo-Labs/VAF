@@ -101,7 +101,7 @@ def plain_reason(result: str) -> str:
     """A failed send's answer in one sentence for the person: VAF's own sentences as they are,
     without the prefix, but none that speaks to the sender ("Cannot send") and none of the bridge's or the Node's technical reasons."""
     reason = result.removeprefix(_DELIVERY_FAILED)
-    own = reason == COPIES_FULL or (reason == result and " Cannot send - " not in reason)
+    own = reason in (COPIES_FULL, NOT_TAKEN) or (reason == result and " Cannot send - " not in reason)
     return reason if reason and own else "WhatsApp did not accept it."
 
 
@@ -326,8 +326,9 @@ def wait_for_external_send_result(
     document_path: Optional[str] = None,
 ) -> str:
     from vaf.core.secure_store import read_past_a_writer
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    # Not the wall clock: one set back meanwhile would prolong the wait by as much.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if response_path.exists():
             try:
                 data = json.loads(read_past_a_writer(response_path))

@@ -1198,6 +1198,11 @@ class AgentWorkflowBuilderTool(BaseTool):
                 f"Error: workflow_id must be lowercase snake_case, got '{workflow_id}'. "
                 "Example: 'daily_brief'."
             )
+        from vaf.core.path_jail import PathEscape, portable_entry_name
+        try:
+            portable_entry_name(f"{workflow_id}.py")
+        except PathEscape as e:
+            return f"Error: workflow_id '{workflow_id[:80]}' cannot be a file name: {e}."
         if not name:
             return "Error: 'name' is required for action='create'."
         from vaf.workflows.templates import workflow_text_problem, write_workflow_file

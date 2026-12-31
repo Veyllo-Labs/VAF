@@ -283,7 +283,7 @@ A full-screen overlay modal (z-[80], above code viewer at z-[70]):
 | **Trigger phrases** | Tag-style input - phrases that activate the workflow router |
 | **Steps** | Ordered step chain (see below) |
 
-**The ID made from the name** always matches the server's rule `^[a-z][a-z0-9_]*$` and is not one of the IDs in the list: "Über uns" becomes `ueber_uns`, "Año" `ano`, "2024 Bericht" `w_2024_bericht` (a skill gets `s_`), a name without Latin letters such as "週報" `my_workflow`, and an ID that is taken gets `_2`, `_3` and so on. An ID typed by hand is kept as typed. The list can be old (a second window), so the server still refuses an ID that exists.
+**The ID made from the name** always matches the server's rule `^[a-z][a-z0-9_]*$` and is not one of the IDs in the list: "Über uns" becomes `ueber_uns`, "Año" `ano`, "2024 Bericht" `w_2024_bericht` (a skill gets `s_`), a name without Latin letters such as "週報" `my_workflow`, and an ID that is taken gets `_2`, `_3` and so on. The name of a Windows device (`con`, `nul`, `com1`), which the server refuses for a new workflow or skill, and a skill ID the server reserves (`git`, `ssh`) count as taken. An ID typed by hand is kept as typed. The list can be old (a second window), so the server still refuses an ID that exists.
 
 **Step chain:**
 Each step is a card with:

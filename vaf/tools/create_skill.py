@@ -68,7 +68,7 @@ class CreateSkillTool(BaseTool):
         owner_scope = user_scope_id if user_scope_id is not None else get_local_admin_scope_id()
 
         try:
-            sid = skills_registry.validate_skill_id(str(kwargs.get("skill_id", "")))
+            sid = skills_registry.validate_skill_id(str(kwargs.get("skill_id", "")), new=True)
         except ValueError as e:
             return f"error: {e}"
         # resolve_skill_folder so a SHIPPED id counts as taken too: a user-dir copy

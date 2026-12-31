@@ -69,12 +69,16 @@ TABLE = [
     ("Weekly  report!", ["weekly_report"], "weekly_report_2"),
     ("a - b", [], "a_b"),
     (" - ", [], "my_workflow"),
+    ("Con", [], "con_2"),                          # a device on Windows
+    ("NUL", ["nul_2"], "nul_3"),
+    ("Contacts", [], "contacts"),
 ]
 
 
 def test_the_id_of_a_name():
     """MUTATIONS, each red: ignore `taken`, drop the spelled-out letters, drop `digitPrefix`,
-    drop the first `normalize` (the decomposed umlaut), drop the second `toLowerCase`."""
+    drop the first `normalize` (the decomposed umlaut), drop the second `toLowerCase`, drop
+    `WINDOWS_DEVICE`."""
     got = _ids([[name, {**WORKFLOW, "taken": taken}] for name, taken, _ in TABLE])
     assert got == [want for _, _, want in TABLE]
     assert all(_SERVER_RULE.fullmatch(i) for i in got)
@@ -118,7 +122,7 @@ def test_every_name_gets_a_valid_and_free_id_under_fuzz():
 
 @pytest.mark.parametrize("name, setter, options", [
     ("WorkflowCreator.tsx", "setWfId", "{ fallback: 'my_workflow', digitPrefix: 'w_', taken: takenIds }"),
-    ("SkillsEditor.tsx", "setSId", "{ fallback: 'my_skill', digitPrefix: 's_', taken: takenIds }"),
+    ("SkillsEditor.tsx", "setSId", "{ fallback: 'my_skill', digitPrefix: 's_', taken: [...RESERVED_SKILL_IDS, ...takenIds] }"),
 ])
 def test_the_editors_use_it_only_for_the_automatic_id(name, setter, options):
     """One call, on the name; an ID typed by hand switches it off and is stored as typed.
@@ -129,6 +133,48 @@ def test_the_editors_use_it_only_for_the_automatic_id(name, setter, options):
     assert f"if (!isEdit && !idEdited) {setter}(autoId);" in src
     assert src.count("autoId") == 4          # the call, the first value, the effect and its list
     assert "setIdEdited(true); " + setter + "(e.target.value);" in re.sub(r"\s+", " ", src)
+
+
+def test_the_reserved_and_device_names_are_the_servers():
+    """MUTATIONS: drop an ID from `RESERVED_SKILL_IDS`, or a device from `WINDOWS_DEVICE` - red."""
+    from vaf.core.path_jail import _WINDOWS_DEVICES
+    from vaf.core.skills_registry import _RESERVED_IDS
+    src = MODULE.read_text(encoding="utf-8")
+    listed = re.search(r"RESERVED_SKILL_IDS = \[([^\]]*)\]", src).group(1)
+    assert set(re.findall(r"'(\w+)'", listed)) == _RESERVED_IDS
+    devices = sorted(d for d in _WINDOWS_DEVICES if _SERVER_RULE.fullmatch(d))
+    assert len(devices) >= 24
+    assert _ids([[d, WORKFLOW] for d in devices]) == [d + "_2" for d in devices]
+
+
+def test_a_new_skill_or_agent_workflow_of_a_device_name_is_refused(monkeypatch):
+    """An existing one stays reachable, so it can be deleted. MUTATION: drop the check in
+    `validate_skill_id` or in `create` of the workflow builder - red."""
+    from vaf.core.skills_registry import validate_skill_id
+    from vaf.tools.agent_workflow_builder import AgentWorkflowBuilderTool
+    assert validate_skill_id("con") == "con" and validate_skill_id("contacts", new=True) == "contacts"
+    with pytest.raises(ValueError):
+        validate_skill_id("con", new=True)
+    monkeypatch.setattr(AgentWorkflowBuilderTool, "_is_admin", lambda self: True)
+    answer = AgentWorkflowBuilderTool()._create_persistent({"workflow_id": "con", "name": "N", "steps": []})
+    assert "cannot be a file name" in answer
+
+
+def test_every_way_to_a_new_skill_asks_for_a_portable_id(tmp_path, monkeypatch):
+    """The agent's tool, the zip import and the editor. MUTATION: drop `new=` at any of them - red."""
+    import zipfile
+    from vaf.core import skills_registry
+    from vaf.tools.create_skill import CreateSkillTool
+    monkeypatch.setattr(skills_registry, "get_skills_dir", lambda: tmp_path)
+    text = "---\nname: Con\ndescription: d\n---\nbody\n"
+    assert "device name" in CreateSkillTool().run(skill_id="con", name="Con", description="d", body="body")
+    packed = tmp_path / "upload.zip"
+    with zipfile.ZipFile(packed, "w") as z:
+        z.writestr("con/SKILL.md", text)
+    with pytest.raises(ValueError, match="device name"):
+        skills_registry.import_skill_zip(packed, created_by="alice")
+    server = (WEB.parent / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
+    assert 'validate_skill_id(cmd.get("skill_id") or "", new=not _is_update)' in server
 
 
 def test_the_settings_pass_the_ids_that_exist():

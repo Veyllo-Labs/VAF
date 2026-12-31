@@ -6,7 +6,7 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslations } from 'next-intl';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
-import { nameToId } from '@/lib/nameToId';
+import { nameToId, RESERVED_SKILL_IDS } from '@/lib/nameToId';
 import { X, Trash2, AlertCircle, Loader2, Sparkles, Upload } from 'lucide-react';
 
 import UserVisibilityPicker from './UserVisibilityPicker';
@@ -83,7 +83,7 @@ function skillMdBody(src: string): string {
 export default function SkillsEditor({
   skillId,
   initialData,
-  takenIds,
+  takenIds = [],
   users = [],
   builtin = false,
   onSave,
@@ -102,7 +102,7 @@ export default function SkillsEditor({
   useDialogFocus(dialogRef, true);
 
   const [name, setName] = useState(initialData?.name ?? '');
-  const autoId = nameToId(name, { fallback: 'my_skill', digitPrefix: 's_', taken: takenIds });
+  const autoId = nameToId(name, { fallback: 'my_skill', digitPrefix: 's_', taken: [...RESERVED_SKILL_IDS, ...takenIds] });
   const [sId, setSId] = useState(isEdit ? skillId : autoId);
   const [idEdited, setIdEdited] = useState(false);
   const [description, setDescription] = useState(initialData?.description ?? '');

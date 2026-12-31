@@ -51,7 +51,7 @@ from vaf import (PathEscape, WriteRefused, contained_path, describe_error, open_
                  safe_entry_name)
 from vaf.core import path_jail as _path_jail
 from vaf.core.path_jail import (FolderMoved, JudgedWalk, open_folder, open_for_read,
-                                place_for_write, remove_below)
+                                place_for_write, portable_entry_name, remove_below)
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
 from typing import Any, Dict, NamedTuple, Optional, List
@@ -9670,6 +9670,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                             if not _re_wf.match(r'^[a-z][a-z0-9_]*$', _wf_id):
                                 raise InvalidCommand(f"workflow_id must be lowercase snake_case, got '{_wf_id}'")
+                            # `con.py` is a device on Windows, and an over-long id no file anywhere.
+                            portable_entry_name(f"{_wf_id}.py")
                             if not _wf_name:
                                 raise InvalidCommand("name is required")
                             if workflow_text_problem("name", _wf_name):
@@ -9858,7 +9860,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             from vaf.skills.templates import reload_skills as _reload_sk
 
                             _is_update = (type == "update_skill")
-                            _sk_id = _skr.validate_skill_id(cmd.get("skill_id") or "")
+                            _sk_id = _skr.validate_skill_id(cmd.get("skill_id") or "", new=not _is_update)
 
                             # The editor may send raw SKILL.md, or name/description/body.
                             _raw = (cmd.get("skill_md") or "").strip()

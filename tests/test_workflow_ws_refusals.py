@@ -107,3 +107,13 @@ def test_a_builtin_stays_protected_and_a_missing_workflow_is_not_found(home, mon
     assert builtin_file.read_bytes() == before
     assert not (home / f"{BUILTIN}.py").exists()
     assert not (home / "mine.py").exists()
+
+
+@pytest.mark.parametrize("workflow_id", ["con", "nul", "com1", "a" * 260])
+def test_a_new_workflow_needs_an_id_that_is_a_file_everywhere(home, monkeypatch, workflow_id):
+    """`con.py` is a device on Windows. MUTATION: drop `portable_entry_name` from
+    `create_workflow` - red."""
+    reply, = _ws(monkeypatch, [({"type": "create_workflow", "workflow_id": workflow_id, "name": "Mine",
+                                 "steps": STEPS}, "workflow_created")])
+    assert (reply["type"], reply["code"]) == ("workflow_error", "invalid_command")
+    assert list(home.iterdir()) == []

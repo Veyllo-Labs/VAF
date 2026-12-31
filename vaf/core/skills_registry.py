@@ -107,8 +107,10 @@ def _manifest_path() -> Path:
     return get_skills_dir() / "manifest.json"
 
 
-def validate_skill_id(skill_id: str) -> str:
-    """Normalize and validate a skill id. Returns the id or raises ValueError."""
+def validate_skill_id(skill_id: str, *, new: bool = False) -> str:
+    """Normalize and validate a skill id. Returns the id or raises ValueError. `new`: the id is
+    about to become a folder, so it must be one on every system (`portable_entry_name`; `con` is
+    a device on Windows). An existing skill of such a name stays editable and deletable."""
     sid = derive_skill_id(skill_id)
     if not sid:
         raise ValueError("skill_id is empty after normalization")
@@ -116,6 +118,9 @@ def validate_skill_id(skill_id: str) -> str:
         raise ValueError(f"skill_id must be lowercase snake_case, got '{skill_id}'")
     if sid in _RESERVED_IDS:
         raise ValueError(f"skill_id '{sid}' is reserved")
+    if new:
+        from vaf.core.path_jail import portable_entry_name
+        portable_entry_name(sid)
     return sid
 
 
@@ -414,7 +419,7 @@ def import_skill_zip(
             )
 
         base_name = root_prefix.rstrip("/") if root_prefix else zip_path.stem
-        skill_id = validate_skill_id(base_name)
+        skill_id = validate_skill_id(base_name, new=True)
         dest = (get_skills_dir() / skill_id).resolve()
 
         # Stage into a temp dir inside the skills folder, then move atomically.

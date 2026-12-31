@@ -1280,7 +1280,8 @@ def _entry_stat(folder: str, fd: Optional[int], name: str) -> os.stat_result:
 def _put_entry(folder: str, fd: Optional[int], name: str,
                to_folder: str, to_fd: Optional[int], to_name: str) -> None:
     """Rename one entry, replacing a file or link that is there. A folder replaces neither: that
-    is a ``NotADirectoryError``."""
+    is a ``NotADirectoryError``. At an empty folder it takes the place (rename(2)); on Windows a
+    folder replaces no folder either, a ``FileExistsError``."""
     from vaf.core.secure_store import _retry_sharing_violation
 
     def put() -> None:
@@ -1289,10 +1290,17 @@ def _put_entry(folder: str, fd: Optional[int], name: str,
             return
         source = os.path.join(folder_below(folder, ()), name)
         target = os.path.join(folder_below(to_folder, ()), to_name)
-        # rename(2) refuses this itself. Windows puts the folder there, and the file is gone.
-        if _is_folder(os.lstat(source)) and os.path.lexists(target) and not _is_folder(os.lstat(target)):
-            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
-        os.replace(source, target)
+        if not _is_folder(os.lstat(source)):
+            os.replace(source, target)
+            return
+        # On Windows `os.replace` puts the folder there and the file is gone. `os.rename` refuses
+        # whatever is there, in one step, and still changes the case of a name.
+        try:
+            os.rename(source, target)
+        except FileExistsError:
+            if os.path.isdir(target) and not os.path.islink(target):
+                raise
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR)) from None
     _retry_sharing_violation(put)
 
 
@@ -1457,8 +1465,8 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     For folders somebody else can change meanwhile: everything goes relative to one handle of each
     folder, whose kernel path must be the one given. A link is moved as a link, never followed. A
     file or a link that is at ``dst_name`` is replaced, but never by a folder
-    (``NotADirectoryError``); with ``replace=False`` whatever is there is a ``FileExistsError``. A name can change its case only, also in a folder that ignores case
-    (`_respell_entry`); if neither the new name nor the old one can be given to the entry, the
+    (``NotADirectoryError``); with ``replace=False`` whatever is there is a ``FileExistsError``. A
+    name can change its case only, also in a folder that ignores case (`_respell_entry`); if neither the new name nor the old one can be given to the entry, the
     error says what it is called.
 
     To another file system the entry is copied under a temporary name in ``dst_folder`` first
@@ -1466,8 +1474,9 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     source removed. What cannot be removed afterwards, a folder with entries but without the right
     to write in it, is refused before anything is put in place. A pipe or a device is not copied.
 
-    NAMED BOUNDARIES. An entry that appears at ``dst_name`` between the look and the rename is
-    replaced in spite of ``replace=False``: Python has no rename that refuses it. What somebody adds
+    NAMED BOUNDARIES. A file, a link or an empty folder that appears at ``dst_name`` between the
+    look and the rename is replaced in spite of ``replace=False``, by a folder only an empty folder:
+    Python has no rename that refuses it (for a folder on Windows it has). What somebody adds
     to a folder, or changes in it, while it is copied to another file system stays at the source
     (`remove_below`, ``copied``; size and time of change decide), and the error says so. The
     copy is not forced to the disk file by file, as in ``shutil.move``. A tree is copied down to

@@ -37,6 +37,7 @@ attribute. It is a model of Windows, not Windows: it proves a path survives the 
 Windows CI job proves the model right.
 """
 import builtins
+import errno
 import io
 import os
 import pathlib
@@ -242,12 +243,20 @@ def install(monkeypatch, root, pause=None, settle=None):
 
 
 def folders_replace_files(monkeypatch):
-    """`os.replace` of a folder onto a file, by path, as Windows answers it: the folder takes the
-    name and the file is gone. rename(2) refuses that with ENOTDIR. Not for calls with a folder
+    """A folder renamed by path, as Windows answers it. `os.replace` puts it in the place of a
+    file and the file is gone, where rename(2) says ENOTDIR; `os.rename` refuses whatever is
+    there, but for the entry itself (another case of its name). Not for calls with a folder
     handle, which Windows does not have."""
     if os.name == "nt":
         return
-    real = os.replace
+    real, real_rename = os.replace, os.rename
+
+    def rename(src, dst, **handles):
+        if (not any(fd is not None for fd in handles.values()) and os.path.lexists(dst)
+                and not os.path.samestat(os.lstat(src), os.lstat(dst))):
+            raise FileExistsError(errno.EEXIST, "Cannot create a file when that file already exists",
+                                  os.fsdecode(os.fspath(src)), 183, os.fsdecode(os.fspath(dst)))
+        return real_rename(src, dst, **handles)
 
     def replace(src, dst, **handles):
         if (not any(fd is not None for fd in handles.values()) and os.path.isdir(src) and not os.path.islink(src)
@@ -255,6 +264,7 @@ def folders_replace_files(monkeypatch):
             os.unlink(dst)
         return real(src, dst, **handles)
     monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "rename", rename)
 
 
 def folders_in_use_stay(monkeypatch):

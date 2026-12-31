@@ -75,17 +75,34 @@ def _move(src, dst, role="user"):
     return MoveFileTool().run(src=str(src), dst=str(dst), user_scope_id=ALICE, user_role=role)
 
 
+class _Os:
+    """What `path_jail` calls `os`: the test's own renames are not the ones it changes."""
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+def _each_rename(monkeypatch, wrap):
+    """``wrap(real)`` for both calls `_put_entry` makes: a folder by path has one of its own."""
+    now, changed = path_jail.os, _Os()
+    for name in ("replace", "rename"):
+        setattr(changed, name, wrap(getattr(now, name)))
+    monkeypatch.setattr(path_jail, "os", changed)
+
+
 def _another_disk(monkeypatch):
     """Every rename between two folders answers as between two file systems; putting the finished
     copy in place is one in the same folder."""
-    real, crossed = os.replace, []
+    crossed = []
 
-    def replace(src, dst, **kwargs):
-        if not os.path.basename(os.fspath(src)).startswith("vaf_"):
-            crossed.append(src)
-            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
-        return real(src, dst, **kwargs)
-    monkeypatch.setattr(path_jail.os, "replace", replace)
+    def wrap(real):
+        def replace(src, dst, **kwargs):
+            if not os.path.basename(os.fspath(src)).startswith("vaf_"):
+                crossed.append(src)
+                raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+            return real(src, dst, **kwargs)
+        return replace
+    _each_rename(monkeypatch, wrap)
     return crossed
 
 
@@ -251,13 +268,39 @@ REFUSED = {f.__name__.strip("_").replace("_", " "): f for f in (
 def test_a_refused_move_changes_nothing(lab, disks, case):
     """MUTATION, one each - red: ``replace=True`` for every move in `MoveFileTool.run`; no
     `_drop_empty` in `move_below`; the folder made before the source is looked at (the same test,
-    with no `_drop_empty`); the question about "into itself" left out; by path, no look in
-    `_put_entry` at what the folder would replace (the file is gone)."""
+    with no `_drop_empty`); the question about "into itself" left out; by path, `os.replace`
+    for a folder in `_put_entry` (the file is gone)."""
     src, dst, words = REFUSED[case](lab)
     before = _tree(lab.home)
     said = _move(src, dst)
     assert "Error: " in said and words in said, said
     assert _tree(lab.home) == before
+
+
+@pytest.mark.parametrize("appears", ["a file", "an empty folder"])
+def test_what_appears_right_before_a_folder_is_renamed(lab, disks, monkeypatch, appears):
+    """The last moment before each rename. A file stays and the folder does too. An empty folder
+    gives its place, but not on Windows. MUTATION, by path, in `_put_entry`, one each - red: a look
+    at the target and then `os.replace` (the file is gone); the `FileExistsError` of `os.rename`
+    passed on for a file."""
+    _file(lab.one / "sub" / "f.txt")
+    there = lab.two / "sub"
+
+    def wrap(real):
+        def rename(src, dst, **kwargs):
+            last = disks == "one disk" or os.path.basename(os.fspath(src)).startswith("vaf_")
+            if last and not os.path.lexists(there):
+                there.write_bytes(b"theirs") if appears == "a file" else there.mkdir()
+            return real(src, dst, **kwargs)
+        return rename
+    _each_rename(monkeypatch, wrap)
+    said = _move(lab.one / "sub", there)
+    if appears == "an empty folder" and path_jail._DIR_FD:
+        assert said.startswith("Moved ") and (there / "f.txt").read_bytes() == b"x", said
+        return
+    assert (os.strerror(errno.ENOTDIR) if appears == "a file" else "already exists") in said, said
+    assert there.read_bytes() == b"theirs" if appears == "a file" else os.listdir(there) == []
+    assert (lab.one / "sub" / "f.txt").read_bytes() == b"x" and os.listdir(lab.two) == ["sub"]
 
 
 def _notes(lab, monkeypatch, kind):
@@ -282,17 +325,19 @@ def _notes(lab, monkeypatch, kind):
 def _ignores_case(monkeypatch, fail=()):
     """A rename to the same name in another case does nothing and says nothing, as on Linux in a
     folder that ignores case. ``fail``: the names nothing can be renamed to by way of a third."""
-    real, calls = os.replace, []
+    calls = []
 
-    def replace(src, dst, **kwargs):
-        a, b = (os.path.basename(os.fspath(p)) for p in (src, dst))
-        calls.append((a, b))
-        if a != b and a.lower() == b.lower():
-            return
-        if b in fail:
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-        real(src, dst, **kwargs)
-    monkeypatch.setattr(path_jail.os, "replace", replace)
+    def wrap(real):
+        def replace(src, dst, **kwargs):
+            a, b = (os.path.basename(os.fspath(p)) for p in (src, dst))
+            calls.append((a, b))
+            if a != b and a.lower() == b.lower():
+                return
+            if b in fail:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            real(src, dst, **kwargs)
+        return replace
+    _each_rename(monkeypatch, wrap)
     return calls
 
 
@@ -328,15 +373,17 @@ def test_a_rename_that_worked_is_not_done_again(lab, monkeypatch, kind):
     """The old name still finds the entry there, as on macOS and Windows. MUTATION: the folder is
     not asked for its spelling - red."""
     src, dst = _notes(lab, monkeypatch, kind)
-    real, entry_stat, calls = os.replace, path_jail._entry_stat, []
+    entry_stat, calls = path_jail._entry_stat, []
 
-    def replace(a, b, src_dir_fd=None, dst_dir_fd=None):
-        """Changes the case on every disk, also where Linux would not."""
-        calls.append((a, b))
-        between = os.path.join(os.path.dirname(b), "between")
-        real(a, between, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        real(between, b, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
-    monkeypatch.setattr(path_jail.os, "replace", replace)
+    def wrap(real):
+        def replace(a, b, src_dir_fd=None, dst_dir_fd=None):
+            """Changes the case on every disk, also where Linux would not."""
+            calls.append((a, b))
+            between = os.path.join(os.path.dirname(b), "between")
+            real(a, between, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+            real(between, b, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
+        return replace
+    _each_rename(monkeypatch, wrap)
     monkeypatch.setattr(path_jail, "_entry_stat", lambda folder, fd, name: entry_stat(
         folder, fd, "notes" if calls and name == "Notes" else name))
     assert _move(src, dst).startswith("Moved ")
@@ -379,13 +426,13 @@ def test_respelling_replaces_nothing(lab, monkeypatch, kind, taken):
         return "vaf_0.tmp"
     monkeypatch.setattr(path_jail, "_temporary_name", third_name)
     if taken == "new name":
-        step = path_jail.os.replace
-
-        def replace(a, b, **kwargs):
-            step(a, b, **kwargs)
-            if os.path.basename(os.fspath(b)) == "vaf_0.tmp":
-                theirs.write_bytes(b"theirs")
-        monkeypatch.setattr(path_jail.os, "replace", replace)
+        def wrap(step):
+            def replace(a, b, **kwargs):
+                step(a, b, **kwargs)
+                if os.path.basename(os.fspath(b)) == "vaf_0.tmp":
+                    theirs.write_bytes(b"theirs")
+            return replace
+        _each_rename(monkeypatch, wrap)
     said = _move(src, dst)
     assert "Error: " in said, said
     assert theirs.read_bytes() == b"theirs"
@@ -692,13 +739,13 @@ def test_a_move_to_another_disk_is_complete_or_nothing(lab, monkeypatch, why):
     else:
         monkeypatch.setattr(shutil, "copyfileobj", copy)
     if why == "the last step":
-        put = path_jail.os.replace
-
-        def refused(src, dst, **kwargs):
-            if os.path.basename(os.fspath(src)).startswith("vaf_"):
-                raise OSError(errno.EIO, "Input/output error")
-            return put(src, dst, **kwargs)
-        monkeypatch.setattr(path_jail.os, "replace", refused)
+        def wrap(put):
+            def refused(src, dst, **kwargs):
+                if os.path.basename(os.fspath(src)).startswith("vaf_"):
+                    raise OSError(errno.EIO, "Input/output error")
+                return put(src, dst, **kwargs)
+            return refused
+        _each_rename(monkeypatch, wrap)
     try:
         said = _move(top, dst, "admin")
         monkeypatch.undo()
@@ -1017,7 +1064,8 @@ def fuzz_moves(base, cases, seed):
     of the cases as between two disks. Named differences: a missing folder is made for a file too,
     and a folder is never moved into one that is there (`replace` is what the caller decides)."""
     rnd, moved, wrong = random.Random(seed), 0, []
-    real = os.replace
+    names = ("replace", "rename")
+    reals = {name: getattr(os, name) for name in names}
     for case in range(cases):
         one, two = base / "a", base / "b"
         one.mkdir(parents=True)
@@ -1032,21 +1080,25 @@ def fuzz_moves(base, cases, seed):
         into = dst.is_dir()             # there `shutil.move` puts the entry below the folder
         replace = not dst.is_dir() or dst.is_symlink()
 
-        def disks(a, b, **kwargs):
-            # An entry is never on another disk than itself.
-            if cross and src != dst and not os.path.basename(os.fspath(a)).startswith("vaf_"):
-                raise OSError(errno.EXDEV, "x")
-            return real(a, b, **kwargs)
+        def disks(real):
+            def rename(a, b, **kwargs):
+                # An entry is never on another disk than itself.
+                if cross and src != dst and not os.path.basename(os.fspath(a)).startswith("vaf_"):
+                    raise OSError(errno.EXDEV, "x")
+                return real(a, b, **kwargs)
+            return rename
         try:
             if inside:
                 raise PathEscape("the caller's question")
-            path_jail.os.replace = disks
+            for name in names:
+                setattr(path_jail.os, name, disks(reals[name]))
             move_below(src.parent, src.name, dst.parent, dst.name, replace=replace)
             ours = True
         except (OSError, PathEscape):
             ours = False
         finally:
-            path_jail.os.replace = real
+            for name in names:
+                setattr(path_jail.os, name, reals[name])
         after = _tree(one)
         if not ours:
             if after != before:

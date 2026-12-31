@@ -289,8 +289,9 @@ KINDS = pytest.mark.parametrize("kind", ["file", "folder"])
 @KINDS
 def test_the_case_of_a_name_can_be_changed(lab, monkeypatch, kind):
     """A disk that ignores case finds the source under the new name too. Simulated: only the
-    questions about what is there answer so. MUTATION: no `_same_file` in `MoveFileTool.run` -
-    red."""
+    questions about what is there answer so. MUTATION, one each - red: no `_same_file` in
+    `MoveFileTool.run`; the target itself, and not the folder it would lie in, asked for "into
+    itself" there (a folder)."""
     src, dst = _notes(lab, monkeypatch, kind)
     said = _move(src, dst)
     assert said.startswith("Moved "), said

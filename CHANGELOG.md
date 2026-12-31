@@ -417,6 +417,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Two workflows that run at the same time each show their own output until the end.
 - On Windows, moving a folder onto the name of an existing file no longer replaces that file. The
   move is refused and both stay as they were, as on Linux and macOS.
+- On Windows the agent can change upper and lower case in a folder's name, `Notes` to `notes`. It
+  said before that a folder cannot be moved into itself.
 
 ### Security
 

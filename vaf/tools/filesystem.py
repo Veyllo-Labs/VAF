@@ -2050,7 +2050,9 @@ class MoveFileTool(BaseTool):
         if what:
             return (f"Dest Error: Access denied: the entry would become {landing}, which "
                     f"holds {what}; move it somewhere else")
-        if (target != source and _within(Path(target), Path(source)) and os.path.isdir(source)
+        # The folder it would lie in decides, not the target itself: where paths ignore case
+        # (Windows), `notes` is the same path as `Notes`, and only gets another spelling.
+        if (_within(Path(target).parent, Path(source)) and os.path.isdir(source)
                 and not os.path.islink(source)):
             return f"Error: Cannot move a directory '{res_src}' into itself '{res_dst}'."
 

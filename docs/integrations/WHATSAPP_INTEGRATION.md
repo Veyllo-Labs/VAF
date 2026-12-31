@@ -105,7 +105,7 @@ Key components:
 
 - **What is compared:** every package on disk against `package-lock.json` (`node_runtime.lock_drift`): a different version, a required package that is missing, a package the lock does not name. Optional and os/cpu/libc-gated platform builds may be absent, and dev entries do not count. A patched package deep in the tree therefore reaches an installed bridge as well as a Baileys bump does. A tree that matches costs no npm call.
 - **How it installs:** npm runs in a fresh `vaf/whatsapp_node/.deps-staging-*/` folder (owner-only on POSIX; on Windows it inherits the permissions of `vaf/whatsapp_node`; a project `.npmrc` copied in keeps its mode), and its result replaces `node_modules` only once it is complete, because a failed `npm ci` empties the folder it runs in. The old tree is moved to `.deps-previous/` for the moment of the swap, and a swap that was interrupted is put back on the next call.
-- **When the installed tree stays:** a tree that still has Baileys stays in use, and the bridge keeps running with it, when the reinstall fails, when npm is missing or the folder is not writable, while a bridge Node of this VAF runs from it (the QR login during a running bridge; the next bridge start installs it), and after a reinstall for the same lockfile already failed in this process (the next VAF start or `vaf update` tries again). The returned message says which packages differ, and `whatsapp_qr_<date>.log` gets it once per lockfile.
+- **When the installed tree stays:** a tree that still has Baileys stays in use, and the bridge keeps running with it, when the reinstall fails, when npm is missing or the folder is not writable, while a bridge Node of this VAF runs from it (the QR login during a running bridge; the next bridge start installs it), and after a reinstall for the same lockfile already failed in this process (the next VAF start or `vaf update` tries again). The returned message says which packages differ, and `whatsapp_qr_<date>.log` gets it once per lockfile (with debug logging on; `vaf update` writes its message there always).
 - **Another major version is never kept:** a tree whose Baileys has another major version than the lockfile's counts as no tree. The script speaks the API of one major, and two majors store a login in different forms. In each of the cases above no bridge starts then, and the message begins "WhatsApp stays off: Baileys ... is installed, and this VAF needs Baileys ..."; every start tries the install again. `wa-bridge.js` checks the installed version itself before it touches the login folder, for a tree somebody installed by hand.
 - **Without a usable tree:** no bridge starts, and the wizard shows the reason: no npm, one that runs on a Node.js older than 20, a folder that is not writable, or npm's own error. The start buttons tell an admin the same reason. Without a network, connect it and start WhatsApp again. A manual `npm ci --omit=dev` in `vaf/whatsapp_node/` remains the fallback when VAF cannot write the folder.
 - **Concurrency:** the install serialises callers within one process only; `vaf update`, the one caller in another process, stops VAF before its dependency steps.
@@ -317,7 +317,20 @@ The bridge starts a login folder for an account when the folder's name is the ac
 name, or when it is that name's folder on this file system (Windows and macOS may keep an older
 spelling on disk); the process runs under the stored name. A second folder whose name differs
 only by letter case, on Linux a deleted account's for example, is a login of its own and is not
-started (`whatsapp_bridge._get_users_to_run`).
+started (`whatsapp_auth.linked_accounts`).
+
+Everything else that asks for an account's login finds the same folder, by the account's scope and
+whatever its switch says (`whatsapp_auth.login_name`): `linked`, `linked_phone` and `configured` in
+`/status` and `/dashboard`, the inbox's status, the channels an agent may send on, `/qr/start` and
+`/qr/reset`. This matters where the local admin's name is spelled differently in the configuration
+and in the account's row, which the sign-in carries. A name that is another account's finds
+nothing, and `/qr/start` and `/qr/reset` refuse it (`login_name_unusable`).
+
+Where an earlier version linked that account under both spellings, two login folders lie side by
+side. The one under the configured name is the login; the other is neither used nor removed. A
+Re-link or Disconnect removes only the login in use, and the other folder is the account's login
+from then on: the window then names that folder's number, or says that WhatsApp logged it out.
+Disconnect once more to remove that one too, then link again.
 
 The sync of the contacts, of the chat list and of older messages and the dashboard's send answer
 503 when no process of the signed-in account runs, with the reason a send would get ("No WhatsApp
@@ -659,7 +672,7 @@ If the agent wrote to a "number" that is a long digit string and not a real phon
 **Logs to check:** The files are dated, one per day (`whatsapp_qr_2026-11-05.log`), and live in the VAF log directory: `Platform.data_dir()/logs`, which is `~/.local/share/vaf/logs` on Linux, `~/Library/Application Support/vaf/logs` on macOS and `%LOCALAPPDATA%\vaf\logs` on Windows (`VAF_LOG_DIR` overrides it; the full order is in [Where logs go](../DEBUGGING.md#where-logs-go)). `<date>` below stands for the day's date. See:
 
 - **whatsapp_inbound_<date>.log**: each inbound message: `ACCEPT`, `REJECT from=<jid> reason=<reason> access=<allowed|denied|undecided>` (the reason is `not_paired` or `contact_denied`, with `unresolved @lid` appended when the sender is a LID no number is known for), `SELF_CHAT`, etc. The `REJECT` line is written even with debug logging off, one per sender and throttle window; the rest of the lane needs it on.
-- **whatsapp_qr_<date>.log**: QR flow and bridge events. The full reason of a failed package install (`[deps] FAILED ...`) is written even with debug logging off; the rest of the lane needs it on.
+- **whatsapp_qr_<date>.log**: QR flow and bridge events. The full reason of a failed package install (`[deps] FAILED ...`) and the warning of `vaf update` are written even with debug logging off; the rest of the lane needs it on.
 
 Search for `from=…@lid` or `unresolved @lid` to confirm rejections. New messages from unknown LIDs are rejected unless you add a manual mapping (see below).
 

@@ -1426,7 +1426,7 @@
     "whatsappAnswers": {
       "preparing": "WhatsAppを準備しています。初回は数分かかることがあります。",
       "waiting": "WhatsAppに接続しています…",
-      "logged_out": "WhatsAppがこのコンピューターをログアウトしました。",
+      "logged_out": "WhatsAppがこのコンピューターをログアウトさせました。",
       "login_rejected": "WhatsAppがログインを拒否しました。新しいQRコードを取得してください。うまくいかない場合は、VPNを切る、別のネットワークを使う、または24時間後に試してください。",
       "connection_closed": "WhatsAppが接続を閉じました（コード{status}）。もう一度試してください。うまくいかない場合は、新しいQRコードを取得してください。",
       "login_in_use": "WhatsAppはすでにこのアカウントのログインで動作しています。新しいコードをスキャンする前に、WhatsAppウィンドウの「再リンク」を使うか、WhatsAppを停止してください。",

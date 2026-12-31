@@ -514,7 +514,7 @@ def test_a_bridge_package_with_another_checksum_is_named(bridge, monkeypatch):
 
 @pytest.mark.parametrize("why, code, params", [
     ("ENOTFOUND", "packages_failed", {
-        "reason": "npm exited with code 1 (ENOTFOUND); its output is in the WhatsApp log (whatsapp_qr_<date>.log)"}),
+        "reason": "npm exited with code 1 (ENOTFOUND); its output is in the WhatsApp log"}),
     ("EINTEGRITY", "packages_checksum", {}),
     ("no npm", "npm_missing", {"needed": wa.BRIDGE_NODE_MAJOR}),
     ("read-only", "packages_read_only", {}),
@@ -682,7 +682,7 @@ def test_npm_output_is_not_quoted_back(bridge, monkeypatch, caplog):
     with caplog.at_level("ERROR", logger="vaf.api.whatsapp_bridge"):
         ok, msg = wa.ensure_bridge_deps()
     assert ok and ("reinstall failed: npm exited with code 1 (ECONNREFUSED); its output is in the "
-                   "WhatsApp log (whatsapp_qr_<date>.log).") in msg
+                   "WhatsApp log.") in msg
     for leak in (".deps-staging", "_logs", "/home/user", "/usr/lib/node_modules"):
         assert leak not in msg, leak
     assert any(cache_log in line and ".deps-staging-" in line for line in bridge.logged)
@@ -707,7 +707,7 @@ def test_only_a_bare_npm_error_code_reaches_the_message(output, shown):
     MUTATION: capture (\\S+) - the path-shaped codes show, red; drop "_" from the class -
     EAI_AGAIN and ERR_SOCKET_TIMEOUT are lost, red; search the whole output - EVIL_X, red."""
     msg = wa._npm_failure(1, output)
-    assert msg == f"npm exited with code 1{shown}; its output is in the WhatsApp log (whatsapp_qr_<date>.log)"
+    assert msg == f"npm exited with code 1{shown}; its output is in the WhatsApp log"
     assert "/home" not in msg
 
 
@@ -741,7 +741,7 @@ def test_only_the_first_code_line_counts_on_drawn_output():
 
 
 def test_a_failed_install_leaves_its_detail_with_debug_logging_off(tmp_path, monkeypatch):
-    """The message names whatsapp_qr_<date>.log, so the detail is there whatever the switch says;
+    """The message names the WhatsApp log, so the detail is there whatever the switch says;
     the other [deps] notes stay behind it. MUTATION: drop `always=True` from the FAILED line - no
     file, red; set it for every note - red."""
     node_dir = _bridge_tree(tmp_path, _BEHIND)
@@ -753,7 +753,7 @@ def test_a_failed_install_leaves_its_detail_with_debug_logging_off(tmp_path, mon
     monkeypatch.setattr("vaf.core.log_helper.is_debug_logging_enabled", lambda: False)
     _npm(monkeypatch, rc=1)
     ok, msg = wa.ensure_bridge_deps()
-    assert ok and "whatsapp_qr_<date>.log" in msg
+    assert ok and "its output is in the WhatsApp log" in msg
     (log,) = (tmp_path / "logs").glob("whatsapp_qr_*.log")
     text = log.read_text(encoding="utf-8")
     assert "[deps] FAILED npm error code ENOTFOUND\nnpm error registry" in text
@@ -989,7 +989,11 @@ def test_update_warns_when_the_bridge_is_still_behind(tmp_path, monkeypatch, dri
     monkeypatch.setattr(upd.UI, "info", lambda m, *a, **k: shown.append(("info", m)))
     monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
     upd._install_bridge_deps()
-    assert shown == [(level, "the message")]
+    # The notes of a kept tree are debug-gated in the bridge; the log the last line names has
+    # the reason all the same. MUTATION: no write of its own in the update - red.
+    (log,) = (tmp_path / "logs").glob("whatsapp_qr_*.log") if drift else (None,)
+    assert shown == [(level, "the message")] + ([("info", f"Details: {log}")] if drift else [])
+    assert not drift or "[deps] vaf update: the message" in log.read_text(encoding="utf-8")
 
 
 def test_conversation_pane_reads_the_message_store_not_the_agent_session(isolated):

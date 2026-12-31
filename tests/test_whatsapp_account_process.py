@@ -2105,6 +2105,18 @@ def test_two_spellings_of_a_folder_are_one_account(world):
         (ALICE_SCOPE, "alice", Config.APP_DIR / "users" / "alice" / "whatsapp")]
 
 
+def test_a_login_in_another_case_alone_is_not_the_accounts(world):
+    """Only "ALICE" lies there, and the file system tells it from "alice": Alice is not linked, and
+    the login of whoever that was neither runs nor answers for her. MUTATION: take the folder by
+    the account its name resolves to, without `_is_folder_of` -> red."""
+    from vaf.core.whatsapp_auth import linked_accounts, login_name, whatsapp_auth_exists
+    world.link("ALICE")
+    if (Config.APP_DIR / "users" / "alice").exists():
+        return   # one folder on this file system
+    assert linked_accounts() == [] and login_name("alice", ALICE_SCOPE) == "alice"
+    assert whatsapp_auth_exists("alice") is False
+
+
 def test_another_spelling_of_the_same_folder_runs_under_the_stored_name(world, monkeypatch):
     """Windows and macOS list a folder in the spelling it was created with. Where the file system
     tells the two apart, a directory link stands in for that. MUTATION: compare the names only,
@@ -2114,9 +2126,9 @@ def test_another_spelling_of_the_same_folder_runs_under_the_stored_name(world, m
     if not (users / "alice").exists():
         os.symlink(users / "ALICE", users / "alice", target_is_directory=True)
     world.own_switch(ALICE_SCOPE, True)
-    monkeypatch.setattr(wa, "linked_usernames", lambda: ["ALICE"])
+    monkeypatch.setattr("vaf.core.whatsapp_auth.linked_usernames", lambda: ["ALICE"])
     assert wa._get_users_to_run() == [(ALICE_SCOPE, "alice", users / "alice" / "whatsapp")]
-    monkeypatch.setattr(wa, "linked_usernames", lambda: ["ALICE", "alice"])
+    monkeypatch.setattr("vaf.core.whatsapp_auth.linked_usernames", lambda: ["ALICE", "alice"])
     assert len(wa._get_users_to_run()) == 1
 
 
@@ -2176,3 +2188,174 @@ def test_an_admin_name_spelled_two_ways_is_one_process(world, configured):
         return   # one folder on this file system, which the cases above cover
     assert wa._get_users_to_run() == [
         (ADMIN_SCOPE, configured, Config.APP_DIR / "users" / configured / "whatsapp")]
+
+
+# -- One login for one account, whichever spelling asks ------------------------------------------
+
+def _spelled(world, configured, *linked, on):
+    """The configured admin name next to the account row's "admin", the linked folders with a
+    number of their own each, and the switch."""
+    data = world.cfg()
+    data["local_admin_username"] = configured
+    data["whatsapp_config"]["enabled"] = on
+    world.write(data)
+    for i, name in enumerate(linked):
+        world.link(name)
+        (_login(name) / "creds.json").write_text(
+            json.dumps({"me": {"id": f"49170000000{i}:3@s.whatsapp.net"}}), encoding="utf-8")
+
+
+def _login(name):
+    return Config.APP_DIR / "users" / name / "whatsapp"
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+@pytest.mark.parametrize("configured", ["Admin", "zoe", "admin"])
+def test_status_and_dashboard_find_the_login_under_either_spelling(world, monkeypatch, configured, on):
+    """The login lies under the configured name, the sign-in carries the row's. MUTATION: ask
+    `whatsapp_auth_exists` or `get_linked_phone` with the sign-in's name in either route -> red.
+    MUTATION: take the login from the switched-on accounts -> the "off" rows go red."""
+    _quiet_reads(monkeypatch)
+    _spelled(world, configured, configured, on=on)
+    for sign_in in ("admin", configured):
+        client = _client({**ADMIN, "username": sign_in})
+        status, board = (client.get(f"/api/whatsapp/{r}").json() for r in ("status", "dashboard"))
+        for body in (status, board):
+            assert (body["linked"], body["configured"], body["linked_phone"]) == (True, True, "+491700000000"), sign_in
+        assert status["enabled"] is on
+    if on:
+        assert wa.start_account("admin", ADMIN_SCOPE)[0]
+        assert _client(ADMIN).get("/api/whatsapp/status").json()["connected"] is True
+
+
+def test_the_login_is_never_another_accounts(world, monkeypatch):
+    """The scope decides: a name that is another account's finds nothing, and neither the reset nor
+    a link touches that account's folder. MUTATION: drop the scope comparison in `login_name` ->
+    red."""
+    from vaf.core.whatsapp_auth import login_name
+    _quiet_reads(monkeypatch)
+    _spelled(world, "zoe", "zoe", "alice", "ALICE", on=True)
+    assert login_name("alice", ALICE_SCOPE) == "alice" and login_name("bob", BOB_SCOPE) == "bob"
+    assert login_name("alice", ADMIN_SCOPE) == login_name("zoe", ALICE_SCOPE) == ""
+    # Nothing in the directory carries the name: it stands for itself, no other name is taken.
+    assert login_name("dora", ADMIN_SCOPE) == "dora" and login_name("alice", None) == "alice"
+    client = _client({**ALICE, "username": "zoe"})
+    status = client.get("/api/whatsapp/status").json()
+    assert (status["linked"], status["linked_phone"]) == (False, None)
+    for call in ("reset", "start"):
+        res = client.post(f"/api/whatsapp/qr/{call}")
+        assert (res.status_code, res.json()["code"]) == (500, "login_name_unusable"), call
+    assert client.get("/api/whatsapp/qr").json()["code"] == "login_name_unusable"
+    assert (_login("zoe") / "creds.json").is_file() and (_login("alice") / "creds.json").is_file()
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+@pytest.mark.parametrize("configured", ["Admin", "zoe"])
+def test_a_link_and_a_reset_act_on_the_login_in_use(world, monkeypatch, configured, on):
+    """The sign-in "admin" re-links the login under the configured name; no second folder
+    appears. MUTATION: hand the sign-in's name to the flow -> red. MUTATION: reset the sign-in's
+    folder -> the login stays -> red."""
+    from vaf.api import whatsapp_routes as routes
+    flows, done = [], threading.Event()
+    monkeypatch.setattr(routes, "_run_qr_login", lambda name, scope, flow: (flows.append((name, scope)), done.set()))
+    _spelled(world, configured, configured, on=on)
+    client = _client(ADMIN)
+    assert client.post("/api/whatsapp/qr/start").status_code == 200 and done.wait(3)
+    assert flows == [(configured, ADMIN_SCOPE)]
+    assert client.post("/api/whatsapp/qr/reset").status_code == 200
+    assert not _login(configured).exists()
+    assert client.get("/api/whatsapp/status").json()["linked"] is False
+
+
+def test_a_link_is_refused_while_the_login_runs_under_the_other_spelling(world, monkeypatch):
+    """MUTATION: ask `login_in_use` with the sign-in's name -> a second link flow -> red."""
+    from vaf.api import whatsapp_routes as routes
+    monkeypatch.setattr(routes, "_run_qr_login", lambda *a: pytest.fail("a link flow began"))
+    _spelled(world, "zoe", "zoe", on=True)
+    asked = []
+    monkeypatch.setattr(wa, "login_in_use", lambda folder: asked.append(folder) or folder == _login("zoe"))
+    assert _client(ADMIN).post("/api/whatsapp/qr/start").json()["code"] == "login_in_use"
+    assert _client(ADMIN).post("/api/whatsapp/qr/reset").status_code == 409
+    assert set(asked) == {_login("zoe")} and _login("zoe").exists()
+
+
+def test_a_second_login_folder_is_left_and_serves_after_the_reset(world):
+    """An older version could link the same account under both spellings. The configured one is the
+    login; the reset removes that one only, the other is the account's login from then on, and the
+    next reset removes it. Nothing is removed unasked. MUTATION: reset by the sign-in's name ->
+    red."""
+    _spelled(world, "zoe", "zoe", "admin", on=True)
+    client = _client(ADMIN)
+    phone = lambda: client.get("/api/whatsapp/status").json()["linked_phone"]  # noqa: E731
+    assert phone() == "+491700000000" and _login("admin").exists()
+    assert client.post("/api/whatsapp/qr/reset").status_code == 200
+    assert not _login("zoe").exists() and phone() == "+491700000001"
+    assert client.post("/api/whatsapp/qr/reset").status_code == 200
+    assert not _login("admin").exists() and phone() is None
+
+
+def test_the_other_readers_find_the_login_by_its_account(world, monkeypatch):
+    """The inbox's status, the outbound channels of an account, and the check that keeps the
+    agent's own number from being registered as the person's. MUTATION: the sign-in's name in any
+    one of them -> red."""
+    from vaf.api import inbox_routes
+    from vaf.core.messaging_connections import get_messaging_connections
+    _spelled(world, "zoe", "zoe", on=True)
+    assert inbox_routes._status("admin", ADMIN_SCOPE)["whatsapp"]["linked"] is True
+    assert "whatsapp" in get_messaging_connections("admin", ADMIN_SCOPE)["outbound"]
+    res = _client(ADMIN).post("/api/whatsapp/whitelist/add", json={"phone_number": "+491700000000"})
+    assert (res.status_code, res.json()["code"]) == (400, "agents_own_number")
+
+
+def test_a_status_read_asks_the_directory_once(world, monkeypatch):
+    """The page polls the status, and the directory is a database query. MUTATION: drop either
+    `account_directory_once` in `whatsapp_auth` -> red."""
+    from vaf.core import tool_dispatch
+    from vaf.core.whatsapp_auth import linked_accounts, login_name
+    _spelled(world, "zoe", "zoe", "alice", "bob", on=True)
+    reads, real = [], tool_dispatch._account_directory_resolver
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: reads.append(1) or real())
+    assert login_name("admin", ADMIN_SCOPE) == "zoe" and len(reads) == 1
+    assert linked_accounts() == [(ADMIN_SCOPE, "zoe"), (ALICE_SCOPE, "alice"), (BOB_SCOPE, "bob")]
+    assert len(reads) == 2
+
+
+def test_a_switch_off_does_not_hide_why_the_start_failed(world, monkeypatch):
+    """The account is switched off between its failed start and the answer. MUTATION: look the
+    reason up among the switched-on accounts -> "" -> red."""
+    refused = _refusing(world, monkeypatch)
+    refused["alice"] = "the disk is full"
+    world.link("alice")
+    world.own_switch(ALICE_SCOPE, True)
+    assert wa.start_account("alice", ALICE_SCOPE)[0] is False
+    world.own_switch(ALICE_SCOPE, False)
+    assert wa.start_refusal("alice", ALICE_SCOPE) == "the disk is full"
+    assert wa.start_refusal("alice", BOB_SCOPE) == ""
+
+
+def test_a_stop_after_the_process_pick_keeps_the_rows_account(world, monkeypatch):
+    """The process is stopped once the sender loop holds it: the row still goes to the account's
+    store, and the LID map asked is the account's. MUTATION: read the scope from the registration
+    again -> no scope, red; `_preferred_lid_jid` by the process's name -> no scope, red."""
+    rows, maps, pick = [], [], wa._process_for
+
+    def pick_and_stop(username, user_scope_id):
+        picked = pick(username, user_scope_id)
+        with wa._process_lock:
+            wa._processes.pop("zoe", None)
+            wa._scope_by_user.pop("zoe", None)
+        return picked
+    monkeypatch.setattr("vaf.core.channel_message_store.append_message",
+                        lambda name, chat, body, **k: rows.append((name, body, k["user_scope_id"])))
+    monkeypatch.setattr("vaf.core.contacts_store.whatsapp_lid_map", lambda scope: maps.append(scope) or {})
+    proc = FakeProc("zoe")
+    with wa._process_lock:
+        wa._processes["zoe"] = proc
+        wa._scope_by_user["zoe"] = BOB_SCOPE
+    monkeypatch.setattr(wa, "_process_for", pick_and_stop)
+    q = queue.Queue()
+    q.put(("bob", JID, "hi", None, None, None, None, None, BOB_SCOPE))
+    q.put(None)
+    REAL_SENDER(q=q, stop=threading.Event())
+    assert '"hi"' in proc.stdin.getvalue() and rows == [("zoe", "hi", BOB_SCOPE)]
+    assert maps and set(maps) == {BOB_SCOPE}

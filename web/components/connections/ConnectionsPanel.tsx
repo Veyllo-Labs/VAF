@@ -637,9 +637,9 @@ export default function ConnectionsPanel({ config, onConfigChange, currentUser, 
             const res = await fetch(api('api/whatsapp/status'), { credentials: 'include' });
             const status = await res.json();
             if (res.ok && typeof status?.enabled === 'boolean') whatsappEnabled = status.enabled;
-            // The red line about a start has done its job once WhatsApp runs, or once it was
-            // linked since the last read (the line said to link it).
-            if (res.ok && whatsappAskedToRun.current && whatsappToggles.current.isLatest(toggleSeen) && (status?.running === true
+            // The red line has done its job once WhatsApp runs, if it was about a start, or once
+            // WhatsApp was linked since the last read: a new link settles a disconnect's line too.
+            if (res.ok && whatsappToggles.current.isLatest(toggleSeen) && ((whatsappAskedToRun.current && status?.running === true)
                 || (status?.linked === true && whatsappWasLinked.current === false))) {
                 setWhatsappSwitchError(null);
             }

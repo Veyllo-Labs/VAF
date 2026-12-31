@@ -298,10 +298,13 @@ def test_an_answer_that_came_late_undoes_no_newer_setting():
 def test_a_refused_stop_stays_readable_while_whatsapp_runs():
     """Measured in the real settings window: every status read that found WhatsApp running removed the
     line, also the one that said why it could not be stopped or disconnected. MUTATION: drop
-    `whatsappAskedToRun` from the read, or set it to true in one of the two handlers - red."""
+    `whatsappAskedToRun` from the read, or set it to true in one of the two handlers - red. A new
+    link settles the line of a failed disconnect as well. MUTATION: put it under
+    `whatsappAskedToRun` too - red."""
     src = _src(PANEL)
     read = _between(src, "const checkConnectionStatus", "setWhatsappSwitchError(null);")
-    assert "whatsappAskedToRun.current && whatsappToggles.current.isLatest(toggleSeen) && (status?.running === true" in read
+    assert ("if (res.ok && whatsappToggles.current.isLatest(toggleSeen) && ((whatsappAskedToRun.current && status?.running === true)\n"
+            "                || (status?.linked === true && whatsappWasLinked.current === false))) {") in read
     toggle = _between(src, "const handleToggleConnection", "const handleDisconnect")
     assert toggle.index("whatsappAskedToRun.current = enabled;") < toggle.index("fetch(api('api/whatsapp/switch')")
     disconnect = _between(src, "const handleDisconnect", "if (appId === 'email')")

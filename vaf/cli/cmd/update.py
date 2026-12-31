@@ -422,7 +422,10 @@ def _install_bridge_deps() -> None:
         UI.info(msg)
         return
     UI.warning(msg if ok else f"WhatsApp bridge dependencies not updated: {msg}")
-    from vaf.core.log_helper import get_dated_log_path
+    from vaf.core.log_helper import append_lane_log, get_dated_log_path
+    # Written here whatever the reason: the bridge logs its own "kept" notes only with debug
+    # logging on, and the line below must not name a log that says nothing about it.
+    append_lane_log("whatsapp_qr", f"[deps] vaf update: {msg}", always=True)
     log = get_dated_log_path("whatsapp_qr", "log")
     if log.is_file():
         UI.info(f"Details: {log}")

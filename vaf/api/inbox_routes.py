@@ -53,8 +53,8 @@ def _status(username: str, user_scope_id: Optional[str]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     try:
         from vaf.api.whatsapp_bridge import is_bridge_running as wa_running
-        from vaf.core.whatsapp_auth import whatsapp_auth_exists
-        out["whatsapp"] = {"linked": bool(whatsapp_auth_exists(username)), "running": bool(wa_running())}
+        from vaf.core.whatsapp_auth import login_name, whatsapp_auth_exists
+        out["whatsapp"] = {"linked": bool(whatsapp_auth_exists(login_name(username, user_scope_id))), "running": bool(wa_running())}
     except Exception:
         out["whatsapp"] = {"linked": False, "running": False}
     try:

@@ -87,7 +87,7 @@ from vaf import describe_error
 from vaf.api.whatsapp_answers import Answer, accounts_not_started, answer
 from vaf.core.task_queue import TaskQueue
 from vaf.core.whatsapp_auth import (
-    LoginCopyFailed, get_linked_phone, get_whatsapp_auth_dir, keep_login_copy, linked_usernames, note_connected,
+    LoginCopyFailed, get_linked_phone, get_whatsapp_auth_dir, keep_login_copy, linked_accounts, login_name, note_connected,
 )
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
 from vaf.core import whatsapp_send
@@ -135,13 +135,13 @@ _account_refusals: Dict[str, str] = {}
 def start_refusal(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> str:
     """The reason behind the last START_FAILED, or "": of the whole bridge (while it stands no
     account's process is tried), else of this account's own process. The reason is kept under the
-    name the account runs under; with a scope it is found under the account's other spelling too
-    (`_runnable_account`, which reads the account directory: not for the event loop)."""
+    name the account runs under; with a scope it is found under the account's other spelling too,
+    also when the account was switched off meanwhile (`login_name`, which reads the account
+    directory: not for the event loop)."""
     if _start_refusal or not username:
         return _start_refusal
     if user_scope_id:
-        entry = _runnable_account(username, user_scope_id)
-        username = entry[1] if entry else ""
+        username = login_name(username, user_scope_id)
     return _account_refusals.get(username, "")
 
 
@@ -732,8 +732,7 @@ def _npm_failure(returncode: int, output: str) -> str:
             "a package did not match the checksum recorded for this VAF version (EINTEGRITY), so it was not "
             "installed; often a proxy, a package mirror or a virus scanner changed the download"))
     code = f" ({match.group(1)})" if match else ""
-    return (f"npm exited with code {returncode}{code}; its output is in the WhatsApp log "
-            "(whatsapp_qr_<date>.log)")
+    return f"npm exited with code {returncode}{code}; its output is in the WhatsApp log"
 
 
 def _kept(reason: str, digest: str, msg: str) -> Tuple[bool, str]:
@@ -1094,41 +1093,13 @@ def _get_allowed_phones_for_user(username: str, user_scope_id: str) -> Tuple[Lis
 
 def _get_users_to_run() -> List[Tuple[str, str, Path]]:
     """(user_scope_id, username, auth_dir) for every account that linked a WhatsApp number
-    and has the connection switched on. The linked account is that user's agent number, so
-    no whitelist entry is needed to run it (a registered main-user number only decides
-    whether the OWNER is reachable), and there is no fallback to another user's credentials:
-    two Baileys sockets on one credential set evict each other.
-
-    A folder is the account's when its name is the stored name, or when it is the stored name's
-    folder on this file system (Windows and macOS may keep an older spelling on disk); the entry
-    carries the stored name either way, once. Another folder whose name matches only by letter
-    case is a login of its own, a deleted account's for example, and is ignored: read as the
-    account's, it got a second process for the same account. An account runs once by its scope,
-    not by its name: the configuration and the account's row can spell the local admin's name
-    differently, and the configured spelling, which its lanes send under, wins."""
-    from vaf.core.config import account_for_username, get_local_admin_username
-    result: List[Tuple[str, str, Path]] = []
-    admin_name = get_local_admin_username()
-    for folder in sorted(linked_usernames(), key=lambda name: name != admin_name):
-        account = account_for_username(folder)
-        if not account or not _is_folder_of(folder, account[1]):
-            logger.warning("WhatsApp: linked credentials for unknown account %r ignored", folder)
-            continue
-        scope, username = str(account[0]), account[1]
-        if any(seen == scope for seen, _, _ in result) or not channel_enabled_for_scope("whatsapp", scope):
-            continue
-        result.append((scope, username, get_whatsapp_auth_dir(username)))
-    return result
-
-
-def _is_folder_of(folder: str, username: str) -> bool:
-    """Whether the login folder named `folder` is the one this account name opens."""
-    if folder == username:
-        return True
-    try:
-        return os.path.samefile(get_whatsapp_auth_dir(folder), get_whatsapp_auth_dir(username))
-    except OSError:
-        return False
+    (`whatsapp_auth.linked_accounts`, once per account) and has the connection switched on. The
+    linked account is that user's agent number, so no whitelist entry is needed to run it (a
+    registered main-user number only decides whether the OWNER is reachable), and there is no
+    fallback to another user's credentials: two Baileys sockets on one credential set evict
+    each other."""
+    return [(scope, username, get_whatsapp_auth_dir(username)) for scope, username in linked_accounts()
+            if channel_enabled_for_scope("whatsapp", scope)]
 
 
 def _run_user_process(username: str, auth_dir: Path) -> Optional[subprocess.Popen]:
@@ -1302,7 +1273,7 @@ def _process_for(username: str, user_scope_id: Optional[str]
     return None, None
 
 
-def _preferred_lid_jid(username: str, chat_jid: str, kind: str) -> str:
+def _preferred_lid_jid(user_scope_id: Optional[str], chat_jid: str, kind: str) -> str:
     """The JID a send to `chat_jid` goes to: the genuine LID this account's map binds to
     EXACTLY the recipient's number (some LID-migrated accounts receive voice, and some text,
     only on their LID), else `chat_jid` itself.
@@ -1316,7 +1287,7 @@ def _preferred_lid_jid(username: str, chat_jid: str, kind: str) -> str:
         return chat_jid
     try:
         from vaf.core.contacts_store import newest_lid_for_digits, whatsapp_lid_map
-        lid = newest_lid_for_digits(digits, whatsapp_lid_map(_account_scope(username) or None))
+        lid = newest_lid_for_digits(digits, whatsapp_lid_map(str(user_scope_id or "").strip() or None))
     except Exception:
         return chat_jid
     if not lid:
@@ -1435,7 +1406,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                 except Exception:
                     pass
                 continue
-            # The LID map, the scope and the stored row are kept under the process's name.
+            # The stored row is kept under the process's name.
             username = runs_as or username
             if voice_path:
                 try:
@@ -1443,7 +1414,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                     # For voice messages, prefer @lid JID over @s.whatsapp.net when known.
                     # Some WhatsApp accounts (privacy-migrated) only receive voice via @lid;
                     # text works with @s.whatsapp.net but voice does not.
-                    voice_jid = _preferred_lid_jid(username, chat_jid, "voice")
+                    voice_jid = _preferred_lid_jid(item_scope, chat_jid, "voice")
                     p = Path(voice_path)
                     if p.is_file():
                         size = p.stat().st_size
@@ -1470,7 +1441,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                         caption = text or ""
                         if len(caption) > WHATSAPP_CAPTION_LIMIT:
                             # Too long to stand under the file: sent whole, as text before it.
-                            text_jid = _preferred_lid_jid(username, chat_jid, "text")
+                            text_jid = _preferred_lid_jid(item_scope, chat_jid, "text")
                             for chunk in chunk_whatsapp_text(caption):
                                 proc.stdin.write(json.dumps({"cmd": "send", "to": text_jid, "text": chunk}) + "\n")
                             caption = ""
@@ -1491,7 +1462,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
             else:
                 # For text messages, also prefer @lid JID when known (same reason as voice).
                 # Some LID-migrated WhatsApp accounts only reliably receive messages via @lid JID.
-                text_jid = _preferred_lid_jid(username, chat_jid, "text")
+                text_jid = _preferred_lid_jid(item_scope, chat_jid, "text")
                 chunks = chunk_whatsapp_text(text)
                 for i, chunk in enumerate(chunks):
                     cmd = {"cmd": "send", "to": text_jid, "text": chunk}
@@ -1523,7 +1494,9 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                     ctype = "text"
                 # Same per-scope store as the inbound lane, so the reply window and the
                 # read tools see both directions of one conversation.
-                _scope = _scope_by_user.get(username)
+                # The item's scope, not the registration's: the process may have been stopped
+                # since the write, and its row would be filed under no account.
+                _scope = str(item_scope).strip()
                 chat_id = _store_key(chat_jid, None, _scope)
                 append_message(username, chat_id or chat_jid, body, direction="out", content_type=ctype,
                                sender_jid=(OWNER_SENDER if origin == "owner" else None), user_scope_id=_scope)

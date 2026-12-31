@@ -937,9 +937,9 @@ def get_messaging_connections(
     whatsapp_config = Config.get("whatsapp_config") or {}
     if isinstance(whatsapp_config, dict) and channel_enabled_for_scope("whatsapp", user_scope_id):
         try:
-            from vaf.core.whatsapp_auth import whatsapp_auth_exists
+            from vaf.core.whatsapp_auth import login_name, whatsapp_auth_exists
             vaf_username = (username or "").strip() or "admin"
-            if whatsapp_auth_exists(vaf_username):
+            if whatsapp_auth_exists(login_name(vaf_username, user_scope_id)):
                 outbound.append("whatsapp")
                 # A caller without a scope is the local admin under the admin's own scope, as
                 # for the delivery itself (`messenger_lane_identity`).

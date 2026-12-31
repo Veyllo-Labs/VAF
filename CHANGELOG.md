@@ -165,7 +165,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - `vaf update` no longer prints npm's raw output when the WhatsApp packages cannot be installed. It
   gives the reason in one warning and names the log with the details.
 - WhatsApp status, chat list and sending also work when an account's name is stored in two spellings
-  and several accounts use WhatsApp.
+  and several accounts use WhatsApp. Linking again and disconnecting act on the login in use instead
+  of starting a second one.
 - WhatsApp: notes, reminders and results for you go only to the number you registered as yours.
   Without a registered number you get a notification in the web UI. If you read them in the linked
   phone's own chat, register the number you chat from once, under Settings, Connections, WhatsApp.

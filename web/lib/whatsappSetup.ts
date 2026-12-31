@@ -27,8 +27,8 @@ export interface SetupProblem {
 
 // WhatsApp ended this login, so nothing is lost by the reset, which removes what is left of it.
 const LOGIN_GONE = ['logged_out', 'login_rejected'];
-// A refusal from in front of the routes that is no sign-in matter: another web origin, a device
-// outside the admitted networks. The server's sentence says which.
+// A 403 from in front of the routes: another web origin, a device outside the admitted networks,
+// or a remote device whose second factor is still open. The server's sentence says which.
 const NOT_ADMITTED = 'not_admitted';
 // Nothing this window can do would change the answer.
 const CLOSE_ONLY = ['link_process_survived', 'account_ended', 'login_name_unusable', 'sign_in_again', NOT_ADMITTED];
@@ -37,7 +37,7 @@ const CAUSE_UNKNOWN = ['connection_closed', 'bridge_error', 'link_process_ended'
 const WITHOUT_LOG = ['link_process_survived', 'account_ended', 'login_in_use', 'flow_busy', 'sign_in_again', NOT_ADMITTED];
 
 /** The code of a refused call. What refuses in front of the routes gives none: a 401 is the VAF
- *  sign-in's, a 403 is about where the request came from, and neither about the WhatsApp login. */
+ *  sign-in's, a 403 is about the device or page the request came from, and neither about the WhatsApp login. */
 export function refusalCode(status: number, body: unknown): unknown {
     const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
     return code ?? (status === 401 ? 'sign_in_again' : status === 403 ? NOT_ADMITTED : undefined);

@@ -39,7 +39,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from vaf.core.config import Config
 
@@ -311,7 +311,10 @@ def harden_linked_auth_dirs() -> int:
 
 
 def whatsapp_auth_exists(username: str) -> bool:
-    """Check if this user has linked WhatsApp (creds.json present)."""
+    """Whether the login folder of this NAME is linked (creds.json present); "" is no name. A
+    caller that has an account asks with `login_name`."""
+    if not username:
+        return False
     auth_dir = get_whatsapp_auth_dir(username)
     creds_path = auth_dir / "creds.json"
     return creds_path.exists() and creds_path.is_file()
@@ -332,6 +335,8 @@ def get_linked_phone(username: str) -> Optional[str]:
     """E.164 number of the WhatsApp account this user linked (the agent's own number), or
     None when nothing is linked. Baileys records the paired account as ``me.id``
     (``<digits>[:<device>]@s.whatsapp.net``) in creds.json at pairing time."""
+    if not username:
+        return None
     jid = _linked_id(get_whatsapp_auth_dir(username)) or ""
     digits = jid.split("@", 1)[0].split(":", 1)[0].strip()
     if not digits.isdigit() or not (7 <= len(digits) <= 15):
@@ -348,3 +353,65 @@ def linked_usernames() -> List[str]:
     except OSError:
         return []
     return [p.name for p in entries if (p / "whatsapp" / "creds.json").is_file()]
+
+
+# Folders `linked_accounts` has warned about: it is asked on every status read.
+_reported_unknown: Set[str] = set()
+
+
+def linked_accounts() -> List[Tuple[str, str]]:
+    """(user_scope_id, name) of every account with a linked login, its switch not asked: the
+    login is `get_whatsapp_auth_dir(name)`. Reads the account directory once.
+
+    A folder is the account's when its name is the stored name, or when it is the stored name's
+    folder on this file system (Windows and macOS may keep an older spelling on disk); the entry
+    carries the stored name either way, once. Another folder whose name matches only by letter
+    case is a login of its own, a deleted account's for example, and is ignored: read as the
+    account's, it got a second process for the same account. An account is listed once by its
+    scope, not by its name: the configuration and the account's row can spell the local admin's
+    name differently, and the configured spelling, which its lanes send under, wins. A login
+    that lies under the other spelling as well is left where it is and not used."""
+    from vaf.core.config import account_for_username, get_local_admin_username
+    from vaf.core.tool_dispatch import account_directory_once
+    found: Dict[str, str] = {}
+    admin_name = get_local_admin_username()
+    with account_directory_once():
+        for folder in sorted(linked_usernames(), key=lambda name: name != admin_name):
+            account = account_for_username(folder)
+            if account and _is_folder_of(folder, account[1]):
+                found.setdefault(str(account[0]), account[1])
+            elif folder not in _reported_unknown:
+                _reported_unknown.add(folder)
+                logger.warning("WhatsApp: linked credentials for unknown account %r ignored", folder)
+    return list(found.items())
+
+
+def _is_folder_of(folder: str, username: str) -> bool:
+    """Whether the login folder named `folder` is the one this account name opens."""
+    if folder == username:
+        return True
+    try:
+        return os.path.samefile(get_whatsapp_auth_dir(folder), get_whatsapp_auth_dir(username))
+    except OSError:
+        return False
+
+
+def login_name(username: str, user_scope_id: Optional[str]) -> str:
+    """The name whose folder holds the login of the account that signed in as `username` with
+    this scope, whatever its switch says: the linked one (`linked_accounts`), which for the
+    local admin may carry the configured spelling while the sign-in carries the account row's;
+    without a linked one the account's stored name, where a new login goes. "" when the name is
+    another account's. A name the directory cannot settle, or a call without a scope, stands
+    for itself: nothing is guessed. Reads the account directory, so not for the event loop."""
+    name, scope = (username or "").strip(), str(user_scope_id or "").strip()
+    if not name or not scope:
+        return name
+    from vaf.core.config import account_for_username
+    from vaf.core.tool_dispatch import account_directory_once
+    with account_directory_once():
+        account = account_for_username(name)
+        if account is None:
+            return name
+        if str(account[0]) != scope:
+            return ""
+        return dict(linked_accounts()).get(scope, account[1])

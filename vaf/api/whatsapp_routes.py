@@ -247,7 +247,7 @@ async def get_whatsapp_dashboard(request: Request):
     from typing import Any, Dict
 
     from vaf.api.whatsapp_bridge import get_connection_status, get_whatsapp_chats, has_process_for_user
-    from vaf.core.whatsapp_auth import whatsapp_auth_exists
+    from vaf.core.whatsapp_auth import login_name, whatsapp_auth_exists
 
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
@@ -259,8 +259,10 @@ async def get_whatsapp_dashboard(request: Request):
     whitelist = _visible_whitelist(request, user_scope_id)
 
     # The caller's own login: another account named in a visible whitelist entry being linked
-    # is not this account's WhatsApp (it used to make `linked` true here).
-    linked = whatsapp_auth_exists(username)
+    # is not this account's WhatsApp (it used to make `linked` true here). Found by the
+    # account's scope, because the sign-in may spell its name differently from the login's folder.
+    login = await asyncio.to_thread(login_name, username, user_scope_id)
+    linked = whatsapp_auth_exists(login)
 
     activity_raw = list(whatsapp_config.get("chat_activity") or [])[-100:]
     if caller_is_admin(request):
@@ -393,7 +395,6 @@ async def get_whatsapp_dashboard(request: Request):
     # the count the row shows, and the person's own state (unread, waits, done) and the reply
     # window come from the one overview vaf/core/inbox.py reads: one statement, no bridge.
     try:
-        import asyncio
         from vaf.core.channel_message_store import chat_overview
         from vaf.core.inbox import chat_state, reply_window_until
         window = _reply_window_hours() * 3600.0
@@ -731,7 +732,7 @@ async def get_whatsapp_dashboard(request: Request):
     return {
         "configured": linked,
         "linked": linked,
-        "linked_phone": get_linked_phone(username) if linked else None,
+        "linked_phone": get_linked_phone(login) if linked else None,
         "owner_number": _owner_number_for(whitelist, username, user_info.get("user_scope_id")),
         "reply_window_hours": _reply_window_hours(),
         "inbound_to_agent": whatsapp_inbound_to_agent(),
@@ -763,7 +764,7 @@ async def get_whatsapp_dashboard(request: Request):
 async def get_whatsapp_status(request: Request):
     """Get WhatsApp bridge status and per-user linked state."""
     from vaf.api.whatsapp_bridge import has_process_for_user
-    from vaf.core.whatsapp_auth import whatsapp_auth_exists
+    from vaf.core.whatsapp_auth import get_linked_phone, login_name, whatsapp_auth_exists
 
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
@@ -771,10 +772,10 @@ async def get_whatsapp_status(request: Request):
     whitelist = _visible_whitelist(request, user_scope_id)
 
     enabled_effective = channel_enabled_for_scope("whatsapp", user_scope_id)
-    linked = whatsapp_auth_exists(username)
-    # The caller's own process (see the dashboard).
+    # The caller's own login and process (see the dashboard).
+    login = await asyncio.to_thread(login_name, username, user_scope_id)
+    linked = whatsapp_auth_exists(login)
     running = has_process_for_user(username, user_scope_id)
-    from vaf.core.whatsapp_auth import get_linked_phone
 
     # "configured" is "an account is linked": that account is the agent's own number and
     # a complete outbound setup. The registered main-user number is reported separately.
@@ -782,7 +783,7 @@ async def get_whatsapp_status(request: Request):
         "enabled": enabled_effective,
         "running": bool(running and enabled_effective),
         "linked": linked,
-        "linked_phone": get_linked_phone(username) if linked else None,
+        "linked_phone": get_linked_phone(login) if linked else None,
         "owner_number": _owner_number_for(whitelist, username, user_scope_id),
         "configured": linked,
         "connected": bool(running and enabled_effective and linked),
@@ -1436,13 +1437,15 @@ async def reset_whatsapp_auth(request: Request):
     session that was logged out). The caller's own link flow and own process end first, held
     to the caller's scope; nothing is removed while a process still runs on the login (500
     when the caller's own did not end, 409 when another one runs on it), nor for a name that
-    is not one folder name (500, LOGIN_NAME_NOT_A_FOLDER). Nobody else's process is stopped.
-    The whole transition runs under the account's `_flow_lock`, so a start cannot spawn a link
+    is not one folder name or is another account's (500, LOGIN_NAME_NOT_A_FOLDER). The login is
+    the one the account runs on (`whatsapp_auth.login_name`); a second one under the account's
+    other spelling is left, and is the account's login from then on. Nobody else's process is
+    stopped. The whole transition runs under the account's `_flow_lock`, so a start cannot spawn a link
     Node on the login while it is removed; 409 FLOW_BUSY when the lock stays taken."""
     import asyncio
 
     from vaf.api.whatsapp_bridge import PREVIOUS_NOT_ENDED, STOP_FAILED, login_in_use, stop_account
-    from vaf.core.whatsapp_auth import get_whatsapp_auth_dir, is_one_folder_name, remove_login
+    from vaf.core.whatsapp_auth import get_whatsapp_auth_dir, is_one_folder_name, login_name, remove_login
 
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
@@ -1456,11 +1459,14 @@ async def reset_whatsapp_auth(request: Request):
             _end_link_flow(user_scope_id)
             if stop_account(username, user_scope_id) is False:
                 return refused(500, STOP_FAILED)
-            if login_in_use(get_whatsapp_auth_dir(username)):
-                return refused(409, PREVIOUS_NOT_ENDED)
-            if not is_one_folder_name(username):
+            login = login_name(username, user_scope_id)
+            if not login:
                 return refused(500, LOGIN_NAME_NOT_A_FOLDER)
-            if not remove_login(username):
+            if login_in_use(get_whatsapp_auth_dir(login)):
+                return refused(409, PREVIOUS_NOT_ENDED)
+            if not is_one_folder_name(login):
+                return refused(500, LOGIN_NAME_NOT_A_FOLDER)
+            if not remove_login(login):
                 return refused(500, LOGIN_NOT_REMOVED)
         finally:
             lock.release()
@@ -1483,6 +1489,8 @@ async def start_qr_flow(request: Request):
     username = user_info["username"]
     user_scope_id = user_info.get("user_scope_id")
     began = await asyncio.to_thread(_begin_link_flow, username, user_scope_id)
+    if began == "unusable":
+        raise refused(500, LOGIN_NAME_NOT_A_FOLDER)
     if began != "started":
         raise refused(409, LOGIN_IN_USE if began == "in_use" else FLOW_BUSY)
     return {"status": "started", "message": "Scan the QR code in WhatsApp (Linked Devices). Poll GET /api/whatsapp/qr for the QR."}
@@ -1492,9 +1500,11 @@ def _begin_link_flow(username: str, user_scope_id: Any) -> str:
     """`/qr/start`'s transition, whole under the account's `_flow_lock`: end the old flow, look
     at the login, install the new token and start its thread. "started"; "in_use" (and
     `LOGIN_IN_USE` in the poll) while a WhatsApp process runs on the login; "busy" when the
-    account's lock stays taken for FLOW_LOCK_WAIT (another start or reset still ending a Node)."""
+    account's lock stays taken for FLOW_LOCK_WAIT (another start or reset still ending a Node);
+    "unusable" (in the poll too) when the name is another account's. The login is the folder the
+    account runs on (`whatsapp_auth.login_name`), so a link never begins a second one."""
     from vaf.api.whatsapp_bridge import login_in_use
-    from vaf.core.whatsapp_auth import get_whatsapp_auth_dir
+    from vaf.core.whatsapp_auth import get_whatsapp_auth_dir, login_name
 
     key = _scope_key(user_scope_id)
     lock = _take_flow_lock(user_scope_id)
@@ -1503,14 +1513,15 @@ def _begin_link_flow(username: str, user_scope_id: Any) -> str:
     try:
         _end_link_flow(user_scope_id)
         flow = object()
-        if login_in_use(get_whatsapp_auth_dir(username)):
+        login = login_name(username, user_scope_id)
+        if not login or login_in_use(get_whatsapp_auth_dir(login)):
             with _qr_lock:
                 _qr_flows[key] = flow
-                _qr_state[key] = {"error": LOGIN_IN_USE, "ts": time.time()}
-            return "in_use"
+                _qr_state[key] = {"error": LOGIN_IN_USE if login else LOGIN_NAME_NOT_A_FOLDER, "ts": time.time()}
+            return "in_use" if login else "unusable"
         with _qr_lock:
             _qr_flows[key] = flow
-        threading.Thread(target=_run_qr_login, args=(username, user_scope_id, flow), daemon=True).start()
+        threading.Thread(target=_run_qr_login, args=(login, user_scope_id, flow), daemon=True).start()
         return "started"
     finally:
         lock.release()
@@ -1598,8 +1609,8 @@ async def add_whitelist_entry(request: Request, body: WhitelistAddRequest):
 
     # The linked account is the agent's own number. Registering it as the main-user
     # number would recreate the "chat with yourself" model this bridge no longer supports.
-    from vaf.core.whatsapp_auth import get_linked_phone
-    linked_phone = get_linked_phone(target_name)
+    from vaf.core.whatsapp_auth import get_linked_phone, login_name
+    linked_phone = get_linked_phone(await asyncio.to_thread(login_name, target_name, target_scope))
     from vaf.core.contacts_store import phone_digits_canonical
     phone_key = phone_digits_canonical(phone)
     if linked_phone and phone_key and phone_key == phone_digits_canonical(linked_phone):

@@ -472,11 +472,10 @@ def _reference_choice(merged, recipient):
     return recipient
 
 
-def test_fuzz_the_send_path_picks_only_an_exact_genuine_lid(cfg, monkeypatch):
+def test_fuzz_the_send_path_picks_only_an_exact_genuine_lid(cfg):
     """Seeded: random maps (0 to 200 entries, junk keys, fake LIDs, every notation and some
     non-strings as values) and random recipients, against the reference above."""
     rng = random.Random(4220)
-    monkeypatch.setattr(wa, "_scope_by_user", {"admin": ADMIN_SCOPE})
     mismatches = []
     for draw in range(FUZZ_DRAWS):
         numbers = [_digits(rng, 7, 15) for _ in range(rng.randint(1, 6))]
@@ -486,7 +485,7 @@ def test_fuzz_the_send_path_picks_only_an_exact_genuine_lid(cfg, monkeypatch):
         cfg["whatsapp_config"]["lid_to_e164_by_scope"] = {ADMIN_SCOPE: own, BOB_SCOPE: {"5@lid": "+" + numbers[0]}}
         n = rng.choice(numbers + [_digits(rng, 7, 15)])
         recipient = rng.choice([f"{n}@s.whatsapp.net", f"{n}:3@s.whatsapp.net", f"{n}@lid", f"{n}@g.us"])
-        got = wa._preferred_lid_jid("admin", recipient, "text")
+        got = wa._preferred_lid_jid(ADMIN_SCOPE, recipient, "text")
         want = _reference_choice({**{k: v for k, v in shared.items() if k not in own}, **own}, recipient)
         if got != want:
             mismatches.append((draw, recipient, got, want))
@@ -528,12 +527,11 @@ def test_odd_shapes_count_as_empty(cfg):
         assert contacts_store.whatsapp_lid_map(None) == {}
 
 
-def test_the_send_path_stays_fast_on_a_large_shared_map(cfg, monkeypatch):
+def test_the_send_path_stays_fast_on_a_large_shared_map(cfg):
     """Linear in the map; measured outside the suite at 10k and 100k entries."""
-    monkeypatch.setattr(wa, "_scope_by_user", {"admin": ADMIN_SCOPE})
     cfg["whatsapp_config"]["lid_to_e164"] = {f"{100000000000 + i}@lid": f"+491700{i:07d}" for i in range(10000)}
     start = time.perf_counter()
-    assert wa._preferred_lid_jid("admin", "4917000009999@s.whatsapp.net", "text") == "100000009999@lid"
+    assert wa._preferred_lid_jid(ADMIN_SCOPE, "4917000009999@s.whatsapp.net", "text") == "100000009999@lid"
     assert time.perf_counter() - start < 1.0
 
 

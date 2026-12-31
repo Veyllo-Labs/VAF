@@ -214,7 +214,7 @@ def test_the_toggle_and_the_disconnect_act_on_the_callers_own_whatsapp():
     assert "status?.running === true" in status and "setWhatsappSwitchError(null)" in status
     # ...and only while no newer toggle was sent since this read started.
     assert status.index("const toggleSeen = whatsappToggles.current.peek();") < status.index("fetch(api('api/whatsapp/status')")
-    assert "whatsappToggles.current.isLatest(toggleSeen) && (status?.running === true" in status
+    assert "whatsappToggles.current.isLatest(toggleSeen) && ((whatsappAskedToRun.current && status?.running === true)" in status
     # The link state is recorded by a current read only, the same gate.
     assert "if (res.ok && whatsappToggles.current.isLatest(toggleSeen)) whatsappWasLinked.current =" in status
     assert "whatsappWasLinked.current === false" in status

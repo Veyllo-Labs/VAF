@@ -306,6 +306,17 @@ the name "admin", and a send without an account that names anybody else is refus
 (`config.messenger_lane_identity`; `whatsapp_send.send_with_confirmation` answers "a request
 without an account acts only for the local admin").
 
+The bridge starts a login folder for an account when the folder's name is the account's stored
+name, or when it is that name's folder on this file system (Windows and macOS may keep an older
+spelling on disk); the process runs under the stored name. A second folder whose name differs
+only by letter case, on Linux a deleted account's for example, is a login of its own and is not
+started (`whatsapp_bridge._get_users_to_run`).
+
+The sync of the contacts, of the chat list and of older messages and the dashboard's send answer
+503 when no process of the signed-in account runs, with the reason a send would get ("No WhatsApp
+process runs for this account. Start or link WhatsApp in Settings, Connections."). The answer
+does not depend on whether another account's WhatsApp runs.
+
 #### Who starts and stops what
 
 `POST /api/whatsapp/start`, `/stop` and `/restart` (`vaf/api/whatsapp_routes.py`) act on the

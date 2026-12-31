@@ -164,6 +164,7 @@ def sender(monkeypatch):
     from vaf.core import whatsapp_send
     seen = {}
     monkeypatch.setattr(wa, "is_bridge_running", lambda: True)
+    monkeypatch.setattr(wa, "has_process_for_user", lambda username, scope=None: (username, scope) == ("alice", SCOPE))
 
     def _send(username, chat_jid, text, **kw):
         seen.update(username=username, chat_jid=chat_jid, text=text, **kw)
@@ -209,7 +210,55 @@ def test_send_refusals(sender, monkeypatch):
             _send(body)
         assert ei.value.status_code == code, body
     assert "chat_jid" not in sender, "nothing was sent"
-    monkeypatch.setattr(wa, "is_bridge_running", lambda: False)
+    monkeypatch.setattr(wa, "has_process_for_user", lambda username, scope=None: False)
     with pytest.raises(HTTPException) as ei:
         _send({"chat_id": "+491700000001", "text": "hi"})
     assert ei.value.status_code == 503
+
+
+# ── the account's own state ───────────────────────────────────────────────────
+
+PROCESS_ROUTES = {
+    "resync": lambda r: wr.resync_whatsapp_contacts(r),
+    "older": lambda r: wr.load_older_whatsapp_messages(r, wr.OlderMessagesRequest(chat_id="+491700000001")),
+    "sync-chats": lambda r: wr.sync_whatsapp_chats_route(r),
+    "send": lambda r: wr.send_whatsapp_message(r, wr.SendRequest(chat_id="+491700000001", text="hi")),
+}
+
+
+@pytest.mark.parametrize("route", sorted(PROCESS_ROUTES))
+def test_an_account_without_a_process_never_learns_that_another_runs(monkeypatch, tmp_path, route):
+    """The same status and text whether nobody's WhatsApp runs or somebody else's does, and
+    nothing is asked of the other account's process. MUTATION: `is_bridge_running()` in one of the
+    four routes - its row goes red."""
+    import io
+    from types import SimpleNamespace
+    import vaf.api.whatsapp_bridge as wa
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path / "app")
+    written = io.StringIO()
+    other = SimpleNamespace(stdin=written, poll=lambda: None)
+    answers = []
+    for runs in (False, True):
+        monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda runs=runs: runs))
+        monkeypatch.setattr(wa, "_processes", {"bob": other} if runs else {})
+        monkeypatch.setattr(wa, "_scope_by_user", {"bob": "ab12cd34-0000-4000-8000-000000000002"} if runs else {})
+        with pytest.raises(HTTPException) as ei:
+            asyncio.run(PROCESS_ROUTES[route](_request()))
+        answers.append((ei.value.status_code, ei.value.detail))
+    assert answers == [(503, wa.NO_PROCESS_FOR_ACCOUNT)] * 2
+    assert written.getvalue() == ""
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_the_picture_waits_only_for_the_accounts_own_process(monkeypatch, own):
+    """MUTATION: the wait time from `is_bridge_running()` - the second row goes red."""
+    import vaf.api.whatsapp_bridge as wa
+    waits = []
+    monkeypatch.setattr(wa, "is_bridge_running", lambda: True)
+    monkeypatch.setattr(wa, "has_process_for_user", lambda username, scope=None: own)
+    monkeypatch.setattr(wa, "get_avatar", lambda username, jid, wait, **kw: waits.append(wait))
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(wr.get_whatsapp_avatar(_request(), "+491700000001"))
+    assert ei.value.status_code == 404 and waits == [8.0 if own else 0.1]

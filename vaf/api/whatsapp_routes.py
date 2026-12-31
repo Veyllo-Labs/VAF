@@ -214,6 +214,16 @@ def _merge_chat_state(into: Dict[str, Any], other: Dict[str, Any]) -> None:
                                      *(other.get("store_chat_ids") or [other.get("chat_id")])} - {None, ""})
 
 
+def _require_own_process(user_info: Dict[str, Any]) -> None:
+    """503 unless a process of this account runs, with the reason a send of it would get. Never
+    the state of the bridge as a whole: whether somebody else's WhatsApp runs is not this
+    account's to learn, and a sync without a process of its own reports work nobody did."""
+    from vaf.api.whatsapp_bridge import _no_process_reason, has_process_for_user
+    username, scope = user_info["username"], user_info.get("user_scope_id")
+    if not has_process_for_user(username, scope):
+        raise HTTPException(status_code=503, detail=_no_process_reason(username, scope))
+
+
 def _owner_number_for(whitelist: list, username: str, user_scope_id: Optional[str]) -> Optional[str]:
     """The registered main-user number of this account (E.164) from the whitelist, or None."""
     for e in whitelist:
@@ -1291,7 +1301,7 @@ async def get_whatsapp_avatar(request: Request, chat_id: str):
     none (privacy setting) or the bridge is down; the bridge caches both answers for a day."""
     import asyncio
     from fastapi.responses import Response
-    from vaf.api.whatsapp_bridge import get_avatar, is_bridge_running
+    from vaf.api.whatsapp_bridge import get_avatar, has_process_for_user
     from vaf.core.contacts_store import whatsapp_send_jid
 
     cid = (chat_id or "").strip()
@@ -1302,8 +1312,9 @@ async def get_whatsapp_avatar(request: Request, chat_id: str):
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise HTTPException(status_code=404, detail="no picture")
-    # A cached answer needs no bridge; only a first lookup does.
-    result = await asyncio.to_thread(get_avatar, username, chat_jid, 8.0 if is_bridge_running() else 0.1,
+    # A cached answer needs no process; only a first lookup does.
+    runs = has_process_for_user(username, user_info.get("user_scope_id"))
+    result = await asyncio.to_thread(get_avatar, username, chat_jid, 8.0 if runs else 0.1,
                                      user_scope_id=user_info.get("user_scope_id"))
     if not result:
         raise HTTPException(status_code=404, detail="no picture")
@@ -1325,10 +1336,9 @@ async def resync_whatsapp_contacts(request: Request):
     bridge that missed the first sync. Names then reach the chat list and the contact
     book through the ordinary events."""
     import asyncio
-    from vaf.api.whatsapp_bridge import is_bridge_running, resync_contacts
-    if not is_bridge_running():
-        raise HTTPException(status_code=503, detail="WhatsApp bridge not running.")
+    from vaf.api.whatsapp_bridge import resync_contacts
     user_info = get_current_vaf_user(request)
+    _require_own_process(user_info)
     ok, error = await asyncio.to_thread(resync_contacts, user_info["username"], 60.0, user_info.get("user_scope_id"))
     if not ok:
         raise HTTPException(status_code=502, detail=error or "Contact sync failed.")
@@ -1345,18 +1355,17 @@ async def load_older_whatsapp_messages(request: Request, body: OlderMessagesRequ
     """Ask WhatsApp for older messages of one chat (on-demand history sync) and report how
     many the store holds before and after. The pane reloads from the store afterwards."""
     import asyncio
-    from vaf.api.whatsapp_bridge import fetch_older_messages, is_bridge_running
+    from vaf.api.whatsapp_bridge import fetch_older_messages
     from vaf.core.contacts_store import whatsapp_send_jid
 
     cid = (body.chat_id or "").strip()
     if not cid:
         raise HTTPException(status_code=400, detail="chat_id required")
-    if not is_bridge_running():
-        raise HTTPException(status_code=503, detail="WhatsApp bridge not running.")
     user_info = get_current_vaf_user(request)
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
+    _require_own_process(user_info)
     result = await asyncio.to_thread(
         fetch_older_messages,
         user_info["username"], chat_jid, cid, user_info.get("user_scope_id"),
@@ -1678,12 +1687,11 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
 async def sync_whatsapp_chats_route(request: Request):
     """Request full chat list sync from WhatsApp (Baileys fetchMessageHistory). Use when the left chat list is incomplete. Returns updated chats count."""
     import asyncio
-    from vaf.api.whatsapp_bridge import is_bridge_running, sync_whatsapp_chats
+    from vaf.api.whatsapp_bridge import sync_whatsapp_chats
 
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
-    if not is_bridge_running():
-        raise HTTPException(status_code=503, detail="WhatsApp bridge not running. Start it in Connections first.")
+    _require_own_process(user_info)
     chats = await asyncio.to_thread(sync_whatsapp_chats, username, 25.0,
                                     user_scope_id=user_info.get("user_scope_id"))
     return {"status": "ok", "chats_count": len(chats), "message": "Chat list synced from WhatsApp. Refresh the dashboard to see all chats."}
@@ -1804,7 +1812,6 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
     starts talking to someone nobody allowed."""
     import asyncio
 
-    from vaf.api.whatsapp_bridge import is_bridge_running
     from vaf.core.contacts_store import whatsapp_send_jid
     from vaf.core.whatsapp_send import send_with_confirmation
 
@@ -1816,12 +1823,11 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
         raise HTTPException(status_code=400, detail="text required")
     if len(text) > 20000:
         raise HTTPException(status_code=413, detail="message too long")
-    if not is_bridge_running():
-        raise HTTPException(status_code=503, detail="WhatsApp bridge not running.")
     user_info = get_current_vaf_user(request)
     chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
+    _require_own_process(user_info)
     result = await asyncio.to_thread(
         send_with_confirmation, user_info["username"], chat_jid, text,
         allow_contact_send=True, origin="owner", user_scope_id=user_info["user_scope_id"])

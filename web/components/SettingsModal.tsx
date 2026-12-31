@@ -53,7 +53,7 @@ import { PickerSelect } from '@/components/ui/PickerDialog';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import Skeleton, { SkeletonBar, SkeletonRows } from '@/components/ui/Skeleton';
 import { groupToolsIntoBundles, bundleColor, bundleLabel, bundleIconKey } from '@/lib/toolBundles';
-import { type AccessPreset, type ToolUniverseState, mergePickerTools, presetSaveBlocked, useAccessPreset, useToolUniverse } from '@/lib/accessPresets';
+import { type AccessPreset, type ToolUniverseState, asStored, emptyListMeaning, mergePickerTools, presetSaveBlocked, ticked, useAccessPreset, useToolUniverse } from '@/lib/accessPresets';
 import { deepseekInUse, effortSelectValue } from '@/lib/deepseekEffort';
 import type { SkillSaveData } from './settings/SkillsEditor';
 import type { CreateAutomationPayload } from './CreateAutomationPopup';
@@ -356,16 +356,18 @@ const DATE_TIME_TIME_FORMATS: { value: string; label: string }[] = [
 
 /** Apple-simple access picker: preset chips (Standard / Full / Read-only / Custom); the granular tool +
  *  workflow grids appear only for 'Custom'. Used by both Add User and Edit User. Pure presentation —
- *  the preset->selection recompute lives in the parent. */
+ *  the preset->selection recompute lives in the parent. The parent holds both lists in their stored
+ *  form: this section ticks and counts without the reserved entry, and reports every change through
+ *  `asStored`, so a selection somebody emptied is never saved as "no restriction". */
 function AccessPresetSection({
-    tools, workflows, preset, selectedTools, selectedWorkflows, onPresetChange, onToolsChange, onWorkflowsChange,
+    tools, workflows, preset, storedTools, storedWorkflows, onPresetChange, onToolsChange, onWorkflowsChange,
     universe, onRetryUniverse,
 }: {
     tools: { name: string; description?: string }[];
     workflows: { id: string; name: string; steps: number }[];
     preset: AccessPreset;
-    selectedTools: string[];
-    selectedWorkflows: string[];
+    storedTools: string[];
+    storedWorkflows: string[];
     onPresetChange: (p: AccessPreset) => void;
     onToolsChange: (t: string[]) => void;
     onWorkflowsChange: (w: string[]) => void;
@@ -375,6 +377,10 @@ function AccessPresetSection({
 }) {
     const tModals = useTranslations('modals');
     const tCommon = useTranslations('common');
+    const selectedTools = ticked(storedTools);
+    const selectedWorkflows = ticked(storedWorkflows);
+    const toolsMeaning = emptyListMeaning(storedTools);
+    const workflowsMeaning = emptyListMeaning(storedWorkflows);
     // Search over 117+ tools; purely visual - selection state and "Select All" keep
     // operating on the FULL list, so a filter can never silently shrink what a preset or
     // the button applies to.
@@ -459,9 +465,10 @@ function AccessPresetSection({
                                 type="button"
                                 onClick={() => {
                                     const all = tools.map(t => t.name);
-                                    onToolsChange(all.every(n => selectedTools.includes(n)) ? [] : all);
+                                    onToolsChange(asStored(all.every(n => selectedTools.includes(n)) ? [] : all));
                                 }}
-                                className="text-xs px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors whitespace-nowrap shrink-0"
+                                disabled={tools.length === 0}
+                                className="text-xs px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                                 {tools.length > 0 && tools.every(t => selectedTools.includes(t.name)) ? tCommon('deselectAll') : tCommon('selectAll')}
                             </button>
@@ -479,7 +486,7 @@ function AccessPresetSection({
                                     <input
                                         type="checkbox"
                                         checked={selectedTools.includes(tool.name)}
-                                        onChange={(e) => onToolsChange(e.target.checked ? [...selectedTools, tool.name] : selectedTools.filter(t => t !== tool.name))}
+                                        onChange={(e) => onToolsChange(asStored(e.target.checked ? [...selectedTools, tool.name] : selectedTools.filter(t => t !== tool.name)))}
                                         className="rounded border-gray-300 text-gray-900 focus:ring-gray-400 accent-gray-900"
                                     />
                                     <span className="text-sm text-gray-700 truncate" title={tool.description}>{tool.name}</span>
@@ -489,6 +496,11 @@ function AccessPresetSection({
                             )}
                         </div>
                         <p className="text-xs text-gray-400">{tModals('addUser.toolsSelected', { selected: selectedTools.length, total: tools.length })}</p>
+                        {toolsMeaning && (
+                            <p className="text-xs text-amber-700 px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-xl">
+                                {toolsMeaning === 'noLimit' ? tModals('addUser.noToolLimit') : tModals('addUser.noToolsChosen')}
+                            </p>
+                        )}
                     </div>
 
                     <div className="space-y-3">
@@ -501,9 +513,10 @@ function AccessPresetSection({
                                 type="button"
                                 onClick={() => {
                                     const all = workflows.map(w => w.id);
-                                    onWorkflowsChange(all.every(id => selectedWorkflows.includes(id)) ? [] : all);
+                                    onWorkflowsChange(asStored(all.every(id => selectedWorkflows.includes(id)) ? [] : all));
                                 }}
-                                className="text-xs px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors whitespace-nowrap shrink-0"
+                                disabled={workflows.length === 0}
+                                className="text-xs px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                                 {workflows.length > 0 && workflows.every(w => selectedWorkflows.includes(w.id)) ? tCommon('deselectAll') : tCommon('selectAll')}
                             </button>
@@ -521,7 +534,7 @@ function AccessPresetSection({
                                     <input
                                         type="checkbox"
                                         checked={selectedWorkflows.includes(workflow.id)}
-                                        onChange={(e) => onWorkflowsChange(e.target.checked ? [...selectedWorkflows, workflow.id] : selectedWorkflows.filter(w => w !== workflow.id))}
+                                        onChange={(e) => onWorkflowsChange(asStored(e.target.checked ? [...selectedWorkflows, workflow.id] : selectedWorkflows.filter(w => w !== workflow.id)))}
                                         className="rounded border-gray-300 text-gray-900 focus:ring-gray-400 accent-gray-900"
                                     />
                                     <div className="flex-1 min-w-0">
@@ -534,6 +547,11 @@ function AccessPresetSection({
                             )}
                         </div>
                         <p className="text-xs text-gray-400">{tModals('addUser.workflowsSelected', { selected: selectedWorkflows.length, total: workflows.length })}</p>
+                        {workflowsMeaning && (
+                            <p className="text-xs text-amber-700 px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-xl">
+                                {workflowsMeaning === 'noLimit' ? tModals('addUser.noWorkflowLimit') : tModals('addUser.noWorkflowsChosen')}
+                            </p>
+                        )}
                     </div>
                 </div>
             )}
@@ -8357,8 +8375,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                 universe={toolUniverse.state}
                                 onRetryUniverse={toolUniverse.retry}
                                 preset={accessPreset}
-                                selectedTools={newUser.tools}
-                                selectedWorkflows={newUser.workflows}
+                                storedTools={newUser.tools}
+                                storedWorkflows={newUser.workflows}
                                 onPresetChange={setAccessPreset}
                                 onToolsChange={(t) => setNewUser(prev => ({ ...prev, tools: t }))}
                                 onWorkflowsChange={(w) => setNewUser(prev => ({ ...prev, workflows: w }))}
@@ -8476,8 +8494,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         universe={toolUniverse.state}
                                         onRetryUniverse={toolUniverse.retry}
                                         preset={editAccessPreset}
-                                        selectedTools={editingUser.tools || []}
-                                        selectedWorkflows={editingUser.workflows || []}
+                                        storedTools={editingUser.tools || []}
+                                        storedWorkflows={editingUser.workflows || []}
                                         onPresetChange={setEditAccessPreset}
                                         onToolsChange={(t) => setEditingUser({ ...editingUser, tools: t })}
                                         onWorkflowsChange={(w) => setEditingUser({ ...editingUser, workflows: w })}

@@ -19,17 +19,41 @@ export type PickerTool = { name: string; description?: string; account_opt_in?: 
 export const WW_DESTRUCTIVE_RE = /(^|_)(delete|remove|drop|clear|reset|uninstall|kill|destroy|wipe|purge|revoke)(_|$)/i;
 export const WW_READABLE_RE = /(^|_)(list|read|get|search|view|show|fetch|find|query|describe|status|info|count)(_|$)/i;
 
+/** The one reserved entry of a stored tool or workflow list: nothing is allowed
+ *  (`NOTHING_ALLOWED` in vaf/auth/permissions.py). An empty list cannot say that: it is what an
+ *  account made without the picker has, and it means no restriction. */
+export const NOTHING_ALLOWED = '!none';
+
+/** A choice as it is stored: an empty one becomes the reserved entry. */
+export function asStored(names: string[]): string[] {
+    return names.length > 0 ? names : [NOTHING_ALLOWED];
+}
+
+/** The names a stored list ticks: the list without the reserved entry. */
+export function ticked(stored: string[]): string[] {
+    return stored.filter(name => name !== NOTHING_ALLOWED);
+}
+
+/** What a stored list says when it ticks nothing: 'noLimit' (never restricted), 'nothing'
+ *  (the reserved entry), or null when it names something. */
+export function emptyListMeaning(stored: string[]): 'noLimit' | 'nothing' | null {
+    if (ticked(stored).length > 0) return null;
+    return stored.length > 0 ? 'nothing' : 'noLimit';
+}
+
 /** Resolve a preset to concrete tool names + workflow ids from the live lists. Returns null for 'custom'
  *  (the caller keeps the manual selection). 'full' selects literally everything. A tool that
  *  declares `account_opt_in` (e.g. `ssh`) is granted only by name, so 'standard' and 'readonly'
- *  leave it out; 'full' and a custom selection can grant it. */
+ *  leave it out; 'full' and a custom selection can grant it. The lists are in their stored form:
+ *  'readonly' allows no workflow, so it stores the reserved entry. An empty workflow list from
+ *  'standard' or 'full' stays empty, which is what they grant: every workflow. */
 export function resolveAccessPreset(
     preset: AccessPreset,
     tools: { name: string; account_opt_in?: boolean }[],
     workflows: { id: string }[],
 ): { tools: string[]; workflows: string[] } | null {
     if (preset === 'full') return { tools: tools.map(t => t.name), workflows: workflows.map(w => w.id) };
-    if (preset === 'readonly') return { tools: tools.filter(t => !t.account_opt_in && WW_READABLE_RE.test(t.name) && !WW_DESTRUCTIVE_RE.test(t.name)).map(t => t.name), workflows: [] };
+    if (preset === 'readonly') return { tools: asStored(tools.filter(t => !t.account_opt_in && WW_READABLE_RE.test(t.name) && !WW_DESTRUCTIVE_RE.test(t.name)).map(t => t.name)), workflows: [NOTHING_ALLOWED] };
     if (preset === 'standard') return { tools: tools.filter(t => !t.account_opt_in && !WW_DESTRUCTIVE_RE.test(t.name)).map(t => t.name), workflows: workflows.map(w => w.id) };
     return null;
 }

@@ -45,6 +45,10 @@ MUTATIONS, each turns the named test red:
   failure -> test_an_answer_to_an_abandoned_request_changes_nothing;
 - a 200 without a list counted as 'ready', the failure kept as 'loading', `retry` a no-op, or a
   loaded list fetched again -> test_the_tool_universe_request_has_its_own_state;
+- `asStored` returning its argument, or 'readonly' with `workflows: []`
+  -> test_an_empty_choice_is_stored_as_nothing, test_presets_over_the_merged_list,
+     test_a_preset_without_a_match_never_stores_no_limit;
+- `NOTHING_ALLOWED` spelled differently on one side -> test_the_reserved_entry_is_the_servers;
 - `presetSaveBlocked` letting 'loading' or 'failed' through, or blocking 'custom'
   -> test_a_preset_saves_only_with_the_full_list;
 - `disabled=` or the handler guard dropped from a save button
@@ -147,6 +151,9 @@ const out = [];
 for (const [op, args] of input) {
   if (op === 'merge') out.push(lib.mergePickerTools(args[0], args[1]));
   else if (op === 'preset') out.push(lib.resolveAccessPreset(args[0], lib.mergePickerTools(args[1], args[2]), args[3]));
+  else if (op === 'stored') out.push(lib.asStored(args));
+  else if (op === 'ticked') out.push(lib.ticked(args));
+  else if (op === 'meaning') out.push(lib.emptyListMeaning(args));
   else if (op === 'blocked') out.push(lib.presetSaveBlocked(args[0], args[1]));
   else throw new Error('unknown op ' + op);
 }
@@ -203,7 +210,28 @@ def test_presets_over_the_merged_list():
     assert "host_bash" not in standard["tools"] and "delete_x" not in standard["tools"]
     assert standard["workflows"] == ["wf1"]
     assert "git_status" in readonly["tools"] and "bash" not in readonly["tools"]
-    assert readonly["workflows"] == []
+    assert readonly["workflows"] == ["!none"], "Read-only promises no workflows, and [] means all"
+
+
+def test_the_reserved_entry_is_the_servers():
+    from vaf.auth.permissions import NOTHING_ALLOWED
+    assert _run([["stored", []]]) == [[NOTHING_ALLOWED]]
+
+
+def test_an_empty_choice_is_stored_as_nothing():
+    assert _run([["stored", []], ["stored", ["a"]], ["ticked", ["!none"]], ["ticked", ["!none", "a"]],
+                 ["ticked", []]]) == [["!none"], ["a"], [], ["a"], []]
+    assert _run([["meaning", []], ["meaning", ["!none"]], ["meaning", ["a"]], ["meaning", ["!none", "a"]]]) \
+        == ["noLimit", "nothing", None, None]
+
+
+def test_a_preset_without_a_match_never_stores_no_limit():
+    """Read-only over a list with nothing readable; Standard and Full without a workflow keep
+    the empty list, which is what they grant."""
+    tools = [{"name": "delete_x"}]
+    readonly, standard, full = _run([["preset", [p, tools, [], []]] for p in ("readonly", "standard", "full")])
+    assert readonly == {"tools": ["!none"], "workflows": ["!none"]}
+    assert standard["workflows"] == full["workflows"] == []
 
 
 def test_a_preset_saves_only_with_the_full_list():
@@ -370,7 +398,8 @@ def test_the_tool_universe_request_has_its_own_state():
 
 _SECTION = r"""
 const src = "import React, { useState } from 'react';\nimport { useTranslations } from 'next-intl';\n" +
-  "import { cn } from '@/lib/utils';\nexport " + input.section;
+  "import { cn } from '@/lib/utils';\n" +
+  "import { asStored, emptyListMeaning, ticked } from '@/lib/accessPresets';\nexport " + input.section;
 const out = {};
 for (const locale of input.locales) {
   const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
@@ -379,18 +408,91 @@ for (const locale of input.locales) {
     if (typeof value !== 'string') throw new Error('missing message ' + ns + '.' + key);
     return value.replace(/\{(\w+)\}/g, (_, x) => String(args && args[x]));
   };
-  const section = load(src, {'next-intl': {useTranslations: t}, '@/lib/utils': {cn: (...a) => a.filter(Boolean).join(' ')}});
+  const section = load(src, {'next-intl': {useTranslations: t}, '@/lib/utils': {cn: (...a) => a.filter(Boolean).join(' ')},
+    '@/lib/accessPresets': lib});
   const {renderToStaticMarkup} = req('react-dom/server');
   out[locale] = {};
   for (const universe of ['idle', 'loading', 'failed', 'ready']) {
     out[locale][universe] = renderToStaticMarkup(h(section.AccessPresetSection, {
-      tools: [{name: 'git_status'}], workflows: [], preset: 'standard', selectedTools: ['git_status'],
-      selectedWorkflows: [], onPresetChange: noop, onToolsChange: noop, onWorkflowsChange: noop,
+      tools: [{name: 'git_status'}], workflows: [], preset: 'standard', storedTools: ['git_status'],
+      storedWorkflows: [], onPresetChange: noop, onToolsChange: noop, onWorkflowsChange: noop,
       universe, onRetryUniverse: noop}));
   }
 }
 return out;
 """
+
+
+_CUSTOM = r"""
+const src = "import React, { useState } from 'react';\nimport { useTranslations } from 'next-intl';\n" +
+  "import { cn } from '@/lib/utils';\n" +
+  "import { asStored, emptyListMeaning, ticked } from '@/lib/accessPresets';\nexport " + input.section;
+const section = load(src, {'next-intl': {useTranslations: () => (key, args) => key + (args ? JSON.stringify(args) : '')},
+  '@/lib/utils': {cn: (...a) => a.filter(Boolean).join(' ')}, '@/lib/accessPresets': lib});
+// The section's own element tree: what it shows and what its controls report.
+function open(stored) {
+  const saved = {tools: stored.tools, workflows: stored.workflows};
+  const props = () => ({tools: [{name: 'a'}, {name: 'b'}], workflows: input.workflows, preset: 'custom',
+    storedTools: saved.tools, storedWorkflows: saved.workflows, onPresetChange: noop,
+    onToolsChange: (t) => { saved.tools = t; }, onWorkflowsChange: (w) => { saved.workflows = w; },
+    universe: 'ready', onRetryUniverse: noop});
+  const tree = () => {
+    let element;
+    function Probe() { element = section.AccessPresetSection(props()); return null; }
+    req('react-dom/server').renderToStaticMarkup(h(Probe));
+    const found = [];
+    (function walk(node) {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!node || !node.props) return;
+      found.push(node);
+      walk(node.props.children);
+    })(element);
+    return found;
+  };
+  const text = (node) => [].concat(node.props.children).filter((c) => typeof c === 'string').join('');
+  return {
+    saved,
+    shows: () => tree().map(text).filter((t) => /^addUser\.(no(Tool|Workflow)|toolsSelected|workflowsSelected)/.test(t)),
+    toggle: (index, checked) => tree().filter((n) => n.type === 'input' && n.props.type === 'checkbox')[index]
+      .props.onChange({target: {checked}}),
+    all: (index) => tree().filter((n) => n.type === 'button' && /electAll$/.test(text(n)))[index],
+  };
+}
+const out = {};
+const untouched = open({tools: [], workflows: []});
+out.untouched = {shows: untouched.shows(), saved: {...untouched.saved}};
+const emptied = open({tools: ['a'], workflows: ['w']});
+emptied.toggle(0, false);
+emptied.toggle(2, false);
+out.emptied = {shows: emptied.shows(), saved: {...emptied.saved}};
+emptied.toggle(1, true);
+out.again = {...emptied.saved};
+const deselected = open({tools: ['a', 'b'], workflows: ['w']});
+deselected.all(0).props.onClick();
+deselected.all(1).props.onClick();
+out.deselected = {...deselected.saved};
+input.workflows = [];
+out.nothingToSelect = open({tools: [], workflows: []}).all(1).props.disabled;
+return out;
+"""
+
+
+def test_the_custom_selection_says_and_saves_what_it_means():
+    """An account without a limit opens as one, says so and is saved unchanged; a selection
+    somebody emptied is saved as nothing, box by box and with Deselect All.
+    MUTATIONS: report `[]` for an empty choice; turn a loaded `[]` into the reserved entry;
+    count the reserved entry as a tool; drop one of the two lines - red."""
+    out = _node(_CUSTOM, {"section": _cut_section(_source(SETTINGS)), "workflows": [
+        {"id": "w", "name": "W", "steps": 1}]})
+    counts = ['addUser.toolsSelected{"selected":0,"total":2}',
+              'addUser.workflowsSelected{"selected":0,"total":1}']
+    assert out["untouched"]["saved"] == {"tools": [], "workflows": []}
+    assert out["untouched"]["shows"] == [counts[0], "addUser.noToolLimit", counts[1], "addUser.noWorkflowLimit"]
+    assert out["emptied"]["saved"] == {"tools": ["!none"], "workflows": ["!none"]}
+    assert out["emptied"]["shows"] == [counts[0], "addUser.noToolsChosen", counts[1], "addUser.noWorkflowsChosen"]
+    assert out["again"] == {"tools": ["b"], "workflows": ["!none"]}
+    assert out["deselected"] == {"tools": ["!none"], "workflows": ["!none"]}
+    assert out["nothingToSelect"] is True
 
 
 def test_the_section_is_cut_out_the_same_from_a_crlf_checkout():
@@ -487,7 +589,8 @@ def test_preset_rules_live_in_one_place():
     for definition in ("export function resolveAccessPreset(", "export const WW_DESTRUCTIVE_RE =",
                        "export const WW_READABLE_RE =", "export type AccessPreset =",
                        "export function mergePickerTools<", "export function useAccessPreset(",
-                       "export function useToolUniverse(", "export function presetSaveBlocked("):
+                       "export function useToolUniverse(", "export function presetSaveBlocked(",
+                       "export function asStored(", "export const NOTHING_ALLOWED ="):
         assert definition in lib, definition
     defined_elsewhere = []
     pattern = re.compile(r"(function\s+(resolveAccessPreset|mergePickerTools|useAccessPreset|useToolUniverse"

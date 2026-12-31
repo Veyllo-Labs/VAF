@@ -147,6 +147,9 @@ def test_the_size_cap_never_leaves_a_partial_file(web, monkeypatch):
     out = DownloadFileTool().run(url="https://example.org/grows.bin", save_to="grows.bin")
     assert "nothing was saved" in out
     assert list(ws.iterdir()) == []
+    # The folder made for it is gone too.
+    out = DownloadFileTool().run(url="https://example.org/grows.bin", save_to="new/deeper/grows.bin")
+    assert "nothing was saved" in out and list(ws.iterdir()) == []
 
 
 def test_web_search_reads_its_pages_with_the_same_reader():

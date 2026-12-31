@@ -558,7 +558,10 @@ held open for the whole transfer, the file in it is called `vaf_<16 hex>.tmp` un
 a transfer that fails leaves the folder as it was. `move_file` works in the same way in the two folders
 that were judged, the one it takes the entry from and the one it puts it in (`move_below`): a link is
 moved as a link, and a move to another disk copies under a temporary name first, puts the finished copy
-in place and only then removes the original, so a move that breaks off loses nothing. The
+in place and only then removes the original, so a move that breaks off loses nothing. The original is
+removed through the folder handle it was copied from, and only what is still as it was copied; what is
+new or changed by then stays, and the answer says so. A link at the name is judged by where it leads
+and by the folder it lies in (`place_allowed` in `vaf/tools/filesystem.py`). The
 folder is named without a link first (`place_for_write`), that text is judged, and the folder that
 is opened is compared with it. This holds for a full path and for administrators too. A file that
 is replaced keeps its permissions; a new one from `write_file` is only for the user VAF runs as
@@ -594,7 +597,7 @@ write land there, unrefused; and the removal is best effort, so a failed one lea
 file in VAF's state while the write is still refused). A file that is put in place finished
 (`replacing_below`), a download included, has its folder judged there before the write and again right before every
 attempt to put it in place, so what is swapped in between those two is not seen. The same goes for both
-folders of a move, and a folder moved to another drive is copied by its path there. A Word export
+folders of a move, and a folder moved to another drive is copied and removed by its path there, with what is added to it meanwhile. A Word export
 is no longer replaced atomically: it is built and checked in memory, so every failure before the first byte leaves
 the old file alone, but a failed write on a full disk can leave a partial file. A hard link is not seen, but a sandbox
 environment cannot make one to a file outside its mount, and a mount that holds VAF's state is

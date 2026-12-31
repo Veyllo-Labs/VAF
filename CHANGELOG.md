@@ -90,7 +90,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf_...tmp`; a file of your own that ends in `.part` stays as it is.
 - `move_file` also makes a missing target folder for a single file. A folder that you may enter but not
   list is refused as source or target; give it read permission. A move to another disk that breaks off,
-  for example because the disk is full, leaves the original whole and no half copy.
+  for example because the disk is full, leaves the original whole and no half copy. What is added to
+  the original or changed in it after it was copied stays there, and the answer says so.
+- A link is moved or replaced as part of the folder it lies in: `move_file`, `write_file` and the
+  downloads do that only in a folder you may write in.
 - A room's shared folder stays in its place; the files and folders in it can be moved as before.
 - A coder run that only returns content answers with its file when that lies in the run's own folder. A
   file written elsewhere is named in the summary, with its text left out.

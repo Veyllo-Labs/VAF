@@ -605,7 +605,142 @@ def test_another_file_in_the_place_of_the_original_stays(lab, monkeypatch):
         src.write_bytes(b"newer")
     monkeypatch.setattr(path_jail, "_put_entry", then_another)
     said = _move(src, lab.two / "b.txt")
-    assert "could not be removed" in said and src.read_bytes() == b"newer", said
+    assert "could not be removed: another file or folder is at that name now" in said, said
+    assert src.read_bytes() == b"newer"
+
+
+def _then_swapped(lab, monkeypatch, name, folder, make, first=False):
+    """Around the function ``name`` another ORDINARY folder takes the place of ``folder``."""
+    real = getattr(path_jail, name)
+
+    def swap():
+        if not folder.with_name("moved").exists():
+            folder.rename(folder.with_name("moved"))
+            folder.mkdir()
+            make(folder)
+
+    def wrapped(*args, **kwargs):
+        if first:
+            swap()
+        answer = real(*args, **kwargs)
+        swap()
+        return answer
+    monkeypatch.setattr(path_jail, name, wrapped)
+
+
+@pytest.mark.parametrize("when", ["copied", "removed"])
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_the_original_is_removed_from_the_folder_it_was_copied_from(lab, monkeypatch, kind, when):
+    """Another folder with an entry of the same name is in the source's place after the copy, or
+    right before the removal. MUTATION, one each - red: no `_still_held` for the source; the
+    removal without the handle that is held."""
+    if when == "removed" and not path_jail._DIR_FD:
+        pytest.skip("between the last question and the removal lies the named boundary there")
+    _another_disk(monkeypatch)
+    entry = "a.txt" if kind == "file" else "album"
+    if kind == "folder":
+        _file(lab.one / "album" / "a.txt", b"mine")
+
+    def make(folder):
+        _file(folder / entry if kind == "file" else folder / entry / "a.txt", b"newer")
+    if when == "removed":
+        _then_swapped(lab, monkeypatch, "remove_below", lab.one, make, first=True)
+    else:
+        for name in ("_copy_entry", "_copy_by_path"):
+            _then_swapped(lab, monkeypatch, name, lab.one, make)
+    said = _move(lab.one / entry, lab.two / entry)
+    old, new, copy = (p / entry / ("" if kind == "file" else "a.txt")
+                      for p in (lab.account / "moved", lab.one, lab.two))
+    assert new.read_bytes() == b"newer" and copy.read_bytes() == b"mine", said
+    if when == "copied":
+        assert "the copy is complete, but the original could not be removed: the folder of" in said \
+            or not path_jail._DIR_FD and "could not be removed" in said, said
+        assert old.read_bytes() == b"mine"
+    else:
+        assert said.startswith("Moved ") and not old.exists(), said
+
+
+def test_a_copy_that_is_not_used_is_removed_where_it_was_made(lab, monkeypatch):
+    """MUTATION: `_discard_entry` by the folder's path - red."""
+    if not path_jail._DIR_FD:
+        pytest.skip("needs folder handles")
+    _another_disk(monkeypatch)
+    _file(lab.one / "album" / "deep" / "a.txt", b"mine")
+    _then_swapped(lab, monkeypatch, "_copy_entry", lab.two, lambda folder: None)
+    said = _move(lab.one / "album", lab.two / "album")
+    assert said.startswith("Error: ") and "copy is complete" not in said, said
+    assert (lab.one / "album" / "deep" / "a.txt").read_bytes() == b"mine"
+    assert not list(lab.account.rglob("vaf_*")) and not list(lab.two.iterdir())
+
+
+def test_what_changes_after_its_copy_stays(lab, monkeypatch):
+    """MUTATION, one each - red: `remove_below` without what was copied; only files asked about; no
+    size and time of change in `_version`."""
+    if not path_jail._DIR_FD:
+        pytest.skip("a tree is removed by its path there, see the named boundary")
+    _another_disk(monkeypatch)
+    top, real = lab.one / "album", path_jail._copy_entry
+    for name in ("a", "deep/b", "deep/c"):
+        _file(top / name, b"v1")
+    _link(top / "way", "a")
+
+    def then_changed(*args):
+        answer = real(*args)
+        (top / "deep" / "b").write_bytes(b"v2 longer")
+        (top / "new").write_bytes(b"new")
+        (top / "empty").mkdir()
+        return answer
+    monkeypatch.setattr(path_jail, "_copy_entry", then_changed)
+    said = _move(top, lab.two / "album")
+    assert "the copy is complete, but the original could not be removed" in said, said
+    assert "is new or changed while it was moved, and stays" in said, said
+    assert {k for k in _tree(top)} == {"deep", "deep/b", "new", "empty"}
+    assert (top / "deep" / "b").read_bytes() == b"v2 longer"
+    assert {k for k in _tree(lab.two / "album")} == {"a", "way", "deep", "deep/b", "deep/c"}
+
+
+def test_a_file_that_changes_after_its_copy_stays(lab, monkeypatch):
+    """Both ways of copying. MUTATION: `_unchanged` before the removal left out - red without
+    handles, where nothing else asks."""
+    _another_disk(monkeypatch)
+    real, src = path_jail._put_entry, lab.one / "a.txt"
+
+    def then_edited(*args):
+        real(*args)
+        src.write_bytes(b"v2 longer")
+    monkeypatch.setattr(path_jail, "_put_entry", then_edited)
+    said = _move(src, lab.two / "b.txt")
+    assert "could not be removed: a.txt changed while it was moved" in said, said
+    assert src.read_bytes() == b"v2 longer" and (lab.two / "b.txt").read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("error", [errno.ENOSPC, errno.EIO, errno.EPERM, errno.EOPNOTSUPP],
+                         ids=["full", "broken", "not allowed", "not supported"])
+@pytest.mark.parametrize("call", ["listxattr", "setxattr", "fchmod", "utime", "utime of a link"])
+def test_only_what_the_other_disk_does_not_have_is_left_out(lab, monkeypatch, call, error):
+    """MUTATION, one each - red: an `OSError` passed over in any of the four places; "not
+    supported" raised."""
+    if not path_jail._DIR_FD or not hasattr(os, "listxattr") and "xattr" in call:
+        pytest.skip("no such call here")
+    _another_disk(monkeypatch)
+    src = lab.one / "a.txt"
+    if call == "utime of a link":
+        src.unlink()
+        _link(src, "gone")
+    called = call.split()[0]
+
+    def fails(*_a, **_k):
+        raise OSError(error, os.strerror(error))
+    if call == "setxattr":
+        monkeypatch.setattr(path_jail.os, "listxattr", lambda *a: ["user.a"])
+        monkeypatch.setattr(path_jail.os, "getxattr", lambda *a: b"1")
+    monkeypatch.setattr(path_jail.os, called, fails)
+    said = _move(src, lab.two / "b.txt")
+    if error in (errno.EPERM, errno.EOPNOTSUPP):
+        assert said.startswith("Moved ") and not os.path.lexists(src), said
+    else:
+        assert os.strerror(error) in said and os.path.lexists(src), said
+        assert os.listdir(lab.two) == []
 
 
 @pytest.mark.skipif(not path_jail._DIR_FD, reason="needs folder handles")

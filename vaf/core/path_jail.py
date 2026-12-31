@@ -1001,12 +1001,18 @@ def _entry_name(part) -> str:
     return name
 
 
-def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) -> None:
+def remove_below(folder, name, *, file: bool = False, keep_going: bool = False,
+                 dir_fd: Optional[int] = None, copied: Optional[dict] = None) -> None:
     """Delete the folder ``name`` in ``folder`` (a REAL path) with everything in it, or raise
     `PathEscape` (either one is a link) or ``OSError``. Links inside are removed, not followed.
     With ``file``, ``name`` is a file or a link instead, and that entry alone is removed, never
     what a link leads to. With ``keep_going`` an entry that cannot be removed is left and
     everything else goes; the first reason is raised at the end.
+
+    ``dir_fd`` is a handle of ``folder`` the caller holds: the entry is removed from that very
+    folder, whatever is at its path by now. ``copied`` is what `_copy_entry` noted: only what is
+    in it unchanged is removed, anything else is a `PathEscape` and stays. Both are for hosts with
+    folder handles.
 
     For a cleanup in a folder somebody else can change while it runs: every entry is removed
     relative to the handle of the folder it lies in, starting at the handle of ``folder``,
@@ -1040,8 +1046,15 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
         if e.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
             return PathEscape(f"{entry} is or holds a link where a folder was")
         return e
+
+    def _asked(name):
+        if copied is None:
+            return
+        info = os.stat(name, dir_fd=handles[-1], follow_symlinks=False)
+        if copied.get((info.st_dev, info.st_ino), "new") != _version(info):
+            raise PathEscape(f"{name} is new or changed while it was moved, and stays")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    fd, _real = open_folder(folder, expect_folder=folder)
+    fd = os.dup(dir_fd) if dir_fd is not None else open_folder(folder, expect_folder=folder)[0]
     # One handle per level, the entries of it still to remove, and the names of the levels.
     handles, todo, names = [fd], [[(entry, not file)]], []
     first = None
@@ -1054,6 +1067,7 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
                     os.rmdir(names.pop(), dir_fd=handles[-1])
                     continue
                 inner, is_folder = todo[-1].pop()
+                _asked(inner)
                 if not is_folder:
                     os.unlink(inner, dir_fd=handles[-1])
                     continue
@@ -1062,8 +1076,8 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
                 todo.append([])
                 with os.scandir(handles[-1]) as entries:
                     todo[-1] = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
-            except OSError as e:
-                first = first or _reason(e)
+            except (OSError, PathEscape) as e:
+                first = first or (_reason(e) if isinstance(e, OSError) else e)
                 if not keep_going:
                     raise first from None
     finally:
@@ -1071,6 +1085,12 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
             os.close(handle)
     if first is not None:
         raise first
+
+
+def _version(info: os.stat_result):
+    """What says that an entry's content is still the same; None for a folder, whose entries are
+    asked one by one."""
+    return None if _is_folder(info) else (info.st_size, info.st_mtime_ns)
 
 
 def _from_nearest(folder: str, ask):
@@ -1143,47 +1163,54 @@ def place_for_write(path) -> Tuple[str, str]:
         raise WriteRefused(f"refusing to write {raw}: {e}") from None
 
 
-def make_folder(folder: str) -> int:
+def make_folder(folder: str) -> list:
     """Make the missing levels of ``folder`` (a REAL path, `place_for_write`) with `folder_below`,
     starting at the nearest one that exists, so nothing is made behind a link. `PathEscape` where
     a link stands on the way, ``OSError`` for a file there or a missing right; what was made on
-    the way there is gone again then. The answer is how many levels were missing.
+    the way there is gone again then. The answer has an entry for every level that was missing,
+    from the top: the identity of the folder made there, for `_drop_empty`.
 
     NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: its callers are the writers
     of this module and the coder's project folder. An application makes its own folders and passes
     their real path to ``vaf.open_for_write(expect_folder=)``."""
-    levels = 0
+    levels, made = 0, []
 
     def make(there: str, missing) -> None:
         nonlocal levels
         levels = len(missing)
-        folder_below(there, missing, create=True)
+        made.clear()
+        folder_below(there, missing, create=True, found=made)
     try:
         _from_nearest(os.path.abspath(folder), make)
     except BaseException:
-        _drop_empty(folder, levels)
+        _drop_empty(folder, made + [None] * (levels - len(made)))
         raise
-    return levels
+    return made
 
 
-def _drop_empty(folder: str, levels: int) -> None:
-    """Remove the last ``levels`` levels of ``folder`` again, as far as they are there and empty:
-    what `make_folder` made for a write that then failed. A level somebody put something in stays,
-    and so do the ones above it. Best effort, never behind a link."""
+def _drop_empty(folder: str, made: list) -> None:
+    """Remove the last levels of ``folder`` again, as far as they are there and empty: what
+    `make_folder` answered, for a write that then failed. A level somebody put something in stays,
+    another folder that is at its place by now does, and so do the ones above either. Best effort,
+    never behind a link."""
     def drop(there: str, missing) -> None:
-        left = levels - len(missing)
+        left = len(made) - len(missing)
         if left <= 0:
             return
+
+        def ours(info: os.stat_result) -> bool:
+            return made[left - 1] == (info.st_dev, info.st_ino)
         if not _DIR_FD:
             there = folder_below(there, ())
-            for _ in range(left):
+            while left and ours(os.lstat(there)):
                 os.rmdir(there)
                 there = os.path.dirname(there)
+                left -= 1
             return
         above, name = os.path.split(there)
         fd, _real = open_folder(above, expect_folder=above)
         try:
-            while True:
+            while ours(os.stat(name, dir_fd=fd, follow_symlinks=False)):
                 os.rmdir(name, dir_fd=fd)
                 left -= 1
                 if not left:
@@ -1263,17 +1290,10 @@ def _put_entry(folder: str, fd: Optional[int], name: str,
 
 
 def _discard_entry(folder: str, fd: Optional[int], name: str) -> None:
-    """Remove a temporary file, link or folder tree. Best effort."""
+    """Remove a temporary file, link or folder tree from the folder it was made in. Best effort."""
     try:
-        if fd is not None:
-            try:
-                os.unlink(name, dir_fd=fd)
-                return
-            except FileNotFoundError:
-                return
-            except OSError:                     # a folder
-                folder = _fd_path(fd, folder)
-        remove_below(folder, name, file=not _is_folder(_entry_stat(folder, fd, name)))
+        remove_below(folder, name, file=not _is_folder(_entry_stat(folder, fd, name)),
+                     keep_going=True, dir_fd=fd)
     except (OSError, PathEscape):
         pass
 
@@ -1329,7 +1349,7 @@ def replacing_below(folder, name, *, create: bool = False, new_mode: Optional[in
     if what:
         raise WriteRefused(f"refusing to write {target}: it is {what}; choose another folder")
     temporary = _temporary_name()
-    made = make_folder(folder) if create else 0
+    made = make_folder(folder) if create else []
     try:
         with _held(folder) as fd:
             try:
@@ -1374,7 +1394,7 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     ``dst_folder``, both folders REAL paths (`place_for_write`) that the caller judged. Missing
     levels of ``dst_folder`` are made. Raises ``OSError`` or `PathEscape`; the source is then whole
     and nothing is at the target that was not there before, but for the one case that says so
-    itself (a copy that is complete and an original that could not be removed).
+    itself (a copy that is complete and an original that could not be removed, or not all of it).
 
     For folders somebody else can change meanwhile: everything goes relative to one handle of each
     folder, whose kernel path must be the one given. A link is moved as a link, never followed. A
@@ -1387,13 +1407,15 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     to write in it, is refused before anything is put in place. A pipe or a device is not copied.
 
     NAMED BOUNDARIES. An entry that appears at ``dst_name`` between the look and the rename is
-    replaced in spite of ``replace=False``: Python has no rename that refuses it. A file that
-    somebody adds to a folder while it is copied to another file system may go with the source. The
+    replaced in spite of ``replace=False``: Python has no rename that refuses it. What somebody adds
+    to a folder, or changes in it, while it is copied to another file system stays at the source
+    (`remove_below`, ``copied``; size and time of change decide), and the error says so. The
     copy is not forced to the disk file by file, as in ``shutil.move``. A tree is copied down to
-    about five hundred levels, two handles each; a deeper one is an error like any other.
-    Windows (no folder handles): both folders are judged by `folder_below` right before every
+    about five hundred levels, two handles each, which the whole process shares meanwhile; a deeper
+    one is an error like any other. Windows (no folder handles): both folders are judged by `folder_below` right before every
     attempt, which goes by path, so only what is swapped in between those two is not seen, and a
-    tree for another drive is copied by its path.
+    tree for another drive is copied and removed by its path, with what somebody adds or changes in it
+    meanwhile.
 
     NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: one caller, ``move_file`` in
     ``vaf/tools``. An application moves on an account's behalf by calling that tool through
@@ -1402,7 +1424,7 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
     src_folder = os.path.abspath(os.fspath(src_folder))
     dst_folder = os.path.abspath(os.fspath(dst_folder))
     with _held(src_folder) as src:
-        source = _entry_stat(src_folder, src, entry)
+        source, copied = _entry_stat(src_folder, src, entry), None
         made = make_folder(dst_folder)
         try:
             with _held(dst_folder) as dst:
@@ -1427,7 +1449,7 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
                     else:
                         if not os.access(".", os.W_OK | os.X_OK, dir_fd=src):
                             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-                        _copy_entry(src, entry, dst, temporary)
+                        copied = _copy_entry(src, entry, dst, temporary)
                     _still_held(dst_folder, dst)
                     _put_entry(dst_folder, dst, temporary, dst_folder, dst, target)
                 except BaseException:
@@ -1437,22 +1459,28 @@ def move_below(src_folder, src_name, dst_folder, dst_name, *, replace: bool = Tr
             _drop_empty(dst_folder, made)
             raise
         try:
-            if not os.path.samestat(source, _entry_stat(src_folder, src, entry)):
-                raise FolderMoved("another entry is in its place")
-            remove_below(src_folder, entry, file=not _is_folder(source))
+            _still_held(src_folder, src)
+            now = _entry_stat(src_folder, src, entry)
+            if not os.path.samestat(source, now):
+                raise PathEscape("another file or folder is at that name now")
+            if not _is_folder(source):
+                _unchanged(entry, source, now)
+            remove_below(src_folder, entry, file=not _is_folder(source), keep_going=True,
+                         dir_fd=src, copied=copied)
         except (OSError, PathEscape) as e:
             raise OSError("the copy is complete, but the original could not be removed: "
                           + folder_error(e, os.path.join(src_folder, entry))) from None
 
 
-def _copy_entry(src: int, name: str, dst: int, to_name: str) -> None:
+def _copy_entry(src: int, name: str, dst: int, to_name: str) -> dict:
     """Copy ``name`` in the folder handle ``src`` to ``to_name`` in ``dst``, with everything in it.
+    The answer is what was copied, `_version` by identity: what may be removed afterwards.
     Every level is reached through the handle of the one above it and no link is followed. A loop
     and not a recursion, so a deep tree is no `RecursionError`."""
     import stat as _stat
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     # One row per open folder: its two handles, what its source is, and the names still to copy.
-    levels = [(src, dst, None, [(name, to_name)])]
+    levels, copied = [(src, dst, None, [(name, to_name)])], {}
     try:
         while levels:
             here, there, info, names = levels[-1]
@@ -1465,13 +1493,16 @@ def _copy_entry(src: int, name: str, dst: int, to_name: str) -> None:
                 continue
             inner, inner_to = names.pop()
             info = os.stat(inner, dir_fd=here, follow_symlinks=False)
+            copied[info.st_dev, info.st_ino] = _version(info)
             if _stat.S_ISLNK(info.st_mode):
                 os.symlink(os.readlink(inner, dir_fd=here), inner_to, dir_fd=there)
                 try:
                     os.utime(inner_to, ns=(info.st_atime_ns, info.st_mtime_ns), dir_fd=there,
                              follow_symlinks=False)
-                except (OSError, NotImplementedError):
+                except NotImplementedError:
                     pass
+                except OSError as e:
+                    _only_unsupported(e)
             elif _stat.S_ISREG(info.st_mode):
                 _copy_file(here, inner, there, inner_to)
             elif _stat.S_ISDIR(info.st_mode):
@@ -1493,6 +1524,7 @@ def _copy_entry(src: int, name: str, dst: int, to_name: str) -> None:
             if info is not None:
                 os.close(here)
                 os.close(there)
+    return copied
 
 
 def _copy_file(src: int, name: str, dst: int, to_name: str) -> None:
@@ -1519,6 +1551,14 @@ def _unchanged(name: str, before: os.stat_result, now: os.stat_result) -> None:
         raise PathEscape(f"{name} changed while it was moved; try again")
 
 
+def _only_unsupported(e: OSError) -> None:
+    """Pass over what the file system there does not have or this user may not set; a full disk or
+    a broken one is raised, so the original stays."""
+    if e.errno not in (errno.EPERM, errno.EACCES, errno.EINVAL, errno.ENOSYS, errno.ENOTSUP,
+                       errno.EOPNOTSUPP, getattr(errno, "ENODATA", errno.ENOTSUP)):
+        raise e
+
+
 def _copy_attributes(src: int, dst: int, info: os.stat_result) -> None:
     """What ``shutil.copystat`` keeps, from handle to handle: extended attributes, permissions and
     times, as far as the file system there has them. The set-user and set-group bits only for a
@@ -1527,22 +1567,23 @@ def _copy_attributes(src: int, dst: int, info: os.stat_result) -> None:
     if hasattr(os, "listxattr"):
         try:
             names = os.listxattr(src)
-        except OSError:
+        except OSError as e:
+            _only_unsupported(e)
             names = []
         for name in names:
             try:
                 os.setxattr(dst, name, os.getxattr(src, name))
-            except OSError:
-                pass
+            except OSError as e:
+                _only_unsupported(e)
     mode = _stat.S_IMODE(info.st_mode)
     try:
         os.fchmod(dst, mode if info.st_uid == os.geteuid() else mode & 0o1777)
-    except OSError:                             # a file system without permissions
-        pass
+    except OSError as e:                        # a file system without permissions
+        _only_unsupported(e)
     try:
         os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
-    except OSError:
-        pass
+    except OSError as e:
+        _only_unsupported(e)
 
 
 def _copy_by_path(src: str, dst: str) -> None:
@@ -1576,10 +1617,10 @@ def _same_entry(found: str, name: str) -> bool:
     return found == name or fold(found) == fold(name)
 
 
-def folder_below(root, parts, *, create: bool = False) -> str:
+def folder_below(root, parts, *, create: bool = False, found: Optional[list] = None) -> str:
     """The REAL path of the folder ``parts`` (entry names, one per level) names below
     ``root``, itself a REAL path (no links on the way); with ``create`` every missing level
-    is made.
+    is made. ``found`` is filled with the identity ``(st_dev, st_ino)`` of every level's folder.
 
     For a folder inside one that somebody else can fill with links, before a file in it is
     opened: hand the answer to `open_for_write` or `open_for_read` as ``expect_folder``, which
@@ -1606,25 +1647,28 @@ def folder_below(root, parts, *, create: bool = False) -> str:
     base = os.fspath(root)
     names = [_entry_name(part) for part in parts]
     if not _DIR_FD:
-        return _folder_below_by_path(base, names, create)
+        return _folder_below_by_path(base, names, create, found)
     fd, real = open_folder(base, expect_folder=base)
     try:
         for name in names:
             child, child_real = open_folder(name, dir_fd=fd, follow=False, create=create,
                                             path_hint=os.path.join(real, name))
-            above, found = os.path.split(child_real)
-            if above != real or not _same_entry(found, name):
+            above, spelled = os.path.split(child_real)
+            if above != real or not _same_entry(spelled, name):
                 os.close(child)
                 raise FolderMoved(f"its folder is {child_real}, not {os.path.join(real, name)} "
                                   "(a link on the way)")
             os.close(fd)
             fd, real = child, child_real
+            if found is not None:
+                info = os.fstat(fd)
+                found.append((info.st_dev, info.st_ino))
         return real
     finally:
         os.close(fd)
 
 
-def _folder_below_by_path(base: str, names, create: bool) -> str:
+def _folder_below_by_path(base: str, names, create: bool, found: Optional[list] = None) -> str:
     """The Windows branch (see the named boundary in `folder_below`)."""
     def _judge(path: str) -> None:
         if (os.path.islink(path)
@@ -1644,6 +1688,9 @@ def _folder_below_by_path(base: str, names, create: bool) -> str:
             except FileExistsError:
                 pass
         _judge(real)
+        if found is not None:
+            info = os.lstat(real)
+            found.append((info.st_dev, info.st_ino))
     return real
 
 

@@ -132,10 +132,17 @@ _start_refusal = ""
 _account_refusals: Dict[str, str] = {}
 
 
-def start_refusal(username: Optional[str] = None) -> str:
+def start_refusal(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> str:
     """The reason behind the last START_FAILED, or "": of the whole bridge (while it stands no
-    account's process is tried), else of this account's own process."""
-    return _start_refusal or _account_refusals.get(username or "", "")
+    account's process is tried), else of this account's own process. The reason is kept under the
+    name the account runs under; with a scope it is found under the account's other spelling too
+    (`_runnable_account`, which reads the account directory: not for the event loop)."""
+    if _start_refusal or not username:
+        return _start_refusal
+    if user_scope_id:
+        entry = _runnable_account(username, user_scope_id)
+        username = entry[1] if entry else ""
+    return _account_refusals.get(username, "")
 
 
 START_CANCELLED = answer("start_cancelled")
@@ -316,16 +323,20 @@ def _write_bridge_state(running: bool) -> None:
     `STATE_REPLY_RULE` is written with every state, False runs included: it says what this
     version's sender loop does with a request file (it asks the reply rule), not whether it
     runs, and a process without the bridge refuses a send that relies on the rule while the
-    key is missing (a bridge of an older version would send it unchecked)."""
+    key is missing (a bridge of an older version would send it unchecked). `scopes` are the
+    accounts behind `usernames`: a process registered under one spelling of an account's name is
+    found by a send that carries the other."""
     try:
         whatsapp_send.ensure_ipc_dirs()
         with _process_lock:
             usernames = sorted(_processes.keys())
+            scopes = sorted({str(_scope_by_user.get(name) or "").strip() for name in usernames} - {""})
         whatsapp_send.write_json_atomic(
             whatsapp_send.ipc_state_path(),
             {
                 "running": bool(running),
                 "usernames": usernames,
+                "scopes": scopes,
                 "updated_at": time.time(),
                 whatsapp_send.STATE_REPLY_RULE: True,
                 "pid": os.getpid(),
@@ -649,9 +660,10 @@ def _staging_leftovers(node_dir: Path) -> List[Path]:
         return []
 
 
-def _swap_in(node_dir: Path, staging: Path) -> str:
-    """Replace node_modules with the staged tree. Returns "" on success, else the error, and
-    then the old tree is where it was."""
+def _swap_in(node_dir: Path, staging: Path) -> Tuple[str, str]:
+    """Replace node_modules with the staged tree. Returns ("", "") on success, else the reason
+    for the caller's message and the system's full text for the log, and then the old tree is
+    where it was."""
     live, previous = node_dir / "node_modules", node_dir / _DEPS_PREVIOUS
     moved = False
     try:
@@ -666,9 +678,9 @@ def _swap_in(node_dir: Path, staging: Path) -> str:
             except OSError:
                 pass  # _recover_interrupted_swap puts it back on the next call
         # The OS text quotes both paths, one of them the staging folder removed right after.
-        return describe_error(e)
+        return describe_error(e, log=False), str(e)
     _remove_tree(previous)
-    return ""
+    return "", ""
 
 
 def _bridge_node_running() -> bool:
@@ -686,10 +698,12 @@ def _still_running(proc: subprocess.Popen) -> bool:
         return False
 
 
-def _log_deps(line: str) -> None:
+def _log_deps(line: str, always: bool = False) -> None:
+    """One [deps] line in whatsapp_qr_<date>.log; `always` also with debug logging off, for a
+    line that a message points at."""
     try:
-        from vaf.core.log_helper import log_whatsapp_qr
-        log_whatsapp_qr(f"[deps] {line}")
+        from vaf.core.log_helper import append_lane_log
+        append_lane_log("whatsapp_qr", f"[deps] {line}", always=always)
     except Exception:
         pass
 
@@ -697,18 +711,22 @@ def _log_deps(line: str) -> None:
 # npm's own error code line: "npm error code ENOTFOUND" (npm 9+), "npm ERR! code ENOTFOUND" before.
 # Upper-case letters, digits and "_" only (EAI_AGAIN, ERR_SOCKET_TIMEOUT), and nothing else on
 # the line, so a path or a message on it never reaches the caller.
-_NPM_CODE_RE = re.compile(r"^npm (?:error|ERR!) code (E[A-Z0-9_]{1,30})[ \t]*\r?$", re.MULTILINE)
+_NPM_CODE_LINES = ("npm error code ", "npm ERR! code ")
+_NPM_CODE_RE = re.compile(r"npm (?:error|ERR!) code (E[A-Z0-9_]{1,30})[ \t]*\r?")
 
 
 def _npm_failure(returncode: int, output: str) -> str:
     """The reason an npm run failed, for the message a caller shows. npm's output quotes the
     working folder (a .deps-staging-* folder), npm's own install path and the debug log in the
     service account's npm cache, so only npm's error code is taken from it; the output itself
-    goes to the server log and whatsapp_qr_<date>.log. A checksum that does not match has a
+    goes to the server log and whatsapp_qr_<date>.log. The first code line decides, bare or not:
+    npm prints its own before the output of a script that failed, and that script can print
+    lines of the same form. A checksum that does not match has a
     code of its own (an `Answer`); every other reason is plain text."""
     if returncode == 0:
         return "npm finished, but Baileys is not among the installed packages"
-    match = _NPM_CODE_RE.search(output or "")
+    first = next((line for line in (output or "").split("\n") if line.startswith(_NPM_CODE_LINES)), "")
+    match = _NPM_CODE_RE.fullmatch(first)
     if match and match.group(1) == "EINTEGRITY":
         return answer("packages_checksum", (
             "a package did not match the checksum recorded for this VAF version (EINTEGRITY), so it was not "
@@ -840,10 +858,10 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                     last_err = _npm_failure(r.returncode, output)
                     detail = output.strip()[-600:] or f"exit {r.returncode}"
         if installed:
-            swap_err = _swap_in(node_dir, staging)
+            swap_err, swap_detail = _swap_in(node_dir, staging)
             if swap_err:
                 installed, last_err = "", f"could not replace node_modules: {swap_err}"
-                detail = last_err  # _swap_in's describe_error logged the full text
+                detail = f"could not replace node_modules: {swap_detail}"
         _remove_tree(staging)
         if installed:
             _failed_reinstall_lock = ""
@@ -857,7 +875,7 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                                _drift_summary(still))
             return True, msg
         logger.error("WhatsApp bridge dependency install failed: %s", detail or last_err)
-        _log_deps(f"FAILED {detail or last_err}")
+        _log_deps(f"FAILED {detail or last_err}", always=True)
         kept = _installed_baileys_version(node_dir)
         if kept and not unusable:
             _failed_reinstall_lock = digest
@@ -1250,10 +1268,10 @@ def _process_for(username: str, user_scope_id: Optional[str]
 
     THE RULE: every request names its account's scope, and only a process started for that
     scope acts for it. The account's own live process first (registered under this name AND
-    started for this scope). Otherwise the only running process, but ONLY when it was started
-    for the same scope (the same account under another spelling of its name). A request
-    without a scope gets no process at all. Every lane that writes to a Node process asks
-    here, and asks without holding `_process_lock` (this takes it): the sender loop, the send
+    started for this scope). Otherwise the live process started for the same scope under another
+    name (the same account under another spelling), however many run: a run holds one entry per
+    scope (`_get_users_to_run`). A request without a scope gets no process at all.
+    Every lane that writes to a Node process asks here, and asks without holding `_process_lock` (this takes it): the sender loop, the send
     lanes and the reply lane with the scope of their queue item (`config.messenger_lane_identity`
     gives a scopeless send the local admin's, or refuses it), the read and sync lanes (the
     chat list and its sync, history, avatars, names, LID mappings, the connection check) with
@@ -1266,8 +1284,8 @@ def _process_for(username: str, user_scope_id: Optional[str]
     read lanes still settling a scopeless request by its name: a deleted "bob"'s process,
     still registered under "bob", answered the NEW account "bob"'s chat list, history,
     avatars and connection check; and with the account directory unreachable, an account
-    "Straße" (and "STRASSE") reached the local admin "strasse"'s process, because the
-    one-process fallback compared against the scope the name resolved to. Before that, twelve
+    "Straße" (and "STRASSE") reached the local admin "strasse"'s process, because the fallback
+    of the time compared against the scope the name resolved to. Before that, twelve
     hand copies took the only process whoever it belonged to: an account without a linked
     WhatsApp sent from another account's agent number, read its chat list and loaded its
     history; and a non-admin's nameless notification arrived as "admin" and went out through
@@ -1277,19 +1295,11 @@ def _process_for(username: str, user_scope_id: Optional[str]
     if not wanted:
         return None, None
     with _process_lock:
-        own = _processes.get(name) if name else None
-        own_scope = str(_scope_by_user.get(name) or "").strip() if own is not None else ""
-        if own is not None and own.poll() is None and not _is_retired(own) and own_scope == wanted:
-            return name, own
-        only_name, only = next(iter(_processes.items())) if len(_processes) == 1 else (None, None)
-        if _is_retired(only):
-            only_name, only = None, None
-        only_scope = str(_scope_by_user.get(only_name) or "").strip() if only_name else ""
-    if only is None or only.poll() is not None or not only_scope:
-        return None, None
-    if wanted != only_scope:
-        return None, None
-    return only_name, only
+        for other, proc in sorted(_processes.items(), key=lambda entry: entry[0] != name):
+            if (str(_scope_by_user.get(other) or "").strip() == wanted
+                    and proc.poll() is None and not _is_retired(proc)):
+                return other, proc
+    return None, None
 
 
 def _preferred_lid_jid(username: str, chat_jid: str, kind: str) -> str:
@@ -1398,7 +1408,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                     _complete_send_request(req_id, False, whatsapp_send.REPLY_NOT_ALLOWED,
                                            response_path=response_path)
                 continue
-            _, proc = _process_for(username, item_scope)
+            runs_as, proc = _process_for(username, item_scope)
             if stop.is_set():
                 # The run has ended (an item queued ahead of the shutdown's None, or one
                 # taken while it ended): the process picked may be the next run's
@@ -1416,7 +1426,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                     _complete_send_request(
                         req_id,
                         False,
-                        _no_process_reason(username, item_scope),
+                        _no_process_reason(item_scope),
                         response_path=response_path,
                     )
                 try:
@@ -1425,6 +1435,8 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                 except Exception:
                     pass
                 continue
+            # The LID map, the scope and the stored row are kept under the process's name.
+            username = runs_as or username
             if voice_path:
                 try:
                     from pathlib import Path
@@ -1539,8 +1551,11 @@ def _jid_to_chat_id(username: str, chat_jid: str, user_scope_id: Optional[str] =
             pass
         mapped = _lid_map_e164(lid, scope or None)
         if not mapped:
+            # What the Node reported is kept under its process's name, which may be the
+            # account's other spelling.
+            name = _process_for(username, scope)[0] or (username or "").strip() or "admin"
             with _lid_mappings_lock:
-                for m in _owned(_lid_mappings, _lid_mappings_owner, (username or "").strip() or "admin", scope, []):
+                for m in _owned(_lid_mappings, _lid_mappings_owner, name, scope, []):
                     if m.get("lid") == lid and (m.get("e164") or "").strip():
                         mapped = m["e164"].strip()
                         break
@@ -1603,11 +1618,12 @@ def _enqueue_reply(username: str, chat_jid: str, text: str, voice_path: Optional
     if not _is_reply_allowed(username, chat_jid, user_scope_id=user_scope_id):
         logger.warning("WhatsApp: blocked reply to JID %s for user %s (not owner, contact or open conversation)", chat_jid, username)
         return False
-    _, proc = _process_for(username, user_scope_id)
+    runs_as, proc = _process_for(username, user_scope_id)
     if proc is None:
         # The sender loop would drop it, after a voice file was made for nothing.
         logger.warning("WhatsApp: no process of %s runs, reply to %s not queued", username, chat_jid)
         return False
+    username = runs_as or username      # the inbound side notes a voice message under this name
     # If no voice_path but user sent voice, try to synthesize TTS (like Telegram)
     if not voice_path and text:
         lang = take_voice_reply("whatsapp", f"{username}|{chat_jid}")
@@ -2652,8 +2668,7 @@ def _registration(username: str) -> Tuple[Optional[subprocess.Popen], str]:
 def _registered_live(username: str) -> Optional[subprocess.Popen]:
     """The live process registered under exactly this name, or None: the spawn gate's question
     (may this account get a process?), never a lane's (which process acts for this account?,
-    `_process_for`). The one-process fallback has no place here: whether a spawn is due must
-    not depend on how many other accounts run."""
+    `_process_for`), so a process of the same account under another name is no answer here."""
     current, _ = _registration(username)
     return current if current is not None and current.poll() is None else None
 
@@ -2678,16 +2693,16 @@ def _blocked_by_previous(username: str, user_scope_id: str) -> bool:
         return _is_retired(current) or scope != str(user_scope_id or "").strip()
 
 
-def _no_process_reason(username: str, user_scope_id: Optional[str]) -> str:
+def _no_process_reason(user_scope_id: Optional[str]) -> str:
     """What a send for an account without a process to act through answers: PREVIOUS_NOT_ENDED
-    when the account's own process is a survivor (registered for that scope, alive, retired),
-    else NO_PROCESS_FOR_ACCOUNT, which would tell that account to link a WhatsApp it has."""
-    current = _registered_live(username)
-    if current is None or not _is_retired(current):
-        return NO_PROCESS_FOR_ACCOUNT
+    when the account's own process is a survivor (registered for that scope under whichever
+    spelling of its name, alive, retired), else NO_PROCESS_FOR_ACCOUNT, which would tell that
+    account to link a WhatsApp it has."""
+    wanted = str(user_scope_id or "").strip()
     with _process_lock:
-        scope = str(_scope_by_user.get(username) or "").strip()
-    return PREVIOUS_NOT_ENDED if scope == str(user_scope_id or "").strip() else NO_PROCESS_FOR_ACCOUNT
+        survives = any(str(_scope_by_user.get(name) or "").strip() == wanted
+                       and proc.poll() is None and _is_retired(proc) for name, proc in _processes.items())
+    return PREVIOUS_NOT_ENDED if wanted and survives else NO_PROCESS_FOR_ACCOUNT
 
 
 def _spawn_account(user_scope_id: str, username: str, auth_dir: Path) -> bool:
@@ -4079,9 +4094,8 @@ def resync_contacts(username: str, wait_timeout: float = 60.0, user_scope_id: Op
     """Ask the Node to fetch the phone's contact names again (a full snapshot of the
     app-state contact collection; see `resyncContacts` in wa-bridge.js). Returns
     (ok, error). Slow by nature: WhatsApp streams the whole collection."""
-    uname = (username or "").strip() or "admin"
-    _, proc = _process_for(uname, user_scope_id)
-    if not proc or proc.poll() is not None or not proc.stdin:
+    uname, proc = _process_for((username or "").strip() or "admin", user_scope_id)
+    if not uname or not proc or proc.poll() is not None or not proc.stdin:
         return False, answer("no_process", "WhatsApp bridge is not running.")
     req_id = str(uuid.uuid4())
     result_queue: queue.Queue = queue.Queue()

@@ -13,7 +13,9 @@ reply window that answered a stranger on a channel the owner had closed.
 """
 import json
 import os
+import random
 import shutil
+import string
 import sys
 import time
 from pathlib import Path
@@ -416,7 +418,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(wa, "_spawned_nodes", [])
     monkeypatch.setattr(wa, "_deps_notes", set())
     logged = []
-    monkeypatch.setattr(wa, "_log_deps", logged.append)
+    monkeypatch.setattr(wa, "_log_deps", lambda line, always=False: logged.append(line))
 
     def make(installed, lock=_LOCK):
         node_dir = _bridge_tree(tmp_path, installed, lock)
@@ -575,7 +577,8 @@ def test_swap_failure_keeps_the_old_tree(bridge, monkeypatch, which):
     """Windows refuses a rename while antivirus or a running Node holds a file (PermissionError).
     MUTATION: skip putting .deps-previous back when the second rename fails - node_modules is
     missing, red. The message gives the system's reason, not the OS text, which quotes both
-    paths. MUTATION: return str(e) from _swap_in - red in both cases."""
+    paths and goes to the log. MUTATION: return str(e) as the reason - red in both cases;
+    drop the full text - red."""
     node_dir = bridge.make(_BEHIND)
     _npm(monkeypatch)
     real_replace = os.replace
@@ -591,6 +594,8 @@ def test_swap_failure_keeps_the_old_tree(bridge, monkeypatch, which):
     ok, msg = wa.ensure_bridge_deps()
     assert ok and f"could not replace node_modules: {os.strerror(13)}." in msg and msg.isascii()
     assert ".deps-staging" not in msg and str(node_dir / "node_modules") not in msg
+    assert any(line.startswith("FAILED could not replace node_modules: ") and str(node_dir) in line
+               for line in bridge.logged)
     assert {k: _disk(node_dir, k) for k in _BEHIND} == _BEHIND
     assert _leftovers(node_dir) == []
 
@@ -691,14 +696,68 @@ def test_npm_output_is_not_quoted_back(bridge, monkeypatch, caplog):
     ("npm error code EACCES /home/user/.npm\n", ""),
     ("npm error code EACCES: /home/user/.npm\n", ""),
     ("npm error errno -13 code EACCES\n", ""),
+    ("npm error code 1\nnpm error path /home/user/x\nnpm error code EVIL_X\n", ""),
+    ("npm error code E/home/user/x\nnpm error code EVIL_X\n", ""),
+    ("npm error code 1\r\nnpm ERR! code EINTEGRITY\r\n", ""),
+    ("gyp code EVIL_X\nnpm error code ENOTFOUND\nnpm error code EVIL_X\n", " (ENOTFOUND)"),
 ])
 def test_only_a_bare_npm_error_code_reaches_the_message(output, shown):
-    """The code line is read strictly: letters, digits and "_" after "E", nothing else on the
-    line. MUTATION: capture (\\S+) - the path-shaped codes show, red; drop "_" from the class -
-    EAI_AGAIN and ERR_SOCKET_TIMEOUT are lost, red."""
+    """The first code line is npm's own and is read strictly: letters, digits and "_" after "E",
+    nothing else on the line. A failed script's output follows it and can hold such lines too.
+    MUTATION: capture (\\S+) - the path-shaped codes show, red; drop "_" from the class -
+    EAI_AGAIN and ERR_SOCKET_TIMEOUT are lost, red; search the whole output - EVIL_X, red."""
     msg = wa._npm_failure(1, output)
     assert msg == f"npm exited with code 1{shown}; its output is in the WhatsApp log (whatsapp_qr_<date>.log)"
     assert "/home" not in msg
+
+
+def test_only_the_first_code_line_counts_on_drawn_output():
+    """Oracle: every line in turn, the first that starts like a code line decides. `VAF_FUZZ_DRAWS`
+    raises the draw count, `VAF_FUZZ_SEED` changes the seed. MUTATION: search the whole output,
+    or take the last code line - red."""
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
+    rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "550")))
+    codes = ["ENOTFOUND", "EINTEGRITY", "EVIL_X", "1", "E", "E/home/user/x", "EACCES /home/user", "E" + "A" * 31,
+             "EACCES\t ", "eacces", ""]
+    for n in range(draws):
+        lines = []
+        for _ in range(rng.randrange(7)):
+            kind = rng.randrange(4)
+            head = rng.choice(["npm error code ", "npm ERR! code "])
+            lines.append([head, head, " " + head, "npm error path /home/user/"][kind] + rng.choice(codes))
+        end = rng.choice(["\n", "\r\n"])
+        msg = wa._npm_failure(1, end.join(lines) + rng.choice(["", end]))
+        own = ""
+        for line in lines:
+            if line[:15] in ("npm error code ", "npm ERR! code ") or line[:14] == "npm ERR! code ":
+                own = line.split(" code ", 1)[1].rstrip(" \t")
+                break
+        bare = len(own) in range(2, 32) and own[0] == "E" and all(c in string.ascii_uppercase + string.digits + "_"
+                                                                 for c in own)
+        assert ("EINTEGRITY" in msg) == (own == "EINTEGRITY"), (n, lines, msg)
+        if own != "EINTEGRITY":
+            assert msg.startswith(f"npm exited with code 1{f' ({own})' if bare else ''};"), (n, lines, msg)
+        assert "/home" not in msg, (n, lines, msg)
+
+
+def test_a_failed_install_leaves_its_detail_with_debug_logging_off(tmp_path, monkeypatch):
+    """The message names whatsapp_qr_<date>.log, so the detail is there whatever the switch says;
+    the other [deps] notes stay behind it. MUTATION: drop `always=True` from the FAILED line - no
+    file, red; set it for every note - red."""
+    node_dir = _bridge_tree(tmp_path, _BEHIND)
+    monkeypatch.setattr(wa, "_wa_bridge_path", lambda: node_dir / "wa-bridge.js")
+    for name, value in (("_failed_reinstall_lock", ""), ("_bridge_thread", None), ("_spawned_nodes", []),
+                        ("_deps_notes", set())):
+        monkeypatch.setattr(wa, name, value)
+    monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr("vaf.core.log_helper.is_debug_logging_enabled", lambda: False)
+    _npm(monkeypatch, rc=1)
+    ok, msg = wa.ensure_bridge_deps()
+    assert ok and "whatsapp_qr_<date>.log" in msg
+    (log,) = (tmp_path / "logs").glob("whatsapp_qr_*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "[deps] FAILED npm error code ENOTFOUND\nnpm error registry" in text
+    assert text.count("[deps]") == 1
 
 
 def test_npm_output_that_is_not_utf8_still_returns_a_message(bridge, monkeypatch):
@@ -919,7 +978,7 @@ def test_drift_summary_names_three_and_counts_the_rest():
 
 
 @pytest.mark.parametrize("drift,level", [([node_runtime.NpmDrift("node_modules/a", "1", "2")], "warning"), ([], "info")])
-def test_update_warns_when_the_bridge_is_still_behind(monkeypatch, drift, level):
+def test_update_warns_when_the_bridge_is_still_behind(tmp_path, monkeypatch, drift, level):
     """The funnel keeps a working tree when the reinstall fails and answers ok; `vaf update`
     must not report that as done. MUTATION: always UI.info on ok - red."""
     from vaf.cli.cmd import update as upd
@@ -928,6 +987,7 @@ def test_update_warns_when_the_bridge_is_still_behind(monkeypatch, drift, level)
     monkeypatch.setattr(wa, "bridge_deps_drift", lambda: drift)
     monkeypatch.setattr(upd.UI, "warning", lambda m, *a, **k: shown.append(("warning", m)))
     monkeypatch.setattr(upd.UI, "info", lambda m, *a, **k: shown.append(("info", m)))
+    monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
     upd._install_bridge_deps()
     assert shown == [(level, "the message")]
 

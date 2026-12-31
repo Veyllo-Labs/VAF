@@ -178,8 +178,9 @@ def log_tool_use(
 def append_lane_log(lane: str, message: str, *, always: bool = False) -> None:
     """Append one timestamped line to {lane}_YYYY-MM-DD.log; the Logs window lists the lane
     under that name. Debug-gated like every diagnostic lane unless `always` is set, which is
-    reserved for the one class of line whose record must not depend on a debug switch: a
-    messenger sender the agent refused to answer (log_channel_inbound). No-op on error.
+    reserved for the lines whose record must not depend on a debug switch: a messenger sender
+    the agent refused to answer (log_channel_inbound), and the full reason of a failed install
+    of the WhatsApp bridge's packages, whose message names this log. No-op on error.
     One body for the five channel lanes that used to carry a copy each."""
     if not always and not is_debug_logging_enabled():
         return

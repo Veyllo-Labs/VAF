@@ -228,7 +228,7 @@ def _require_own_process(user_info: Dict[str, Any]) -> None:
     from vaf.api.whatsapp_bridge import _no_process_reason, has_process_for_user
     username, scope = user_info["username"], user_info.get("user_scope_id")
     if not has_process_for_user(username, scope):
-        raise refused(503, _no_process_reason(username, scope))
+        raise refused(503, _no_process_reason(scope))
 
 
 def _owner_number_for(whitelist: list, username: str, user_scope_id: Optional[str]) -> Optional[str]:
@@ -797,7 +797,8 @@ START_FAILED_FOR_ACCOUNT = answer("start_failed_ask_admin")
 OWN_SWITCH_OFF = "WhatsApp switched off for this account."
 
 
-def _account_start_answer(ok: bool, message: str, *, admin: bool = False, username: str = "") -> None:
+def _account_start_answer(ok: bool, message: str, *, admin: bool = False, username: str = "",
+                          user_scope_id: str = "") -> None:
     """Raise what a failed account start answers: 500 when Node could not be started or the
     old process did not end, 400 when the account cannot start (not linked, switched off,
     the bridge stopping, stopped again before it started). An admin is told the bridge's own
@@ -806,7 +807,7 @@ def _account_start_answer(ok: bool, message: str, *, admin: bool = False, userna
     if ok:
         return
     if message == START_FAILED:
-        raise refused(500, (start_refusal(username) or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
+        raise refused(500, (start_refusal(username, user_scope_id) or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
     raise refused(500 if message in (STOP_FAILED, PREVIOUS_NOT_ENDED) else 400, message)
 
 
@@ -953,7 +954,7 @@ def _switch_own_whatsapp(username: str, user_scope_id: str, enabled: bool, admin
             raise refused(500, STOP_FAILED)
         return {"enabled": False, "running": False, "message": OWN_SWITCH_OFF}
     ok, message = start_account(username, user_scope_id)
-    _account_start_answer(ok, message, admin=admin, username=username)
+    _account_start_answer(ok, message, admin=admin, username=username, user_scope_id=user_scope_id)
     return {"enabled": True, "running": True, "message": message}
 
 

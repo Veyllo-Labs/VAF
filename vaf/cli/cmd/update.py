@@ -401,19 +401,31 @@ def _install_bridge_deps() -> None:
     so a release's dependency fixes are live before the bridge next starts. Non-fatal: a
     failure is a warning, the bridge repeats the attempt on its next start. The bridge
     keeps a working tree when the reinstall fails and still answers ok, so a tree that is
-    still behind its lockfile afterwards is a warning too."""
+    still behind its lockfile afterwards is a warning too. The bridge's own log records carry
+    npm's raw output, and without a log handler Python prints them to this terminal, so its
+    logger is detached meanwhile: the full text is in the log the last line names."""
+    import logging
+    bridge_log = logging.getLogger("vaf.api.whatsapp_bridge")
+    quiet, propagated = logging.NullHandler(), bridge_log.propagate
+    bridge_log.addHandler(quiet)
+    bridge_log.propagate = False
     try:
         from vaf.api.whatsapp_bridge import bridge_deps_drift, ensure_bridge_deps
         ok, msg = ensure_bridge_deps()
         behind = bool(ok and bridge_deps_drift())
     except Exception as e:
         ok, msg, behind = False, str(e), False
-    if behind:
-        UI.warning(msg)
-    elif ok:
+    finally:
+        bridge_log.propagate = propagated
+        bridge_log.removeHandler(quiet)
+    if ok and not behind:
         UI.info(msg)
-    else:
-        UI.warning(f"WhatsApp bridge dependencies not updated: {msg}")
+        return
+    UI.warning(msg if ok else f"WhatsApp bridge dependencies not updated: {msg}")
+    from vaf.core.log_helper import get_dated_log_path
+    log = get_dated_log_path("whatsapp_qr", "log")
+    if log.is_file():
+        UI.info(f"Details: {log}")
 
 
 def _invalidate_web_build(root: Path) -> None:

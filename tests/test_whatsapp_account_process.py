@@ -1899,6 +1899,22 @@ def test_an_admin_hears_why_their_own_account_did_not_start(world, monkeypatch):
     assert (res.status_code, res.json()["detail"]) == (500, "no permission")
 
 
+def test_the_reason_of_a_failed_start_is_found_under_either_spelling(world, monkeypatch):
+    """The admin runs as "zoe" (the configuration) and signs in as "admin" (the account's row); the
+    reason is kept under "zoe". Another account's scope finds nothing under these names. MUTATION:
+    look the reason up by the sign-in's name - "Failed to start", red."""
+    refused = _refusing(world, monkeypatch)
+    refused["zoe"] = "no permission"
+    data = world.cfg()
+    data["local_admin_username"] = "zoe"
+    world.write(data)
+    world.link("zoe")
+    res = _client(ADMIN).put("/api/whatsapp/switch", json={"enabled": True})
+    assert (res.status_code, res.json()["detail"]) == (500, "no permission")
+    assert wa.start_refusal("admin", ADMIN_SCOPE) == wa.start_refusal("zoe", ADMIN_SCOPE) == "no permission"
+    assert wa.start_refusal("zoe", ALICE_SCOPE) == wa.start_refusal("alice", ALICE_SCOPE) == ""
+
+
 def test_the_reconnect_restart_does_not_wait_for_the_spawn_report(world, monkeypatch):
     """`restart_bridge` answers once the new run is up, without waiting for its spawn phase,
     which an admin's restart waits for to name skipped accounts. MUTATION: `restart_bridge`

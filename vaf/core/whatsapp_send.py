@@ -17,7 +17,7 @@ the dashboard's own send), and it reaches the Node on one of two lanes:
   ``vaf automation start``, the terminal app): a request file under the user's data
   directory (``whatsapp_bridge_ipc/requests``, created 0600), which the running bridge's
   sender loop claims, checks against the reply rule and sends, and a result file it writes
-  back. ``bridge_state.json`` says whether a bridge runs at all.
+  back. ``bridge_state.json`` says whether a bridge runs at all, and for which accounts.
 
 The reply rule (may the agent write to this chat without being asked to reach a contact)
 needs the Node's LID map and the running processes' scopes, which only the bridge's process
@@ -279,29 +279,36 @@ def _writer_gone(state: Dict[str, Any]) -> bool:
     return not psutil.pid_exists(pid)
 
 
+_NO_BRIDGE: Dict[str, Any] = {"running": False, "usernames": [], "scopes": [], "reply_rule": False}
+
+
 def read_bridge_state() -> Dict[str, Any]:
-    """The running bridge's state as processes without it see it. `reply_rule` is True only
-    for JSON true under `STATE_REPLY_RULE`, so a malformed value counts as an older bridge.
+    """The running bridge's state as processes without it see it. `scopes` are the accounts its
+    processes were started for, empty from an older bridge that wrote only their names.
+    `reply_rule` is True only for JSON true under `STATE_REPLY_RULE`, so a malformed value counts
+    as an older bridge.
     A state whose process has ended (`_writer_gone`) is not running."""
     from vaf.core.secure_store import read_past_a_writer
     try:
         path = ipc_state_path()
         if not path.exists():
-            return {"running": False, "usernames": [], "reply_rule": False}
+            return dict(_NO_BRIDGE)
         data = json.loads(read_past_a_writer(path))
         if not isinstance(data, dict):
-            return {"running": False, "usernames": [], "reply_rule": False}
-        usernames = data.get("usernames") or []
-        if not isinstance(usernames, list):
-            usernames = []
+            return dict(_NO_BRIDGE)
+
+        def texts(key: str) -> List[str]:
+            values = data.get(key)
+            return [str(v).strip() for v in values if str(v).strip()] if isinstance(values, list) else []
         return {
             "running": bool(data.get("running")) and not _writer_gone(data),
-            "usernames": [str(u).strip() for u in usernames if str(u).strip()],
+            "usernames": texts("usernames"),
+            "scopes": texts("scopes"),
             "updated_at": float(data.get("updated_at") or 0.0),
             "reply_rule": data.get(STATE_REPLY_RULE) is True,
         }
     except Exception:
-        return {"running": False, "usernames": [], "reply_rule": False}
+        return dict(_NO_BRIDGE)
 
 
 def sent_text(voice_path: Optional[str], document_path: Optional[str]) -> str:
@@ -439,7 +446,9 @@ def _send_on_a_lane(username: str, chat_jid: str, text: str, *, voice_path: Opti
         )
     usernames = [str(u).strip() for u in (state.get("usernames") or []) if str(u).strip()]
     uname = (username or "").strip() or "admin"
-    if usernames and uname not in usernames and len(usernames) != 1:
+    # The name the process runs under may be the account's other spelling, so its scope counts
+    # as well. Only an early answer: which process sends is the bridge's decision, by the scope.
+    if usernames and uname not in usernames and scope not in state.get("scopes", ()) and len(usernames) != 1:
         return (
             "WhatsApp process for this user is not running. "
             "Try: Settings → Connections → WhatsApp → Stop, then Start. "

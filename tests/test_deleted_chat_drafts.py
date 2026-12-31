@@ -11,6 +11,7 @@ red."""
 import gzip
 import json
 import threading
+import time
 
 import pytest
 from test_checked_file_is_opened import accounts  # noqa: F401
@@ -141,6 +142,42 @@ def test_the_cleanup_keeps_a_thinking_chat_with_an_open_draft(state, stays):
     assert path.exists() is stays
     if state:
         assert list(_states().values()) == [state]
+
+
+@pytest.mark.parametrize("which", ["calls", "mails"])
+def test_a_store_the_cleanup_cannot_read_keeps_the_chat(monkeypatch, which):
+    """It may hold a draft, and the next run asks again. MUTATION: drop ``strict`` at that store in
+    `chat_drafts` - red; answer False for the error in `has_waiting_drafts` - red."""
+    from vaf.core.garbage_collector import GarbageCollector
+    from vaf.mail.service import MailService
+    manager = _chat()
+    [path] = manager.storage_dir.glob(f"{CHAT}.json*")
+    record = manager._read_session_file(path)
+    record["metadata"]["source"] = "thinking"
+    record["updated_at"] = "2020-01-01T00:00:00"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    _call() if which == "calls" else _mail()
+
+    def locked(*_a, **_k):
+        raise OSError("database is locked")
+    with monkeypatch.context() as patch:
+        patch.setattr(*((store, "held_sends") if which == "calls" else (MailService, "list_chat_drafts")), locked)
+        GarbageCollector()._clean_old_thinking_sessions({})
+    assert path.exists() and list(_states().values()) == ["held"]
+
+
+def test_a_new_chat_with_the_same_id_keeps_its_own_drafts():
+    """The step that discards runs in a thread, maybe after the chat was made anew. MUTATION:
+    leave ``until`` out of `_discard_waiting_drafts` or of `discard_chat_drafts` - red; take the
+    time when the step runs, not at the removal - red."""
+    manager = _chat()
+    old, later = {f"call:{_call()[0]}", f"mail:{_mail()}"}, []
+    assert manager.delete(CHAT, later=later.append) is True
+    time.sleep(0.05)                                 # a clock with steps of 16 ms
+    _chat()
+    new = {f"call:{_call()[0]}", f"mail:{_mail()}"}
+    later[0]()
+    assert _states() == {**dict.fromkeys(old, "discarded"), **dict.fromkeys(new, "held")}
 
 
 def test_the_drafts_of_other_chats_and_other_accounts_stay():
@@ -276,6 +313,7 @@ def test_nothing_fits_between_the_question_and_the_removal(monkeypatch):
     manager.save(chat)
     [record] = manager.storage_dir.glob(f"{CHAT}.json*")
     judge, discard = web_server._session_record_exists, session_module._discard_waiting_drafts
+    remove = SessionManager.delete
     seen, threads = [], []
 
     def judged(sid):
@@ -284,12 +322,16 @@ def test_nothing_fits_between_the_question_and_the_removal(monkeypatch):
         return judge(sid)
 
     monkeypatch.setattr(web_server, "_session_record_exists", judged)
+    # The thread, too: whether another one is done before the callback runs is chance.
+    monkeypatch.setattr(SessionManager, "delete",
+                        lambda *a, **k: threads.append(threading.get_ident()) or remove(*a, **k))
     monkeypatch.setattr(session_module, "_discard_waiting_drafts",
                         lambda *a: threads.append(threading.get_ident()) or discard(*a))
     [gone] = _ws(monkeypatch, ALICE, [{}])
     assert (gone["deleted"], gone["needsConfirm"]) == (True, False)
     assert seen == [False]
-    assert len(threads) == 2 and threads[0] != threads[1]
+    judging, removing, discarding = threads
+    assert judging == removing != discarding
 
 
 def test_only_a_delete_that_happened_discards(monkeypatch):

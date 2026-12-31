@@ -12,6 +12,7 @@ import uuid
 import gzip
 import random
 import threading
+import time
 from pathlib import Path
 from datetime import datetime
 from functools import partial
@@ -1691,19 +1692,26 @@ class SessionManager:
                     "Could not delete archived session %s", session_id, exc_info=True)
                 return False
         if removed:
-            _discard_waiting_drafts(session_id, owner)
+            _discard_waiting_drafts(session_id, owner, time.time())
         return removed
 
     def has_waiting_drafts(self, session_id: str) -> bool:
         """Whether a message this chat wrote still waits for the person or is on its way. A
-        cleanup nobody asked for keeps such a chat: discarding a draft cannot be undone."""
+        cleanup nobody asked for keeps such a chat: discarding a draft cannot be undone. A store
+        that cannot be read may hold one, so that counts as yes."""
         owner = _record_owner(self, existing_session_files(self.storage_dir, session_id))
         if owner is None:
             return False
         from vaf.core.config import resolve_caller_username
         from vaf.core.outbound_hold import open_chat_drafts
-        return bool(open_chat_drafts(resolve_caller_username(None, owner, allow_lookup=True),
-                                     owner, session_id))
+        try:
+            return bool(open_chat_drafts(resolve_caller_username(None, owner, allow_lookup=True),
+                                         owner, session_id))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Could not read the drafts of session %s; it is kept", session_id, exc_info=True)
+            return True
 
     def delete(self, session_id: str,
                later: Optional[Callable[[Callable[[], None]], Any]] = None) -> bool:
@@ -1741,7 +1749,7 @@ class SessionManager:
             filepath.unlink()
             deleted = True
         if deleted:
-            discard = partial(_discard_waiting_drafts, session_id, owner)
+            discard = partial(_discard_waiting_drafts, session_id, owner, time.time())
             later(discard) if later else discard()
 
         if self._current and self._current.id == session_id:
@@ -2683,9 +2691,10 @@ def _owner_in(data: Dict[str, Any]) -> str:
     return str(scope or "").strip() or get_local_admin_scope_id()
 
 
-def _discard_waiting_drafts(session_id: str, owner: Optional[str]) -> None:
+def _discard_waiting_drafts(session_id: str, owner: Optional[str], gone_at: float) -> None:
     """The drafts of a chat that is gone, dropped for the account its record named (`owner`).
     Without that name nothing is dropped: the chat id alone does not say whose drafts they are.
+    What was written after the removal (`gone_at`) belongs to a new chat of the same id and stays.
     Best effort, a removed chat stays removed."""
     import logging
     log = logging.getLogger(__name__)
@@ -2696,7 +2705,7 @@ def _discard_waiting_drafts(session_id: str, owner: Optional[str]) -> None:
     try:
         from vaf.core.config import resolve_caller_username
         from vaf.core.outbound_hold import discard_chat_drafts
-        discard_chat_drafts(session_id, user_scope_id=owner,
+        discard_chat_drafts(session_id, user_scope_id=owner, until=gone_at,
                             username=resolve_caller_username(None, owner, allow_lookup=True))
     except Exception:
         log.warning("Could not discard the drafts of deleted session %s", session_id, exc_info=True)

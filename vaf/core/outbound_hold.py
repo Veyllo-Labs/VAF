@@ -708,7 +708,7 @@ def pending(username: str, user_scope_id: Optional[str] = None, *,
 
 
 def chat_drafts(username: str, user_scope_id: Optional[str], session_id: str, *,
-                limit: int = 50) -> List[Dict[str, Any]]:
+                limit: int = 50, strict: bool = False) -> List[Dict[str, Any]]:
     """The drafts ONE chat produced, newest first, in `pending`'s row shape: EVERY one that
     still waits or is on its way, plus the newest `limit` decided ones.
 
@@ -717,7 +717,8 @@ def chat_drafts(username: str, user_scope_id: Optional[str], session_id: str, *,
     and that record is bounded; what still waits is not, or a long chat's oldest open draft
     would wait where nothing lists it (and `wake_after_send` would not see it waiting).
     `pending` answers only what still waits, which is what the terminal and the inbox want.
-    A chat with no id has no drafts."""
+    A chat with no id has no drafts. A store that cannot be read adds none; ``strict`` raises
+    its error instead, for a caller that acts on "there is none"."""
     sid = str(session_id or "").strip()
     if not sid:
         return []
@@ -731,7 +732,8 @@ def chat_drafts(username: str, user_scope_id: Optional[str], session_id: str, *,
             rows.extend(_call_row(r) for r in store.held_sends(
                 username, user_scope_id, state=state, limit=None, session_id=sid))
     except Exception:
-        pass
+        if strict:
+            raise
     try:
         if user_scope_id:
             from vaf.mail.service import MailService
@@ -742,7 +744,8 @@ def chat_drafts(username: str, user_scope_id: Optional[str], session_id: str, *,
                 _close_quietly(svc)
             rows.extend(_mail_row(d) for d in drafts)
     except Exception:
-        pass
+        if strict:
+            raise
     unique: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         unique.setdefault(str(r.get("ref") or ""), r)
@@ -1012,23 +1015,26 @@ def discard_draft(kind: str, entry_id: int, *, username: str,
 
 def open_chat_drafts(username: str, user_scope_id: Optional[str],
                      session_id: str) -> List[Dict[str, Any]]:
-    """The drafts of one chat that still wait for the person or are on their way."""
-    return [r for r in chat_drafts(username, user_scope_id, session_id) if r.get("state") in _OPEN]
+    """The drafts of one chat that still wait for the person or are on their way. Raises when a
+    store cannot be read."""
+    return [r for r in chat_drafts(username, user_scope_id, session_id, strict=True) if r.get("state") in _OPEN]
 
 
-def discard_chat_drafts(session_id: str, *, username: str, user_scope_id: Optional[str]) -> int:
+def discard_chat_drafts(session_id: str, *, username: str, user_scope_id: Optional[str],
+                        until: Optional[float] = None) -> int:
     """Drop every draft of one chat that still waits for this person's word, and return how many.
 
     For a chat that was deleted. A draft on its way (`sending`) is left alone, it left the
     person's hands, and one that cannot be dropped does not keep the next one. The copy of a
-    file a parked call waits with goes with it.
+    file a parked call waits with goes with it. ``until`` (seconds since the epoch) spares what
+    was written after it: a new chat can have the same id by the time this runs.
 
     NAMED BOUNDARY: a turn still running in the deleted chat can park a draft afterwards. It
     is listed where every waiting draft is (`pending`: `vaf outbox list`, a mail also in the
     mail window)."""
     dropped = 0
     for row in chat_drafts(username, user_scope_id, session_id):
-        if row.get("state") not in _ACTIONABLE:
+        if row.get("state") not in _ACTIONABLE or (until and row["created_ts"] > until):
             continue
         try:
             if discard_draft(str(row["kind"]), int(row["id"]), username=username,

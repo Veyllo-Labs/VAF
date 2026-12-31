@@ -47,8 +47,8 @@ UNCONFIRMED_STEP = "Nobody confirmed it. Send it again only if the user says it 
 
 
 class ArrivalUnknown(Exception):
-    """A document was uploaded and no answer came: it may have arrived. Not a failure, a second
-    send could deliver it twice."""
+    """A document or a text was sent and no answer came: it may have arrived. Not a failure, a
+    second send could deliver it twice."""
 
     def __init__(self):
         super().__init__(UNCONFIRMED_STEP)

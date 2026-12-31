@@ -32,7 +32,7 @@ from vaf.core.outgoing_file import ArrivalUnknown, OutgoingFile, PartlySent
 from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.platform import Platform
 from vaf.core.channel_secrets import channel_secret, has_channel_secret
-from vaf.core.contacts_store import phone_digits_canonical, whatsapp_lid_map
+from vaf.core.contacts_store import phone_digits_canonical, whatsapp_lid_key, whatsapp_lid_map
 # A line of its own: tests/test_whatsapp_send_jid.py pins this exact import.
 from vaf.core.contacts_store import whatsapp_send_jid
 
@@ -682,15 +682,16 @@ def _whatsapp_name_is_lanes(name: str, lane: str, entries: List[Tuple[str, Optio
 
 
 def _whatsapp_jid_number(jid: Any, lid_map: Optional[Dict[str, Any]]) -> str:
-    """The canonical number a stored JID is: its own digits, or for a `<lid>@lid` the number
-    `lid_map` binds it to; "" for a group, an unmapped LID or garbage."""
+    """The canonical number a stored JID is: its own digits, or for a LID in any spelling
+    (`whatsapp_lid_key`) the number `lid_map` binds it to; "" for a group, an unmapped LID or
+    garbage."""
     value = str(jid or "").strip()
-    digits = phone_digits_canonical(value)
-    if digits or not lid_map or not value.lower().endswith("@lid"):
-        return digits
-    bound = lid_map.get(value)
+    lid = whatsapp_lid_key(value)
+    if not lid:
+        return phone_digits_canonical(value)
+    bound = (lid_map or {}).get(value)
     if bound is None:
-        bound = lid_map.get(value.split("@", 1)[0].split(":", 1)[0] + "@lid")
+        bound = (lid_map or {}).get(lid)
     # A number is a string (an int from a hand edit reads the same), as `_lid_keys_for_digits`.
     if isinstance(bound, bool) or not isinstance(bound, (str, int)):
         return ""
@@ -1052,13 +1053,14 @@ class Delivery:
     """Where it went; None when it was not sent."""
     file_error: str = ""
     """Why the file did not go out although a send was tried, in one plain sentence; "" when there
-    was no file, when it arrived, and when the text itself did not go out."""
+    was no file, when it arrived, and when no messenger could be tried at all."""
     text_cut: str = ""
     """The last words that arrived when a long text broke off after its first parts; "" when all
     of it arrived. `sent` is true then: send only the rest."""
     text_unclear: bool = False
     """With `text_cut`: the part after those words was sent and nobody confirmed it, so it may
-    have arrived. Do not send it again unasked."""
+    have arrived. With `sent` False: that is so for the whole text. Do not send it again
+    unasked."""
 
     @property
     def file_unconfirmed(self) -> bool:
@@ -1072,6 +1074,9 @@ class Delivery:
 UNCONFIRMED = "Nobody confirmed that it arrived."
 NO_FILE = "There is no such file."
 NOT_OPENED = "It could not be opened."
+#: `Delivery.file_error` of a file whose text, sent before it, was refused or not confirmed.
+TEXT_REFUSED = "The message it belongs to did not go out."
+TEXT_UNCONFIRMED = "Nobody confirmed the message it belongs to."
 
 
 def person_step(reason: str) -> str:
@@ -1206,8 +1211,10 @@ def _via_whatsapp(uname: str, jid: str, user_scope_id: Any) -> "tuple[Callable, 
         # caller, told "sent", skipped its fallback, so a reminder was lost. No confirmation
         # counts as not sent: the person may then read the message twice, never not at all.
         # NAMED BOUNDARY: the Node confirms the last part of a text longer than one message.
-        return whatsapp_send.send_with_confirmation(
-            uname, jid, text, user_scope_id=user_scope_id) in whatsapp_send.SENT_TEXTS
+        result = whatsapp_send.send_with_confirmation(uname, jid, text, user_scope_id=user_scope_id)
+        if result == whatsapp_send.SEND_UNCONFIRMED:
+            raise ArrivalUnknown()
+        return result in whatsapp_send.SENT_TEXTS
 
     def send_file(caption: str, file: OutgoingFile) -> str:
         # The outcome is a sentence; only the three "... sent via WhatsApp." ones are success.
@@ -1309,13 +1316,17 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
         together = main == "veyllo_app" and attach is not None and not error
         if together:
             error = try_file()
-        cut = None
+        cut, unclear = None, False
         try:
             delivered = bool((together and not error) or (text and send_text(text)))
         except PartlySent as e:
             delivered, cut = True, e
+        except ArrivalUnknown:
+            delivered, unclear = False, True
         if text and not delivered:
-            return Delivery(False, None)
+            if attach and not error:
+                error = TEXT_UNCONFIRMED if unclear else TEXT_REFUSED
+            return Delivery(False, None, error, text_unclear=unclear)
         if attach and not error and not together:
             error = try_file()
             delivered = bool(text) or not error

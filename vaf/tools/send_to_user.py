@@ -163,12 +163,16 @@ class SendToUserTool(BaseTool):
             append_notification(
                 user_scope_id,
                 kind="channel_reply",
-                title="Message for you (no messenger connected)",
+                title="Message for you",
                 status="skipped",
                 summary=preview,
             )
         except Exception:
             pass
+        if done.text_unclear:
+            document = f" The document {attach.name} was not sent." if attach else attach_warning
+            return (f"The message may have reached the user's messenger. {UNCONFIRMED_STEP} A preview "
+                    f"was posted to the user's Web UI notifications.{document}")
         return (
             "Could not deliver via messenger: no main_messenger configured, its channel is not "
             "connected, or the send failed. A preview was posted to the user's Web UI notifications."

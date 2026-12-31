@@ -428,7 +428,7 @@ def test_the_notification_names_a_file_the_messenger_did_not_get(monkeypatch, tm
     """Also one that could not be opened, and never with its path. MUTATION: leave either note out
     in `_push_result_to_web_ui` - red; put ``output_file`` in for the name - red."""
     import vaf.core.automation as auto
-    from vaf.core.messaging_connections import UNCONFIRMED
+    from vaf.core.messaging_connections import TEXT_REFUSED, UNCONFIRMED
     f = tmp_path / "out.html"
     f.write_text("<html>")
     task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
@@ -442,6 +442,9 @@ def test_the_notification_names_a_file_the_messenger_did_not_get(monkeypatch, tm
         return notes
     assert note((*failed, "It is too large."), f) == [
         "Summary body\n\nout.html was not sent to your messenger: It is too large. Ask me for a link to it."]
+    assert note((False, None, TEXT_REFUSED), f) == [
+        "Summary body\n\nout.html was not sent to your messenger: The message it belongs to did not go "
+        "out. Ask me for a link to it."]
     assert note((*failed, UNCONFIRMED), f) == [
         "Summary body\n\nout.html may not have arrived on your messenger. Ask me for a link if it is missing."]
     assert note((True, "telegram"), tmp_path / "gone.html") == [

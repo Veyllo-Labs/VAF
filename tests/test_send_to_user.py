@@ -521,6 +521,33 @@ def test_a_document_that_may_have_arrived_is_told_to_the_caller_alone(accounts, 
     assert done.sent and done.file_unconfirmed
 
 
+@pytest.mark.parametrize("answer, unclear", [("SEND_UNCONFIRMED", True), ("NOT_TAKEN", False)])
+@pytest.mark.parametrize("with_file", [False, True], ids=["text", "text-and-file"])
+def test_a_whatsapp_text_nobody_confirmed(accounts, said, monkeypatch, answer, unclear, with_file):  # noqa: F811
+    """The agent hears that the text may be there and not to send it again; one that surely did
+    not go out is a failure as before. The notification does not claim that no messenger is
+    connected, and a file whose text did not get through is named to whoever pushes a result.
+    MUTATION: count the unconfirmed text as refused in `_via_whatsapp` -> red. MUTATION: drop the
+    file's reason -> the file rows go red."""
+    from vaf.core import messaging_connections as mc
+    from vaf.core import whatsapp_send
+    path = _pair(accounts, "f.txt") if with_file else ""
+    word = whatsapp_send.SEND_UNCONFIRMED if unclear else whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation", lambda *_a, **_k: word)
+    notes = []
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda scope, **k: notes.append((scope, k["title"], k["summary"])))
+    heard = _main("whatsapp")(said.world, path)
+    assert ("Send it again only if the user says it did not arrive." in heard) is unclear
+    assert heard.startswith("The message may have reached" if unclear else "Could not deliver")
+    assert "sent to the user via" not in heard, "an automation would drop its own report"
+    assert notes == [(ALICE, "Message for you", CALLER["message"])]
+    if with_file:
+        done = said.push("whatsapp", "here it is", path)
+        assert (done.sent, done.channel, done.text_unclear) == (False, None, unclear)
+        assert done.file_error == (mc.TEXT_UNCONFIRMED if unclear else mc.TEXT_REFUSED)
+
+
 @pytest.mark.parametrize("tool", ["send_telegram", "send_discord", "send_whatsapp"])
 def test_the_channels_own_tool_says_so_as_well(accounts, said, monkeypatch, tool):  # noqa: F811
     """MUTATION: let `ArrivalUnknown` through, or answer it as a failure, in `SendTelegramTool` or

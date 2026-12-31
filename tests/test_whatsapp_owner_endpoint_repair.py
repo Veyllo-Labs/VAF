@@ -285,13 +285,16 @@ def test_a_number_filed_under_the_name_only_is_that_accounts(world, name):
     assert [r["path"] for r in world.resets()] == [CAROL_JID]
 
 
-def test_an_own_mapped_lid_is_kept(world):
-    """The chat of an owner who writes from an @lid address, bound in the lane's own map.
-    MUTATION: drop every stored `@lid` -> red."""
+@pytest.mark.parametrize("server", ["@lid", "@hosted.lid", ":3@hosted.lid"])
+def test_an_own_mapped_lid_is_kept(world, server):
+    """The chat of an owner who writes from an @lid address, bound in the lane's own map, in
+    every spelling WhatsApp gives it. MUTATION: drop every stored `@lid` -> red. MUTATION: read
+    only `@lid` as a LID -> the hosted rows go red, one reset for each message."""
     world.state["whatsapp_config"]["lid_to_e164_by_scope"] = {ALI: {ADMIN_LID: ALICE_PHONE}}
-    world.stored(by_scope={ALI: ADMIN_LID})
+    chat = ADMIN_LID.replace("@lid", server)
+    world.stored(by_scope={ALI: chat})
     before = world.store.read_bytes()
-    assert mc.get_whatsapp_chat_jid(ALI, "alice") == ADMIN_LID
+    assert mc.get_whatsapp_chat_jid(ALI, "alice") == chat
     assert world.store.read_bytes() == before and world.resets() == []
 
 
@@ -580,7 +583,10 @@ def _run_fuzz(world, seed, draws):
         if lane_person == "b" and "b" not in registered:
             own_name = None
         # Whose numbers the lane registered: its person's, and for Alice the one filed under
-        # her name without a scope.
+        # her name without a scope. The admin's entry without a scope counts under each of the
+        # names it is drawn with, "admin" included while the admin is "dana"
+        # (`_whatsapp_registered_entries`); that the bridge does not answer it as the owner
+        # there is a boundary of the bridge, and no lane finds it as a fallback.
         own_labels = {lane_person} & registered
         if lane_person == "alice" and any(e["vaf_username"] == "alice" and "user_scope_id" not in e
                                           for e in whitelist):

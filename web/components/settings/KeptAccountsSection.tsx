@@ -25,7 +25,7 @@ export default function KeptAccountsSection({ version }: { version: number }) {
     const [busy, setBusy] = useState<string | null>(null);
     const [error, setError] = useState<{ id: string; text: string } | null>(null);
     // What the last deletion for good left when it was the last word: the row itself is gone then.
-    const [done, setDone] = useState<LeftRow[] | null>(null);
+    const [done, setDone] = useState<{ name: string; left: LeftRow[] } | null>(null);
 
     // Only the latest read writes: a slow one from before a deletion must not bring a row back.
     const seq = useRef(0);
@@ -45,7 +45,7 @@ export default function KeptAccountsSection({ version }: { version: number }) {
         setDone(null);
         const got = await askAccounts(path, { method });
         if ('refused' in got) setError({ id: entry.id, text: got.refused ? refusalText(got.refused) : t('noAnswerList') });
-        else if (got.ok.data === 'deleted') setDone(got.ok.left || []);
+        else if (got.ok.data === 'deleted') setDone({ name: entry.name, left: got.ok.left || [] });
         await load();                       // what is really stored, after a refusal too
         setBusy(null);
     };
@@ -67,8 +67,8 @@ export default function KeptAccountsSection({ version }: { version: number }) {
             </div>
             {done && (
                 <div className="space-y-2">
-                    <p role="status" className="text-sm text-gray-700">{t('doneDeleted')}</p>
-                    <AccountLeftovers left={done} />
+                    <p role="status" className="text-sm text-gray-700 break-words">{t('doneDeletedOf', { name: done.name })}</p>
+                    <AccountLeftovers left={done.left} />
                 </div>
             )}
             {loadError && (

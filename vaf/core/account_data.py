@@ -42,7 +42,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import stat
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Set, Tuple
@@ -54,6 +56,16 @@ logger = logging.getLogger("vaf.core.account_data")
 
 # Scopes that are words of the stores, not an account's.
 _WORDS = frozenset({"default", "_default", "local", "ended", "admin"})
+
+# What VAF's writers call a file they have not renamed into place yet, in a folder for all accounts:
+# `secure_store.atomic_write_bytes`, `Config._write_config_file`, `<name>.json.tmp`, a chat's
+# `.<id>.tmp`, and the mkstemp names of the lists of shared tools and skills.
+_UNFINISHED = re.compile(r"\.tmp-.*\.part|.*\.json\.tmp|\..*\.tmp|tmp[a-z0-9_]{8}\.tmp(\.py)?")
+# A write takes moments; one of this age was cut off. As for the files kept with a waiting send
+# (`channel_message_store._HELD_FILE_GRACE_S`), and below the server's last pause between its tries.
+_CUT_OFF_AFTER_S = 300.0
+# How long a removal waits for a write that is running to finish.
+_RUNNING_WRITE_S = 2.0
 
 # The endings the stores with one entry per scope give it, and what a write leaves beside it.
 _ENDINGS = ("", ".json", ".txt", ".last", ".json.lock", ".json.tmp", ".json.bak")
@@ -431,6 +443,9 @@ def _rooms(work: _Work) -> Tuple[Set[str], Set[str]]:
             guests, torn = set(), 1
         if guests or torn:
             unreadable += not guests
+            if guests:
+                work.stays("a room with a guest", "somebody from another computer is in it "
+                                                  f"({room_id})", shared=True)
             staying.add(room_id)
             continue
         known = work.remember("rooms", known | {room_id})
@@ -545,6 +560,51 @@ def _never_had_the_database() -> bool:
         and Config.get("memory_db_url") == Config.DEFAULTS["memory_db_url"]
 
 
+# ── writes that were cut off ──────────────────────────────────────────────────
+
+def _shared_folders() -> List[Tuple[Path, Any]]:
+    """The folders of VAF's own stores in which files of several accounts lie side by side, with the
+    names of an unfinished write in them. Never the people's projects."""
+    from vaf.core.data_stores import STATE_ROOTS, STORES, roots
+    named = roots()
+    folders = [named[r] for r in STATE_ROOTS]
+    folders += [named[s.root] / s.pattern for s in STORES if s.root in STATE_ROOTS
+                and s.account in ("scope", "rows", "chats", "access") and "*" not in s.pattern]
+    folders += [named["vaf"] / "subagent_queue" / n for n in ("task_payloads", "learn_ledgers")]
+    environments = named["vaf"] / "environments"          # its own names, `<id>.tmp`
+    return [(f, re.compile(r".*\.tmp") if f == environments else _UNFINISHED)
+            for f in dict.fromkeys(folders)]
+
+
+def _cut_off_writes(work: _Work) -> None:
+    """A stop between writing a file and giving it its name leaves the copy, and what is in it can be
+    this account's. An old one is removed, whoever wrote it: nothing reads such a file. A young one
+    can be a write that is running; it is waited for, and named when it is still there."""
+    def old(path: Path) -> bool:
+        return os.lstat(path).st_mtime < time.time() - _CUT_OFF_AFTER_S
+
+    young: List[Path] = []
+    for folder, unfinished in _shared_folders():
+        for name in _names(folder):
+            path = folder / name
+            try:
+                if not unfinished.fullmatch(name) or not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+                if not old(path):
+                    young.append(path)
+                    continue
+            except FileNotFoundError:
+                continue
+            work.remove("an unfinished file", path)
+    end = time.monotonic() + _RUNNING_WRITE_S
+    while young and time.monotonic() < end:
+        young = [p for p in young if is_there(p)]
+        time.sleep(0.05 if young else 0)
+    if young:
+        work.stays("an unfinished file", f"{len(young)} of them can belong to a write that is still "
+                                         "running")
+
+
 # The rows of the store list with one file for everybody, and the kinds that are covered as a
 # kind. A row of the kind "rows" that is missing here is noticed by tests/test_account_data.py.
 REMOVERS: Dict[str, Tuple[str, ...]] = {
@@ -561,17 +621,21 @@ def remove_account_data(entry: Dict[str, Any], standing: Iterable[Any],
     ends. Returns what is left, as ``{"what", "why"}`` rows, with ``"shared"`` in one about
     something of another deleted account. Blocks for as long as the files take."""
     work = _Work(entry, standing, others, accounts)
+    _remove_everything(work)
+    work.attempt("an unfinished file", lambda: _cut_off_writes(work))
+    return work.left
+
+
+def _remove_everything(work: _Work) -> None:
     work.attempt("the account's folders", lambda: _named_folders(work))
     if not work.scope:
-        work.attempt("the chats", lambda: _chats_by_name(work))
-        return work.left
+        return work.attempt("the chats", lambda: _chats_by_name(work))
     try:
         one_name = safe_entry_name(work.scope) == work.scope
     except PathEscape:
         one_name = False
     if not one_name or work.mine & (work.foreign | _WORDS):
-        work.stays("the data of the account", "it cannot be told from another account's")
-        return work.left
+        return work.stays("the data of the account", "it cannot be told from another account's")
     rooms: Tuple[Set[str], Set[str]] = (set(), set())
 
     def the_rooms() -> None:
@@ -591,4 +655,3 @@ def remove_account_data(entry: Dict[str, Any], standing: Iterable[Any],
     else:
         work.stays("the project folder", "the rooms cannot be listed, and it may hold the files "
                                          "of one that others are in")
-    return work.left

@@ -12,7 +12,7 @@ import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 
 /** One thing a deletion left (vaf/auth/user_admin.py `left_part`): `part` is the kind the page
- *  words, `what` and `why` are the server's English detail, `shared` marks what another account
+ *  words, `what` and `why` are the server's English detail, `shared` marks what somebody else
  *  uses as well, `entries` name old connections whose keyring does not answer. */
 export interface LeftRow { what: string; why: string; part?: string; shared?: boolean; entries?: string[] }
 

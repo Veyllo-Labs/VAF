@@ -169,7 +169,7 @@ def test_the_list_is_there_only_when_something_is_kept():
 
 
 def test_deleting_kept_data_asks_once_more():
-    """And says once that it is done: the row is gone then. MUTATIONS: delete on the first press;
+    """And says once whose data is gone: the row is gone then. MUTATIONS: delete on the first press;
     show nothing afterwards - red."""
     out = _kept("deleteForGoodlabelSeparatorbob", "cancel", "deleteForGoodlabelSeparatorbob", "deleteForGood",
                 rows=[[_row()], []], server={
@@ -179,7 +179,7 @@ def test_deleting_kept_data_asks_once_more():
     assert 'confirmTitle{"name":"bob"}' in asked["text"] and asked["red"] == ["deleteForGood"]
     assert "confirmTitle" not in back["text"]
     assert out["calls"] == ["GET ended", "DELETE ended/e1?name=bob", "GET ended"]
-    assert "doneDeleted" in done["text"] and "bob" not in done["text"]
+    assert 'doneDeletedOf{"name":"bob"}' in done["text"]
 
 
 @pytest.mark.parametrize("state, call, said", [("deleting", "DELETE ended/e1?name=bob", "stateDeleting"),
@@ -277,7 +277,7 @@ def test_the_settings_page_leads_there():
 def test_the_texts_carry_their_values(path):
     texts = json.loads(path.read_bytes())["accountEnd"]
     for key, value in (("title", "{name}"), ("intro", "{name}"), ("introOwner", "{name}"),
-                       ("confirmTitle", "{name}"), ("left", "{parts}"), ("leftShared", "{parts}"),
+                       ("confirmTitle", "{name}"), ("doneDeletedOf", "{name}"), ("left", "{parts}"), ("leftShared", "{parts}"),
                        ("keptAt", "{date}"), ("errOther", "{detail}")):
         assert value in texts[key], (path.stem, key)
     from vaf.auth import user_admin

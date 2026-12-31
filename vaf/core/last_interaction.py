@@ -19,8 +19,10 @@ from vaf.core.platform import Platform
 # The files in the data folder that hold one entry per account (this one and the thinking_*.json of
 # vaf/core/thinking_mode.py) are read, changed and written back whole. Whoever does that holds this
 # lock from the read to the write, the deletion of an account included (vaf/core/account_data.py),
-# or one account's older copy is written over what another just stored. In this process only: the
-# server is the one that writes them, and a deletion in the terminal runs there when it is up.
+# or one account's older copy is written over what another just stored.
+# NAMED BOUNDARY: in this process only. A second VAF process, `vaf run` in a terminal beside the
+# server, writes them as well (who is waiting for a reply, for one). When both write in the same
+# moment one small entry can be lost, or one that was just removed can come back.
 SCOPE_FILES = threading.RLock()
 
 

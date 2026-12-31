@@ -4325,7 +4325,7 @@ vaf.resume_account_ends()                        # once, when your application s
   (`set_account_directory_resolver`) is asked, and while that answers nothing, what lies under
   the name waits. The answer is `{"data": "kept", "left": [{"what", "why"}]}`; `data` is
   `"deleted"` when all of it is gone and `"partly_deleted"` while something of it is left. A row
-  has `"shared": True` for what another account uses as well (it stays, and no other try changes
+  has `"shared": True` for what somebody else uses as well, another account or a guest in a room (it stays, and no other try changes
   that), `"file"` in
   a row when a stored file could not be read, and `"entries"` (places in the settings, as
   `github_config_by_user > alice`) when the system's keyring does not answer and may hold the keys

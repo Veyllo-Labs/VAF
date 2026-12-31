@@ -19,6 +19,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -1317,7 +1318,8 @@ def test_the_owners_connections_stay_on_the_list(house):
 
 
 def test_a_room_with_a_guest_stays(house):
-    """Somebody on another machine has no account here. MUTATION: count accounts alone - red."""
+    """Somebody on another machine has no account here, and nobody here is left to end the room: the
+    answer names it. MUTATIONS: count accounts alone; leave out the row - red."""
     house.add("alice")
     alice = _everything(house, "alice", "4917000001")
     room = Room.create(owner_scope=alice, topic="with a guest")
@@ -1325,9 +1327,88 @@ def test_a_room_with_a_guest_stays(house):
     room.join(display="Guest", participant_key="remote:somebody-elsewhere",
               peer_id=derive_peer_id("remote:somebody-elsewhere", room.room_id))
     (room.workspace_dir(create=True) / "joint.md").write_text("ours", "utf-8")
-    assert _delete(house, "alice")["data"] == "deleted"
+    answer = _delete(house, "alice")
+    assert answer["data"] == "deleted" and [(r["what"], r["part"], r["shared"])
+                                            for r in answer["left"]] == [
+        ("a room with a guest", "rooms", True)]
+    assert room.room_id in answer["left"][0]["why"]
     assert room.store.manifest_path.exists() and (room.workspace_dir() / "joint.md").exists()
     assert not (house.vaf / "a2a" / "rooms" / house.rooms["alice"]).exists()
+
+
+_CUT_OFF = {
+    "a store": ("data", ".tmp-ab12cd34.part"), "the settings": ("app", ".config-ab12cd34.json.tmp"),
+    "the queue": ("vaf", "subagent_queue/.tmp-ab12cd34.part"),
+    "a payload": ("vaf", "subagent_queue/task_payloads/.tmp-ab12cd34.part"),
+    "a ledger": ("vaf", "subagent_queue/learn_ledgers/book-ab12cd34.json.tmp"),
+    "a chat": ("vaf", "sessions/.cedar-alice.tmp"), "a reminder": ("vaf", "reminders/.x.json.tmp"),
+    "an environment": ("vaf", "environments/p-alice.procs.tmp"),
+    "the grants": ("config", "trust/x.json.tmp"), "a tool": ("data", "custom_tools/tmpab12cd34.tmp.py")}
+
+
+def _cut_off(age=3600):
+    """A file of every kind a stop leaves, with alice's data in it."""
+    named, files = data_stores.roots(), []
+    for root, rel in _CUT_OFF.values():
+        files.append(named[root] / rel)
+        files[-1].parent.mkdir(parents=True, exist_ok=True)
+        files[-1].write_text(_mark("alice"), "utf-8")
+        then = time.time() - age
+        os.utime(files[-1], (then, then))
+    return files
+
+
+def test_the_copy_a_hard_stop_left(house):
+    """Nothing but the deletion looks for it. A file somebody put there, and one in a project, stay.
+    MUTATIONS: do not call `_cut_off_writes`; leave a pattern out of `_UNFINISHED`; go into the
+    projects; take any `*.tmp` - red."""
+    house.add("alice")
+    _everything(house, "alice", "4917000001")
+    left = _cut_off()
+    project = data_stores.projects_dir() / "deadbeef" / "draft.json.tmp"
+    beside = data_stores.projects_dir() / ".tmp-ab12cd34.part"
+    own = data_stores.roots()["vaf"] / "notes.tmp"
+    project.parent.mkdir(parents=True, exist_ok=True)
+    for path in (project, beside, own):
+        path.write_text("a person's", "utf-8")
+        os.utime(path, (1, 1))
+    assert _delete(house, "alice")["data"] == "deleted"
+    assert [p for p in left if p.exists()] == []
+    assert project.exists() and beside.exists() and own.exists()
+
+
+def test_a_write_that_may_still_be_running(house, monkeypatch):
+    """Not removed under the writer's hands: it is named, and the next try takes it when it is old.
+    MUTATIONS: go without the age; keep silent about a young one - red."""
+    monkeypatch.setattr(account_data, "_RUNNING_WRITE_S", 0.2)
+    house.add("alice")
+    _everything(house, "alice", "4917000001")
+    left = _cut_off(age=0)
+    answer = _delete(house, "alice")
+    assert answer["data"] == "partly_deleted" and all(p.exists() for p in left)
+    assert [(r["what"], r["part"]) for r in answer["left"]] == [("an unfinished file", "files")]
+    for path in left:
+        os.utime(path, (1, 1))
+    assert account_end.resume_account_ends() == 0
+    assert _traces(house, _mark("alice")) == set()
+
+
+def test_a_write_that_finishes_is_waited_for(house, monkeypatch):
+    """MUTATION: name a young file at once - red."""
+    monkeypatch.setattr(account_data, "_RUNNING_WRITE_S", 30)
+    house.add("alice")
+    running = data_stores.roots()["data"] / ".tmp-ab12cd34.part"
+    running.write_text("bob's", "utf-8")
+    real, looks = account_data.is_there, []
+
+    def is_there(path):
+        if path == running:
+            looks.append(1)
+            if len(looks) == 2:
+                running.unlink()
+        return real(path)
+    monkeypatch.setattr(account_data, "is_there", is_there)
+    assert _delete(house, "alice")["data"] == "deleted" and len(looks) == 2
 
 
 def test_the_request_names_the_account(house, call):

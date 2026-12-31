@@ -97,7 +97,8 @@ the answer is 400 with the code `name_needed`. Take it from what the person conf
 - The answer has `data` (`"kept"`, `"deleted"`, `"partly_deleted"`) and `left`, a list of what is not
   gone. Each row has `part`, for a text of your own (`sign_ins`, `connections`, `chats`, `rooms`,
   `browser`, `environments`, `memories`, `projects`, `files`, `other`), `what` and `why` in English,
-  and `shared: true` when another account uses it too, so that it stays.
+  and `shared: true` when somebody else uses it too (another account, or a guest in a room), so that
+  it stays.
 - A refusal has a `code`: `own_account`, `last_admin`, `owners_data`, `name_needed`,
   `end_not_recorded`, `ended_accounts_unreadable`, `not_finished` (something of it may be gone; read
   the list again). No answer, 502 or 504 says nothing: the deletion goes on in VAF.

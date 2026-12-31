@@ -4843,8 +4843,11 @@ async def get_file(request: Request, path: str = Query(..., description="Absolut
 
     def _answer():
         fh = _open_allowed_file(target, request)
+        # no-cache: with a date and no rule a browser answers the next request for the path from
+        # its own cache, and shows a file that changed since as it was, with its old revision.
         return _OpenFileResponse(fh, media_type=mime_type or "application/octet-stream",
-                                 filename=target.name, headers=_editor_headers(fh))
+                                 filename=target.name,
+                                 headers={**_editor_headers(fh), "Cache-Control": "no-cache"})
 
     # The revision is a hash of up to 20 MB: in a worker thread, not on the event loop.
     return await asyncio.to_thread(_answer)

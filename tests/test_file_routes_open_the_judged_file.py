@@ -99,6 +99,10 @@ def test_an_own_file_is_shown_with_the_revision_of_its_bytes(accounts, web, rout
     else:
         assert (answer.content == before) if route == "file" else (MINE in answer.text)
         assert answer.headers[ws.REVISION_HEADER] == _rev(before)
+    if route == "file":
+        # MEASURED in Chromium: without it, the file changed on disk was shown as before.
+        # MUTATION: leave the header out - red.
+        assert answer.headers["Cache-Control"] == "no-cache"
 
 
 @pytest.mark.parametrize("moment", ["decided", "judged"])

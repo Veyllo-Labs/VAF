@@ -409,10 +409,15 @@ def _bridge_tree(tmp_path: Path, installed, lock: dict = _LOCK) -> Path:
     return node_dir
 
 
+def _names(text: str, path: Path) -> bool:
+    """``path`` as text, or as an OSError renders it: repr() doubles the backslashes."""
+    return str(path) in text or repr(str(path))[1:-1] in text
+
+
 @pytest.fixture
 def bridge(tmp_path, monkeypatch):
-    """A scratch bridge folder, no bridge Node running, no failure remembered, the [deps] log
-    lines captured instead of written."""
+    """A scratch bridge folder with a backslash in its path, as every one on Windows, no
+    bridge Node running, no failure remembered, the [deps] log lines captured instead of written."""
     monkeypatch.setattr(wa, "_failed_reinstall_lock", "")
     monkeypatch.setattr(wa, "_bridge_thread", None)
     monkeypatch.setattr(wa, "_spawned_nodes", [])
@@ -421,7 +426,9 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(wa, "_log_deps", lambda line, always=False: logged.append(line))
 
     def make(installed, lock=_LOCK):
-        node_dir = _bridge_tree(tmp_path, installed, lock)
+        home = tmp_path / "bridge\\home"
+        home.mkdir(parents=True, exist_ok=True)
+        node_dir = _bridge_tree(home, installed, lock)
         monkeypatch.setattr(wa, "_wa_bridge_path", lambda: node_dir / "wa-bridge.js")
         return node_dir
 
@@ -539,7 +546,7 @@ def test_every_reason_for_missing_packages_has_its_code(bridge, monkeypatch, why
     ok, msg = wa.ensure_bridge_deps()
     assert (ok, msg.code) == (False, code), msg
     assert msg.params == params
-    assert str(node_dir) not in str(msg.params)
+    assert not _names(str(msg.params), node_dir)
 
 
 def test_failed_reinstall_keeps_the_installed_tree(bridge, monkeypatch):
@@ -593,8 +600,8 @@ def test_swap_failure_keeps_the_old_tree(bridge, monkeypatch, which):
     monkeypatch.setattr(wa.os, "replace", replace)
     ok, msg = wa.ensure_bridge_deps()
     assert ok and f"could not replace node_modules: {os.strerror(13)}." in msg and msg.isascii()
-    assert ".deps-staging" not in msg and str(node_dir / "node_modules") not in msg
-    assert any(line.startswith("FAILED could not replace node_modules: ") and str(node_dir) in line
+    assert ".deps-staging" not in msg and not _names(msg, node_dir / "node_modules")
+    assert any(line.startswith("FAILED could not replace node_modules: ") and _names(line, node_dir)
                for line in bridge.logged)
     assert {k: _disk(node_dir, k) for k in _BEHIND} == _BEHIND
     assert _leftovers(node_dir) == []

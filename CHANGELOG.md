@@ -115,7 +115,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - For interfaces built on VAF: `DELETE /api/users/{id}` takes `data=keep` or `data=delete`. Without
   it the data is kept, and the answer says so. A deletion for good needs the account's name in the
   request as well (`name`). `GET /api/users/ended` and the calls below it list
-  kept data, delete it and try again (wire contract `c6dfe0f68c89`). `docs/BUILD_YOUR_OWN_UI.md`
+  kept data, delete it and try again (wire contract `c6dfe0f68c89`). `docs/setup/NETWORK_FEATURES.md`
   says how to ask.
 - For applications built on VAF: `vaf.begin_account_end` takes `delete_data`, and
   `vaf.delete_kept_data` deletes kept data later (`docs/EMBEDDING.md`).

@@ -1130,3 +1130,33 @@ Seven of these are promised to web interfaces of others: `me`, `logout`, `login`
 | POST | `/api/security/csp-report` | Bearer/Cookie | A browser's report of what the page's report-only script policy would have blocked; written to the `webui` log, deduplicated and capped; 204, 413 over 16 KiB |
 | POST | `/api/auth/tokens` | Bearer/Cookie, and the 2FA code | `{name, days, code}`: a token for programs, 201 `{token, session}`; 400 `invalid` (name, days), `twofa_not_set_up`, `code_spent`; 401 `wrong_code`; 429 held; 403 seal |
 | GET | `/api/auth/me` | Bearer/Cookie | Get current user info; if both are sent, **Bearer is tried before** the `vaf_token` cookie so a stale cookie does not invalidate a valid header token. |
+
+### 8. Deleting an Account
+
+For an interface that manages accounts. Every route needs an administrator's sign-in. None of them is
+promised to web interfaces of others: they may change with a changelog line only. What happens to the
+data behind them is in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/users` | Every row has `data_can_be_deleted`. Where it is false, offer only "keep": the data belongs to the owner of the computer |
+| DELETE | `/api/users/{id}?data=keep` | Delete the account and keep its data. The same without `data` |
+| DELETE | `/api/users/{id}?data=delete&name=<username>` | Delete the account and its data for good. Without the account's user name, or with another one, nothing is deleted: 400 `name_needed` |
+| GET | `/api/users/ended` | The kept and the unfinished ones: `{accounts: [{id, name, at, state, left, can_be_deleted, name_only}]}`. `state` is `kept`, `ending` (access is left) or `deleting` (data is left) |
+| DELETE | `/api/users/ended/{id}?name=<name of the entry>` | Delete one of them for good, or try again. Needs the name in the same way |
+| POST | `/api/users/ended/retry` | Try the unfinished ones again. Deletes no kept data |
+| POST | `/api/users/ended/forget-connection` | `{entry}`: remove an old connection whose password is in a keyring that does not answer, after you asked |
+
+- **Ask the person every time, with "keep" chosen beforehand,** and say before that a deletion for good
+  takes chats, files, memories and the project folder and cannot be undone. Take `name` from what the
+  person confirmed.
+- The answer has `data` (`"kept"`, `"deleted"`, `"partly_deleted"`) and `left`, a list of what is not
+  gone. Each row has `part`, for a text of your own (`sign_ins`, `connections`, `chats`, `rooms`,
+  `browser`, `environments`, `memories`, `projects`, `files`, `other`), `what` and `why` in English,
+  and `shared: true` when somebody else uses it too (another account, or a guest in a room), so that
+  it stays.
+- A refusal has a `code`: `own_account`, `last_admin`, `owners_data`, `name_needed`,
+  `end_not_recorded`, `ended_accounts_unreadable`, `not_finished` (something of it may be gone; read
+  the list again). No answer, 502 or 504 says nothing: the deletion goes on in VAF.
+- Creating an account can answer `code: "keyring_silent"` with `entries`, the connections
+  `forget-connection` takes.

@@ -83,34 +83,6 @@ When `needs_setup` is true, `POST /api/auth/bootstrap` with `{username, password
 and with `setup_code` too when `setup_code_required` is true (`vaf setup code` shows it on VAF's machine).
 You get `{temp_token, user}`; go on with `setup-2fa`.
 
-### Deleting an account
-
-Only if your interface manages accounts; an administrator's sign-in is needed.
-`DELETE /api/users/{id}?data=keep` or `?data=delete` deletes one. **Ask the person every time, with
-"keep" chosen beforehand,** and say before that a deletion for good takes chats, files, memories and
-the project folder and cannot be undone. Without `data` the data is kept. With `data=delete` send the
-account's user name too, `&name=<username>`: without it, or with another one, nothing is deleted and
-the answer is 400 with the code `name_needed`. Take it from what the person confirmed.
-
-- `GET /api/users` has `data_can_be_deleted` in every row. Where it is false, offer only "keep": the
-  data belongs to the owner of the computer.
-- The answer has `data` (`"kept"`, `"deleted"`, `"partly_deleted"`) and `left`, a list of what is not
-  gone. Each row has `part`, for a text of your own (`sign_ins`, `connections`, `chats`, `rooms`,
-  `browser`, `environments`, `memories`, `projects`, `files`, `other`), `what` and `why` in English,
-  and `shared: true` when somebody else uses it too (another account, or a guest in a room), so that
-  it stays.
-- A refusal has a `code`: `own_account`, `last_admin`, `owners_data`, `name_needed`,
-  `end_not_recorded`, `ended_accounts_unreadable`, `not_finished` (something of it may be gone; read
-  the list again). No answer, 502 or 504 says nothing: the deletion goes on in VAF.
-- `GET /api/users/ended` lists the kept and the unfinished ones: `{accounts: [{id, name, at, state,
-  left, can_be_deleted, name_only}]}`, `state` being `kept`, `ending` (access is left) or `deleting`
-  (data is left). `DELETE /api/users/ended/{id}?name=<name of the entry>` deletes one for
-  good, or tries again, and needs the name in the same way;
-  `POST /api/users/ended/retry` tries the unfinished ones again and deletes no kept data.
-- A new account can answer `code: "keyring_silent"` with `entries`, old connections whose passwords
-  are in a keyring that does not answer. `POST /api/users/ended/forget-connection` with `{entry}`
-  removes one, after you asked.
-
 ## Connect
 
 Open a WebSocket to `/ws` at the address your page came from. The cookie signs it in:
@@ -320,8 +292,8 @@ Let it write into the folder VAF serves and reload the page.
 
 - [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md): all messages, rooms and voice included.
 - [OBSERVABILITY.md](OBSERVABILITY.md#event-types): the fields of a permission question in detail.
-- [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests, and
-  tokens for programs that are not a browser.
+- [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests,
+  tokens for programs that are not a browser, and [deleting an account](setup/NETWORK_FEATURES.md#8-deleting-an-account).
 - [EMBEDDING.md](EMBEDDING.md#build-your-own-ui): an interface in Python, without a web server.
 - [CHANGELOG](../CHANGELOG.md): what changes. A break raises `protocolVersion` (without `/ws`: `GET /api/version`):
   the number covers the messages and the HTTP requests on this page. Every other route under `/api` may change with a

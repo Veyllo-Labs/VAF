@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from vaf.core.log_helper import append_domain_log
+from vaf.core.log_helper import append_domain_log_always
 
 # The frequency value of a triggered automation. A string here rather than the enum,
 # because the enum lives in automation.py and this module must not import it at load.
@@ -212,7 +212,7 @@ class RoomTriggerWatch:
                 why = f"{type(e).__name__}: {e}"
                 if self._errors.get(task.id) != why:
                     self._errors[task.id] = why
-                    append_domain_log(
+                    append_domain_log_always(
                         "backend", f"[AUTOMATION] room trigger of {task.id} not read: {why}")
                 continue
             self._errors.pop(task.id, None)

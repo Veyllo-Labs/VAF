@@ -308,7 +308,7 @@ def test_a_room_that_cannot_be_read_costs_nobody_a_message(world, monkeypatch):
     said = {name: room.say(guest, "hello").id for name, (room, _p, _a, guest) in rooms.items()}
 
     logged = []
-    monkeypatch.setattr(triggers, "append_domain_log", lambda domain, line: logged.append(line))
+    monkeypatch.setattr(triggers, "append_domain_log_always", lambda domain, line: logged.append(line))
     store_class = type(rooms["room-2"][0].store)
     real_read, real_match = store_class.read_since, triggers.matching_frames
 

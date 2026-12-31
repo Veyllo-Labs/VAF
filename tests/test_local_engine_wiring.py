@@ -709,11 +709,26 @@ def test_the_tray_restarts_only_for_the_running_engine(monkeypatch, values):
     tray.on_config_changed("model", "x.gguf")
     tray.on_config_changed("gpu_layers", 10)
     assert scheduled == [], "a GGUF setting restarted vLLM"
+    values["vllm_model"] = "Qwen/Qwen3-8B-AWQ"
     tray.on_config_changed("vllm_model", "Qwen/Qwen3-8B-AWQ")
     tray.on_config_changed("local_engine", "vllm")
     assert scheduled == ["_restart_llama", "_restart_llama"]
     assert tray._last_network_config["vllm_model"] == "Qwen/Qwen3-8B-AWQ", \
         "the file poll would report this change a second time"
+
+
+def test_of_two_changes_told_in_the_wrong_order_the_tray_keeps_the_stored_one(monkeypatch, values):
+    """Observers hear of a save after it let the lock go, so the first of two saves may be told
+    last. MUTATION: remember the value that was handed over - red, and the file poll reports the
+    change again and restarts the engine once more."""
+    import vaf.tray as tray
+
+    monkeypatch.setattr(tray.threading, "Thread", lambda **kw: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(tray, "_last_network_config", {})
+    values["vllm_model"] = "org/second"
+    tray.on_config_changed("vllm_model", "org/second", "org/first")
+    tray.on_config_changed("vllm_model", "org/first", "org/none")
+    assert tray._last_network_config == {"vllm_model": "org/second"}
 
 
 def test_the_one_shot_lanes_read_vllms_reasoning_field(monkeypatch, values):

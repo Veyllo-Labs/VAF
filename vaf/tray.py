@@ -1583,8 +1583,9 @@ def on_config_changed(key, value, old_value=None):
     """Handle dynamic config changes."""
     if key in local_engine.ENGINE_KEYS:
         # Seen here already: the file poll must not report the same change a second time
-        # (a second restart is a second vLLM load).
-        _last_network_config[key] = value
+        # (a second restart is a second vLLM load). What is stored now, not what was handed
+        # over: of two saves right after each other the first may be told last.
+        _last_network_config[key] = Config.get(key)
     # The engine, its model, the context size or the GPU layers changed -> restart the local
     # engine with the new values. Only for a key the RUNNING engine reads (a GGUF choice
     # means nothing to vLLM, a vllm_ key nothing to llama.cpp): a restart costs a model load.

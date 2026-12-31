@@ -729,6 +729,9 @@ short notice.
 ```
 
 ---
+The page stops its own sound itself; this frame stops the machine's player, which only the terminal
+starts. It is an administrator's, and ignored from any other account.
+
 
 ## Telegram Voice Messages
 

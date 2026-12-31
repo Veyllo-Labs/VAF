@@ -387,8 +387,9 @@ def evaluate_tool_policy(
             blocked=True,
             requires_confirmation=False,
             reason=(
-                f"Tool '{tool_name}' requires an admin session. "
-                "This action is not available for regular user accounts."
+                f"Tool '{tool_name}' requires an admin session. This account is not an "
+                "administrator's, so nothing was done. Tell the person in plain words that only "
+                "an administrator of this VAF can do this."
             ),
         )
 

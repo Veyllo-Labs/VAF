@@ -270,7 +270,7 @@ that woke it. The gate is `_room_mode_gate_decision` in
 | `git_add_commit` | write | Stage files (relative to the project folder) and commit (irreversible), in a project folder you may work in (`base_dir`). |
 | `git_status` | read | Show working-tree status, in a project folder you may work in (`base_dir`). |
 | `git_log` | read | Show commit history, in a project folder you may work in (`base_dir`). |
-| `set_git_coauthor` | write | Turn the `Co-authored-by: VAF Agent` trailer on or off for the commits VAF creates itself. |
+| `set_git_coauthor` | write | Turn the `Co-authored-by: VAF Agent` trailer on or off for the commits VAF creates itself. Admin-only: it holds for everybody's commits. |
 
 Outside a coding run the four git tools, `update_codex` and `add_memory` work only in a folder the caller may write: a non-admin in its own projects and the shared folders of its rooms, an admin anywhere except the home directory, a standard folder itself, VAF's own data and VAF's code (`tool_work_folder`, see [USER_ISOLATION.md](../security/USER_ISOLATION.md)). A call that names no `base_dir` works in the folder VAF runs from, which is refused when that is VAF's own folder.
 

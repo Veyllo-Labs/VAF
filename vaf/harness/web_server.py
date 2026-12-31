@@ -3602,8 +3602,10 @@ async def whare_wananga_tool_knowledge(name: str):
 
 
 @router.post("/api/whare_wananga/train/{name}")
-async def whare_wananga_train(name: str):
-    """Start a Whare Wananga predict-then-verify training pass for a tool (background job)."""
+async def whare_wananga_train(name: str, _caller: dict = Depends(_require_admin_caller)):
+    """Start a Whare Wananga predict-then-verify training pass for a tool (background job).
+    Admin only: a pass rewrites the tool's record, one for every account, on the installation's
+    model."""
     try:
         from vaf.core.log_helper import append_domain_log
         append_domain_log("backend", f"[WHARE-WANANGA] train requested: {name}")
@@ -3966,8 +3968,12 @@ async def browser_vnc_stream(websocket: WebSocket, ticket: str):
 
 
 @router.get("/api/tools/{name}/source")
-async def get_tool_source(name: str):
-    """Get the source code of a tool."""
+async def get_tool_source(name: str, request: Request):
+    """Get the source code of a tool. A custom tool's is an admin's to read, as in the socket's
+    `get_custom_tool_source`; a built-in one is public code."""
+    from vaf.core import custom_tools_registry
+    if custom_tools_registry.get_tool_manifest_entry(name) is not None:
+        _require_admin_caller(request)
     print(f"[DEBUG] Fetching source for tool: {name}")
     try:
         manager = get_web_interface()
@@ -10923,10 +10929,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 await websocket.send_json({"type": "tts_state", "status": "stopped"})
                 
                 elif type == "stop_speech":
-                    # Stop TTS
-                    from vaf.core.speech import SpeechManager
-                    sm = SpeechManager.get_instance()
-                    sm.stop()
+                    # Stop the machine's own player. It is one for the machine and only the
+                    # terminal starts it (`host_audio`, vaf/cli/cmd/run.py), so its owner side
+                    # may stop it. What a page reads aloud plays in that browser, which has
+                    # stopped it already when it sends this.
+                    if manager.connection_is_admin(websocket):
+                        from vaf.core.speech import SpeechManager
+                        SpeechManager.get_instance().stop()
 
                 # ---- Speaker identification (voice profile, guided enrollment) ----
                 # All replies are per-connection (websocket.send_json) and all

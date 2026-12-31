@@ -6,7 +6,7 @@
 VAF appends "Co-authored-by: VAF Agent <noreply@veyllo.app>" to commits whose
 content it authored itself (project versioning commits, the coder's final
 commit, GitHub file commits) — see apply_coauthor_trailer in project_git.py.
-This tool lets the user turn that attribution on/off (or change the identity)
+This tool lets an administrator turn that attribution on/off (or change the identity)
 in plain chat, mirroring how coding assistants handle "stop adding yourself
 as co-author". User-initiated commits (`vaf git commit`) never get the
 trailer, so there is nothing to disable for them.
@@ -24,7 +24,9 @@ class SetGitCoauthorTool(BaseTool):
     """Turn VAF's commit co-author attribution on or off."""
 
     name = "set_git_coauthor"
-    # A global setting: every later commit VAF makes is signed by it.
+    # A global setting: every later commit VAF makes, whoever asked for it, is signed by it. So
+    # it is an administrator's; the policy refuses everybody else before run().
+    admin_only = True
     agent_request = "refuse_standing"
     category    = "git"
     permission_level = "write"

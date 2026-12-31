@@ -89,7 +89,7 @@ red **"Tool not configured"** (a connection that isn't set up; does not open the
 green **"Tool trained"** (already learned; opens the dashboard to view metrics), or amber
 **"Train tool now"** (configured + not yet learned). The amber button **asks first**: it opens a
 confirm dialog (the shared `web/components/ui/ConfirmDialog.tsx`), and only a **Yes** POSTs
-`/api/whare_wananga/train/{name}` - which starts the predict-then-verify background job - and
+`/api/whare_wananga/train/{name}` (administrators only) - which starts the predict-then-verify background job - and
 opens the dashboard. **No** does nothing at all. The two sibling branches are unchanged: the red
 label still refuses, and the green button still only opens the dashboard without training. The
 button flips to green as soon as training confirms the tool.

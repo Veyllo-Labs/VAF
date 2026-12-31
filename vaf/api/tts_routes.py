@@ -11,14 +11,18 @@ Scope: this router is Docker-container administration (voice install/uninstall,
 container config, container test synthesis) for the LOCAL speech lane only.
 Runtime speech synthesis/transcription goes through vaf/core/speech_client.py
 (and the cloud provider lane in vaf/core/speech_api.py), not through here.
+
+The container is one for every account, so whatever changes it (install, uninstall, config) is an
+administrator's. Its status, its languages and a test sentence change nothing and stay open.
 """
 
 import logging
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import httpx
+from vaf.api.user_routes import require_admin
 from vaf.core.config import Config
 
 logger = logging.getLogger(__name__)
@@ -98,7 +102,8 @@ async def list_languages():
 
 
 @router.post("/install")
-async def install_language(request: InstallLanguageRequest):
+async def install_language(request: InstallLanguageRequest,
+                           _: Dict[str, Any] = Depends(require_admin)):
     """Install a language model."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -127,7 +132,8 @@ async def install_status(lang: str):
 
 
 @router.post("/uninstall")
-async def uninstall_language(request: InstallLanguageRequest):
+async def uninstall_language(request: InstallLanguageRequest,
+                             _: Dict[str, Any] = Depends(require_admin)):
     """Remove a language model."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -156,7 +162,8 @@ async def get_tts_config():
 
 
 @router.post("/config")
-async def update_tts_config(request: UpdateConfigRequest):
+async def update_tts_config(request: UpdateConfigRequest,
+                            _: Dict[str, Any] = Depends(require_admin)):
     """Update TTS configuration (language priority, auto-detect, etc.)."""
     try:
         data = request.model_dump(exclude_none=True)

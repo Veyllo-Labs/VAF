@@ -525,7 +525,7 @@ def test_learn_ws_handler_gates_ownership_and_path():
     running duplicate, and answer deny frames instead of silence."""
     src = Path("vaf/harness/web_server.py").read_text(encoding="utf-8")
     i = src.index('elif type == "learn_document_start"')
-    block = src[i:i + 6000]
+    block = src[i:src.index('elif type == "learn_document_cancel"')]
     assert "_ws_session_owner_ok(websocket, session_id)" in block
     assert "learn_denied" in block
     assert "realpath(_doc_path).startswith" in block, \

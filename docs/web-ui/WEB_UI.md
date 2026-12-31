@@ -946,7 +946,7 @@ document list). It is disabled until the attachment indexing reports ready
 file itself (a client-supplied path is never trusted: the document must carry a
 real path inside the session's attachments directory, to a file the account may
 read; the answer is `no_persisted_file` otherwise), gates on session
-ownership, refuses a second concurrent learn per session, and spawns the same
+ownership and on the account's permission for the `learn_document` tool, refuses a second concurrent learn per session, and spawns the same
 batched `learn_agent` job the `learn_document` tool uses. Progress renders as
 the learning banner ("batch N of M" with a determinate bar and a Cancel that
 sends `learn_document_cancel {taskId}`); the button shows a spinner while

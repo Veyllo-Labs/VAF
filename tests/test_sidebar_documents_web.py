@@ -273,14 +273,22 @@ def test_the_learn_button_belongs_to_its_document():
         {"type": "learn_state", "docId": "", "docName": "report", "batch": 1, "batchesTotal": 1,
          "phase": "done"},
         {"type": "learn_denied", "id": "c", "name": "report.docx", "reason": "already_learned"},
+        {"type": "learn_denied", "id": "d", "name": "e.pdf", "reason": "tool_not_allowed",
+         "message": "The tool"},
+        {"type": "learn_denied", "id": "e", "name": "f.pdf", "reason": "permission_unreadable"},
     ]
     out = _run_branches(
         PAGE, "else if (data.type === 'learn_state') {", "else if (data.type === 'browser_state') {",
         frames,
-        "(() => { const state = { learn: {} }; return { state, eventBelongsHere: () => true,"
+        "(() => { const state = { learn: {}, lines: [] }; return { state, eventBelongsHere: () => true,"
         " learnCursorActiveRef: { current: false }, learnTaskIdRef: { current: null },"
-        " tMain: k => k, setLearnDocStates: f => { state.learn = f(state.learn); } }; })()")
+        " tMain: k => k, setLearnDocStates: f => { state.learn = f(state.learn); },"
+        " setMessages: f => { state.lines.push(f([])[0].content); } }; })()")
     assert out["state"]["learn"] == {"a": "learning", "b": "learned", "c": "learned"}
+    # A refusal by the account's list is said in the person's language, not as a bare reason.
+    # MUTATION: drop one of the two cases from the page - red.
+    assert [line.split(" ", 1)[1] for line in out["state"]["lines"]] == [
+        "learnAlreadyLearned", "learnNotAllowed", "learnPermissionUnreadable"]
     assert "learnStates?.[doc.name]" not in VIEWER.read_text(encoding="utf-8")
     page = PAGE.read_text(encoding="utf-8")
     assert "setLearnDocStates(prev => ({ ...prev, [id]: 'learning' }));" in page

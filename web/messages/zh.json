@@ -240,6 +240,8 @@
     "maintenanceVllmDone": "vLLM 设置完成",
     "learningEnded": "“{name}”的学习已结束：{phase}",
     "learnDenied": "无法开始学习这份文档",
+    "learnNotAllowed": "你的账户无权让 VAF 学习文档。管理员可以在用户管理中开启此权限。",
+    "learnPermissionUnreadable": "VAF 暂时无法确认你的账户能否让它学习文档。请稍后再试。",
     "learnAlreadyLearned": "已经学过了，这份文档在长期记忆里。",
     "cancel": "取消",
     "roomCloseTitle": "删除这个群聊？",

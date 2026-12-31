@@ -1053,8 +1053,11 @@ name the snapshot's digest.
   the client is never used. Spawns a `learn_agent` sub-agent and answers
   `learn_started` (`{ sessionId, id, name, taskId }`), `id` the document's, also when the command
   named it by `name`. A refusal answers `learn_denied`
-  (`{ sessionId, id, name, reason }`, `reason` one of `missing_session_or_name`, `not_owned`,
-  `no_persisted_file`, `already_learning`, `already_learned` with a `message`, `spawn_failed`).
+  (`{ sessionId, id, name, reason, message? }`, `reason` one of `missing_session_or_name`, `not_owned`,
+  `tool_not_allowed` (the account's list does not hold `learn_document`), `permission_unreadable`
+  (that list could not be read just now; asking again later can work), `no_persisted_file`,
+  `already_learning`, `already_learned`, `spawn_failed`). `message` is a sentence in English and comes
+  with `already_learned`, `tool_not_allowed` and `permission_unreadable`.
 - `learn_document_cancel` (`{ sessionId?, taskId }`): touches the job's cancel flag file, which
   the job reads at its next batch boundary. It does this only when the caller owns the session
   and `taskId` is an active task of that session. Not answered on success (the job's
@@ -1734,7 +1737,8 @@ name the snapshot's digest.
 - `learn_started` (`{ sessionId, id, name, taskId }`) and `learn_denied` (`{ sessionId, id, name,
   reason, message? }`) answer `learn_document_start` on the asking socket; see that command
   above for the reasons. The page sets the document's learn button state and adds a system
-  line (a success line for `already_learned`).
+  line (a success line for `already_learned`; `tool_not_allowed` and `permission_unreadable` in
+  the person's language).
 - `rag_results` (`{ sources }`, each `{ text, full_text, score, metadata }`, `text` cut at
   200 characters): the memory search's hits (`vaf/memory/rag.py`), without the query. An
   account frame (`announce_to_account`): to that account's connections only, nothing

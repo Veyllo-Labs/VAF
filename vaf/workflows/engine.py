@@ -603,13 +603,14 @@ def identity_for_engine(user_scope_id: Optional[str] = None, username: Optional[
 
     ``user_role`` is the half the file jail cannot form without, and it does not reach every
     caller. ``is_admin_identity`` says yes for an admin ROLE or for the local admin's SCOPE,
-    so the role only decides for a SECOND administrator - role yes, that scope no. THREE of
-    the seven construction sites pass it: the two holding a live agent (``execute_workflow``
-    and the router lane) and the workflow CLI, whose starter hands it over. The other four
-    resolve identity from a store that carries no role - the two resumes read the paused
-    record (``PausedWorkflow`` has no such field at all, so that ``getattr`` is always None),
-    and the builder and automation lanes pass scope and username only. A second administrator
-    is therefore jailed to their own tree in those four. Restrictive, never permissive: a
+    so the role only decides for a SECOND administrator - role yes, that scope no. FOUR of
+    the seven construction sites pass it: the three holding a live agent
+    (``execute_workflow``, the router lane and the temporary plan that runs inline) and the
+    workflow CLI, whose starter hands it over. The other three resolve identity from a store
+    that carries no role - the two resumes read the paused record (``PausedWorkflow`` has no
+    such field at all, so that ``getattr`` is always None), and an automation reads its task,
+    whose agent is bound without one. A second administrator is therefore jailed to their own
+    tree in those three, and their tool list applies there. Restrictive, never permissive: a
     missing role frees nobody.
     See docs/security/USER_ISOLATION.md.
 

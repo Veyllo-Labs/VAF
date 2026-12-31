@@ -10,6 +10,7 @@ to `run_learn_job`, which is what the child runs.
 
 Two made-up accounts below ``tmp_path``. A document is exchanged at fixed moments, so nothing
 depends on timing. Every test names the mutation that turns it red."""
+import asyncio
 import contextlib
 import hashlib
 import io
@@ -22,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.tools.learn_job as lj
+from account_store import install
 from test_checked_file_is_opened import (  # noqa: F401 - accounts and handles are fixtures
     ALICE, MINE, OTHER, _link, _swapped_after_judging, accounts, handles)
 from test_learn_job import _FakeGetDb
@@ -536,6 +538,49 @@ def test_the_button_hands_the_child_the_connections_account(server, accounts, st
     assert _press(server, monkeypatch, attached / "book.txt", ALICE, None)[0] == STARTED
     assert store.spawned[0][1] == {"VAF_USER_SCOPE_ID": ALICE, "VAF_USER_ROLE": ""}
     assert json.loads(store.spawned[0][0])["document_id"] == "d" * 32
+
+
+NOT_NAMED = ("The tool 'learn_document' is not enabled for your account. "
+             "An administrator can enable it in user management.")
+
+
+@pytest.mark.parametrize("allowed, down, who, reason", [
+    (["learn_document"], False, (ALICE, "user"), None),
+    (["read_file"], False, (ALICE, "user"), "tool_not_allowed"),
+    (["learn_document"], True, (ALICE, "user"), "permission_unreadable"),
+    (["read_file"], True, (SECOND_ADMIN, "admin"), None)])
+def test_the_button_asks_for_the_tool(server, accounts, store, monkeypatch, allowed, down, who, reason):
+    """The button does what `learn_document` does, so the account's list decides it, off the event
+    loop. MUTATIONS: drop the question from the handler - red for both refusals; ask it without
+    the role - red for the administrator; ask it on the loop - red."""
+    from vaf.core import tool_dispatch
+    account_store = install(monkeypatch)
+    account_store.permissions[who[0]] = {"tools": allowed}
+    account_store.down = down
+    asked, real = [], tool_dispatch.account_refusal
+
+    def ask(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            asked.append("on the loop")
+        except RuntimeError:
+            asked.append("on a thread")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(tool_dispatch, "account_refusal", ask)
+    attached = accounts[0].parent / who[0][:8] / CHAT / "attachments"
+    attached.mkdir(parents=True)
+    (attached / "book.txt").write_text(MINE, encoding="utf-8")
+    frame, looked_up = _press(server, monkeypatch, attached / "book.txt", *who)
+    assert asked == ["on a thread"]
+    if reason is None:
+        assert frame == STARTED and len(store.spawned) == 1
+        return
+    assert (frame["type"], frame["reason"]) == ("learn_denied", reason)
+    assert store.spawned == [] and looked_up == []
+    if reason == "tool_not_allowed":
+        assert frame["message"] == NOT_NAMED
+    else:
+        assert "could not be read just now" in frame["message"]
 
 
 # -- a document uploaded in Settings ---------------------------------------------------------------

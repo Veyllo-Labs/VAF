@@ -240,6 +240,8 @@
     "maintenanceVllmDone": "vLLM setup finished",
     "learningEnded": "Learning “{name}” ended: {phase}",
     "learnDenied": "Could not start learning this document",
+    "learnNotAllowed": "Your account may not have documents learned. An administrator can allow it in user management.",
+    "learnPermissionUnreadable": "VAF could not check just now whether your account may have documents learned. Try again in a moment.",
     "learnAlreadyLearned": "Already learned - this document is in long-term memory.",
     "cancel": "Cancel",
     "roomCloseTitle": "Delete this room?",

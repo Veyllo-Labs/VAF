@@ -403,6 +403,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   not run until it can. The owner of the machine and administrators are not affected.
 - A messenger draft that waits for your Send leaves only while your account may use that tool.
   Otherwise nothing is sent and the draft keeps waiting.
+- The learn button of a document asks whether your account may use the tool that learns documents,
+  and says so when it may not.
 - Settings that hold for everybody, such as the memory, the length of answers or which links open by
   themselves, can only be changed by an administrator. Reading answers aloud is each person's own
   choice; until somebody chooses, the setting from before the update applies. The Settings page

@@ -1011,6 +1011,7 @@ class AgentWorkflowBuilderTool(BaseTool):
             callback      = _ws_callback,
             user_scope_id = user_scope_id,
             username      = username,
+            user_role     = getattr(agent, "_current_user_role", None),
             authorize     = getattr(agent, "_tool_authorizer", None),
         )
         engine._workflow_name = name   # used in debug logs

@@ -240,6 +240,8 @@
     "maintenanceVllmDone": "vLLM kurulumu tamamlandı",
     "learningEnded": "\"{name}\" öğrenimi sona erdi: {phase}",
     "learnDenied": "Bu belgenin öğrenimi başlatılamadı",
+    "learnNotAllowed": "Hesabının belge öğretme izni yok. Bir yönetici bunu kullanıcı yönetiminde açabilir.",
+    "learnPermissionUnreadable": "VAF şu anda hesabının belge öğretme izni olup olmadığını kontrol edemedi. Birazdan tekrar dene.",
     "learnAlreadyLearned": "Zaten öğrenildi - bu belge uzun süreli bellekte.",
     "cancel": "İptal",
     "roomCloseTitle": "Bu oda silinsin mi?",

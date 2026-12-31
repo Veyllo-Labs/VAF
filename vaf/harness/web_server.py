@@ -9071,10 +9071,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # have the same name. Every answer names the document it is about by it.
                     doc_id = cmd.get("id") if isinstance(cmd.get("id"), str) else ""
 
-                    def _deny(reason: str):
+                    def _deny(reason: str, **more):
                         return websocket.send_json({
                             "type": "learn_denied", "sessionId": session_id,
-                            "id": doc_id, "name": doc_name, "reason": reason,
+                            "id": doc_id, "name": doc_name, "reason": reason, **more,
                         })
 
                     if not session_id or not doc_name:
@@ -9084,6 +9084,16 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     if not allowed:
                         log("API", f"Access denied: learn_document_start {session_id} not owned by {user_scope_id}")
                         await _deny("not_owned")
+                        continue
+                    # The button does what the tool does, so the account's list decides here
+                    # too. On a thread: the lookup can wait for the store.
+                    from vaf.core.tool_dispatch import PERMISSIONS_UNREADABLE_HINT, account_refusal
+                    _role = manager.get_connection_user_role(websocket)
+                    _refused = await asyncio.to_thread(
+                        account_refusal, "learn_document", user_scope_id, _role)
+                    if _refused:
+                        await _deny("permission_unreadable" if PERMISSIONS_UNREADABLE_HINT in _refused
+                                    else "tool_not_allowed", message=_refused)
                         continue
                     # The document must carry a REAL persisted path inside the
                     # session's attachments dir - never a client-supplied path.
@@ -9123,7 +9133,6 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     from vaf.core.learn_ledger import file_sha256 as _fsha
                     from vaf import user_jail
                     from vaf.tools.filesystem import open_stored
-                    _role = manager.get_connection_user_role(websocket)
                     try:
                         with user_jail(user_scope_id, _role, mode="read"), \
                                 open_stored(_doc_path) as _doc:

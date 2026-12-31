@@ -7489,6 +7489,8 @@ function VAFDashboardContent() {
                         role: 'system',
                         content: already
                             ? `✓ ${detail || tMain('learnAlreadyLearned')}`
+                            : reason === 'tool_not_allowed' ? `⚠️ ${tMain('learnNotAllowed')}`
+                            : reason === 'permission_unreadable' ? `⚠️ ${tMain('learnPermissionUnreadable')}`
                             : `⚠️ ${tMain('learnDenied')}${reason ? ` (${reason})` : ''}`,
                         timestamp: Date.now(),
                     }]);

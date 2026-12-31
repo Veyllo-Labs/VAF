@@ -240,6 +240,8 @@
     "maintenanceVllmDone": "vLLMのセットアップが完了しました",
     "learningEnded": "「{name}」の学習が終了しました: {phase}",
     "learnDenied": "このドキュメントの学習を開始できませんでした",
+    "learnNotAllowed": "このアカウントではドキュメントを学習させることができません。管理者がユーザー管理で許可できます。",
+    "learnPermissionUnreadable": "このアカウントでドキュメントを学習させてよいか、今は確認できませんでした。しばらくしてからもう一度お試しください。",
     "learnAlreadyLearned": "学習済みです。このドキュメントは長期記憶にあります。",
     "cancel": "キャンセル",
     "roomCloseTitle": "このルームを削除しますか？",

@@ -2100,3 +2100,20 @@ def test_another_spelling_of_the_same_folder_runs_under_the_stored_name(world, m
     assert wa._get_users_to_run() == [(ALICE_SCOPE, "alice", users / "alice" / "whatsapp")]
     monkeypatch.setattr(wa, "linked_usernames", lambda: ["ALICE", "alice"])
     assert len(wa._get_users_to_run()) == 1
+
+
+@pytest.mark.parametrize("configured", ["Admin", "zoe"])
+def test_an_admin_name_spelled_two_ways_is_one_process(world, configured):
+    """The configuration may spell the local admin's name differently from the account's row. A
+    folder of each spelling is still one account: it runs once, under the configured name its
+    lanes send under. MUTATION: tell entries apart by their name -> two processes for one scope
+    -> red. MUTATION: take the folders in their own order -> the second row goes red."""
+    data = world.cfg()
+    data["local_admin_username"] = configured
+    world.write(data)
+    world.link("admin")
+    world.link(configured)
+    if (Config.APP_DIR / "users" / "ADMIN").exists():
+        return   # one folder on this file system, which the cases above cover
+    assert wa._get_users_to_run() == [
+        (ADMIN_SCOPE, configured, Config.APP_DIR / "users" / configured / "whatsapp")]

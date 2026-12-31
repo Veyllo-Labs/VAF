@@ -117,7 +117,7 @@ def test_a_confirmed_send_carries_its_scope_on_both_paths(world, monkeypatch):
     monkeypatch.setattr(wa, "_pending_sends", {})
     out = whatsapp_send.send_with_confirmation("admin", ADMIN_JID, "hi", timeout=0.05, allow_contact_send=True,
                                                user_scope_id=ADMIN_SCOPE)
-    assert "No delivery confirmation" in out
+    assert whatsapp_send.NOT_TAKEN in out, "nobody took it off the queue"
     assert wa._outgoing_queue.get_nowait()[8] == ADMIN_SCOPE
 
     monkeypatch.setattr(wa, "_outgoing_queue", None)

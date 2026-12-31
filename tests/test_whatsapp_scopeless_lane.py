@@ -21,7 +21,6 @@ of older code) apply it. Fake Node processes only; no Node, no network.
 """
 import ast
 import json
-import queue
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,7 +76,7 @@ def world(monkeypatch, tmp_path):
     # The processes are a running bridge's: an in-process send needs one.
     monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda: True))
     monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
-    monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
+    monkeypatch.setattr(wa, "_outgoing_queue", SendingQueue())
     monkeypatch.setattr(wa, "_pending_sends", {})
     monkeypatch.setattr(whatsapp_reply, "_send_callback", wa._enqueue_reply)
     monkeypatch.setattr("vaf.core.config.scope_id_for_username",
@@ -101,10 +100,6 @@ def world(monkeypatch, tmp_path):
     mirrored = []
     monkeypatch.setattr(mc, "_record_outbound",
                         lambda channel, endpoint, text, uname, scope, *a, **k: mirrored.append((endpoint, uname, scope)))
-    # A queued send nobody drains is never confirmed; `sender_runs` drains each at once.
-    real_confirm = whatsapp_send.send_with_confirmation
-    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
-                        lambda *a, **k: real_confirm(*a, **{**k, "timeout": 0.05}))
 
     def whitelist(*entries):
         state["whatsapp_config"]["whitelist"] = [dict(e) for e in entries]
@@ -115,23 +110,15 @@ def world(monkeypatch, tmp_path):
                                      "whatsapp_by_scope": dict(by_scope or {}),
                                      "whatsapp_by_username": dict(by_name or {})}, indent=2), encoding="utf-8")
 
-    def drain():
-        wa._outgoing_queue.put(None)
-        wa._sender_loop()
-
-    def sender_runs():
-        monkeypatch.setattr(wa, "_outgoing_queue", SendingQueue())
-
     def written(name):
         return [(c["to"], c.get("text")) for c in map(json.loads, by[name].getvalue().splitlines())]
 
     def resets():
         return [f for kind, f in events if kind == "owner_endpoint_reset"]
 
-    return SimpleNamespace(state=state, whitelist=whitelist, stored=stored, store=store, drain=drain,
+    return SimpleNamespace(state=state, whitelist=whitelist, stored=stored, store=store,
                            written=written, resets=resets, ipc=ipc, completed=completed,
-                           connections=connections, mirrored=mirrored, real_confirm=real_confirm,
-                           sender_runs=sender_runs)
+                           connections=connections, mirrored=mirrored)
 
 
 def _inbound(world, is_open):
@@ -241,7 +228,6 @@ def test_the_discord_lane(world, dana_entry, inbound_open):
     world.whitelist(dana_entry, B_ENTRY)
     world.stored(by_scope={B: BOB_JID}, by_name={"admin": BOB_JID})
 
-    world.sender_runs()
     result = mc.send_to_main_messenger(None, "admin", "dana's private note")
     assert world.written("admin") == [], "sent through the ordinary admin account's process"
     assert world.connections == [("dana", ADM)]
@@ -263,7 +249,6 @@ def test_old_reminders(world, monkeypatch, name):
     notes = []
     monkeypatch.setattr("vaf.core.user_notifications.append_notification",
                         lambda scope, **k: notes.append((scope, k.get("summary"))))
-    world.sender_runs()
     reminders._deliver({"user_scope_id": None, "username": name, "message": "take the pills"})
     assert world.written("admin") == []
     if name == "carl":
@@ -276,12 +261,12 @@ def test_old_reminders(world, monkeypatch, name):
 
 def _reply(world, name):
     ok = whatsapp_reply.send_whatsapp_reply(name, DANA_JID, "note")
-    return ok, [(q[0], q[8]) for q in list(wa._outgoing_queue.queue)]
+    return ok, [(q[0], q[8]) for q in wa._outgoing_queue.taken]
 
 
 def _confirm(world, name):
     out = whatsapp_send.send_with_confirmation(name, DANA_JID, "note")
-    return out, [(q[0], q[8]) for q in list(wa._outgoing_queue.queue)]
+    return out, [(q[0], q[8]) for q in wa._outgoing_queue.taken]
 
 
 def _tool(to_phone):
@@ -291,7 +276,7 @@ def _tool(to_phone):
         if to_phone:
             kwargs["to_phone"] = DANA_PHONE
         out = SendWhatsAppTool().run(**kwargs)
-        return out, [(q[0], q[8]) for q in list(wa._outgoing_queue.queue)]
+        return out, [(q[0], q[8]) for q in wa._outgoing_queue.taken]
     return call
 
 
@@ -313,7 +298,6 @@ def test_scopeless_bridge_sends_go_through_the_admins_process(world, entry):
     _, queued = ENTRIES[entry](world, "admin")
     if entry != "sender-loop":
         assert queued == [("dana", ADM)], "queued without the admin's scope and name"
-    world.drain()
     assert world.written("admin") == [], "sent through the ordinary admin account's process"
     assert world.written("dana") == [(DANA_JID, "note")]
     assert world.ipc == []
@@ -326,11 +310,9 @@ def test_scopeless_bridge_sends_naming_anybody_else_are_refused(world, entry, na
     reaches a process -> red."""
     out, queued = ENTRIES[entry](world, name)
     if entry == "sender-loop":
-        world.drain()
         assert world.completed == {"rq": (False, whatsapp_send.NO_ACCOUNT_FOR_REQUEST)}
     else:
         assert queued == [], "queued"
-        world.drain()
     if entry == "reply":
         assert out is False
     elif entry in ("confirmation", "tool-to-phone"):
@@ -387,7 +369,6 @@ def test_an_admin_named_account_without_an_entry(world, admin_key, dana_register
     world.whitelist(*([_entry(DANA_PHONE, ADM, "dana")] if dana_registered else []))
     world.stored(by_name={"admin": admin_key})
     lane(world)
-    world.drain()
     assert world.written("admin") == [], "sent through the ordinary admin account's process"
     assert world.written("dana") == ([(DANA_JID, "dana's note")] if dana_registered else [])
 
@@ -427,7 +408,6 @@ def test_a_scopeless_entry_never_takes_the_admins_scoped_lane(world, monkeypatch
     world.state["whatsapp_config"]["whitelist"] = [{"phone_number": BOB_PHONE, "vaf_username": filed},
                                                    _entry(DANA_PHONE, ADM, admin_name)]
     assert mc.get_whatsapp_chat_jid_from_whitelist(ADM, admin_name) == DANA_JID
-    world.sender_runs()
     assert mc.send_to_main_messenger(ADM, admin_name, "dana's note") == (True, "whatsapp")
     assert mc.send_to_main_messenger(None, None, "dana's note") == (True, "whatsapp")
     assert world.written("dana") == [(DANA_JID, "dana's note")] * 2

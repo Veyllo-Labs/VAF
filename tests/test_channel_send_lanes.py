@@ -360,6 +360,8 @@ def admin_node(monkeypatch, tmp_path):
     monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda: True))
     monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
     monkeypatch.setattr(wa, "_pending_sends", {})
+    monkeypatch.setattr(wa, "_taken_sends", set())
+    monkeypatch.setattr(wa, "_withdrawn_sends", set())
     monkeypatch.setattr(wa, "_external_pending_results", {})
     monkeypatch.setattr(wa, "_lid_mappings", {})
     monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
@@ -388,10 +390,30 @@ def _sent_to_node(node):
 def test_a_live_node_in_this_process_takes_the_send_without_a_file(admin_node):
     """MUTATION: return None from `_send_in_process` unconditionally - a file appears - red."""
     out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
-    assert out == whatsapp_send.SEND_UNCONFIRMED, "nobody answered for the fake Node"
+    assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN), "nobody drains the queue here"
     item = wa._outgoing_queue.get_nowait()
     assert item[:3] == ("admin", JID, "hi") and item[8] == ADMIN_SCOPE
     assert _requests() == []
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["nobody-took-it", "the-loop-has-it"])
+def test_a_send_given_up_in_this_process_is_not_sent_later(admin_node, monkeypatch, taken):
+    """The sender stops waiting while its message lies on the queue: it says "not sent", and the
+    sender loop, whenever it gets there, writes nothing. Once the loop has it, the answer is "no
+    confirmation". MUTATION: leave the message on the queue without marking it withdrawn - the
+    first row goes red. MUTATION: answer "not sent" although the loop had it - the second."""
+    if taken:
+        from whatsapp_node_double import SendingQueue
+        monkeypatch.setattr(wa, "_outgoing_queue", SendingQueue())
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
+    if taken:
+        assert out == whatsapp_send.SEND_UNCONFIRMED and len(_sent_to_node(admin_node)) == 1
+    else:
+        assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)
+        wa._outgoing_queue.put(None)
+        wa._sender_loop(wa._outgoing_queue, threading.Event())
+        assert _sent_to_node(admin_node) == []
+    assert not wa._withdrawn_sends and not wa._taken_sends
 
 
 def _consume_one(seen, success=True, error=""):
@@ -441,7 +463,7 @@ def test_the_in_process_sender_refuses_a_chat_the_reply_rule_refuses(admin_node)
     admin_node.asked.clear()
     out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE,
                                                allow_contact_send=True)
-    assert out == whatsapp_send.SEND_UNCONFIRMED and admin_node.asked == []
+    assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN) and admin_node.asked == []
     assert wa._outgoing_queue.get_nowait()[:3] == ("admin", JID, "hi")
     assert _requests() == []
 
@@ -666,7 +688,7 @@ def test_the_in_process_lane_ignores_the_marker(admin_node):
     says. MUTATION: move the gate above the in-process sender - red."""
     _older_bridge_state()
     out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
-    assert out == whatsapp_send.SEND_UNCONFIRMED
+    assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)
     assert wa._outgoing_queue.get_nowait()[:3] == ("admin", JID, "hi")
     assert wa._outgoing_queue.empty()
     assert admin_node.asked == [("admin", JID, ADMIN_SCOPE)] and _requests() == []

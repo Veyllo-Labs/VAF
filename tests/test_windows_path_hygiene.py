@@ -2896,7 +2896,7 @@ def _claims_without_an_exclusive_create(tree) -> list:
 
 def test_no_claim_moves_a_file_without_an_exclusive_create():
     """MUTATION: the rename claim (`path.rename(claimed)`) back in
-    `whatsapp_bridge._claim_request_file` - red."""
+    `whatsapp_send.claim_request_file` - red."""
     assert _claims_without_an_exclusive_create(ast.parse(
         "def claim(p, q):\n    p.rename(q)\n")) == [1]
     assert _claims_without_an_exclusive_create(ast.parse(

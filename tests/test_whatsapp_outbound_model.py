@@ -1341,7 +1341,7 @@ def test_the_owner_origin_travels_through_both_send_paths(isolated, monkeypatch,
                                                user_scope_id=SCOPE)
     item = q.get_nowait()
     assert len(item) == 9 and item[7] == "owner" and item[2] == "hi"
-    assert "No delivery confirmation" in out                    # nobody answered the fake process
+    assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)   # no sender loop runs here
     # the external path: the request file carries origin, and the dequeue hands it back
     monkeypatch.setattr(wa, "_outgoing_queue", None)
     monkeypatch.setattr(wa, "_processes", {})

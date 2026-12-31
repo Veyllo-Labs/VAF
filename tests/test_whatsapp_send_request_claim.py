@@ -15,7 +15,7 @@ handed out and without a file left behind (11 of 600 here, 2 of 20 in a fuzz dra
 file semantics emulated (tests/windows_file_semantics.py) the rename claim lost 329 of 600.
 
 THE RULE: a consumer claims a file with an exclusive create of `<name>.json.claim` before it reads
-it (`_claim_request_file`), unlinks the request before it drops the marker, and a loop whose run
+it (`claim_request_file`), unlinks the request before it drops the marker, and a loop whose run
 has ended claims nothing. The concurrency tests run twice: as they are, and under the emulated
 Windows semantics with a seeded pause inside every rename.
 
@@ -94,7 +94,7 @@ def _leftovers(folder):
 
 def test_two_consumers_never_take_one_request_file(ipc, mode):
     """MUTATION: read then unlink, without the claim (the old consumer) -> files handed out
-    twice. The rename claim back in `_claim_request_file` -> the windows mode loses files."""
+    twice. The rename claim back in `claim_request_file` -> the windows mode loses files."""
     taken = []
     lock = threading.Lock()
     written = []
@@ -130,10 +130,10 @@ def test_a_claimed_file_is_not_taken_again(ipc):
     `O_EXCL`."""
     _write_request("r1")
     (found,) = ipc.glob("*.json")
-    marker = wa._claim_request_file(found)
+    marker = whatsapp_send.claim_request_file(found)
     assert marker is not None and marker.name == found.name + ".claim"
     assert found.exists() and marker.exists()
-    assert wa._claim_request_file(found) is None
+    assert whatsapp_send.claim_request_file(found) is None
     assert wa._dequeue_external_send_request() is None
     assert found.exists() and marker.exists()
 
@@ -159,17 +159,17 @@ def test_a_file_claimed_as_the_run_ends_is_handed_back(ipc, monkeypatch):
     (found,) = ipc.glob("*.json")
     before = found.read_bytes()
     stop = threading.Event()
-    real_claim = wa._claim_request_file
+    real_claim = whatsapp_send.claim_request_file
 
     def claim_as_the_run_ends(path):
         claimed = real_claim(path)
         stop.set()
         return claimed
-    monkeypatch.setattr(wa, "_claim_request_file", claim_as_the_run_ends)
+    monkeypatch.setattr(whatsapp_send, "claim_request_file", claim_as_the_run_ends)
     assert wa._dequeue_external_send_request(stop) is None
     assert _leftovers(ipc) == [found.name]
     assert found.read_bytes() == before
-    monkeypatch.setattr(wa, "_claim_request_file", real_claim)
+    monkeypatch.setattr(whatsapp_send, "claim_request_file", real_claim)
     item = wa._dequeue_external_send_request(threading.Event())
     assert item is not None and item[4] == "for-the-next-run"
 
@@ -250,7 +250,7 @@ def test_claim_fuzz(ipc, mode):
     """Seeded draws of concurrent consumers against a producer, in both modes. Oracle: every
     req_id written is handed out exactly once, and the folder holds no `.json`, `.claim` or
     `.claimed` file at the end. `VAF_FUZZ_DRAWS` raises the draw count outside the suite.
-    MUTATION: the rename claim back in `_claim_request_file` -> the windows mode loses requests
+    MUTATION: the rename claim back in `claim_request_file` -> the windows mode loses requests
     without a trace (`taken` < `written`, nothing left)."""
     draws = int(os.environ.get("VAF_FUZZ_DRAWS", "25"))
     seed = int(os.environ.get("VAF_FUZZ_SEED", "20261121"))
@@ -310,7 +310,7 @@ def test_a_request_that_cannot_be_read_yet_waits_for_the_next_pass(ipc, tmp_path
         release.wait(10)
     seam = windows_file_semantics.install(monkeypatch, tmp_path, pause=hold)
     result = whatsapp_send.ipc_results_dir() / "r1.json"
-    whatsapp_send.write_json_atomic(ipc / "0000000000000000001_r1.json", {
+    whatsapp_send.write_json_atomic(ipc / f"{time.time_ns()}_r1.json", {
         "req_id": "r1", "username": "alice", "chat_jid": "491700000042@s.whatsapp.net",
         "text": "hi", "response_path": str(result)})
     (found,) = ipc.glob("*.json")
@@ -361,14 +361,14 @@ def test_a_request_whose_unlink_is_refused_is_never_handed_out_twice(ipc, tmp_pa
 def test_a_marker_a_scanner_holds_is_dropped_after_the_retry(ipc, tmp_path, monkeypatch):
     """A Windows scanner holds the fresh 0-byte marker as a loop whose run ends drops its claim:
     the unlink is refused once, the retry removes the marker, and the next run gets the request.
-    MUTATION: unlink the marker in `_drop_claim` without the retry - the marker stays and the
+    MUTATION: unlink the marker in `drop_claim` without the retry - the marker stays and the
     request is never sent."""
     seam = windows_file_semantics.install(monkeypatch, tmp_path)
     windows_file_semantics.retry_like_windows(monkeypatch)
     _write_request("after-the-scan")
     (found,) = ipc.glob("*.json")
     stop = threading.Event()
-    real_claim = wa._claim_request_file
+    real_claim = whatsapp_send.claim_request_file
     readers = []
 
     def claim_held_by_a_scanner(path):
@@ -376,13 +376,13 @@ def test_a_marker_a_scanner_holds_is_dropped_after_the_retry(ipc, tmp_path, monk
         readers.append(windows_file_semantics.hold_until_the_first_retry(monkeypatch, marker))
         stop.set()
         return marker
-    monkeypatch.setattr(wa, "_claim_request_file", claim_held_by_a_scanner)
+    monkeypatch.setattr(whatsapp_send, "claim_request_file", claim_held_by_a_scanner)
     assert wa._dequeue_external_send_request(stop) is None
     for reader in readers:
         reader.join(10)
     assert seam.refusals >= 1, "the scanner never stood in the drop's way"
     assert _leftovers(ipc) == [found.name]
-    monkeypatch.setattr(wa, "_claim_request_file", real_claim)
+    monkeypatch.setattr(whatsapp_send, "claim_request_file", real_claim)
     item = wa._dequeue_external_send_request(threading.Event())
     assert item is not None and item[4] == "after-the-scan"
 
@@ -390,7 +390,7 @@ def test_a_marker_a_scanner_holds_is_dropped_after_the_retry(ipc, tmp_path, monk
 # -- Where the result goes ------------------------------------------------------------------------
 
 def _request_naming(ipc, response_path):
-    whatsapp_send.write_json_atomic(ipc / "0000000000000000001_r1.json", {
+    whatsapp_send.write_json_atomic(ipc / f"{time.time_ns()}_r1.json", {
         "req_id": "r1", "username": "alice", "chat_jid": "491700000042@s.whatsapp.net",
         "text": "hi", "response_path": response_path})
     item = wa._dequeue_external_send_request()
@@ -401,20 +401,22 @@ def _request_naming(ipc, response_path):
 def test_a_result_goes_to_the_results_folder_only(ipc, tmp_path):
     """Writing a result replaces the file it goes to. A request that names another file is still
     sent, and no result is written. MUTATION: `Path(response_path)` unchecked -> the outside
-    rows go red. MUTATION: take only the name of the given path -> red."""
+    rows go red. MUTATION: take only the name of the given path -> red.
+    MUTATION: accept a directory -> its row goes red."""
     results = whatsapp_send.ipc_results_dir()
     good = results / "r1.json"
     assert _request_naming(ipc, str(good)) == good.resolve()
     victim = tmp_path / "data" / "config.json"
     victim.write_text("keep", encoding="utf-8")
-    outside = [str(victim), str(results / ".." / ".." / "config.json"), str(results), "r1.json",
+    (results / "sub").mkdir()
+    outside = [str(victim), str(results / "sub"), str(results / ".." / ".." / "config.json"), str(results), "r1.json",
                str(results / "sub" / "r1.json"), "", str(tmp_path / "r1.json")]
     for given in outside:
         path = _request_naming(ipc, given)
         assert path is None, given
         wa._complete_send_request("r1", True, response_path=path)
     assert victim.read_text(encoding="utf-8") == "keep"
-    assert list(results.iterdir()) == []
+    assert [p.name for p in results.iterdir()] == ["sub"]
 
 
 def _drawn_result_path(rng, results, outside):
@@ -451,7 +453,7 @@ def _result_path_fuzz(tmp_path, draws, seed):
         if got is None:
             continue
         inside += 1
-        if os.path.dirname(os.path.realpath(got)) != os.path.realpath(results) or os.path.islink(got):
+        if os.path.dirname(os.path.realpath(got)) != os.path.realpath(results) or os.path.islink(got) or os.path.isdir(got):
             bad.append((i, value, str(got)))
     assert bad == [], (seed, len(bad), bad[:5])
     return inside
@@ -460,7 +462,7 @@ def _result_path_fuzz(tmp_path, draws, seed):
 def test_result_path_fuzz(ipc, tmp_path):
     """Seeded draws of what a request may name (absolute, `..`, links, NUL, too long, both
     separators, no text at all). Oracle: the operating system's own `realpath`: the answer is
-    None or a file directly in the results folder, and nothing raises. `VAF_FUZZ_DRAWS` raises
+    None or a file, never a directory, directly in the results folder, and nothing raises. `VAF_FUZZ_DRAWS` raises
     the draw count outside the suite. MUTATION: `Path(value)` unchecked -> red."""
     inside = _result_path_fuzz(tmp_path, int(os.environ.get("VAF_FUZZ_DRAWS", "300")), 489)
     assert inside > 50, "the draws hardly ever name a file of the folder"
@@ -479,3 +481,167 @@ def test_the_producers_own_path_is_accepted(ipc, monkeypatch):
                                          user_scope_id="ab12cd34-0000-4000-8000-000000000001")
     item = wa._dequeue_external_send_request()
     assert item[6] == Path(waited[0]).resolve()
+
+
+# -- A request nobody waits for -------------------------------------------------------------------
+
+SCOPE = "ab12cd34-0000-4000-8000-000000000001"
+OLD_JID, SECOND = "491700000042@s.whatsapp.net", 1_000_000_000
+
+
+@pytest.fixture
+def lane(ipc, monkeypatch, tmp_path):
+    """A process without the bridge next to one that runs it: the account's Node is a double, the
+    state file is the bridge's own, Inbound is open, and the number in every request is registered
+    by nobody (the owner has another one since)."""
+    from types import SimpleNamespace
+    from vaf.core.channel_ingress_policy import set_front_office
+    from vaf.core.config import Config
+    from whatsapp_node_double import AnsweringNode
+    state = {"local_admin_scope_id": "ab12cd34-0000-4000-8000-0000000000aa", "local_admin_username": "admin",
+             "channel_ingress_policy": set_front_office(None, True, "whatsapp"),
+             "whatsapp_config": {"enabled": True, "whitelist": [
+                 {"phone_number": "+491700000077", "user_scope_id": SCOPE, "vaf_username": "alice"}]}}
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: state.get(key, default)))
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path / "app")
+    node = AnsweringNode()
+    monkeypatch.setattr(wa, "_processes", {"alice": SimpleNamespace(stdin=node, poll=lambda: None)})
+    monkeypatch.setattr(wa, "_scope_by_user", {"alice": SCOPE})
+    monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    wa._write_bridge_state(True)
+    return node
+
+
+def _bridge_pass():
+    """What the running bridge does with the folder: every request it hands out, sent."""
+    while (item := wa._dequeue_external_send_request()) is not None:
+        q = queue.Queue()
+        q.put(item)
+        q.put(None)
+        wa._sender_loop(q, threading.Event())
+
+
+def _request_file(ipc, written_ns, name=None, **more):
+    path = ipc / (name or f"{written_ns}_r1.json")
+    whatsapp_send.write_json_atomic(path, {
+        "req_id": "r1", "username": "alice", "chat_jid": OLD_JID, "text": "a private note",
+        "user_scope_id": SCOPE, **more})
+    return path
+
+
+@pytest.mark.parametrize("age_s, sent", [
+    (0, True), (40, True), (50, False), (40 * 86400, False), (-40, True), (-3600, False)],
+    ids=["new", "still-waited-for", "too-old", "weeks-old", "clock-a-little-back", "clock-set-back"])
+def test_an_old_request_is_removed_not_sent(ipc, lane, age_s, sent):
+    """The number is no longer the owner's, and with Inbound open the reply rule admits it: only
+    the age keeps an old note from going there. The time is in the name of every version's
+    request, so one without any new field is judged the same. MUTATION: drop the age check in the
+    dequeue -> the old rows are written to the Node -> red."""
+    path = _request_file(ipc, time.time_ns() - age_s * SECOND, allow_contact_send=False)
+    _bridge_pass()
+    assert [c["text"] for c in lane.asked()] == (["a private note"] if sent else [])
+    assert not path.exists() and _leftovers(ipc) == []
+
+
+def test_a_request_of_an_unknown_age_is_not_sent(ipc, lane):
+    for name in ("r1.json", "x_r1.json", "\u0661\u0662_r1.json", "9" * 60 + "_r1.json"):
+        _request_file(ipc, 0, name=name)
+    _bridge_pass()
+    assert lane.asked() == [] and _leftovers(ipc) == []
+
+
+@pytest.mark.parametrize("what", ["text", "contact", "document"])
+def test_a_request_that_timed_out_is_gone(ipc, lane, monkeypatch, tmp_path, what):
+    """The sender takes its request back, so "not sent" stays true when a bridge comes later.
+    MUTATION: leave the request in the folder on a timeout -> it is sent -> red."""
+    monkeypatch.setattr(whatsapp_send, "LONGEST_WAIT", 0.2)
+    more = {}
+    if what == "document":
+        (tmp_path / "report.txt").write_text("report", encoding="utf-8")
+        more["document_path"] = str(tmp_path / "report.txt")
+    out = whatsapp_send.send_with_confirmation("alice", OLD_JID, "a private note", timeout=0.05,
+                                               allow_contact_send=what != "text", user_scope_id=SCOPE, **more)
+    monkeypatch.setattr(whatsapp_send, "LONGEST_WAIT", 45.0)
+    assert out == whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)
+    assert _leftovers(ipc) == [] and not list(whatsapp_send.ipc_files_dir().glob("*"))
+    _bridge_pass()
+    assert lane.asked() == []
+
+
+def test_no_sender_waits_longer_than_a_request_is_good_for(lane, monkeypatch):
+    """A request older than `LONGEST_WAIT` is not sent, so a sender asking for more time gets no
+    more than that. MUTATION: drop the bound on `timeout` -> red."""
+    waits = []
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result",
+                        lambda path, *, timeout, **k: waits.append(timeout) or "Message sent via WhatsApp.")
+    for asked in (15.0, 600.0):
+        whatsapp_send.send_with_confirmation("alice", OLD_JID, "x", timeout=asked,
+                                             allow_contact_send=True, user_scope_id=SCOPE)
+    assert waits == [15.0, whatsapp_send.LONGEST_WAIT]
+
+
+@pytest.mark.parametrize("moment", ["claimed", "taken"])
+def test_a_request_the_bridge_has_is_answered_as_unconfirmed(ipc, lane, monkeypatch, moment):
+    """The bridge claims the request at the very moment its sender gives up: it may be on its
+    way, so the sender does not say "not sent". MUTATION: answer NOT_TAKEN without having won the
+    claim -> red. MUTATION: count a request that is gone as withdrawn -> the second row is red."""
+    waited = whatsapp_send.wait_for_external_send_result
+
+    def bridge_is_first(*a, **k):
+        out = waited(*a, **k)
+        (path,) = ipc.glob("*.json")
+        if moment == "claimed":
+            assert whatsapp_send.claim_request_file(path) is not None
+        else:
+            assert wa._dequeue_external_send_request() is not None
+        return out
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result", bridge_is_first)
+    out = whatsapp_send.send_with_confirmation("alice", OLD_JID, "hi", timeout=0.05, user_scope_id=SCOPE)
+    assert out == whatsapp_send.SEND_UNCONFIRMED
+    assert len(_leftovers(ipc)) == (2 if moment == "claimed" else 0)
+
+
+def test_withdrawing_and_taking_never_both_win(ipc, mode):
+    """MUTATION: unlink the request without claiming it -> both get it sooner or later -> red."""
+    for i in range(150):
+        _write_request(f"r{i}")
+        (path,) = ipc.glob("*.json")
+        barrier, got = threading.Barrier(2), {}
+
+        def withdraw():
+            barrier.wait()
+            got["withdrawn"] = whatsapp_send.withdraw_request(path)
+
+        def take():
+            barrier.wait()
+            got["taken"] = wa._dequeue_external_send_request() is not None
+        threads = [threading.Thread(target=withdraw), threading.Thread(target=take)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert not (got["withdrawn"] and got["taken"]), i
+        if not got["withdrawn"] and not got["taken"]:
+            # The loser of the claim reads nothing this time; the bridge's next pass gets it.
+            assert wa._dequeue_external_send_request() is not None
+        assert _leftovers(ipc) == []
+
+
+@pytest.mark.parametrize("pid, host, running", [
+    ("own", "own", True), ("ended", "own", False), ("ended", "another", True), (None, None, True)],
+    ids=["alive", "ended", "another-machine", "older-bridge"])
+def test_a_state_whose_process_ended_is_not_running(ipc, lane, monkeypatch, pid, host, running):
+    """VAF's tray ends its process at once, without the bridge's last word. MUTATION: believe the
+    file -> the second row is red and a send waits its whole time for nobody."""
+    import psutil
+    state = json.loads(whatsapp_send.ipc_state_path().read_text(encoding="utf-8"))
+    assert state["pid"] == os.getpid()
+    if pid == "ended":
+        monkeypatch.setattr(psutil, "pid_exists", lambda p: p != state["pid"])
+    if host == "another":
+        state["host"] = "elsewhere"
+    if pid is None:
+        del state["pid"], state["host"]
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_state_path(), state)
+    assert whatsapp_send.read_bridge_state()["running"] is running

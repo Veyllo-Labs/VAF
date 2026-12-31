@@ -62,6 +62,7 @@ import hashlib
 import json
 import logging
 import os
+import platform
 import time
 import uuid
 import queue
@@ -271,6 +272,10 @@ _connection_lock = threading.Lock()
 # Send confirmation: req_id -> queue that receives (success, error)
 _pending_sends: Dict[str, queue.Queue] = {}
 _pending_sends_lock = threading.Lock()
+# req_ids of in-process sends, under the lock above: those the sender loop took off the queue,
+# and those whose sender gave up while nobody had taken them.
+_taken_sends: set = set()
+_withdrawn_sends: set = set()
 # Profile pictures: req_id -> queue that receives the Node's `avatar` event; one Node query
 # at a time so a dashboard with a hundred rows does not fire a hundred profile lookups at once.
 _avatar_results: Dict[str, queue.Queue] = {}
@@ -323,6 +328,8 @@ def _write_bridge_state(running: bool) -> None:
                 "usernames": usernames,
                 "updated_at": time.time(),
                 whatsapp_send.STATE_REPLY_RULE: True,
+                "pid": os.getpid(),
+                "host": platform.node(),
             },
         )
     except Exception:
@@ -372,48 +379,10 @@ def _complete_send_request(
     _write_external_send_result(external_response_path, success, error)
 
 
-def _claim_request_file(path: Path) -> Optional[Path]:
-    """Take a request file for this consumer alone: create `<name>.json.claim` beside it with an
-    exclusive create (`O_CREAT | O_EXCL`) and return the marker, or None when another consumer
-    holds the claim (or the folder is unwritable). The request file itself does not move.
-
-    Not a rename: a rename moves a file, it is no mutex on Windows. MoveFileEx opens the source
-    by name and then renames by handle, so two consumers that both opened it before the first
-    rename both "own" it, and the one whose read is refused by the other's open handle used to
-    delete it. Measured with Windows file semantics emulated (tests/windows_file_semantics.py):
-    329 of 600 requests vanished without being sent and without a file left behind, the shape
-    the Windows CI job showed. An exclusive create is one atomic syscall on POSIX and one
-    `CREATE_NEW` on Windows; the kernel refuses the second caller. Same lesson and pattern as
-    `claim_ticket` in vaf/core/a2a/store.py.
-
-    Named boundary: these two are the only exclusive claims in `vaf/`, four lines each, so they
-    stay inline rather than sharing a helper. Neither `*.json` glob of a consumer matches the
-    marker, nor the writer's temp name."""
-    marker = path.with_name(f"{path.name}.claim")
-    try:
-        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except OSError:
-        return None
-    os.close(fd)
-    return marker
-
-
-def _drop_claim(marker: Path) -> None:
-    """Remove a claim marker. On Windows a scanner (Defender, the indexer) may hold the new
-    0-byte file for a moment and the unlink is refused; the store writer's bounded retry
-    outlasts it. A marker that still cannot be removed stays, and its request is never sent,
-    the same bounded loss as a consumer that dies after its claim (see the dequeue)."""
-    from vaf.core.secure_store import _retry_sharing_violation
-    try:
-        _retry_sharing_violation(lambda: marker.unlink(missing_ok=True))
-    except OSError:
-        pass
-
-
 def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Optional[Tuple[Any, ...]]:
     """The oldest request file a process without the bridge wrote, as a queue item, or None.
 
-    Claimed before it is read (`_claim_request_file`): two consumers that read a file before
+    Claimed before it is read (`whatsapp_send.claim_request_file`): two consumers that read a file before
     either unlinked it both sent it (measured: 410 of 600 files handed out twice by two
     threads). The order after the claim is the safety argument: the claim's holder reads the
     request and unlinks it BEFORE it drops the marker, so a consumer that claims after it finds
@@ -433,11 +402,17 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
 
     Named boundaries: a consumer that dies between the claim and the unlink leaves the marker,
     and that request is never sent; its sender's wait answers SEND_UNCONFIRMED, which is true,
-    since nobody knows whether it left. The same holds for a marker that `_drop_claim` could not
+    since nobody knows whether it left. The same holds for a marker that `drop_claim` could not
     remove even after its retry. A request whose unlink was refused after it was read keeps its
     marker as the record that it was handed out, so it is never sent twice. No marker is ever
     aged out: each of these cases leaves its marker (and, unless it was unlinked, its request)
     in the folder for good, and costs one refused exclusive create per poll.
+
+    A request nobody waits for any more is removed without being sent
+    (`whatsapp_send.request_expired`): its sender was told that it did not go out, and the number
+    it names may not be the account's own any more. That age bound is also why the endpoint is
+    not judged a second time here: at most `LONGEST_WAIT` lies between the sender's check and
+    this one, the same as for a message sent moments before the number was changed.
 
     The result goes only into the results folder (`_result_path`).
 
@@ -447,16 +422,16 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
     try:
         whatsapp_send.ensure_ipc_dirs()
         for found in sorted(whatsapp_send.ipc_requests_dir().glob("*.json")):
-            marker = _claim_request_file(found)
+            marker = whatsapp_send.claim_request_file(found)
             if marker is None:
                 continue
             if stop is not None and stop.is_set():
-                _drop_claim(marker)
+                whatsapp_send.drop_claim(marker)
                 return None
             try:
                 raw = found.read_bytes()
             except OSError:
-                _drop_claim(marker)
+                whatsapp_send.drop_claim(marker)
                 continue
             try:
                 data = json.loads(raw.decode("utf-8"))
@@ -468,15 +443,18 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
                 found.unlink()
             except FileNotFoundError:
                 # Removed by someone else after the read: not ours to hand out.
-                _drop_claim(marker)
+                whatsapp_send.drop_claim(marker)
                 continue
             except OSError:
                 # A Windows holder refused the unlink. The marker stays, so no later pass
                 # hands this request out again.
                 pass
             else:
-                _drop_claim(marker)
+                whatsapp_send.drop_claim(marker)
             if not isinstance(data, dict):
+                continue
+            if whatsapp_send.request_expired(found):
+                logger.warning("WhatsApp: a send request nobody waits for any more was removed, not sent")
                 continue
             return (
                 str(data.get("username") or "").strip(),
@@ -508,7 +486,8 @@ def _result_path(value: Any) -> Optional[Path]:
         results = whatsapp_send.ipc_results_dir()
         if not is_overlong_path(given):
             target = contained_path(results, Path(given).name)
-            if target.parent == results.resolve() and Path(given).resolve() == target:
+            if (target.parent == results.resolve() and Path(given).resolve() == target
+                    and not target.is_dir()):
                 return target
     except (PathEscape, OSError, ValueError, RuntimeError):
         pass
@@ -1100,16 +1079,19 @@ def _get_users_to_run() -> List[Tuple[str, str, Path]]:
     folder on this file system (Windows and macOS may keep an older spelling on disk); the entry
     carries the stored name either way, once. Another folder whose name matches only by letter
     case is a login of its own, a deleted account's for example, and is ignored: read as the
-    account's, it got a second process for the same account."""
-    from vaf.core.config import account_for_username
+    account's, it got a second process for the same account. An account runs once by its scope,
+    not by its name: the configuration and the account's row can spell the local admin's name
+    differently, and the configured spelling, which its lanes send under, wins."""
+    from vaf.core.config import account_for_username, get_local_admin_username
     result: List[Tuple[str, str, Path]] = []
-    for folder in linked_usernames():
+    admin_name = get_local_admin_username()
+    for folder in sorted(linked_usernames(), key=lambda name: name != admin_name):
         account = account_for_username(folder)
         if not account or not _is_folder_of(folder, account[1]):
             logger.warning("WhatsApp: linked credentials for unknown account %r ignored", folder)
             continue
         scope, username = str(account[0]), account[1]
-        if any(name == username for _, name, _ in result) or not channel_enabled_for_scope("whatsapp", scope):
+        if any(seen == scope for seen, _, _ in result) or not channel_enabled_for_scope("whatsapp", scope):
             continue
         result.append((scope, username, get_whatsapp_auth_dir(username)))
     return result
@@ -1376,6 +1358,9 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
             # that scope's (see _process_for).
             item_scope = item[8] if len(item) >= 9 else None
             username, chat_jid, text = item[0], item[1], (item[2] or "")
+            if not _take_in_process_send(req_id):
+                logger.warning("WhatsApp: a message its sender had given up was not sent")
+                continue
             _register_external_response_path(req_id, response_path)
             if not username or not chat_jid:
                 continue
@@ -1702,8 +1687,27 @@ def _send_in_process(
         return whatsapp_send.failure_text(error)
     except queue.Empty:
         with _pending_sends_lock:
-            _pending_sends.pop(req_id, None)
+            waiting = _pending_sends.pop(req_id, None)
+            if req_id not in _taken_sends and waiting is not None:
+                _withdrawn_sends.add(req_id)
+                return whatsapp_send.failure_text(whatsapp_send.NOT_TAKEN)
         return whatsapp_send.SEND_UNCONFIRMED
+    finally:
+        with _pending_sends_lock:
+            _taken_sends.discard(req_id)
+
+
+def _take_in_process_send(req_id: Optional[str]) -> bool:
+    """The sender loop takes a message off its queue. False when its sender stopped waiting
+    before that and was told that it did not go out: then it must not. Under one lock with that
+    decision, so a message is either withdrawn or taken, never both."""
+    with _pending_sends_lock:
+        if req_id in _withdrawn_sends:
+            _withdrawn_sends.discard(req_id)
+            return False
+        if req_id in _pending_sends:
+            _taken_sends.add(req_id)
+        return True
 
 
 # Deliberate: registered when the module is imported, not when a run starts. Whether a send

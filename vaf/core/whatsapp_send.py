@@ -28,6 +28,11 @@ request file, and its state file lacks ``reply_rule`` (``STATE_REPLY_RULE``), so
 refuses a send that relies on the rule (``SERVER_WITHOUT_REPLY_RULE``) instead of writing a
 request that would go out unchecked.
 
+A sender that stops waiting takes its message back, on both lanes: while nobody had taken it, it
+is not sent and never will be (``NOT_TAKEN``); once the sender loop has it, it may be on its way
+(``SEND_UNCONFIRMED``). A request whose sender ended before it could do that is removed unsent
+once it is older than any sender waits (``request_expired``).
+
 The Node reads a document by path and is a program of its own, so it gets a private copy of the
 open file, ``whatsapp_bridge_ipc/files/<random>/<name>`` (0600 in a folder of 0700), on both
 lanes alike. The copy goes when the send has a result, which the Node gives only after it read
@@ -41,6 +46,8 @@ readability.
 """
 import json
 import logging
+import os
+import platform
 import shutil
 import time
 import uuid
@@ -84,6 +91,10 @@ SERVER_WITHOUT_REPLY_RULE = (
     "whether this chat may be written to. Restart VAF's server, then send again."
 )
 _DELIVERY_FAILED = "WhatsApp could not deliver the message: "
+# Behind that prefix: a message nobody took within the sender's wait and that was withdrawn.
+NOT_TAKEN = "VAF's WhatsApp connection did not take it in time, so it was not sent."
+# The longest any sender waits, in seconds (`send_with_confirmation`: a file or a voice message).
+LONGEST_WAIT = 45.0
 
 
 def plain_reason(result: str) -> str:
@@ -184,9 +195,94 @@ def write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
     atomic_write_bytes(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
+def claim_request_file(path: Path) -> Optional[Path]:
+    """Take a request file for the caller alone: create `<name>.json.claim` beside it with an
+    exclusive create (`O_CREAT | O_EXCL`) and return the marker, or None when somebody else
+    holds the claim (or the folder is unwritable). The request file itself does not move. The
+    bridge claims a request to send it, its sender to withdraw it.
+
+    Not a rename: a rename moves a file, it is no mutex on Windows. MoveFileEx opens the source
+    by name and then renames by handle, so two consumers that both opened it before the first
+    rename both "own" it, and the one whose read is refused by the other's open handle used to
+    delete it. Measured with Windows file semantics emulated (tests/windows_file_semantics.py):
+    329 of 600 requests vanished without being sent and without a file left behind, the shape
+    the Windows CI job showed. An exclusive create is one atomic syscall on POSIX and one
+    `CREATE_NEW` on Windows; the kernel refuses the second caller. Same lesson and pattern as
+    `claim_ticket` in vaf/core/a2a/store.py.
+
+    Named boundary: these two are the only exclusive claims in `vaf/`, four lines each, so they
+    stay inline rather than sharing a helper. Neither `*.json` glob of a consumer matches the
+    marker, nor the writer's temp name."""
+    marker = path.with_name(f"{path.name}.claim")
+    try:
+        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except OSError:
+        return None
+    os.close(fd)
+    return marker
+
+
+def drop_claim(marker: Path) -> None:
+    """Remove a claim marker. On Windows a scanner (Defender, the indexer) may hold the new
+    0-byte file for a moment and the unlink is refused; the store writer's bounded retry
+    outlasts it. A marker that still cannot be removed stays, and its request is never sent,
+    the same bounded loss as a consumer that dies after its claim (see the bridge's dequeue)."""
+    from vaf.core.secure_store import _retry_sharing_violation
+    try:
+        _retry_sharing_violation(lambda: marker.unlink(missing_ok=True))
+    except OSError:
+        pass
+
+
+def withdraw_request(path: Path) -> bool:
+    """Take back a request nobody has claimed. True: it was not sent and never will be. False: a
+    bridge has it or had it, so it may have been sent.
+
+    Through the same claim as the bridge's, so exactly one of the two gets the request. A request
+    whose removal Windows refuses keeps the marker, which keeps every bridge off it."""
+    marker = claim_request_file(path)
+    if marker is None:
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        drop_claim(marker)
+        return False
+    except OSError:
+        return True
+    drop_claim(marker)
+    return True
+
+
+def request_expired(path: Path) -> bool:
+    """Whether nobody waits for this request any more: it was written longer ago than
+    `LONGEST_WAIT`. Its sender withdraws it itself; this is for one that ended before it could.
+
+    The time is the one in its name, which every version writes (`<time_ns>_<req_id>.json`); a
+    name without one counts as expired. A request from the future by more than that is expired
+    too: the clock was set back since, and its age cannot be told. A clock set forward ends a
+    fresh request early, which its sender hears as unconfirmed."""
+    stamp = path.name.split("_", 1)[0]
+    if not (stamp.isascii() and stamp.isdigit() and len(stamp) < 30):
+        return True
+    return abs(time.time_ns() - int(stamp)) > LONGEST_WAIT * 1_000_000_000
+
+
+def _writer_gone(state: Dict[str, Any]) -> bool:
+    """Whether the process that wrote this state ended without its last word: VAF's tray ends
+    the process at once when it quits. Only known on the machine that wrote it, and only for a
+    state that names its process (an older bridge's does not)."""
+    pid = state.get("pid")
+    if state.get("host") != platform.node() or not isinstance(pid, int) or isinstance(pid, bool):
+        return False
+    import psutil
+    return not psutil.pid_exists(pid)
+
+
 def read_bridge_state() -> Dict[str, Any]:
     """The running bridge's state as processes without it see it. `reply_rule` is True only
-    for JSON true under `STATE_REPLY_RULE`, so a malformed value counts as an older bridge."""
+    for JSON true under `STATE_REPLY_RULE`, so a malformed value counts as an older bridge.
+    A state whose process has ended (`_writer_gone`) is not running."""
     from vaf.core.secure_store import read_past_a_writer
     try:
         path = ipc_state_path()
@@ -199,7 +295,7 @@ def read_bridge_state() -> Dict[str, Any]:
         if not isinstance(usernames, list):
             usernames = []
         return {
-            "running": bool(data.get("running")),
+            "running": bool(data.get("running")) and not _writer_gone(data),
             "usernames": [str(u).strip() for u in usernames if str(u).strip()],
             "updated_at": float(data.get("updated_at") or 0.0),
             "reply_rule": data.get(STATE_REPLY_RULE) is True,
@@ -264,7 +360,8 @@ def send_with_confirmation(
     user_scope_id: Optional[str] = None,
 ) -> str:
     """
-    Send a WhatsApp message (text, voice, or document) and wait for delivery confirmation from the Node bridge.
+    Send a WhatsApp message (text, voice, or document) and wait for delivery confirmation from the Node bridge,
+    for `timeout` seconds and never longer than LONGEST_WAIT.
     Returns a success message or an error string for the agent to report.
     When allow_contact_send is True, the recipient may be any phone/JID (e.g. a contact); otherwise only
     a chat the reply rule allows (REPLY_NOT_ALLOWED).
@@ -290,7 +387,8 @@ def send_with_confirmation(
     user_scope_id, username = ident
     # Voice/document need more time (TTS synthesis, file upload)
     if voice_path or document_path:
-        timeout = max(timeout, 45.0)
+        timeout = LONGEST_WAIT
+    timeout = min(timeout, LONGEST_WAIT)   # an older request is not sent (`request_expired`)
     send = partial(_send_on_a_lane, username, chat_jid, text, voice_path=voice_path,
                    timeout=timeout, allow_contact_send=allow_contact_send, origin=origin,
                    user_scope_id=user_scope_id)
@@ -375,12 +473,15 @@ def _send_on_a_lane(username: str, chat_jid: str, text: str, *, voice_path: Opti
         )
     except Exception as e:
         return failure_text(f"Failed to enqueue the message: {describe_error(e)}")
-    return wait_for_external_send_result(
+    result = wait_for_external_send_result(
         response_path,
         timeout=timeout,
         voice_path=voice_path,
         document_path=document_path,
     )
+    if result == SEND_UNCONFIRMED and withdraw_request(request_path):
+        return failure_text(NOT_TAKEN)
+    return result
 
 WHATSAPP_CHUNK_LIMIT = 4000
 #: The most characters WhatsApp shows under a file.

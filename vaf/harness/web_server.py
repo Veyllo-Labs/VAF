@@ -3933,6 +3933,8 @@ def _advisory_note(verdict) -> str:
 
 _WORKSPACE_IS_A_LINK = ("This folder, or one above it, is a link. Replace the link with an "
                         "ordinary folder.")
+_FILE_IS_A_LINK = ("This file is a link to a file in another folder. Open that file and save it "
+                   "there.")
 
 
 def _written_where_it_lies(named, real) -> None:
@@ -5048,7 +5050,9 @@ def _place_of_a_save(spelled: str, target: Path) -> Path:
         named = os.path.abspath(os.path.expanduser(spelled))
         if (path_in_folder(named, Platform.documents_dir() / "VAF_Projects")
                 and place_for_write(named)[0] != folder):
-            raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
+            # The folder is right, so it is the name that leads to another one.
+            raise HTTPException(status_code=409, detail=(
+                _FILE_IS_A_LINK if os.path.islink(named) else _WORKSPACE_IS_A_LINK))
     except WriteRefused:
         raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
     except OSError as e:
@@ -5519,6 +5523,16 @@ def _strip_html_to_text(html_fragment: str) -> str:
     return " ".join(t.split()).strip()
 
 
+def _revision_of_judged(path) -> Optional[str]:
+    """`file_revision.revision_of` of the path a save was decided on, or the 409 for a folder
+    that was replaced meanwhile."""
+    from vaf.core.file_revision import revision_of
+    try:
+        return revision_of(path)
+    except PathEscape:
+        raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
+
+
 def _save_editor_file(target, data: bytes, base_revision: Optional[str], request: Request, *,
                       office: bool, as_copy: bool = False, lossy: Optional[bool] = None) -> dict:
     """The one way an editor save reaches the disk.
@@ -5534,8 +5548,7 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
     - ``lossy``, when given, is that decision as the caller measured it (the grid editor's
       save: `WorkbookEdit.lost` of the save itself), and the loss report is not asked.
     """
-    from vaf.core.file_revision import (RevisionConflict, edit_copy_path, revision_of,
-                                        write_if_revision)
+    from vaf.core.file_revision import RevisionConflict, edit_copy_path, write_if_revision
     dest, base, redirected = target, base_revision, False
     if lossy is None:
         try:
@@ -5550,12 +5563,13 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
         dest = _allowed_file_path(str(dest), request, mode="write", must_exist=False)
         if dest.exists():
             raise HTTPException(status_code=409, detail={
-                "code": "copy_exists", "path": str(dest), "current_revision": revision_of(dest),
+                "code": "copy_exists", "path": str(dest),
+                "current_revision": _revision_of_judged(dest),
                 "message": "An edited copy of this file already exists; open it instead."})
-        if lossy and not as_copy and (base_revision or None) != revision_of(target):
+        if lossy and not as_copy and (base_revision or None) != _revision_of_judged(target):
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "path": str(target),
-                "current_revision": revision_of(target),
+                "current_revision": _revision_of_judged(target),
                 "message": "The file changed on disk since it was opened."})
     try:
         revision = write_if_revision(dest, data, base)
@@ -5781,7 +5795,7 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
     """The body of `save_file_as_xlsx`, blocking: call it in a worker thread."""
     from pydantic import ValidationError
 
-    from vaf.core.file_revision import revision_of, workspace_copy_path
+    from vaf.core.file_revision import workspace_copy_path
     from vaf.core.session import (chat_attachment_workspace, is_chat_attachment,
                                   session_access_allowed)
     from vaf import edit_workbook
@@ -5821,7 +5835,7 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
         if dest.exists():
             raise HTTPException(status_code=409, detail={
                 "code": "copy_exists", "path": str(dest),
-                "current_revision": revision_of(dest),
+                "current_revision": _revision_of_judged(dest),
                 "message": "An edited copy of this file already exists; open it instead."})
     # The edits were made against `base`: no worker runs for a file changed since, an
     # attachment included (its copy would carry cells typed against another version). The file

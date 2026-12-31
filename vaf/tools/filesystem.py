@@ -1606,6 +1606,7 @@ class WriteFileTool(BaseTool):
                 "VAF", ".vaf", ".config", ".local", ".cache", ".ssh",
             }
             _out = _Plat.get_vaf_output_dir()
+            _asked = res
             if _first and _first not in _known_home_dirs and not (_home / _first).exists():
                 # New home-level target. An unrecognized multi-segment home dir is always
                 # rerouted; an explicit single new file (e.g. "create ~/todo.txt") is the
@@ -1617,6 +1618,15 @@ class WriteFileTool(BaseTool):
                 # - reroute so it lands in a servable root.
                 # An explicit ~/x or /home/x overwrite happens in place.
                 res = str(_out / _rel)
+            if res != _asked:
+                # The place that was asked for decides first: behind a link where an ordinary
+                # folder has to be, the file is refused and not put somewhere else.
+                try:
+                    place_for_write(_asked)
+                except WriteRefused as e:
+                    return f"❌ Not saved: {e}."
+                except OSError:
+                    pass
         except ValueError:
             pass  # not under home - keep the resolved path
         except Exception as _guard_err:
@@ -1651,7 +1661,7 @@ class WriteFileTool(BaseTool):
                     "while the file was being saved. Check the folder with list_files, then save "
                     "again.")
         except PathEscape as e:
-            return f"❌ Not saved: {res}: {e}. Name a file in an ordinary folder."
+            return f"❌ Not saved: {res}: {e}. Choose an ordinary folder and file name."
         except PermissionError as e:
             error_msg = str(e).lower()
             if 'denied' in error_msg or 'permission' in error_msg:

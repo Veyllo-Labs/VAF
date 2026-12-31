@@ -985,12 +985,16 @@ def open_folder(path, *, dir_fd: Optional[int] = None, expect_folder=None,
 
 
 def _entry_name(part) -> str:
-    """``part`` when it names one entry of a folder. Joined or opened as they are, ".." and a
-    rooted name would leave the folder. Not `safe_entry_name`, which also refuses hidden names
-    and control characters: a project's own folders may have both."""
+    """``part`` when it names one entry of a folder on this system. Joined or opened as they are,
+    ".." and a rooted name would leave the folder. Not `safe_entry_name`, which also refuses
+    hidden names and control characters: a project's own folders may have both. A drive or a
+    backslash leads elsewhere on Windows alone; on the other systems ``A: Plan`` and ``a\\b`` are
+    names like any other."""
+    from vaf.core.secure_store import _on_windows
     name = os.fspath(part)
-    if name in ("", ".", "..") or "/" in name or "\\" in name or is_rooted(name):
-        raise PathEscape("a folder is named by one entry name per level")
+    if name in ("", ".", "..") or "/" in name or (
+            _on_windows() and ("\\" in name or is_rooted(name))):
+        raise PathEscape(f"{name!r} is not a name one file or folder can have here")
     return name
 
 
@@ -1066,6 +1070,47 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
         raise first
 
 
+def _from_nearest(folder: str, ask):
+    """``ask(there, missing)``: ``there`` the nearest folder above or at ``folder`` (absolute) that
+    exists, ``missing`` the names of the levels below it.
+
+    The depth of a path is the caller's to choose, and what is asked costs time that grows with
+    it. So the place is found with plain system calls, a dozen for the deepest path, and asked
+    about once. A link that leads nowhere exists as an entry and is asked about too; when it, or a
+    folder that is gone by now, answers ``FileNotFoundError``, the search goes on above it, twice
+    at most."""
+    below: list = []
+    for left in (2, 1, 0):
+        parts = Path(folder).parts
+
+        def gone(count: int) -> bool:
+            try:
+                os.lstat(os.path.join(*parts[:count]))
+            except (FileNotFoundError, NotADirectoryError):
+                return True
+            except OSError:             # no permission, too long: whoever asks finds out
+                pass
+            return False
+        there, first_gone = len(parts), len(parts) + 1
+        if gone(there):
+            there, first_gone = 1, there
+        while first_gone - there > 1:
+            middle = (there + first_gone) // 2
+            if gone(middle):
+                first_gone = middle
+            else:
+                there = middle
+        nearest = os.path.join(*parts[:there])
+        missing = [*parts[there:], *below]
+        try:
+            return ask(nearest, missing)
+        except FileNotFoundError:
+            folder, last = os.path.split(nearest)
+            if not left or not last:
+                raise
+            below = [last, *missing]
+
+
 def place_for_write(path) -> Tuple[str, str]:
     """Where the file ``path`` is written: ``(folder, name)``, ``folder`` a REAL path (no links
     on the way, spelled as the disk spells it), without making anything. Folders that do not
@@ -1088,35 +1133,18 @@ def place_for_write(path) -> Tuple[str, str]:
     here, name = os.path.split(raw)
     if "\0" in raw or not name:
         raise WriteRefused("refusing to write a path that names no file")
-    missing: list = []
-    while True:
-        try:
-            real = own_folder_for_write(here) or real_folder(here)
-            return os.path.join(real, *reversed(missing)), name
-        except PathEscape as e:
-            raise WriteRefused(f"refusing to write {raw}: {e}") from None
-        except FileNotFoundError:
-            above, last = os.path.split(here)
-            if above == here:
-                raise
-            missing.append(last)
-            here = above
+    try:
+        return _from_nearest(here, lambda there, missing: os.path.join(
+            own_folder_for_write(there) or real_folder(there), *missing)), name
+    except PathEscape as e:
+        raise WriteRefused(f"refusing to write {raw}: {e}") from None
 
 
 def _make_folder(folder: str) -> None:
     """Make the missing levels of ``folder`` (a REAL path) with `folder_below`, starting at the
     nearest one that exists, so nothing is made behind a link."""
-    here, missing = os.path.abspath(folder), []
-    while True:
-        try:
-            folder_below(here, missing[::-1], create=True)
-            return
-        except FileNotFoundError:
-            above, last = os.path.split(here)
-            if above == here:
-                raise
-            missing.append(last)
-            here = above
+    _from_nearest(os.path.abspath(folder),
+                  lambda there, missing: folder_below(there, missing, create=True))
 
 
 def replace_below(folder, name, data: bytes, *, create: bool = False,
@@ -1153,11 +1181,7 @@ def replace_below(folder, name, data: bytes, *, create: bool = False,
     import secrets
     import stat as _stat
     from vaf.core.secure_store import _on_windows, _retry_sharing_violation
-    entry = os.fspath(name)
-    if _on_windows():
-        _entry_name(entry)
-    elif entry in ("", ".", "..") or "/" in entry:
-        raise PathEscape("a file is named by one entry name")
+    entry = _entry_name(name)
     target = os.path.join(os.path.abspath(os.fspath(folder)), entry)
     what = "" if judged else _protected(target)
     if what:

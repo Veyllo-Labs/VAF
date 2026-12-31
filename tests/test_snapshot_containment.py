@@ -196,8 +196,11 @@ def test_folder_below_refuses_a_link_at_every_level(lab, branch):
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\\b", "/tmp", "C:", "C:x", "a/../.."])
-def test_folder_below_takes_one_entry_name_per_level(lab, branch, name):
-    """MUTATION: drop the name check - red (".." and a rooted name leave the folder)."""
+def test_folder_below_takes_one_entry_name_per_level(lab, branch, monkeypatch, name):
+    """By the rules of the system it runs on: a drive or a backslash is part of a name elsewhere.
+    MUTATION: drop the name check - red (".." and a rooted name leave the folder)."""
+    if "\\" in name or ":" in name:
+        monkeypatch.setattr("vaf.core.secure_store._on_windows", lambda: True)
     with pytest.raises(PathEscape):
         folder_below(str(lab.project), (name,), create=True)
     assert _tree(lab.project) == {}

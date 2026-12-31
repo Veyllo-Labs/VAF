@@ -263,6 +263,75 @@ def test_the_manager_fires_the_run_with_what_triggered_it_and_persists_the_curso
     assert manager._fire_room_triggers() == 0
 
 
+def test_a_message_during_the_run_starts_one_run_after_it(world, monkeypatch):
+    """A run takes the task's lock, and a run started beside it is skipped - with the message
+    whose position was already written. MUTATION: drop the lock question."""
+    from vaf.core.lock_manager import LockManager
+    room, _p, _a, guest = _room()
+    store = world / "automations"
+    manager = AutomationManager(storage_dir=str(store))
+    manager.create(_task())
+    running, started, logged = set(), [], []
+    monkeypatch.setattr(LockManager, "is_locked", lambda lock_id: lock_id in running)
+    monkeypatch.setattr(manager, "_log_scheduler_event", logged.append)
+    manager._run_scheduled_task = lambda task, *, trigger=None: started.append(
+        [f["text"] for f in trigger["frames"]])
+    manager._fire_room_triggers()                    # arming
+    room.say(guest, "deploy one")
+    assert manager._fire_room_triggers() == 1
+    before = (store / SCOPE / "t1.json").read_bytes()
+
+    running.add("automation_t1")
+    room.say(guest, "deploy two")
+    assert manager._fire_room_triggers() == 0
+    room.say(guest, "deploy three")
+    assert manager._fire_room_triggers() == 0
+    assert (store / SCOPE / "t1.json").read_bytes() == before, "the position was written"
+    assert len([line for line in logged if "still running" in line]) == 1
+
+    running.clear()
+    assert manager._fire_room_triggers() == 1
+    assert manager._fire_room_triggers() == 0
+    assert len(started) == 2
+    assert [any(word in text for text in started[1]) for word in ("one", "two", "three")] == [
+        False, True, True]
+
+
+def test_a_room_that_cannot_be_read_costs_nobody_a_message(world, monkeypatch):
+    """MUTATIONS: move the cursor before the match; let one room's error end the tick."""
+    import vaf.core.automation_triggers as triggers
+    rooms = {name: _room(name) for name in ("room-1", "room-2", "room-3")}
+    tasks = [_task(id=f"t{n}", trigger={"kind": "room_message", "room_id": f"room-{n}"})
+             for n in (1, 2, 3)]
+    watch = RoomTriggerWatch()
+    watch.tick(tasks)
+    said = {name: room.say(guest, "hello").id for name, (room, _p, _a, guest) in rooms.items()}
+
+    logged = []
+    monkeypatch.setattr(triggers, "append_domain_log", lambda domain, line: logged.append(line))
+    store_class = type(rooms["room-2"][0].store)
+    real_read, real_match = store_class.read_since, triggers.matching_frames
+
+    def unreadable(self, *a, **k):
+        if "room-2" in str(vars(self)):
+            raise OSError("the file is busy")
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(store_class, "read_since", unreadable)
+    assert [hit.task.id for hit in watch.tick(tasks)] == ["t1", "t3"]
+    assert watch.tick(tasks) == []
+    monkeypatch.setattr(store_class, "read_since", real_read)
+
+    def broken(*a, **k):
+        raise ValueError("bad frame")
+    monkeypatch.setattr(triggers, "matching_frames", broken)
+    assert watch.tick(tasks) == []
+    monkeypatch.setattr(triggers, "matching_frames", real_match)
+    [hit] = watch.tick(tasks)
+    assert hit.task.id == "t2" and [f.id for f in hit.frames] == [said["room-2"]]
+    assert len(logged) == 2 and "t2" in logged[0], "an error that lasts is logged once"
+
+
 def test_the_prompt_and_the_workflow_lane_are_told_why_they_run():
     """MUTATION: append nothing. The two forms of the same context."""
     class F:

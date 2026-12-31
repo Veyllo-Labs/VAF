@@ -1804,9 +1804,11 @@ class AutomationManager:
         (`_cursor_patch`), which is also where the hit is judged against the task as it
         is now: a task gone or created anew under the id, no longer an event task, or
         already read this far (another process) gets nothing written and no run; a task
-        switched off gets its cursor written and no run. A task whose rule changed on disk
-        is rewound (below) instead of dropped: the scheduler's copy was older, and the
-        frames the watch read past may match the rule on disk. The run gets the
+        switched off gets its cursor written and no run. A task whose run is still going is
+        rewound before anything is written: what is said meanwhile starts one run after it.
+        A task whose rule changed on disk is rewound (below) instead of dropped: the
+        scheduler's copy was older, and the frames the watch read past may match the rule on
+        disk. The run gets the
         task as it is on disk, never the scheduler's older copy, and only the frames past
         the cursor the record carried.
 
@@ -1819,13 +1821,21 @@ class AutomationManager:
         hit's run is started on its own: one that fails to start does not touch the others.
         """
         from vaf.core.automation_triggers import RoomTriggerWatch, trigger_context
+        from vaf.core.lock_manager import LockManager
 
         watch = getattr(self, "_trigger_watch", None)
         if watch is None:
             watch = self._trigger_watch = RoomTriggerWatch()
 
-        def rewind(hit, why: str) -> None:
-            self._log_scheduler_event(f"TRIGGER_REWOUND task_id={hit.task.id} reason={why!r}")
+        # The tasks whose run is awaited: that rewind repeats every tick and is logged once.
+        waiting = getattr(self, "_trigger_waiting", None)
+        if waiting is None:
+            waiting = self._trigger_waiting = set()
+
+        def rewind(hit, why: str, *, log: bool = True) -> None:
+            if log:
+                self._log_scheduler_event(
+                    f"TRIGGER_REWOUND task_id={hit.task.id} reason={why!r}")
             back = getattr(watch, "rewind", None)
             if back is not None:
                 back(hit.task.id, getattr(hit, "since", None))
@@ -1834,6 +1844,11 @@ class AutomationManager:
         fired = 0
         for hit in watch.tick(self.list(enabled_only=True)):
             task = hit.task
+            if LockManager.is_locked(f"automation_{task.id}"):
+                rewind(hit, "still running", log=task.id not in waiting)
+                waiting.add(task.id)
+                continue
+            waiting.discard(task.id)
             directory = str(self._path_for_task(task).parent)
             if directory in busy:
                 rewind(hit, "store busy")

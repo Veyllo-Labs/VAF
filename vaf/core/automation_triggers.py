@@ -43,6 +43,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
+from vaf.core.log_helper import append_domain_log
+
 # The frequency value of a triggered automation. A string here rather than the enum,
 # because the enum lives in automation.py and this module must not import it at load.
 ON_EVENT = "on_event"
@@ -176,6 +178,8 @@ class RoomTriggerWatch:
         self._base = base
         # task id -> (room id, incarnation, cursor)
         self._cursors: Dict[str, Tuple[str, Any, int]] = {}
+        # task id -> why its room could not be read, so a lasting error is logged once
+        self._errors: Dict[str, str] = {}
 
     def rewind(self, task_id: str, cursor: Optional[int] = None) -> None:
         """Move one task's cursor back, so the next tick reads from there again: to
@@ -195,53 +199,72 @@ class RoomTriggerWatch:
             self._cursors[task_id] = (held[0], held[1], int(cursor))
 
     def tick(self, tasks: Iterable[Any]) -> List[TriggerHit]:
-        from vaf.core.a2a.room import Room, derive_peer_id, participant_key
-
+        """The tasks that are due, each asked on its own: a room that cannot be read costs
+        neither the other tasks their hits nor its own frames, which the next tick reads
+        again."""
         hits: List[TriggerHit] = []
         for task in tasks:
             if str(getattr(task, "frequency", "") or "") != ON_EVENT:
                 continue
-            read = read_trigger(getattr(task, "trigger", None))
-            if read is None:
-                continue
-            scope = str(getattr(task, "user_scope_id", "") or "")
-            if not scope:
-                # A root task has no account, so it has no lane in any room and the
-                # loop guard could not name the agent to exclude. Never due.
-                continue
             try:
-                room = Room.open(read["room_id"], base=self._base)
-            except Exception:
+                hit = self._hit(task)
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"
+                if self._errors.get(task.id) != why:
+                    self._errors[task.id] = why
+                    append_domain_log(
+                        "backend", f"[AUTOMATION] room trigger of {task.id} not read: {why}")
                 continue
-            if room.closed:
-                continue
-            keys = {lane: participant_key(lane, scope) for lane in ("cli", "agent")}
-            if not any(room.identity_for(key) is not None for key in keys.values()):
-                continue
-            bound = (read["room_id"], getattr(task, "incarnation", None))
-            held = self._cursors.get(task.id)
-            cursor = held[2] if held is not None and held[:2] == bound else None
-            if cursor is None:
-                # First sight in this process: the persisted position after a fire, or
-                # the room as it stands now. Never zero. Remembered at once, hit or
-                # not: recomputing "now" on every quiet tick would walk the cursor
-                # past everything that arrives and the trigger would never fire.
-                cursor = int(read.get("cursor") or 0) or room.store.highest_lamport()
-                self._cursors[task.id] = bound + (cursor,)
-            frames = room.store.read_since(cursor)
-            if not frames:
-                continue
-            newest = int(frames[-1].lamport)
-            self._cursors[task.id] = bound + (newest,)
-            own_agent = derive_peer_id(keys["agent"], room.room_id)
-            matched = matching_frames(read, frames, exclude_senders={own_agent})
-            if matched:
-                try:
-                    labels = room.labels()
-                except Exception:
-                    labels = {}
-                hits.append(TriggerHit(task, matched, newest, labels, cursor))
+            self._errors.pop(task.id, None)
+            if hit is not None:
+                hits.append(hit)
         return hits
+
+    def _hit(self, task: Any) -> Optional[TriggerHit]:
+        from vaf.core.a2a.room import Room, derive_peer_id, participant_key
+
+        read = read_trigger(getattr(task, "trigger", None))
+        if read is None:
+            return None
+        scope = str(getattr(task, "user_scope_id", "") or "")
+        if not scope:
+            # A root task has no account, so it has no lane in any room and the
+            # loop guard could not name the agent to exclude. Never due.
+            return None
+        try:
+            room = Room.open(read["room_id"], base=self._base)
+        except Exception:
+            return None
+        if room.closed:
+            return None
+        keys = {lane: participant_key(lane, scope) for lane in ("cli", "agent")}
+        if not any(room.identity_for(key) is not None for key in keys.values()):
+            return None
+        bound = (read["room_id"], getattr(task, "incarnation", None))
+        held = self._cursors.get(task.id)
+        cursor = held[2] if held is not None and held[:2] == bound else None
+        if cursor is None:
+            # First sight in this process: the persisted position after a fire, or
+            # the room as it stands now. Never zero. Remembered at once, hit or
+            # not: recomputing "now" on every quiet tick would walk the cursor
+            # past everything that arrives and the trigger would never fire.
+            cursor = int(read.get("cursor") or 0) or room.store.highest_lamport()
+            self._cursors[task.id] = bound + (cursor,)
+        frames = room.store.read_since(cursor)
+        if not frames:
+            return None
+        newest = int(frames[-1].lamport)
+        own_agent = derive_peer_id(keys["agent"], room.room_id)
+        matched = matching_frames(read, frames, exclude_senders={own_agent})
+        # Moved only now: a match that raised is asked again at the next tick.
+        self._cursors[task.id] = bound + (newest,)
+        if not matched:
+            return None
+        try:
+            labels = room.labels()
+        except Exception:
+            labels = {}
+        return TriggerHit(task, matched, newest, labels, cursor)
 
 
 def trigger_context(trigger: Any, frames: Iterable[Any],

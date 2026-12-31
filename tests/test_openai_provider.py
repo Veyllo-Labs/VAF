@@ -262,3 +262,24 @@ def test_coder_request_body_uses_the_shared_request_shape():
         "the coder must not hardcode max_tokens/temperature: both are a 400 on "
         "the gpt-5 family"
     )
+
+
+# ── What belongs to another provider stays home ───────────────────────────────
+
+def test_no_private_key_leaves_and_the_history_keeps_it():
+    """MUTATION: send `messages` as they are, or strip them in place."""
+    import copy
+    history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "_anthropic_blocks": [{"type": "thinking"}],
+         "tool_calls": [{"id": "c1", "type": "function", "_google": {"thought_signature": "c2ln"},
+                         "function": {"name": "t", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "name": "t", "content": "ok"}]
+    before = copy.deepcopy(history)
+    p = _provider()
+    list(p.chat_completion(history, 0.7, 100, True, "gpt-5.6-terra", None))
+    sent = p.client.chat.completions.kwargs["messages"]
+    assert sent[1] == {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]}
+    assert sent[0] == history[0] and sent[2] == history[2]
+    assert history == before

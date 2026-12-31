@@ -72,7 +72,8 @@ def _sanitize_history(history: Optional[List[dict]]) -> List[dict]:
     Data minimization: multimodal content keeps only its text parts (never base64 image payloads),
     and content is capped at _MAX_MSG_CONTENT chars."""
     out: List[dict] = []
-    for msg in (history or []):
+    from vaf.core.tool_call_recovery import without_private_keys
+    for msg in without_private_keys(history or []):
         if not isinstance(msg, dict):
             continue
         clean: Dict[str, Any] = {}

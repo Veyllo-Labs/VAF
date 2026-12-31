@@ -2072,7 +2072,9 @@ class SessionManager:
         return count
     
     def export(self, session: Session = None, format: str = "markdown") -> str:
-        """Export a session to a formatted string."""
+        """Export a session to a formatted string, without the keys only a provider reads
+        (`without_private_keys`)."""
+        from vaf.core.tool_call_recovery import without_private_keys
         session = session or self._current
         if not session:
             raise ValueError("No session to export")
@@ -2080,12 +2082,15 @@ class SessionManager:
         if format == "markdown":
             return self._export_markdown(session)
         elif format == "json":
-            return json.dumps(session.to_dict(), indent=2, ensure_ascii=False)
+            data = session.to_dict()
+            data["messages"] = without_private_keys(data["messages"])
+            return json.dumps(data, indent=2, ensure_ascii=False)
         else:
             raise ValueError(f"Unknown format: {format}")
     
     def _export_markdown(self, session: Session) -> str:
         """Export session as Markdown."""
+        from vaf.core.tool_call_recovery import without_private_keys
         lines = []
         lines.append(f"# {session.name}")
         lines.append("")
@@ -2110,7 +2115,7 @@ class SessionManager:
             if msg.tool_calls:
                 lines.append("**Tool Calls:**")
                 lines.append("```json")
-                lines.append(json.dumps(msg.tool_calls, indent=2))
+                lines.append(json.dumps(without_private_keys(msg.tool_calls), indent=2))
                 lines.append("```")
                 lines.append("")
         

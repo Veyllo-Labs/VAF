@@ -7647,6 +7647,13 @@ Task {task_idx + 1}: {current_task}
                                 
                                 tc = collected_tool_calls[idx]
                                 
+                                # A key this loop has no use for belongs to the provider and goes
+                                # back with the call as it came: Google puts the thought
+                                # signature of a Gemini call beside the OpenAI fields, and
+                                # refuses the next request without it (from Gemini 3 on).
+                                for _key, _value in tc_delta.items():
+                                    if _key not in ('index', 'id', 'type', 'function') and _value is not None:
+                                        tc[_key] = _value
                                 if 'id' in tc_delta:
                                     tc['id'] = tc_delta['id']
                                 if 'function' in tc_delta:

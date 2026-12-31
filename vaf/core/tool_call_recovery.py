@@ -400,6 +400,31 @@ def _wire_json_span(content: str):
     return None
 
 
+def without_private_keys(messages: list) -> list:
+    """The messages without the keys only VAF and one provider understand.
+
+    A key that starts with ``_`` on a message (``_anthropic_blocks``) or on one of its
+    tool calls (``_google``, Google's id and thought signature) goes back to the provider
+    it came from and to nobody else: another provider may refuse an unknown field, and a
+    person reading an export has no use for it. Everything that sends the history to
+    another provider, or writes it out for a person, passes it through here first.
+
+    The messages given are never changed: one that carries such a key is copied, every
+    other one is returned as it is.
+    """
+    out = []
+    for msg in messages or []:
+        if isinstance(msg, dict):
+            if any(str(k).startswith("_") for k in msg):
+                msg = {k: v for k, v in msg.items() if not str(k).startswith("_")}
+            calls = msg.get("tool_calls")
+            if isinstance(calls, list) and any(
+                    str(k).startswith("_") for c in calls if isinstance(c, dict) for k in c):
+                msg = {**msg, "tool_calls": without_private_keys(calls)}
+        out.append(msg)
+    return out
+
+
 def extract_wire_json_tool_calls(content: str, valid_names=None):
     """Recover tool calls a model leaked as a BARE OpenAI-wire JSON object in
     its text: ``{"tool_calls": [{"id": ..., "function": {"name", "arguments"},

@@ -20,6 +20,7 @@ from vaf.core.cost import blank_request_usage, cache_usage, cache_usage_from_ope
 from vaf.core.local_engine import reasoning_text
 from vaf.core.provider_registry import is_local_model_id, model_fits_provider, note_foreign_model
 from vaf.core.narration import Narration as UI
+from vaf.core.tool_call_recovery import without_private_keys
 
 # Configure logging
 logger = logging.getLogger("vaf.api_backend")
@@ -678,7 +679,9 @@ class OpenAIProvider(BaseAIProvider):
             max_tokens = self._capped_output(max_tokens)
             kwargs = {
                 "model": model,
-                "messages": messages,
+                # Without what belongs to another provider: the raw Anthropic blocks, and
+                # Google's signature on a call the chat made before a provider switch.
+                "messages": without_private_keys(messages),
                 "stream": stream,
             }
             kwargs.update(openai_request_params(
@@ -1123,6 +1126,19 @@ class AnthropicProvider(BaseAIProvider):
 class GoogleProvider(BaseAIProvider):
     """Provider for Google Gemini models (native google-genai SDK)."""
 
+    # A tool turn has to come back the way Google sent it: every function call with the
+    # thought signature it arrived with (from Gemini 3 on a missing one is a 400), its id,
+    # and all results of one answer together. The signature travels with the call as
+    # `_google` = {"id", "thought_signature" (base64)}, in the history and the stored chat.
+    #
+    # Named boundary: a signature on a TEXT part (an answer without a call) is not kept.
+    # Google recommends returning it and validates function calls only.
+
+    # Google's own stand-in for a call that has no signature: one another provider made,
+    # one recovered from text, one stored before VAF kept signatures. It is what the field
+    # has to read on the wire, where the SDK writes the bytes as URL-safe base64.
+    _NO_SIGNATURE = "skip_thought_signature_validator"
+
     # Models with built-in thinking (surfaced as thought parts). Gemini 2.0 and
     # earlier have no thinking.
     _THINKING_MODELS = ("gemini-2.5", "gemini-3")
@@ -1143,26 +1159,53 @@ class GoogleProvider(BaseAIProvider):
         return any(p in m for p in cls._THINKING_MODELS)
 
     @staticmethod
-    def _build_contents(messages, types, b64):
+    def _needs_signature(model: str) -> bool:
+        """True when Google refuses a function call without a thought signature: Gemini 3
+        and newer. A Gemini id without a version (gemini-helium) is newer than 3."""
+        m = re.search(r"(?:^|/)gemini-(\d{0,4})", str(model or "").strip().lower())
+        return bool(m) and (not m.group(1) or int(m.group(1)) >= 3)
+
+    @classmethod
+    def _build_contents(cls, messages, types, b64, model=""):
         """Convert VAF's OpenAI-format history (system already stripped) to Gemini
         `Content` objects, including the tool roundtrip:
-        - assistant + tool_calls -> role 'model' with function_call parts (+ text)
-        - role:'tool'            -> role 'user' with a function_response part
+        - assistant + tool_calls -> role 'model' with function_call parts (+ text), each
+          with the id and thought signature it arrived with
+        - role:'tool'            -> function_response parts; consecutive results become ONE
+          'user' content in the order of the calls (Google refuses call, result, call, result)
         - user/assistant text    -> text / image parts
         Empty turns are skipped (Gemini rejects empty parts).
         """
         contents = []
+        open_calls = []     # (tool_call_id, Google's id, name) of the last answer's calls
+        results = []        # (position of its call, part) of the results being collected
+        needs_signature = cls._needs_signature(model)
+
+        def _flush_results():
+            if results:
+                results.sort(key=lambda item: item[0])      # stable: unknown calls stay last
+                contents.append(types.Content(role="user", parts=[part for _, part in results]))
+                results.clear()
+
         for m in messages:
             role = m.get("role")
 
             if role == "tool":
-                name = m.get("name") or "tool"
-                result = str(m.get("content", ""))
-                contents.append(types.Content(
-                    role="user",
-                    parts=[types.Part.from_function_response(name=name, response={"result": result})],
-                ))
+                name = m.get("name") or ""
+                pos = next((i for i, call in enumerate(open_calls)
+                            if call and call[0] == m.get("tool_call_id")), None)
+                google_id = None
+                if pos is not None:
+                    _, google_id, called = open_calls[pos]
+                    name = name or called
+                    open_calls[pos] = None      # answered: a second result with this id is not its
+                part = types.Part.from_function_response(
+                    name=name or "tool", response={"result": str(m.get("content", ""))})
+                if google_id:
+                    part.function_response.id = google_id
+                results.append((len(open_calls) if pos is None else pos, part))
                 continue
+            _flush_results()
 
             if role == "assistant":
                 parts = []
@@ -1173,14 +1216,36 @@ class GoogleProvider(BaseAIProvider):
                     for b in text:
                         if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
                             parts.append(types.Part.from_text(text=b["text"]))
-                for tc in (m.get("tool_calls") or []):
+                if m.get("tool_calls"):
+                    open_calls = []
+                for n, tc in enumerate(m.get("tool_calls") or []):
                     fn = tc.get("function", {}) or {}
                     args = fn.get("arguments", "{}")
                     try:
                         parsed = json.loads(args) if isinstance(args, str) else (args or {})
                     except Exception:
                         parsed = {}
-                    parts.append(types.Part.from_function_call(name=fn.get("name", ""), args=parsed))
+                    if not isinstance(parsed, dict):
+                        parsed = {}     # "[1]" or "7": Google takes an object only
+                    part = types.Part.from_function_call(name=fn.get("name", ""), args=parsed)
+                    own = tc.get("_google")
+                    own = own if isinstance(own, dict) else {}
+                    try:
+                        signature = b64.b64decode(own.get("thought_signature") or "", validate=True)
+                    except (TypeError, ValueError):
+                        signature = b""
+                    # Only the first call of an answer has to carry one; Google sends the
+                    # others without, and they go back without.
+                    if not signature and n == 0 and needs_signature:
+                        signature = b64.urlsafe_b64decode(cls._NO_SIGNATURE)
+                    if signature:
+                        part.thought_signature = signature
+                    google_id = own.get("id")
+                    google_id = google_id if isinstance(google_id, str) else None
+                    if google_id:
+                        part.function_call.id = google_id
+                    open_calls.append((tc.get("id"), google_id, fn.get("name", "")))
+                    parts.append(part)
                 if parts:
                     contents.append(types.Content(role="model", parts=parts))
                 continue
@@ -1202,6 +1267,7 @@ class GoogleProvider(BaseAIProvider):
                 parts.append(types.Part.from_text(text=str(content)))
             if parts:
                 contents.append(types.Content(role="user", parts=parts))
+        _flush_results()
         return contents
 
     @staticmethod
@@ -1236,13 +1302,34 @@ class GoogleProvider(BaseAIProvider):
         self.last_request_usage.update(cache_usage(
             getattr(um, "cached_content_token_count", None), None, in_input=True))
 
-    def _tool_call_payload(self, fc):
-        return json.dumps({"tool_calls": [{
-            "index": 0,
-            "id": getattr(fc, "id", None) or f"call_{fc.name}",
+    @staticmethod
+    def _tool_call_payload(part, index: int, taken: set) -> str:
+        """One function call as the delta frame the agent reads. Google sends each call
+        whole, so `index` (running over the answer) is what keeps two calls apart; `taken`
+        holds the ids of this answer, so two calls of one tool never share one."""
+        import base64
+        fc = part.function_call
+        own = {}
+        google_id = getattr(fc, "id", None)
+        if google_id:
+            own["id"] = google_id
+        signature = getattr(part, "thought_signature", None)
+        if signature:
+            own["thought_signature"] = base64.b64encode(signature).decode("ascii")
+        call_id = google_id
+        if not call_id or call_id in taken:
+            # The prefix says VAF made it up, see Agent's `_synth_tool_call_id`.
+            call_id = f"call_synth_{os.urandom(4).hex()}"
+        taken.add(call_id)
+        call = {
+            "index": index,
+            "id": call_id,
             "type": "function",
             "function": {"name": fc.name, "arguments": json.dumps(dict(fc.args or {}))},
-        }]})
+        }
+        if own:
+            call["_google"] = own
+        return json.dumps({"tool_calls": [call]})
 
     def chat_completion(self, messages, temperature, max_tokens, stream, model, tools, tool_choice=None):
         if not self.client:
@@ -1267,7 +1354,7 @@ class GoogleProvider(BaseAIProvider):
                 rest.append(m)
 
         # 2. Build contents (incl. tool roundtrip).
-        contents = self._build_contents(rest, types, _b64)
+        contents = self._build_contents(rest, types, _b64, model)
 
         # 3. Tools (OpenAI -> Gemini function declarations; raw JSON schema).
         gtools = None
@@ -1315,6 +1402,7 @@ class GoogleProvider(BaseAIProvider):
             thinking_config=thinking_config,
         )
 
+        call_ids: set = set()       # one per function call of this answer, over all chunks
         try:
             if stream:
                 in_think = False
@@ -1333,7 +1421,7 @@ class GoogleProvider(BaseAIProvider):
                             if in_think:
                                 in_think = False
                                 yield "</think>\n\n"
-                            yield self._tool_call_payload(part.function_call)
+                            yield self._tool_call_payload(part, len(call_ids), call_ids)
                         elif getattr(part, "text", None):
                             if in_think:
                                 in_think = False
@@ -1350,7 +1438,7 @@ class GoogleProvider(BaseAIProvider):
                     if getattr(part, "thought", False) and getattr(part, "text", None):
                         yield "<think>" + part.text + "</think>\n\n"
                     elif getattr(part, "function_call", None):
-                        yield self._tool_call_payload(part.function_call)
+                        yield self._tool_call_payload(part, len(call_ids), call_ids)
                     elif getattr(part, "text", None):
                         yield part.text
                 self._record_usage(resp)

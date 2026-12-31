@@ -422,6 +422,18 @@ config flag (`~/.vaf/config.json`):
 | :--- | :--- | :--- |
 | `google_thinking` | `true` | Surface model reasoning on thinking-capable models (Gemini 2.5/3.x), shown wrapped in `<think>…</think>` like DeepSeek. Set `false` to hide it. |
 
+**Tool turns:** from Gemini 3 on Google sends a *thought signature* with a function call and
+refuses the next request when it is missing. VAF keeps the signature and Google's own id beside
+the call, as `_google` in the chat history and the stored session, and sends both back on the
+same call; the results of one answer go back together, in the order of the calls. A call without
+a signature (a chat from before, a call another provider made) carries the stand-in value Google
+documents for that case. `_google` is sent to Google only: it is taken off before a request to
+another provider, and off exports and handoff bundles
+(`tool_call_recovery.without_private_keys`). When a credential is forgotten, the signature of a
+call that carried it is dropped as well. The coder talks to Google's OpenAI-compatible endpoint
+and returns every field of a tool call it does not know unchanged. A signature on a plain text
+answer is not kept: Google recommends returning it and does not check it.
+
 **Note:** Gemini 1.5 and 2.0 models are retired - use the models above.
 
 **Get API Key:** https://makersuite.google.com/app/apikey

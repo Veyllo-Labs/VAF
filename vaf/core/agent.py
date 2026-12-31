@@ -41,6 +41,7 @@ from vaf.core.work_folder import current_work_folder, declared_work_folder
 from vaf.core.completion import (EMPTY_PLACEHOLDER, THINKING_PLACEHOLDER, is_failure_chunk,
                                  open_reasoning_closer, split_think_blocks, strip_think_blocks,
                                  strip_tool_call_tails)
+from vaf.core.tool_call_recovery import without_private_keys
 from vaf.core.subagent_spawn import delegated_task as _delegated_task, spawn_ledger as _spawn_ledger
 from vaf.core.tool_dispatch import (
     ToolCallHooks as _ToolCallHooks,
@@ -1171,6 +1172,36 @@ def _synth_tool_call_id() -> str:
     to plain text by _downgrade_synthetic_tool_exchanges() pre-send.
     """
     return f"call_synth_{os.urandom(4).hex()}"
+
+
+def _collect_tool_calls(calls: dict, frame: list) -> None:
+    """Add one `tool_calls` frame of a provider to `calls` (index -> call), in place: a
+    streamed call arrives in pieces, a whole answer (stream=False) as complete calls, which
+    may carry no index and are then counted by their place in the frame.
+
+    `_google` (the id and thought signature of Google's own call) is the one key kept
+    beside the OpenAI fields: from Gemini 3 on, Google refuses the call on the next request
+    without it. It belongs to the call it came with, so it is never copied to another.
+    """
+    for pos, tc in enumerate(frame):
+        idx = tc.get("index")
+        if idx is None:
+            idx = pos
+        func_data = tc.get("function") or {}
+        call = calls.setdefault(idx, {
+            "index": idx,
+            "id": tc.get("id"),
+            "type": tc.get("type", "function"),
+            "function": {"name": func_data.get("name"), "arguments": ""},
+        })
+        if tc.get("id"):
+            call["id"] = tc["id"]
+        if func_data.get("name"):
+            call["function"]["name"] = func_data["name"]
+        if func_data.get("arguments"):
+            call["function"]["arguments"] += func_data["arguments"]
+        if tc.get("_google"):
+            call["_google"] = tc["_google"]
 
 
 # Matches every id VAF ever minted itself: the current call_synth_ prefix and
@@ -12366,19 +12397,7 @@ class Agent:
                                     
                                     # Handle Tool Calls (Streaming Aggregation)
                                     elif "tool_calls" in data:
-                                        for tc in data["tool_calls"]:
-                                            idx = tc.get("index", 0)
-                                            if idx not in tool_call_accumulator:
-                                                tool_call_accumulator[idx] = {
-                                                    "index": idx,
-                                                    "id": tc.get("id"),
-                                                    "type": tc.get("type", "function"),
-                                                    "function": {"name": tc.get("function", {}).get("name"), "arguments": ""}
-                                                }
-                                            if tc.get("id"): tool_call_accumulator[idx]["id"] = tc.get("id")
-                                            func_data = tc.get("function", {})
-                                            if func_data.get("name"): tool_call_accumulator[idx]["function"]["name"] = func_data.get("name")
-                                            if func_data.get("arguments"): tool_call_accumulator[idx]["function"]["arguments"] += func_data.get("arguments")
+                                        _collect_tool_calls(tool_call_accumulator, data["tool_calls"])
 
                                     elif "tool_use" in data:
                                         # Anthropic format
@@ -12463,7 +12482,23 @@ class Agent:
                                 fallback_chunks = []    # nobody saw it: not said, not a failure
                             _round_failure = next(
                                 (str(c) for c in fallback_chunks if is_failure_chunk(c)), "")
-                            fallback_text = "".join(str(c) for c in fallback_chunks)
+                            # A call is a call here too, not text: as text it was shown to
+                            # the person as JSON, with what only the provider may read.
+                            _said = []
+                            for c in map(str, fallback_chunks):
+                                _calls = None
+                                if c.startswith('{"tool_calls":'):
+                                    try:
+                                        _calls = json.loads(c)["tool_calls"]
+                                    except json.JSONDecodeError:
+                                        pass
+                                if isinstance(_calls, list) and _calls and all(
+                                        isinstance(tc, dict) and isinstance(tc.get("function"), dict)
+                                        for tc in _calls):
+                                    _collect_tool_calls(tool_call_accumulator, _calls)
+                                else:
+                                    _said.append(c)
+                            fallback_text = "".join(_said)
                             if fallback_text:
                                 full_response += fallback_text
                                 full_content += fallback_text
@@ -12667,6 +12702,9 @@ class Agent:
                                 prepared_messages, self._memory_system_block(memory_context)
                             )
                         prepared_messages = self._append_turn_block(prepared_messages)
+                        # The chat may have run on an API provider before: what belongs to
+                        # that provider alone stays out of this request and of the X-ray below.
+                        prepared_messages = without_private_keys(prepared_messages)
                         # Disable tools if requested (forces text response)
                         current_tools = self.TOOLS if not disable_tools else None
                         current_tool_choice = "auto" if not disable_tools else "none"
@@ -13077,7 +13115,7 @@ class Agent:
                     prepared_messages = self._splice_memory_block(
                         prepared_messages, self._memory_system_block(memory_context)
                     )
-                prepared_messages = self._append_turn_block(prepared_messages)
+                prepared_messages = without_private_keys(self._append_turn_block(prepared_messages))
                 _lib_tools = self.TOOLS if not disable_tools else None
                 _lib_tool_choice = "auto" if _lib_tools else "none"
                 _lib_tools, _lib_tool_choice = self._forced_request(_lib_tools, _lib_tool_choice)

@@ -8,6 +8,7 @@ account still stands. On Windows a connect to a closed local port is refused onl
 about two seconds, so a directory that asked the store again on every call made the
 app-link test files take 20 to 150 minutes on the Windows CI. These tests fake the store
 and the clock; they need no database and run the same on every platform."""
+import asyncio
 import contextlib
 
 import pytest
@@ -53,6 +54,7 @@ def store(monkeypatch):
     monkeypatch.setattr(permissions.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(permissions, "_store_url", lambda: _URL)
     monkeypatch.setattr(permissions, "_store_down", OutageMemory(permissions._STORE_DOWN_S))
+    monkeypatch.setattr(permissions, "_standing_cache", {})
     fake.clock = clock
     return fake
 
@@ -90,6 +92,8 @@ class _Row:
     def scalar_one_or_none(self):
         return None
 
+    first = scalar_one_or_none
+
 
 def test_the_permission_row_remembers_the_outage_too(store, monkeypatch):
     """Every tool call reads the account's permission row; an unreachable store still
@@ -104,6 +108,51 @@ def test_the_permission_row_remembers_the_outage_too(store, monkeypatch):
     assert permissions._fetch_permissions_row("ab12cd34-0000-4000-8000-000000000001") \
         is permissions._NO_ACCOUNT
     assert store.calls == 2 and not permissions._store_down.is_down(_URL)
+
+
+def _standings(token="t"):
+    from vaf.auth import sessions
+    sessions.forget_cached_sessions()
+    return (asyncio.run(permissions.account_standing_async("ab12cd34-0000-4000-8000-000000000001"))[0],
+            asyncio.run(sessions.session_standing_async(token)))
+
+
+def test_the_two_questions_about_a_token_ask_a_store_that_is_away_once(store, monkeypatch):
+    """Every request of a device and every socket asks both, and on Windows each refused connect
+    takes seconds. The answer stays "unknown", and no longer than a cached "active" is kept.
+    MUTATION: drop the pause in either question; keep it for `_STORE_DOWN_S`."""
+    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._standing_down.pause_s))
+    for _ in range(3):
+        assert _standings() == ("unknown", "unknown")
+    assert store.calls == 1
+    store.down = False
+    monkeypatch.setattr(_Session, "execute", lambda self, q: _async(_Row()))
+    store.clock["t"] += permissions._TTL_SECONDS + 0.1
+    assert _standings() == ("missing", "ended")
+
+
+@pytest.mark.parametrize("fault", [TimeoutError("slow"), RuntimeError("a broken row")])
+def test_a_store_that_was_reached_is_asked_about_every_token(store, monkeypatch, fault):
+    """MUTATION: remember every error as an outage."""
+    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._TTL_SECONDS))
+    store.down = False
+
+    async def _fault(self, _query):
+        raise fault
+    monkeypatch.setattr(_Session, "execute", _fault)
+    _standings()
+    assert _standings() == ("unknown", "unknown")
+    assert store.calls == 4
+
+
+def test_a_saved_change_of_an_account_ends_the_pause(store, monkeypatch):
+    """The next request must not wait for it. MUTATION: do not forget it in
+    `invalidate_permissions_cache`."""
+    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._TTL_SECONDS))
+    _standings()
+    permissions.invalidate_permissions_cache()
+    _standings()
+    assert store.calls == 2
 
 
 async def _async(value):

@@ -324,6 +324,23 @@ def list_accounts() -> list:
 _standing_cache: dict = {}   # scope -> (monotonic_ts, (standing, role))
 
 
+# The same for the two questions every request and every socket asks (`account_standing_async`,
+# `sessions.session_standing_async`), but no longer than their own answers are kept: their
+# "unknown" lets a token stand, so the pause must not outlast what a cached "active" may.
+_standing_down = OutageMemory(_TTL_SECONDS)
+
+
+def standing_store_is_down() -> bool:
+    return _standing_down.is_down(_store_url())
+
+
+def note_standing_failure(exc: BaseException) -> None:
+    """Only a store that could not be reached. One that was slow, or that answered with an error,
+    is asked again at the next question."""
+    if isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+        _standing_down.failed(_store_url())
+
+
 async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
     """Whether the account behind a token still stands, for the request path (async).
 
@@ -341,6 +358,8 @@ async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
         hit = _standing_cache.get(scope)
         if hit and now - hit[0] < _TTL_SECONDS:
             return hit[1]
+    if standing_store_is_down():
+        return ("unknown", "")
     try:
         from sqlalchemy import select
 
@@ -357,7 +376,8 @@ async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
             answer = ("tampered", "")
         else:
             answer = ("active" if user.is_active else "inactive", str(user.role or "").strip().lower())
-    except Exception:
+    except Exception as exc:
+        note_standing_failure(exc)
         return ("unknown", "")
     with _cache_lock:
         _standing_cache[scope] = (now, answer)
@@ -386,6 +406,7 @@ def invalidate_permissions_cache(user_scope_id: Optional[str] = None) -> None:
     remembered store outage: whoever just saved reached the store, so the next lookup asks
     it at once instead of answering from the outage."""
     _store_down.forget()
+    _standing_down.forget()
     with _cache_lock:
         if user_scope_id is None:
             _cache.clear()

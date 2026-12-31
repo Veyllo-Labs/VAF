@@ -13,7 +13,8 @@ service gives it in the meantime.
 
 Users: the auth store (vaf/auth/permissions.py, the account directory and the permission
 row; the directory also names the account behind a scope for scheduled work, so an
-automation listing and a thinking pass ask it too) and the local API
+automation listing and a thinking pass ask it too; and, with a pause of its own, the two
+questions every token is judged by) and the local API
 (vaf/harness/web_interface.py, the push fallback; the terminal app's heartbeat reports into
 the same instance).
 

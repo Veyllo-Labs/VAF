@@ -243,6 +243,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   archived ones too. When an administrator deletes somebody's chat and keeps a copy, the copy is in
   that person's archive. A chat file copied or renamed by hand is no longer opened under the other
   chat's name.
+- While VAF's database is not running, other devices on your network no longer wait several seconds for
+  every single request on Windows.
 - **The librarian looks where it was asked to with OpenAI, DeepSeek, OpenRouter and Veyllo.** They
   send a tool call in pieces. The librarian ran each piece as a call of its own, so the tool never got
   the file or folder the model had named.

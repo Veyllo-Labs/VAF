@@ -603,6 +603,9 @@ def _no_remembered_outage():
     so a test that expects a dial saw none, and a test that marks the API down hid the next
     test's dials. Only when the module is loaded: importing it here would cost every test.
 
+    The same for the pause of the two questions a token is judged by
+    (`vaf.auth.permissions._standing_down`): a test that puts a store in its place asks it.
+
     Deliberately NOT reset here: the auth store's memory (`vaf.auth.permissions._store_down`).
     It only ever remembers "down", which is the answer the suite's absent store gives anyway,
     and every test that fakes a reachable store calls `invalidate_permissions_cache()`, which
@@ -612,9 +615,11 @@ def _no_remembered_outage():
     import sys as _sys
 
     def _forget():
-        memory = getattr(_sys.modules.get("vaf.harness.web_interface"), "LOCAL_API_DOWN", None)
-        if memory is not None and hasattr(memory, "forget"):
-            memory.forget()
+        for module, name in (("vaf.harness.web_interface", "LOCAL_API_DOWN"),
+                             ("vaf.auth.permissions", "_standing_down")):
+            memory = getattr(_sys.modules.get(module), name, None)
+            if memory is not None and hasattr(memory, "forget"):
+                memory.forget()
 
     _forget()
     yield

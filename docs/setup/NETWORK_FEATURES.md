@@ -318,7 +318,8 @@ Rejections from the layers above are recorded in an always-on security event log
   session and is refused. A valid signature is not enough: every token reader (the HTTP
   middleware, both WebSocket lanes, the A2A room door) also checks that the token's account
   still exists, is active and holds the token's role, and that the token's session has not
-  ended (`token_account_stands`; both cached a few seconds and cleared by whatever ends them),
+  ended (`token_account_stands`; both cached a few seconds and cleared by whatever ends them; a store
+  that refuses the connection keeps the token and is not asked again for as long),
   so a deactivation, a deletion or a demotion ends the token at once instead of at its expiry.
 - **Session lifetimes**: every sign-in after the second factor ends in one place,
   `_complete_sign_in` in `vaf/api/auth_routes.py` (`/verify-2fa` and `/login` for an account

@@ -8,6 +8,8 @@ process-wide instance, the second reads what the next test sees. Nothing is dial
 memories are marked by hand.
 
 - The local API's memory is forgotten: a later test that expects a push to dial gets one.
+- So is the pause of the two questions a token is judged by: a test that puts a store there
+  has it asked.
 - The auth store's memory is kept: forgetting it around every test made every later
   directory lookup dial the closed database port again (266 refused connects to it in the
   whole suite became 1894). A kept "down" changes no answer there, because the suite has
@@ -35,6 +37,17 @@ def test_b_the_next_test_sees_the_local_api_up():
 
     key = _LEFT.pop("api", None) or web_interface.internal_api_base()
     assert not web_interface.LOCAL_API_DOWN.is_down(key)
+
+
+def test_the_pause_of_the_token_questions_is_left_behind():
+    from vaf.auth import permissions
+    permissions._standing_down.failed(_STORE_KEY)
+
+
+def test_the_next_test_asks_the_store_about_a_token():
+    """MUTATION: drop `_standing_down` from the fixture - red."""
+    from vaf.auth import permissions
+    assert not permissions._standing_down.is_down(_STORE_KEY)
 
 
 def test_c_leaves_the_auth_store_marked_down():

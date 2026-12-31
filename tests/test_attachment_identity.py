@@ -97,6 +97,45 @@ def test_removing_one_after_a_reload_keeps_the_others(monkeypatch, tmp_path):
         assert _stored(server) == before[1:]
 
 
+def _page(body, *given):
+    """The page's own list functions (`m`), over what the server answered."""
+    from test_sidebar_documents_web import _js
+    return _js(f"(([{', '.join('abc'[:len(given)])}]) => {body})({json.dumps(given)})")
+
+
+def test_a_workspace_file_opened_again_is_read_again(monkeypatch, tmp_path):
+    """The page's list goes to the server as it is sent. MUTATION: an id made of the path alone,
+    without its random part - red, the chat keeps the text from before."""
+    from test_sidebar_documents_web import _ids
+    first, again = _ids(["/work/plan.txt"] * 2)
+    with _bob(monkeypatch, tmp_path) as (ws, server):
+        _reader(monkeypatch)
+        shown = _set(ws, _upload("plan.txt", "old", id=first))
+        held = _page("m.answeredPanel({ isOpen: true, documents: [a] }, b).documents",
+                     _upload("plan.txt", "old", id=first), shown)
+        assert held[0]["saved"] is True
+        answer = _set(ws, *_page("m.documentsToSend(m.withOpenedFile(a, b))", held,
+                                 _upload("plan.txt", "new", id=again)))
+        stored, = _stored(server)
+    assert stored["content"] == "text of new" and base64.b64decode(answer[0]["data"]) == b"new"
+
+
+def test_attachments_closed_without_a_connection_are_gone_after_it(monkeypatch, tmp_path):
+    """The chat is loaded again first, with the list from before. MUTATIONS: restore over a list
+    emptied here - red; send nothing for an empty one - red."""
+    with _bob(monkeypatch, tmp_path) as (ws, server):
+        _reader(monkeypatch)
+        shown = _set(ws, _upload("a.txt", "one"), _upload("b.txt", "two"))
+        closed = _page("({ ...m.changedPanel(m.answeredPanel({ isOpen: true, documents: [] }, a), [], false),"
+                       " isOpen: false })", shown)
+        back = _page("m.restoredPanel(a, b)", closed, _reopened(ws))
+        assert back == closed and _page("m.mustSend(a, false)", back) is True
+        assert len(_stored(server)) == 2
+        answer = _set(ws, *_page("m.documentsToSend(a.documents)", back))
+        assert _stored(server) == []
+    assert _page("m.answeredPanel(a, b)", back, answer) == {"isOpen": False, "documents": []}
+
+
 def test_a_client_without_ids_names_what_the_chat_has(monkeypatch, tmp_path):
     """Two of one name each stay themselves. MUTATIONS: no lookup by name - red; one stored
     entry for both - red."""

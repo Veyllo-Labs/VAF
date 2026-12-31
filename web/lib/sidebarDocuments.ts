@@ -70,18 +70,33 @@ export function mergeDocuments(
 }
 
 /** What the page keeps of a chat's attachments. `unsent`: the list was changed while no message
- *  could go out, so the chat still has the one before. A removal leaves no other trace: every
- *  document that is left is `saved`. */
-export type DocumentPanel = { isOpen: boolean; documents: DocumentViewerDocument[]; unsent?: boolean };
+ *  could go out, so the chat still has the one before; it holds the ids removed meanwhile. A
+ *  removal leaves no other trace: every document that is left is `saved`. */
+export type DocumentPanel = { isOpen: boolean; documents: DocumentViewerDocument[]; unsent?: string[] };
 
-/** The panel after a `sidebar_documents_set`. */
+/** The panel with another list. `sent`: the server was told it. */
+export function changedPanel(prev: DocumentPanel, documents: DocumentViewerDocument[], sent: boolean): DocumentPanel {
+    const left = new Set(documents.map(doc => doc.id));
+    return {
+        isOpen: prev.isOpen,
+        documents,
+        ...(!sent && { unsent: [...(prev.unsent ?? []), ...prev.documents.map(doc => doc.id).filter(id => !left.has(id))] }),
+    };
+}
+
+/** The panel after a `sidebar_documents_set`. Not every one answers a list of this page: a report
+ *  or the agent adds a document too. One that still has what was removed here is about the list
+ *  before, so that document stays away and the change is still to be sent. */
 export function answeredPanel(
     prev: DocumentPanel, contents: AnsweredDocument[], options: { stored?: boolean } = {},
 ): DocumentPanel {
+    const removed = new Set(prev.unsent);
+    const current = contents.filter(entry => !entry.id || !removed.has(entry.id));
     return {
-        isOpen: contents.length > 0 || prev.isOpen,
-        documents: mergeDocuments(prev.documents, contents, options),
-        unsent: false,
+        isOpen: current.length > 0 || prev.isOpen,
+        documents: mergeDocuments(prev.documents, current, options),
+        // A list that was not stored is answered as well: sent again at once it would fail again.
+        ...(options.stored !== false && current.length < contents.length && { unsent: prev.unsent }),
     };
 }
 

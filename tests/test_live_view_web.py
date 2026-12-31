@@ -2254,8 +2254,8 @@ def test_a_refused_document_list_ends_its_chats_indexing_banner():
     session filter - red; show the toast for another chat - red."""
     src = _page()
     # Only a list that went out sets the banner: nothing would answer the other.
-    attach = _between(src, "const unsent = !sendSidebarDocuments(newList);", "return { ...prev")
-    assert "if (!unsent && currentSessionId) {" in attach
+    attach = _between(src, "const sent = sendSidebarDocuments(newList);", "return { ...changedPanel")
+    assert "if (sent && currentSessionId) {" in attach
     assert "setAttachmentIndexStatus(prev2 => ({ ...prev2, [currentSessionId]: 'indexing' }));" in attach
     denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {",
                       "\n                else if (")

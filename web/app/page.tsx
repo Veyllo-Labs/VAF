@@ -33,7 +33,7 @@ import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineR
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
 import { refusalText as apiRefusalText } from '@/lib/apiRefusal';
 import {
-    answeredPanel, documentsToSend, mustSend, openedFileId, restoredPanel, withOpenedFile,
+    answeredPanel, changedPanel, documentsToSend, mustSend, openedFileId, restoredPanel, withOpenedFile,
     type AnsweredDocument, type DocumentPanel,
 } from '@/lib/sidebarDocuments';
 import { refusalText } from '@/lib/wsRefusal';
@@ -4733,7 +4733,7 @@ function VAFDashboardContent() {
                 // Sync to the backend so the agent sees the opened file's content
                 // (same path as attaching/drag-drop). Without this it only knows
                 // the filename and guesses at the path.
-                return { ...prev, isOpen: true, documents: newList, unsent: !sendSidebarDocuments(newList) };
+                return { ...changedPanel(prev, newList, sendSidebarDocuments(newList)), isOpen: true };
             });
             setShowSubAgentPanel(true);
             closeWorkspaceModal();
@@ -9483,15 +9483,15 @@ function VAFDashboardContent() {
             }));
             setDocumentViewerState(prev => {
                 const newList = [...prev.documents, ...newDocs];
-                const unsent = !sendSidebarDocuments(newList);
-                if (!unsent && currentSessionId) {
+                const sent = sendSidebarDocuments(newList);
+                if (sent && currentSessionId) {
                     // Optimistic: extraction runs BEFORE the server's
                     // attachment_indexing event, and that window was silent -
                     // the user saw nothing between attaching and the banner.
                     // The real events overwrite this the moment they arrive.
                     setAttachmentIndexStatus(prev2 => ({ ...prev2, [currentSessionId]: 'indexing' }));
                 }
-                return { ...prev, documents: newList, isOpen: true, unsent };
+                return { ...changedPanel(prev, newList, sent), isOpen: true };
             });
             setShowSubAgentPanel(true);
         }
@@ -9540,14 +9540,14 @@ function VAFDashboardContent() {
         }));
         setDocumentViewerState(prev => {
             const newList = [...prev.documents, ...newDocs];
-            return { ...prev, documents: newList, unsent: !sendSidebarDocuments(newList) };
+            return changedPanel(prev, newList, sendSidebarDocuments(newList));
         });
     };
 
     const handleDocumentViewerRemove = (id: string) => {
         setDocumentViewerState(prev => {
             const newList = prev.documents.filter(d => d.id !== id);
-            return { ...prev, documents: newList, unsent: !sendSidebarDocuments(newList) };
+            return changedPanel(prev, newList, sendSidebarDocuments(newList));
         });
     };
 
@@ -9555,9 +9555,9 @@ function VAFDashboardContent() {
         // While the LLM is indexing the attached documents, closing would clear them
         // mid-flight; keep the viewer open until indexing finishes or the user hits stop.
         if (isIndexing) return;
-        const unsent = !sendSidebarDocuments([]);
+        const sent = sendSidebarDocuments([]);
         sidebarDocsSyncedForSessionRef.current = null;
-        setDocumentViewerState({ isOpen: false, documents: [], unsent });
+        setDocumentViewerState(prev => ({ ...changedPanel(prev, [], sent), isOpen: false }));
     };
 
     // A list the server does not have: documents added before there was a chat, and a change made

@@ -6,8 +6,11 @@ real code, transpiled with the app's own TypeScript and run in node; skipped wit
 The server's half is in tests/test_attachment_identity.py."""
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from test_live_view_web import _TS, _run, _run_branches
 
@@ -124,9 +127,10 @@ def test_the_page_sends_its_lists_through_the_one_function():
     src = PAGE.read_text(encoding="utf-8")
     assert src.count("type: 'set_sidebar_documents'") == src.count("documentsToSend(documents)") == 1
     # Every change of the list says whether it went out.
-    assert src.count("unsent: !sendSidebarDocuments(newList) }") == 3
-    assert "const unsent = !sendSidebarDocuments(newList);" in src
-    assert "const unsent = !sendSidebarDocuments([]);" in src
+    assert src.count("changedPanel(prev, newList, sendSidebarDocuments(newList))") == 3
+    assert "const sent = sendSidebarDocuments(newList);" in src
+    assert "...changedPanel(prev, newList, sent)" in src
+    assert "const sent = sendSidebarDocuments([]);" in src and "...changedPanel(prev, [], sent)" in src
     assert not re.search(r"filter\(d => d\.data\)", src)
     remove = src[src.index("const handleDocumentViewerRemove"):]
     remove = remove[:remove.index("const handleDocumentViewerClose")]
@@ -145,6 +149,40 @@ def test_the_page_sends_its_lists_through_the_one_function():
     assert "listExpanded && hasReasonOnly && 'md:pr-[280px]'" in viewer
 
 
+_SEND = r"""
+const ts = require(process.argv[1]);
+const code = ts.transpileModule('const f = ' + process.argv[2] + ';', {compilerOptions: {target: 'ES2020'}}).outputText;
+const WebSocket = {CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3};
+const attempt = (readyState, currentSessionId) => {
+  const frames = [], sidebarDocsSyncedForSessionRef = {current: null};
+  const ws = readyState === null ? null : {readyState, send: (text) => frames.push(JSON.parse(text))};
+  const send = new Function('ws', 'WebSocket', 'currentSessionId', 'documentsToSend',
+    'sidebarDocsSyncedForSessionRef', code + '; return f;')(
+    ws, WebSocket, currentSessionId, (d) => d, sidebarDocsSyncedForSessionRef);
+  return [send([{id: 'a'}]), frames, sidebarDocsSyncedForSessionRef.current];
+};
+console.log(JSON.stringify([[null, 'green123456'], [0, 'green123456'], [2, 'green123456'], [3, 'green123456'],
+  [1, null], [1, 'green123456']].map((given) => attempt(...given))));
+"""
+
+
+def test_a_list_goes_out_only_over_an_open_connection():
+    """A browser's socket takes a message while it closes and drops it without a word, so the
+    page's own function says that nothing went out. MUTATION: leave its `readyState` out - red."""
+    if not _TS.exists() or not shutil.which("node"):
+        pytest.skip("needs node and web/node_modules")
+    src = PAGE.read_text(encoding="utf-8")
+    start = "const sendSidebarDocuments = useCallback("
+    body = src[src.index(start) + len(start):]
+    res = subprocess.run(["node", "-e", _SEND, str(_TS), body[:body.index("}, [ws, currentSessionId]);") + 1]],
+                         capture_output=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    *kept_back, sent = json.loads(res.stdout)
+    assert kept_back == [[False, [], None]] * 5
+    assert sent == [True, [{"type": "set_sidebar_documents", "sessionId": "green123456",
+                            "documents": [{"id": "a"}]}], "green123456"]
+
+
 def test_a_change_made_without_a_connection_is_sent_later():
     """A removal leaves only stored documents behind, so nothing but the mark tells that the chat
     still has the list before. MUTATIONS: ask only for documents not yet stored - red; keep the
@@ -153,18 +191,47 @@ def test_a_change_made_without_a_connection_is_sent_later():
     out = _js(f"""(() => {{
         const [a, b] = {json.dumps([a, b])};
         const panel = (documents, unsent) => ({{ isOpen: true, documents, unsent }});
-        const emptied = panel([], true);
+        const emptied = panel([], ['a', 'b']);
         return {{
-            send: [mk(panel([a], true), true), mk(panel([], true), true), mk(panel([a, b]), false),
+            send: [mk(panel([a], ['b']), true), mk(panel([], []), true), mk(panel([a, b]), false),
                    mk(panel([a, {{ ...b, saved: false }}]), false), mk(panel([a, {{ ...b, saved: false }}]), true)],
-            answered: m.answeredPanel(panel([a], true), [a]).unsent,
+            answered: m.answeredPanel(panel([a], ['b']), [a]).unsent ?? null,
             kept: m.restoredPanel(emptied, [a, b]) === emptied,
             fresh: m.restoredPanel(panel([]), [a, b]).documents.map(d => d.id),
         }};
         function mk(state, synced) {{ return m.mustSend(state, synced); }}
     }})()""")
-    assert out == {"send": [True, True, False, True, False], "answered": False, "kept": True,
+    assert out == {"send": [True, True, False, True, False], "answered": None, "kept": True,
                    "fresh": ["a", "b"]}
+
+
+def test_a_list_from_before_does_not_bring_a_removed_document_back():
+    """A report or the agent adds a document to the chat while the page was away: the frame holds
+    the list from before the removal. MUTATIONS: take that frame for the answer - red; show what
+    it names of the removed ones - red; forget the ones removed first - red; send again after a
+    list that could not be stored - red."""
+    out = _js(f"""(() => {{
+        const [a, b, c] = {json.dumps([_doc("a", saved=True), _doc("b", saved=True), _doc("c", saved=True)])};
+        const once = m.changedPanel({{ isOpen: true, documents: [a, b, c] }}, [a, c], false);
+        const twice = m.changedPanel(once, [a], false);
+        const show = (p) => [p.documents.map(d => d.id), p.unsent ?? null];
+        const report = {{ ...a, id: 'r' }};
+        const pushed = m.answeredPanel(twice, [a, b, c, report]);
+        const emptied = m.changedPanel({{ isOpen: true, documents: [a] }}, [], false);
+        return {{
+            offline: show(twice), pushed: show(pushed), again: m.mustSend(pushed, true),
+            answered: show(m.answeredPanel(pushed, [a, report])),
+            sent: show(m.changedPanel(twice, [], true)),
+            refused: show(m.answeredPanel(twice, [a, b], {{ stored: false }})),
+            // An answer to the list before says nothing of a document added after it.
+            added: m.mustSend(m.answeredPanel(m.changedPanel({{ isOpen: true, documents: [a] }},
+                [a, {{ ...b, saved: false }}], false), [a]), false),
+            closed: m.answeredPanel({{ ...emptied, isOpen: false }}, [a]).isOpen,
+        }};
+    }})()""")
+    assert out == {"offline": [["a"], ["b", "c"]], "pushed": [["a", "r"], ["b", "c"]], "again": True,
+                   "answered": [["a", "r"], None], "sent": [[], None], "refused": [["a"], None],
+                   "added": True, "closed": False}
 
 
 def test_a_file_opened_again_replaces_itself_and_nothing_else():

@@ -279,14 +279,16 @@ async def put_front_office(
     channel = (body.channel or "").strip().lower() or None
     if channel is not None and channel not in FRONT_OFFICE_CHANNELS:
         raise HTTPException(status_code=400, detail=f"Not a Front Office channel: {body.channel}")
-    config = Config.load()
-    before = front_office_state(config.get("channel_ingress_policy"))
-    policy = set_front_office(config.get("channel_ingress_policy"), body.enabled, channel)
-    after = front_office_state(policy)
-    changed = [ch for ch in FRONT_OFFICE_CHANNELS if before["channels"][ch] != after["channels"][ch]]
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        before = front_office_state(config.get("channel_ingress_policy"))
+        policy = set_front_office(config.get("channel_ingress_policy"), body.enabled, channel)
+        after = front_office_state(policy)
+        changed = [ch for ch in FRONT_OFFICE_CHANNELS if before["channels"][ch] != after["channels"][ch]]
+        if changed:
+            config["channel_ingress_policy"] = policy
+            Config.save(config)
     if changed:
-        config["channel_ingress_policy"] = policy
-        Config.save(config)
         # One event per channel that really changed, like a pairing: the throttle keys on the
         # channel, so both channels of one switch stay two events. The switch decides the
         # CHANNEL and nothing else now: it no longer writes a permission into every contact
@@ -309,17 +311,20 @@ async def put_front_office_mail(
     """The mail channel's reply mode (draft or send), instance policy like the switch."""
     from vaf.core.channel_ingress_policy import set_email_reply_mode
     caller = _caller(request)
-    config = Config.load()
-    try:
-        policy = set_email_reply_mode(config.get("channel_ingress_policy"), body.reply_mode)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    before = front_office_state(config.get("channel_ingress_policy"))["email_reply_mode"]
-    if before != front_office_state(policy)["email_reply_mode"]:
-        config["channel_ingress_policy"] = policy
-        Config.save(config)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        try:
+            policy = set_email_reply_mode(config.get("channel_ingress_policy"), body.reply_mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        before = front_office_state(config.get("channel_ingress_policy"))["email_reply_mode"]
+        after = front_office_state(policy)["email_reply_mode"]
+        if before != after:
+            config["channel_ingress_policy"] = policy
+            Config.save(config)
+    if before != after:
         log_security_event("front_office_changed", channel="email", username=str(caller["username"]),
-                           detail=f"reply mode {front_office_state(policy)['email_reply_mode']}")
+                           detail=f"reply mode {after}")
     return await _state(caller)
 
 

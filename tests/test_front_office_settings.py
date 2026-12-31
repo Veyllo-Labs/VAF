@@ -896,3 +896,42 @@ def test_the_contact_book_and_the_channel_window_show_one_switch_not_three_posit
     # One switch in the product, not one per window.
     fo = (REPO / "web" / "components" / "connections" / "FrontOfficeDashboard.tsx").read_text(encoding="utf-8")
     assert "function Switch(" not in fo and "from '@/components/ui/Switch'" in fo
+
+
+@pytest.mark.parametrize("change", ["switch", "mail"])
+def test_another_save_in_between_is_not_lost(monkeypatch, tmp_path, change):
+    """A settings save runs on a thread of its own, so it can come between the load and the save of
+    these routes. MUTATION: take the lock off one route - its row is red."""
+    import threading
+
+    from vaf.api import front_office_routes as routes
+    from vaf.core import channel_ingress_policy as policy
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(Config, "_filelock", None)
+    monkeypatch.setattr(routes, "_state", _nothing)
+    _events(monkeypatch)
+    other = threading.Thread(target=Config.set, args=("default_language", "fr"))
+
+    def slow(real):
+        def _slow(*a, **k):
+            other.start()
+            other.join(0.5)      # without the lock it is done by now, and overwritten below
+            return real(*a, **k)
+        return _slow
+    admin = {"username": "alice", "role": "admin"}
+    if change == "switch":
+        monkeypatch.setattr(routes, "set_front_office", slow(routes.set_front_office))
+        asyncio.run(routes.put_front_office(routes.FrontOfficeUpdate(enabled=True), _req(), admin))
+    else:
+        monkeypatch.setattr(policy, "set_email_reply_mode", slow(policy.set_email_reply_mode))
+        asyncio.run(routes.put_front_office_mail(routes.FrontOfficeMailUpdate(reply_mode="send"), _req(), admin))
+    other.join(10)
+    saved = Config.load()
+    assert saved["default_language"] == "fr"
+    state = front_office_state(saved["channel_ingress_policy"])
+    assert state["enabled"] if change == "switch" else state["email_reply_mode"] == "send"
+
+
+async def _nothing(_caller):
+    return {}

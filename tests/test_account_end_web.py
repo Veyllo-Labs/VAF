@@ -78,9 +78,10 @@ return {seen, calls, events};
 ALICE = {"id": "7", "username": "alice", "data_can_be_deleted": True}
 
 
-def _dialog(*steps, answer=None, user=ALICE):
+def _dialog(*steps, answer=None, user=ALICE, server=None):
     return run_dom(_PAGE, {"component": "DeleteUserDialog", "props": {"user": user}, "steps": steps,
-                           "server": {f"DELETE 7?data={c}": [answer] for c in ("keep", "delete")}})
+                           "server": {"DELETE 7?data=keep": [answer], **(server or {}),
+                                      "DELETE 7?data=delete&name=alice": [answer]}})
 
 
 def _row(**fields):
@@ -103,7 +104,8 @@ def test_keep_stands_there_every_time():
     assert first["chosen"] == ["keep"] and "buttonKeep" in first["buttons"] and not first["red"]
     assert chosen["chosen"] == ["delete"] and chosen["red"] == ["buttonDelete"]
     assert "stays" in chosen["text"] and "backups" in chosen["text"] and "backups" not in first["text"]
-    assert "doneDeleted" in done["text"] and out["calls"] == ["DELETE 7?data=delete"]
+    assert "doneDeleted" in done["text"] and out["calls"] == [
+        "DELETE 7?data=delete&name=alice"]
     assert again["chosen"] == ["keep"] and not again["red"]
 
 
@@ -167,17 +169,20 @@ def test_the_list_is_there_only_when_something_is_kept():
 
 
 def test_deleting_kept_data_asks_once_more():
-    """MUTATION: delete on the first press - red."""
+    """And says once that it is done: the row is gone then. MUTATIONS: delete on the first press;
+    show nothing afterwards - red."""
     out = _kept("deleteForGoodlabelSeparatorbob", "cancel", "deleteForGoodlabelSeparatorbob", "deleteForGood",
-                rows=[[_row()], []], server={"DELETE ended/e1": [[200, {"data": "deleted", "left": []}]]})
+                rows=[[_row()], []], server={
+                    "DELETE ended/e1?name=bob": [[200, {"data": "deleted", "left": []}]]})
     listed, asked, back, _again, done = out["seen"]
     assert "keptTitle" in listed["text"] and "bob" in listed["text"] and "keptAt" in listed["text"]
     assert 'confirmTitle{"name":"bob"}' in asked["text"] and asked["red"] == ["deleteForGood"]
     assert "confirmTitle" not in back["text"]
-    assert out["calls"] == ["GET ended", "DELETE ended/e1", "GET ended"] and done["text"] == ""
+    assert out["calls"] == ["GET ended", "DELETE ended/e1?name=bob", "GET ended"]
+    assert "doneDeleted" in done["text"] and "bob" not in done["text"]
 
 
-@pytest.mark.parametrize("state, call, said", [("deleting", "DELETE ended/e1", "stateDeleting"),
+@pytest.mark.parametrize("state, call, said", [("deleting", "DELETE ended/e1?name=bob", "stateDeleting"),
                                                ("ending", "POST ended/retry", "stateEnding")])
 def test_an_unfinished_end_says_so_and_offers_another_try(state, call, said):
     """A try at the end of the access deletes no data. MUTATION: the same call for both - red."""
@@ -187,6 +192,30 @@ def test_an_unfinished_end_says_so_and_offers_another_try(state, call, said):
     assert said in out["seen"][0]["text"] and "parts.memories" in out["seen"][0]["text"]
     assert out["calls"] == ["GET ended", call, "GET ended"]
     assert ("deleteForGood" in out["seen"][0]["buttons"]) == (state == "ending")
+    assert "doneDeleted" not in out["seen"][1]["text"]
+
+
+@pytest.mark.parametrize("answer, said", [(None, "noAnswerList"),
+                                          ([500, {"code": "x", "detail": "disk"}], "errOther")])
+def test_a_try_that_fails_is_said_above_what_is_left(answer, said):
+    """The row can be long, and the line under it out of sight. In the list, "close this window"
+    would point nowhere. MUTATIONS: put the error below the leftovers; use the dialog's text - red."""
+    left = [{"what": "the memories", "why": "no database", "part": "memories"}]
+    text = _kept("retry", rows=[_row(state="deleting", left=left)],
+                 server={"DELETE ended/e1?name=bob": [answer]})["seen"][1]["text"]
+    assert said in text and text.index(said) < text.index("parts.memories")
+
+
+def test_a_connection_removed_in_the_dialog_is_not_shown_as_left():
+    """The deletion that waited for it went on. MUTATION: only read the lists behind again - red."""
+    entry = "github_config_by_user > alice"
+    row = {"what": "stored passwords and keys", "why": "silent", "part": "sign_ins", "entries": [entry]}
+    out = _dialog("radio:delete", "buttonDelete", f"removeEntrylabelSeparator{entry}", "removeEntry",
+                  answer=[200, {"data": "partly_deleted", "left": [row], "kept_id": "e1"}],
+                  server={"POST ended/forget-connection": [[200, {"unfinished": 0, "accounts": []}]]})
+    before, after = out["seen"][2]["text"], out["seen"][-1]["text"]
+    assert "donePartly" in before and "leftAgain" in before
+    assert "doneDeleted" in after and "leftAgain" not in after and entry not in after
 
 
 def test_the_owners_kept_data_has_no_button():
@@ -235,7 +264,12 @@ def test_the_settings_page_leads_there():
     assert "onClick={() => setDeletingUser(editingUser)}" in src
     assert re.search(r"<DeleteUserDialog key=\{deletingUser\.id\} user=\{deletingUser\}", src)
     assert "if (err?.code === 'keyring_silent') { setSilentKeyring(err); return; }" in src
-    assert "<KeptAccountsSection version={endedVersion} />" in src
+    # Usable while the network is off: outside of both greyed blocks.
+    before, after = src.split("<KeptAccountsSection version={endedVersion} />")
+    assert before.rstrip().endswith("*/}") and "</div>" in before[-400:]
+    assert after.lstrip().startswith("<div className={cn(") and "grayscale" in after[:250]
+    assert "{tAccountEnd('needsNetwork')}" in before
+    assert src.count("tAccountEnd('errOwn')") == 2
     assert "Are you sure you want to delete user" not in src and "Failed to delete user" not in src
 
 

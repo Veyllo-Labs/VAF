@@ -597,6 +597,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const tAdvanced = useTranslations('settings.advanced');
     const tLocalEngine = useTranslations('localEngine');
     const tLocalNet = useTranslations('settings.localNetwork');
+    const tAccountEnd = useTranslations('accountEnd');
     const tAutomations = useTranslations('settings.automations');
     const tAbout = useTranslations('settings.about');
     const tModals = useTranslations('modals');
@@ -5456,6 +5457,9 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                     })()}
                                 </Section>
                                 
+                                {!localConfig.local_network_enabled && (
+                                    <p className="text-sm text-gray-600">{tAccountEnd('needsNetwork')}</p>
+                                )}
                                 <div className={cn("space-y-6 transition-all duration-300", !localConfig.local_network_enabled && "opacity-50 pointer-events-none grayscale-[0.5]")}>
                                     {/* Who may connect besides the home network: VPN connections and admitted
                                         networks. Self-loading like the SSH section; saves through its own route. */}
@@ -5554,8 +5558,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                                         <button 
                                                                             onClick={() => setDeletingUser(user)}
                                                                             disabled={String(user.id) === currentUser?.id}
-                                                                            className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40 disabled:pointer-events-none"
-                                                                            title={tModals('editUser.deleteUser')}
+                                                                            className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                                                            title={String(user.id) === currentUser?.id ? tAccountEnd('errOwn') : tModals('editUser.deleteUser')}
                                                                             aria-label={`${tModals('editUser.deleteUser')}${tCommon('labelSeparator')}${user.username}`}
                                                                         >
                                                                             <Trash2 size={16} />
@@ -5577,10 +5581,15 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                     </div>
                                                 )}
                                             </div>
-                                            <KeptAccountsSection version={endedVersion} />
                                         </div>
                                     </Section>
+                                </div>
 
+                                {/* Not greyed with the rest: what deleted accounts left is on this
+                                    computer whether the network is on or not. */}
+                                <KeptAccountsSection version={endedVersion} />
+
+                                <div className={cn("space-y-6 transition-all duration-300", !localConfig.local_network_enabled && "opacity-50 pointer-events-none grayscale-[0.5]")}>
                                     <Section title={tLocalNet('connectionDetails')}>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                             <div className="flex flex-col gap-1.5 w-full">
@@ -8592,7 +8601,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         </div>
 
                         <div className="flex items-center justify-between p-6 border-t border-gray-100 bg-gray-50/50 rounded-b-2xl shrink-0">
-                            <button onClick={() => setDeletingUser(editingUser)} disabled={editingUser.id === currentUser?.id} className="px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none">
+                            <button onClick={() => setDeletingUser(editingUser)} disabled={editingUser.id === currentUser?.id} title={editingUser.id === currentUser?.id ? tAccountEnd('errOwn') : undefined} className="px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
                                 <Trash2 size={16} /> {tModals('editUser.deleteUser')}
                             </button>
                             <div className="flex gap-3">

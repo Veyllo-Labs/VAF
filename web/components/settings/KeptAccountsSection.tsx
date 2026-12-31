@@ -5,10 +5,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import AccountLeftovers, { askAccounts, Question, useRefusalText, Working, type EndedAccount, type Refusal } from '@/components/settings/AccountLeftovers';
+import AccountLeftovers, { askAccounts, Question, useRefusalText, Working, type EndedAccount, type LeftRow, type Refusal } from '@/components/settings/AccountLeftovers';
 
 /**
- * The kept data of deleted accounts, below the user table and only when there is any
+ * The kept data of deleted accounts, in a card of its own below the users and only when there is any
  * (GET /api/users/ended): deleting it for good, and trying again what a deletion left. The name
  * and the time are all the page is told; nothing of the content. `version` changes when the
  * caller deleted an account, and the list is read again.
@@ -24,6 +24,8 @@ export default function KeptAccountsSection({ version }: { version: number }) {
     const [asked, setAsked] = useState<EndedAccount | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
     const [error, setError] = useState<{ id: string; text: string } | null>(null);
+    // What the last deletion for good left when it was the last word: the row itself is gone then.
+    const [done, setDone] = useState<LeftRow[] | null>(null);
 
     // Only the latest read writes: a slow one from before a deletion must not bring a row back.
     const seq = useRef(0);
@@ -40,12 +42,15 @@ export default function KeptAccountsSection({ version }: { version: number }) {
         setAsked(null);
         setBusy(entry.id);
         setError(null);
+        setDone(null);
         const got = await askAccounts(path, { method });
-        if ('refused' in got) setError({ id: entry.id, text: refusalText(got.refused) });
+        if ('refused' in got) setError({ id: entry.id, text: got.refused ? refusalText(got.refused) : t('noAnswerList') });
+        else if (got.ok.data === 'deleted') setDone(got.ok.left || []);
         await load();                       // what is really stored, after a refusal too
         setBusy(null);
     };
-    const removeAll = (entry: EndedAccount) => act(entry, `ended/${encodeURIComponent(entry.id)}`, 'DELETE');
+    const removeAll = (entry: EndedAccount) => act(entry,
+        `ended/${encodeURIComponent(entry.id)}?name=${encodeURIComponent(entry.name)}`, 'DELETE');
 
     const when = (at: string) => {
         const d = new Date(at);
@@ -53,20 +58,26 @@ export default function KeptAccountsSection({ version }: { version: number }) {
             : t('keptAt', { date: d.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) });
     };
 
-    if (accounts.length === 0 && !loadError) return null;
+    if (accounts.length === 0 && !loadError && !done) return null;
     return (
-        <div className="space-y-3">
+        <div className="space-y-3 bg-gray-50/50 p-6 rounded-xl border border-gray-100">
             <div>
                 <h4 className="text-sm font-semibold text-gray-900">{t('keptTitle')}</h4>
                 <p className="text-xs text-gray-600 mt-0.5">{t('keptIntro')}</p>
             </div>
+            {done && (
+                <div className="space-y-2">
+                    <p role="status" className="text-sm text-gray-700">{t('doneDeleted')}</p>
+                    <AccountLeftovers left={done} />
+                </div>
+            )}
             {loadError && (
                 <div className="flex items-center gap-3">
-                    <p role="alert" className="text-sm text-red-600 flex-1">
+                    <p role="alert" className="text-sm text-red-600 flex-1 min-w-0 break-words">
                         {loadError.refused?.code ? refusalText(loadError.refused) : t('loadFailed')}
                     </p>
                     <button type="button" onClick={() => void load()}
-                        className="text-xs font-medium text-gray-700 hover:text-gray-900 hover:underline shrink-0">
+                        className="px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 shrink-0">
                         {t('reload')}
                     </button>
                 </div>
@@ -97,14 +108,14 @@ export default function KeptAccountsSection({ version }: { version: number }) {
                                 )}
                             </div>
                         </div>
+                        {busy === entry.id && <Working text={t('working')} />}
+                        {error?.id === entry.id && <p role="alert" className="text-sm text-red-600 break-words">{error.text}</p>}
                         {entry.state !== 'kept' && (
                             <p className="text-sm text-gray-700">{t(entry.state === 'ending' ? 'stateEnding' : 'stateDeleting')}</p>
                         )}
                         {entry.name_only && <p className="text-xs text-gray-600">{t('nameOnly')}</p>}
                         {!entry.can_be_deleted && <p className="text-xs text-gray-600">{t('ownersKept')}</p>}
                         <AccountLeftovers left={entry.left} onEntryRemoved={() => void load()} />
-                        {busy === entry.id && <Working text={t('working')} />}
-                        {error?.id === entry.id && <p role="alert" className="text-sm text-red-600">{error.text}</p>}
                     </li>
                 ))}
             </ul>

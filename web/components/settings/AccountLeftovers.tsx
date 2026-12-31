@@ -113,7 +113,7 @@ export function ConnectionEntries({ entries, onRemoved, explained = false }: {
                     </li>
                 ))}
             </ul>
-            {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
+            {error && <p role="alert" className="text-xs text-red-600 break-words">{error}</p>}
             <Question
                 open={asked !== null}
                 title={t('confirmEntryTitle')}
@@ -189,7 +189,7 @@ export function DialogShell({ dialogRef, title, children }: {
         <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
             <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
-                className="relative bg-white w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl shadow-2xl border border-gray-200 p-6 space-y-4 animate-in fade-in zoom-in-95 duration-200 focus:outline-none">
+                className="relative bg-white w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl shadow-2xl border border-gray-200 p-6 space-y-4 break-words animate-in fade-in zoom-in-95 duration-200 focus:outline-none">
                 <h3 className="text-lg font-semibold text-gray-900 break-words">{title}</h3>
                 {children}
             </div>

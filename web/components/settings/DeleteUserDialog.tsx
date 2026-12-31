@@ -9,10 +9,10 @@ import { Trash2 } from 'lucide-react';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import AccountLeftovers, {
-    askAccounts, DialogShell, PLAIN_BUTTON, useRefusalText, Working, type LeftRow,
+    askAccounts, DialogShell, PLAIN_BUTTON, useRefusalText, Working, type EndedAccount, type LeftRow,
 } from '@/components/settings/AccountLeftovers';
 
-interface Answer { data: 'kept' | 'deleted' | 'partly_deleted'; left: LeftRow[] }
+interface Answer { data: 'kept' | 'deleted' | 'partly_deleted'; left: LeftRow[]; id?: string }
 
 /**
  * Deleting an account: what becomes of its data is asked every time, and "keep" is what stands
@@ -48,15 +48,27 @@ export default function DeleteUserDialog({ user, onClose, onChanged }: {
     const run = async () => {
         setBusy(true);
         setError('');
-        const got = await askAccounts(`${encodeURIComponent(user.id)}?data=${choice}`, { method: 'DELETE' });
+        const got = await askAccounts(`${encodeURIComponent(user.id)}?data=${choice}`
+            // What cannot be undone names the account it means.
+            + (choice === 'delete' ? `&name=${encodeURIComponent(name)}` : ''), { method: 'DELETE' });
         setBusy(false);
         if ('ok' in got) {
-            setAnswer({ data: got.ok.data || 'kept', left: got.ok.left || [] });
+            setAnswer({ data: got.ok.data || 'kept', left: got.ok.left || [], id: got.ok.kept_id });
             onChanged();
             return;
         }
         setError(refusalText(got.refused));
         if (!got.refused) onChanged();
+    };
+
+    // An old connection was removed here, and the deletion that waited for it went on.
+    const entryRemoved = (accounts: EndedAccount[]) => {
+        onChanged();
+        setAnswer(was => {
+            const now = accounts.find(entry => entry.id === was?.id);
+            if (!was || now) return was && { ...was, left: now?.left || [] };
+            return { ...was, data: was.data === 'kept' ? 'kept' : 'deleted', left: was.left.filter(row => row.shared) };
+        });
     };
 
     if (answer) {
@@ -66,7 +78,7 @@ export default function DeleteUserDialog({ user, onClose, onChanged }: {
                 <p role="status" className="text-sm text-gray-700">
                     {t({ kept: 'doneKept', deleted: 'doneDeleted', partly_deleted: 'donePartly' }[answer.data])}
                 </p>
-                <AccountLeftovers left={answer.left} onEntryRemoved={onChanged} />
+                <AccountLeftovers left={answer.left} onEntryRemoved={entryRemoved} />
                 {open && <p className="text-sm text-gray-600">{t('leftAgain')}</p>}
                 <div className="flex justify-end">
                     <button type="button" onClick={onClose} className={PLAIN_BUTTON}>{tCommon('close')}</button>
@@ -103,7 +115,7 @@ export default function DeleteUserDialog({ user, onClose, onChanged }: {
                 </div>
             )}
             {busy && <Working text={t('working')} />}
-            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+            {error && <p role="alert" className="text-sm text-red-600 break-words">{error}</p>}
             <div className="flex flex-wrap justify-end gap-2 pt-1">
                 <button ref={cancelRef} type="button" onClick={onClose} disabled={busy} className={PLAIN_BUTTON}>
                     {tCommon('cancel')}

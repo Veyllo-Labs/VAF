@@ -222,10 +222,11 @@ def test_only_the_folder_of_a_room_that_is_here_stays(rooms, home, monkeypatch):
         mp.setattr(room_mod.os.path, "samefile", lambda a, b: True)
         assert room_mod.is_room_folder(other_case) is True
 
-    # A short name is the folder the disk calls something else.
+    # A short name is the folder the disk calls something else. NTFS gives the room's folder
+    # this one by itself.
     from vaf.core import path_jail
     short = folder.parent / "ROOM-S~1"
-    short.mkdir()
+    short.mkdir(exist_ok=True)
     with monkeypatch.context() as mp:
         mp.setattr(path_jail, "real_folder", lambda path: str(folder))
         mp.setattr(room_mod.os.path, "samefile", lambda a, b: True)

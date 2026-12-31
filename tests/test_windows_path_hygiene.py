@@ -3283,6 +3283,40 @@ def test_no_link_target_is_compared_with_the_path_it_was_made_from():
                         "before the step under test and compare with that: " + ", ".join(hits))
 
 
+# 30 -- a folder made under a short (8.3) name
+
+_SHORT_NAME = re.compile(r"[^\\/~]{1,6}~\d(\.[^\\/.]{0,3})?")
+
+
+def _short_names_made(tree) -> list:
+    def is_short(node, named=frozenset()):
+        return (isinstance(node, ast.Name) and node.id in named) or any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and _SHORT_NAME.fullmatch(re.split(r"[\\/]", n.value)[-1]) for n in ast.walk(node))
+    hits = []
+    for fn in _functions_run_on_windows(tree):
+        named = {t.id for node in ast.walk(fn) if isinstance(node, ast.Assign)
+                 and is_short(node.value) for t in node.targets if isinstance(t, ast.Name)}
+        hits += [node.lineno for node in ast.walk(fn)
+                 if isinstance(node, ast.Call) and _call_name(node) in ("mkdir", "makedirs")
+                 and not any(k.arg == "exist_ok" for k in node.keywords)
+                 and any(is_short(n, named) for n in (*node.args, getattr(node.func, "value", node)))]
+    return hits
+
+
+def test_no_folder_is_made_new_under_a_short_name():
+    """MUTATION: `short.mkdir()` in tests/test_a2a_shared_room_files.py - red."""
+    read = lambda source: _short_names_made(ast.parse("def test_x():\n" + source))  # noqa: E731
+    assert read("    a = b / 'ROOM-S~1'\n    a.mkdir()\n") == [3]
+    assert read("    (b / 'ROOM-S~1.TXT').mkdir()\n") == [2] and read("    os.mkdir('x/A~1')\n") == [2]
+    assert read("    (b / 'ROOM-S~1').mkdir(exist_ok=True)\n") == []
+    assert read("    (b / 'backup~old').mkdir()\n") == []
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention=r"~\d")
+            for no in _short_names_made(tree)]
+    assert hits == [], ("NTFS gives a long name a short one of this shape by itself, so the folder "
+                        "may be there already: mkdir(exist_ok=True) in " + ", ".join(hits))
+
+
 # ---------------------------------------------------------------------------
 # A signal a test sends to the runner's own process
 # ---------------------------------------------------------------------------

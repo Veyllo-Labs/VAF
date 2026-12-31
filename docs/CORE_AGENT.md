@@ -52,8 +52,10 @@ stays `None`). With `config_overrides` set, `reload_api_backend()` becomes a
 no-op - embedded config is caller-controlled.
 
 Unlike the facade, constructing `CoreAgent` directly does **not** set
-`VAF_NONINTERACTIVE`. In a TTY context a gated tool will therefore block on a
-terminal confirmation prompt; set the env var yourself for headless use.
+`VAF_NONINTERACTIVE`: set the env var yourself for headless use. An agent built with
+`run_kind="automation"` is non-interactive without it: no plan gate, no question on the store of
+open questions, and its workflows open no file or folder on the desktop. That holds for this
+agent alone, so a chat beside it in the same process still asks.
 
 ## Lifecycle
 

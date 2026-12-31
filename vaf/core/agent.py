@@ -2395,9 +2395,11 @@ class Agent:
         # First-party construction sites pass the kind explicitly.
         # NAMED BOUNDARY: a declared THINKING run is not read here. A command of a
         # thinking run carries the run in its environment too (`processes.agent_env`),
-        # but an agent such a program builds without a run kind is not treated as a
-        # background run by it: "thinking" would also give it the thinking tools and
-        # take others away (`_load_tools`), in every child of the run.
+        # but an agent such a program builds without a run kind keeps a chat's tools:
+        # "thinking" would also give it the thinking tools and take others away
+        # (`_load_tools`), in every child of the run. Who speaks to it is decided
+        # without the kind: no turn of a declared run is a person's
+        # (`_turn_is_from_a_person`).
         if run_kind is None:
             if os.environ.get("VAF_THINKING_MODE", "").strip() in ("1", "true", "yes"):
                 run_kind = "thinking"
@@ -2492,7 +2494,11 @@ class Agent:
         # consecutive auto-continues on the SAME step; escalate, then auto-complete it to break the loop.
         self._autocontinue_step_sig = None  # signature (idx, text) of the step the auto-continue last fired on
         self._autocontinue_stuck = 0        # consecutive auto-continues on that same step without progress
-        self._noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip() in ("1", "true", "yes")
+        # Nobody to ask: said by the environment for the whole process, or because this
+        # agent is an automation's. A chat beside the automation keeps its own answer.
+        self._noninteractive = (
+            os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+            or self._run_kind == "automation")
         self._event_sink = None  # optional callable(dict)
         self._event_listeners = ()  # this agent's listeners (agent_events), replaced, never edited
         
@@ -9469,13 +9475,11 @@ class Agent:
 
                 # UX: auto-open outputs (report/files) and/or project folders
                 try:
-                    import os
                     from pathlib import Path
                     from vaf.core.config import Config
                     from vaf.core.platform import Platform
 
-                    noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
-                    if not noninteractive and bool(Config.get("ux_auto_open_outputs")):
+                    if not self._noninteractive and bool(Config.get("ux_auto_open_outputs")):
                         out_file = str(workflow_result.outputs.get("output_file") or "")
                         if out_file:
                             p = Path(out_file)
@@ -9584,11 +9588,9 @@ class Agent:
 
                     # UX: auto-open created project folder in file explorer
                     try:
-                        import os
                         from vaf.core.config import Config
                         from vaf.core.platform import Platform
-                        noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
-                        if not noninteractive and bool(Config.get("ux_auto_open_outputs")):
+                        if not self._noninteractive and bool(Config.get("ux_auto_open_outputs")):
                             Platform.open_path(project_path_obj)
                     except Exception:
                         pass
@@ -11092,8 +11094,11 @@ class Agent:
 
         The harness marks the first two at the queue boundary (`_turn_is_human`,
         `_synthetic_drain_turn`); the third is the agent's own construction
-        (`run_kind`). A lane that sets no marker at all - the terminal, an
-        embedder calling chat_step directly - is a person typing, and stays one.
+        (`run_kind`), or the run this context or this process belongs to
+        (`get_current_background_run`): a `vaf prompt` a run starts builds a chat's
+        agent, and the run still wrote its prompt. A lane that sets no marker at all
+        (the terminal, an embedder calling chat_step directly) is a person typing, and
+        stays one.
 
         The intent lock reads this: a person's words are the goal of the chat they
         wrote in, whoever that person is. The two "the user replied" latches read
@@ -11108,7 +11113,8 @@ class Agent:
             return False
         if getattr(self, "_run_kind", None) in self._BACKGROUND_RUN_KINDS:
             return False
-        return True
+        from vaf.core.subagent_ipc import get_current_background_run
+        return get_current_background_run() is None
 
     def _turn_is_from_the_user(self, user_input, skip_input: bool = False) -> bool:
         """Is this turn the user speaking to the agent in their own chat?

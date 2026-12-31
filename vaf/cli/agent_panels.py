@@ -23,10 +23,10 @@ and the librarian's are the frames VAF's web interface sends to a chat's browser
   twice. A run that raised before its ``done`` frame leaves nothing behind for the next one.
 
 A panel opens only where the terminal is this process's own (``terminal_is_ours``): a tty,
-not ``VAF_NONINTERACTIVE`` and not while a full-screen app owns the screen. So it shows in a
-sub-agent window, a workflow terminal, the prompt lanes with spawning off and an
-application's own terminal, and never in the server, the tray, a piped child or the terminal
-app. ``vaf subagent run`` opens the panel of its window itself (``research_window``,
+not ``VAF_NONINTERACTIVE``, not in an automation and not while a full-screen app owns the
+screen. So it shows in a sub-agent window, a workflow terminal, the prompt lanes with spawning
+off and an application's own terminal, and never in the server, the tray, a piped child or the
+terminal app. ``vaf subagent run`` opens the panel of its window itself (``research_window``,
 ``librarian_window``), so the window shows it from the start.
 
 Named boundaries, so nobody looks for them elsewhere:
@@ -99,12 +99,16 @@ _ENDED = ("done", "error")
 
 def terminal_is_ours(*, console=None, stdout=None) -> bool:
     """May a panel be drawn on this process's terminal now? Not with ``VAF_NONINTERACTIVE``
-    (a piped child), not without a tty, not on a console that is no terminal or a Jupyter
-    one, and not while a full-screen app owns the screen (``UI.app_mode_active``: the tty and
+    (a piped child), not for an automation's work (``in_automation_run``: the events reach the
+    listener in the run's own context), not without a tty, not on a console that is no terminal
+    or a Jupyter one, and not while a full-screen app owns the screen (``UI.app_mode_active``: the tty and
     the console both say yes under it, and a panel there shreds the app's display).
     ``console`` defaults to ``UI.console`` and ``stdout`` to ``sys.stdout``, both read at each
     call."""
     if os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    from vaf.core.subagent_ipc import in_automation_run
+    if in_automation_run():
         return False
     stdout = sys.stdout if stdout is None else stdout
     try:

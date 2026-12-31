@@ -27,6 +27,9 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from vaf.core import subagent_ipc
 from vaf.core.agent import Agent
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +77,29 @@ def test_a_background_runs_own_prompt_is_not_the_user():
     for kind in ("thinking", "automation"):
         run = _agent(_run_kind=kind)
         assert run._turn_is_from_the_user("You are running a background check ...") is False, kind
+
+
+@pytest.mark.parametrize("kind", ["thinking", "automation"])
+@pytest.mark.parametrize("declared_in", ["context", "environment"])
+@pytest.mark.parametrize("run_kind", ["chat", None])
+def test_a_turn_inside_a_declared_run_is_not_a_person(monkeypatch, kind, declared_in, run_kind):
+    """`vaf prompt` builds a chat's agent and a program built on VAF may name no run kind, but
+    in a command of a run (its environment) or in the run itself (its context) the run wrote the
+    prompt. The same agent outside a run hears a person. MUTATION: drop the
+    `get_current_background_run` check in `_turn_is_from_a_person` - red."""
+    monkeypatch.delenv("VAF_BACKGROUND_RUN", raising=False)
+    declared = subagent_ipc._background_run_ctx.set(subagent_ipc._UNSET)
+    try:
+        agent = _agent(_run_kind=run_kind)
+        assert agent._turn_is_from_the_user("ja") is True, "premise: no run, a person"
+        if declared_in == "context":
+            subagent_ipc.set_current_background_run(subagent_ipc.BackgroundRun(kind))
+        else:
+            monkeypatch.setenv("VAF_BACKGROUND_RUN", kind)
+        assert agent._turn_is_from_a_person("ja") is False
+        assert agent._turn_is_from_the_user("ja") is False
+    finally:
+        subagent_ipc._background_run_ctx.reset(declared)
 
 
 def test_no_input_or_a_skipped_input_is_never_the_user():
@@ -175,7 +201,8 @@ def test_the_predicate_keeps_every_marker():
     assert "self._turn_is_from_a_person(" in user, "the user predicate no longer builds on the person one"
     assert 'getattr(self, "_allowed_tools", None) is None' in user, (
         "a turn under an allowed set counts as the user again - a contact answers the owner's questions")
-    for marker in ("_synthetic_drain_turn", "_turn_is_human", "_BACKGROUND_RUN_KINDS", "_run_kind"):
+    for marker in ("_synthetic_drain_turn", "_turn_is_human", "_BACKGROUND_RUN_KINDS", "_run_kind",
+                   "get_current_background_run"):
         assert marker not in user, f"{marker} is read outside _turn_is_from_a_person"
 
 

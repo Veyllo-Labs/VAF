@@ -4900,9 +4900,9 @@ Stable public surface (safe to build on):
   is waiting for a reply) - unless the agent was constructed with
   `run_kind="automation"` or `"thinking"` (see [CORE_AGENT.md](CORE_AGENT.md)),
   which is how a scheduler of your own keeps its prompts from being filed as the
-  user's answers (an agent built without a `run_kind` in a program that a command of VAF's own
-  automation started is one already: `VAF_BACKGROUND_RUN=automation` in that program's
-  environment says so), or while an allowed set holds (`set_allowed_tools`), which is how
+  user's answers (in a program that a command of VAF's own automation or thinking run started, no
+  agent's turn is the user, whatever its `run_kind`: `VAF_BACKGROUND_RUN` in that program's
+  environment says so, and under `automation` an agent built without a `run_kind` is one), or while an allowed set holds (`set_allowed_tools`), which is how
   a turn that answers somebody else on the user's behalf is kept from it. A per-call
   origin parameter does not exist yet; that is a named boundary, not an oversight -
   VAF's own runner marks its synthetic turns through its turn binding

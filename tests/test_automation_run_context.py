@@ -273,6 +273,151 @@ def test_a_program_an_automation_starts_is_part_of_it(iso, declared, seen):  # n
     assert json.loads(lines[0][4:]) == seen
 
 
+_A_PROMPT_COMMAND = """
+import functools, sys, vaf
+from vaf.core import thinking_mode
+from vaf.core.identity_binding import resolve_owner_identity
+from vaf.cli.cmd import run
+scope = resolve_owner_identity().scope
+thinking_mode.set_waiting_for_reply(scope, "admin", question_text="Shall I send it?")
+vaf.CoreAgent = functools.partial(vaf.CoreAgent, backend=vaf.ScriptedBackend(["ok"]),
+                                  register_signals=False)
+try:
+    run.prompt_once("yes, do it")
+except run.typer.Exit:
+    pass
+print("SEEN" + ("open" if thinking_mode.get_waiting_for_reply(scope) else "answered"))
+"""
+
+
+@pytest.mark.parametrize("declared, question", [
+    (BackgroundRun("automation"), "open"), (BackgroundRun("thinking", "runS0001"), "open"),
+    (None, "answered")])
+def test_a_prompt_command_of_a_run_answers_no_open_question(iso, tmp_path,  # noqa: F811
+                                                            declared, question):
+    """The real `vaf prompt` in a child process, started as `host_bash` starts a command. It
+    builds a chat's agent, and its prompt is the run's own. The same command in a chat's shell
+    is the person's. MUTATION: drop the `get_current_background_run` check in
+    `_turn_is_from_a_person` - red."""
+    home = {name: str(tmp_path) for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME",
+                                             "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA",
+                                             "LOCALAPPDATA")}
+
+    def _call():
+        set_current_background_run(declared)
+        return run_foreground([sys.executable, "-c", _A_PROMPT_COMMAND], timeout=120,
+                              shell=False, env=agent_env(**home), cwd=str(tmp_path))
+
+    done = contextvars.copy_context().run(_call)
+    lines = [line for line in done.stdout.splitlines() if line.startswith("SEEN")]
+    assert lines == ["SEEN" + question], done.stderr[-2000:]
+
+
+# ── nobody to ask is the run's answer, not the process's ───────────────────
+
+@pytest.fixture
+def no_variable(iso, monkeypatch):  # noqa: F811
+    """An automation without `VAF_NONINTERACTIVE` in the process."""
+    monkeypatch.delenv("VAF_NONINTERACTIVE", raising=False)
+
+
+def _beside_an_automation(call):
+    """`call` in a declared automation on one thread and in a chat on another, both alive."""
+    together = threading.Barrier(2)
+
+    def _in(run):
+        set_current_background_run(run)
+        together.wait(30)
+        try:
+            return call()
+        finally:
+            together.wait(120)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        automation_run, chat = pool.submit(_in, BackgroundRun("automation")), pool.submit(_in, None)
+        return automation_run.result(150), chat.result(150)
+
+
+@pytest.mark.parametrize("kind_in_the_run", ["automation", None])
+def test_an_automations_agent_has_nobody_to_ask(no_variable, kind_in_the_run):
+    """No plan gate and no question, also for one built without a kind inside the run. A chat's
+    agent built at the same time keeps both. MUTATION: read only the variable in
+    `Agent.__init__` - red."""
+    def _built():
+        kind = kind_in_the_run if in_automation_run() else "chat"
+        agent = RealAgent(backend=ScriptedBackend(["ok"]), register_signals=False, run_kind=kind)
+        return agent._noninteractive, agent._plan_gate_state()[0]
+
+    assert _beside_an_automation(_built) == ((True, False), (False, True))
+
+
+def test_the_variable_still_speaks_for_every_agent(monkeypatch):
+    """`vaf prompt` and an embedder set it. MUTATION: read only the run kind - red."""
+    monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
+    assert RealAgent(backend=ScriptedBackend(["ok"]), register_signals=False,
+                     run_kind="chat")._noninteractive is True
+
+
+def test_a_search_in_an_automation_opens_no_link(no_variable, iso, monkeypatch):  # noqa: F811
+    """MUTATION: drop `in_automation_run()` in vaf/tools/search.py - red."""
+    import vaf.tools.search as search
+    iso["settings"].update(ux_auto_open_links=True, web_search_cache_enabled=False)
+    monkeypatch.setattr(search, "get_web_search_results", lambda q, m, **k: (
+        [{"title": "T", "href": "https://example.org/a", "body": "b"}], "test", ""))
+    opened = []
+    monkeypatch.setattr(search.Platform, "open_url", staticmethod(
+        lambda url, **k: opened.append(in_automation_run()) or True))
+    _beside_an_automation(
+        lambda: search.WebSearchTool().run(query="q", deep=False, user_question="q"))
+    assert opened == [False]
+
+
+@pytest.mark.parametrize("kind, opens", [("automation", False), ("chat", True)])
+def test_a_workflow_of_an_automations_agent_opens_no_file_or_folder(no_variable, iso,  # noqa: F811
+                                                                    monkeypatch, tmp_path, kind,
+                                                                    opens):
+    """The page a workflow saved and the coder's project folder. (An automation's turn matches no
+    workflow at all; this holds for an agent of that kind wherever it runs.) MUTATION, at either
+    place in `_try_workflow`: ask nothing but `ux_auto_open_outputs` - red."""
+    import vaf.workflows as workflows
+    from vaf.core.platform import Platform
+    from vaf.workflows import background, engine, templates
+    page, folder = tmp_path / "report.html", tmp_path / "project"
+    page.write_text("<p>", encoding="utf-8")
+    folder.mkdir()
+    iso["settings"]["ux_auto_open_outputs"] = True
+    monkeypatch.setattr(templates, "get_template", lambda name: {
+        "name": "Site", "steps": [], "variables": {}})
+    monkeypatch.setattr(engine, "create_workflow",
+                        lambda template: [SimpleNamespace(tool="coding_agent")])
+    monkeypatch.setattr(background, "enabled", lambda *a, **k: False)
+    monkeypatch.setattr(workflows, "WorkflowEngine", lambda *a, **k: SimpleNamespace(
+        execute=lambda *a, **k: SimpleNamespace(
+            paused=False, success=True, final_output=f"**Full Path**: `{folder}`",
+            outputs={"output_file": str(page)}, step_results=[], results=[])))
+    opened = []
+    monkeypatch.setattr(Platform, "open_url", staticmethod(
+        lambda url, **k: opened.append(url) or True))
+    monkeypatch.setattr(Platform, "open_path", staticmethod(
+        lambda path, **k: opened.append(Path(path)) or True))
+    agent = RealAgent(backend=ScriptedBackend(["ok"]), register_signals=False, run_kind=kind)
+    monkeypatch.setattr(agent, "_extract_explicit_workflow", lambda text: ("site", text))
+    agent._try_workflow("@site build it")
+    assert opened == ([page.as_uri(), folder] if opens else [])
+
+
+def test_no_panel_is_drawn_for_an_automation(no_variable, monkeypatch):
+    """`vaf automation run` on a terminal: the coder and the research agent publish their events
+    in the run's context. MUTATION: drop `in_automation_run()` in `terminal_is_ours` - red."""
+    from vaf.cli import agent_panels
+    from vaf.cli.tui import UI
+    monkeypatch.setattr(UI, "_app_mode", False)
+    screen = SimpleNamespace(is_terminal=True, is_jupyter=False, isatty=lambda: True)
+    assert _beside_an_automation(lambda: agent_panels.terminal_is_ours(
+        console=screen, stdout=screen)) == (False, True)
+
+
 def test_a_command_gets_the_run_but_not_its_provider(iso):  # noqa: F811
     """The provider and model a thinking run is pinned to are for VAF's own sub-agents. MUTATION:
     put `child_env` into `processes.agent_env` - red."""

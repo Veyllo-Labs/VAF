@@ -32,7 +32,7 @@ from vaf.core.completion import strip_think_blocks
 from vaf.core.config import Config, subagent_provider_override
 from vaf.core.platform import Platform
 from vaf.core.progress import StatePublisher
-from vaf.core.subagent_ipc import get_current_session_id
+from vaf.core.subagent_ipc import get_current_session_id, in_automation_run
 from vaf.core.trust_map import filter_results_by_quality, find_optimal_threshold, rate_url_quality
 from vaf.tools.base import BaseTool
 from vaf.tools.search import WebSearchTool
@@ -579,7 +579,9 @@ class ResearchAgentTool(BaseTool):
             specs = self._generate_plan(topic, lang)
 
         in_workflow = os.environ.get("VAF_IN_WORKFLOW", "").strip().lower() in ("1", "true", "yes")
-        noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+        noninteractive = (
+            os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+            or in_automation_run())
         # Pass debug_logger to inner function via closure
         _debug_lg = debug_logger
 

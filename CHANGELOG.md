@@ -231,6 +231,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A text that ends in a backslash, such as a Windows folder, is shown right in the terminal app.
 - On Windows a file is no longer refused now and then with "the workbook reader could not start
   here" while the computer is busy.
+- A question VAF asked you stays open until you answer it: a prompt that an automation or a thinking
+  run sends itself, for example with `vaf prompt`, no longer counts as your answer.
 - VAF releases the memory of finished automations and thinking runs when they use an API provider.
 - PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`
   instead of an error.

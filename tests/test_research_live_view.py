@@ -242,6 +242,21 @@ def test_a_noninteractive_lane_still_prints_its_lines(rig, monkeypatch, capsys):
     assert ("Research", "[1/1] Intro: searching sources...") not in rig.narration()
 
 
+def test_an_automation_prints_its_lines_without_the_variable(rig, capsys):
+    """MUTATION: drop `in_automation_run()` in vaf/tools/research_agent.py - red."""
+    import contextvars
+
+    from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
+
+    def in_an_automation():
+        set_current_background_run(BackgroundRun("automation"))
+        rig.run()
+
+    contextvars.copy_context().run(in_an_automation)
+    assert "[Research] [1/1] Intro: searching sources..." in capsys.readouterr().out
+    assert ("Research", "[1/1] Intro: searching sources...") not in rig.narration()
+
+
 def test_a_save_that_raises_ends_the_run_as_stopped(rig, monkeypatch):
     """`Completed` comes only after the report is written and the answer built. MUTATION: set
     `Completed` right after the first assembly again - red (the last frame stays Completed)."""

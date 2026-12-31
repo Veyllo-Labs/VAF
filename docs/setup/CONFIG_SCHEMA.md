@@ -463,7 +463,7 @@ See [docs/setup/SERVER_MODE.md](SERVER_MODE.md) and
 | `tray_autostart` | `False` | Start the desktop tray on login. |
 | `theme` | `vaf` | Terminal colour theme for both terminal lanes; catalog in `vaf/cli/themes.py`. The default is monochrome. Changed by `t` / `theme <name>` in the app, or the Theme row in `vaf settings`. |
 | `tui_mode` | `app` | Terminal UI lane for `vaf run`: `app` (full-screen terminal app; it chats with the running VAF service, or runs an agent of its own when none runs or it cannot be reached), `modern` (prompt-toolkit lane), `classic` (plain prompt); these two always run the agent in the terminal. `vaf run --classic` overrides per invocation. |
-| `ux_auto_open_links` | `False` | Auto-open `web_search` source links as browser tabs (skipped in non-interactive runs, `VAF_NONINTERACTIVE`). |
+| `ux_auto_open_links` | `False` | Auto-open `web_search` source links as browser tabs (skipped in automations and in non-interactive runs, `VAF_NONINTERACTIVE`). |
 | `ux_auto_open_outputs` | `True` | Auto-open finished outputs: HTML reports in the browser, other output files via their folder in the file manager, created project folders (skipped in non-interactive runs). |
 | `ux_auto_open_max_tabs` | `8` | Cap on browser tabs auto-opened per search; clamped to 1-20. |
 | `ux_voice_review` | `False` | Terminal-app voice capture: `False` sends the transcript immediately (classic flow), `True` puts it into the input box for editing first. |

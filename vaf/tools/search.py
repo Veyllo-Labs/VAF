@@ -989,7 +989,10 @@ Final Answer:"""
 
             # Never auto-open in non-interactive mode
             import time
-            noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+            from vaf.core.subagent_ipc import in_automation_run
+            noninteractive = (
+                os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+                or in_automation_run())
             if open_in_browser and not noninteractive and links:
                 max_tabs = int(Config.get("ux_auto_open_max_tabs", 8) or 8)
                 max_tabs = max(1, min(max_tabs, 20))

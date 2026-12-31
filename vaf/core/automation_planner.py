@@ -16,6 +16,11 @@ always did, and end up with the machine owner like everything else without an ac
 
 A file that cannot be read is never written over: a list and a change of it both raise
 `PlannerUnreadable`, so nobody takes it for an empty one.
+
+An entry is not changed or deleted while an old copy of it cannot be removed
+(`PlannerOldCopyLeft`): the next merge would bring the old state back. Named limit: while the
+settings cannot be read, nobody is known to be the owner and no old copy is looked for, so an
+entry the owner deletes then can come back.
 """
 import contextlib
 import hashlib
@@ -47,6 +52,11 @@ class PlannerStoreBusy(OSError):
 
 class PlannerUnreadable(OSError):
     """The stored file is there and cannot be read, or holds no list."""
+
+
+class PlannerOldCopyLeft(OSError):
+    """An old copy of the entries could not be removed after the merge and would undo the change.
+    The log names the file."""
 
 
 def _base_dir() -> Path:
@@ -233,7 +243,7 @@ def _path_to_change(user_scope_id: Optional[str], name: str, *, adding: bool = F
     an old copy could undo the change; a new entry (`adding`) has none."""
     path, strays = _locate(user_scope_id, name)
     if not _merge(path, strays) and not adding:
-        raise OSError("an older copy of the notes or to-dos could not be removed; nothing was changed")
+        raise PlannerOldCopyLeft("an old copy of the notes or to-dos could not be removed; nothing was changed")
     return path
 
 

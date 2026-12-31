@@ -171,6 +171,22 @@ def test_after_ten_seconds_the_popup_says_that_no_answer_came():
     assert out[-1] == {"text": "|milk, eggs", "lines": [], "free": True, "locked": "false"}
 
 
+def test_a_retry_that_cannot_be_sent_keeps_waiting_for_the_first():
+    """The first sending may still be saved: that is what the popup says, and its answer closes the
+    unchanged popup and leaves no notice. MUTATIONS: stop waiting when the retry is not sent; keep
+    `plannerUnsent` after the answer; say beside it that nothing was changed - red."""
+    retry = [*NOTE, ["wait", None], ["online", False], ["add", None]]
+    out = _play(*retry, ["answer", OK])["seen"]
+    assert out[-2] == {"text": "|milk", "lines": ["plannerNoAnswer"], "free": True, "locked": "false"}
+    assert (out[-1]["text"], out[-1]["lines"]) == (None, [])
+
+
+def test_an_old_copy_that_stays_is_named_as_the_reason():
+    """MUTATION: drop `old_copy_left` from the causes the window names - red."""
+    refused = {"type": "delete_automation_note_result", "ok": False, "error": "x", "code": "old_copy_left"}
+    assert _play(["frame", refused])["seen"][-1]["lines"] == ["old_copy_left"]
+
+
 def test_what_could_not_be_sent_is_said_and_stays():
     """MUTATION: drop `setPlannerUnsent(!sent)` - red."""
     out = _play(["online", False], *NOTE)["seen"][-1]
@@ -182,8 +198,9 @@ def test_what_could_not_be_sent_is_said_and_stays():
     [["cancel", None], ["shown", False], ["shown", True]]])
 @pytest.mark.parametrize("refusal", [[["online", False], *NOTE], [*NOTE, ["answer", REFUSED]]])
 def test_opening_the_calendar_or_a_popup_starts_without_the_old_refusal(refusal, reopen):
-    """MUTATIONS: forget it at only two of the three places; forget only one of the two kinds - red."""
-    out = _play(*refusal, *reopen)["seen"]
+    """Also after an unrelated answer. MUTATIONS: forget it at only two of the three places; forget
+    only one of the two kinds; copy the refusals that stand in `plannerAnswer` - red."""
+    out = _play(*refusal, *reopen, ["frame", {"type": "automation_todos_list", "todos": []}])["seen"]
     assert out[len(refusal) - 1]["lines"] == ["plannerFailed"] and out[-1]["lines"] == []
 
 

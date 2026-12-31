@@ -428,8 +428,8 @@ def test_the_registry_holds_the_nineteen_codes():
     assert set(ERROR_CODES) == {
         "access_denied", "room_rate", "room_failed", "room_files_left", "room_refused", "app_not_paired",
         "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame",
-        "admin_required", "invalid_command", "not_found", "conflict", "busy", "unavailable",
-        "blocked", "failed"}
+        "admin_required", "invalid_command", "not_found", "conflict", "busy", "old_copy_left",
+        "unavailable", "blocked", "failed"}
     assert all(isinstance(m, str) and m.strip() and "\n" not in m for m in ERROR_CODES.values())
 
 

@@ -119,8 +119,8 @@ def test_the_snapshot_carries_the_registrys_version_and_codes(built):
     assert ws["error_codes"] == sorted([
         "access_denied", "room_rate", "room_failed", "room_files_left", "room_refused", "app_not_paired",
         "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame",
-        "admin_required", "invalid_command", "not_found", "conflict", "busy", "unavailable",
-        "blocked", "failed"])
+        "admin_required", "invalid_command", "not_found", "conflict", "busy", "old_copy_left",
+        "unavailable", "blocked", "failed"])
     # Every registered server type is recorded, so a removal needs a changelog line even for
     # a type no web listener handles. MUTATION: leave the registered list out - red.
     assert ws["server_to_client"]["registered"] == built[wire.REGISTRY]["server_types"]

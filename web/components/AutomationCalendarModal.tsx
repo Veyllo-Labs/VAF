@@ -444,7 +444,8 @@ export default function AutomationCalendarModal({
         const id = msg.type.startsWith('create_') ? newLineId() : null;
         const sent = onSendPlannerMessage?.(id ? { ...msg, client_id: id } : msg) ?? false;
         setPlannerUnsent(!sent);
-        if (id) setAdding(sent ? { id, late: false } : null);
+        // Not sent: an earlier sending of the same text can still be answered, so it stays.
+        if (id && sent) setAdding({ id, late: false });
     };
     const forgetRefusals = () => {
         setPlannerUnsent(false);
@@ -462,16 +463,18 @@ export default function AutomationCalendarModal({
     const plannerReply = plannerState.reply;
     useEffect(() => {
         if (!plannerReply || !adding || plannerReply.clientId !== adding.id) return;
+        setPlannerUnsent(false);
         if (!plannerReply.ok) setAdding(null);
         else if (showAddNotePopup) closeNotePopup();
         else closeTodoPopup();
     }, [plannerReply]);  // eslint-disable-line react-hooks/exhaustive-deps
-    // Busy and gone are said as such; for the rest the catalogue has one sentence, and the
+    // These causes are said as such; for the rest the catalogue has one sentence, and the
     // server's English detail stays out of it.
     const plannerRefusal = (code: string) =>
-        code === 'busy' || code === 'not_found' ? refusalText(tRefusal, code, '') : t('plannerFailed');
+        ['busy', 'not_found', 'old_copy_left'].includes(code) ? refusalText(tRefusal, code, '') : t('plannerFailed');
+    // "Nothing was changed" would be wrong for an entry whose first sending may still be saved.
     const plannerErrors = Array.from(new Set([
-        ...(plannerUnsent ? [t('plannerFailed')] : []),
+        ...(plannerUnsent && !adding?.late ? [t('plannerFailed')] : []),
         ...(adding?.late ? [t('plannerNoAnswer')] : []),
         ...Object.values(plannerState.errors).filter((e) => !readRefusals.includes(e)).map((e) => plannerRefusal(e.code)),
     ]));

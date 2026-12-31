@@ -26,8 +26,8 @@ SETTINGS = ROOT / "web" / "components" / "SettingsModal.tsx"
 SKILLS = ROOT / "web" / "components" / "settings" / "SkillsEditor.tsx"
 LOCALES = ("de", "en", "ja", "ko", "th", "tr", "zh")
 
-NINE = ("access_denied", "admin_required", "invalid_command", "not_found", "conflict", "busy",
-        "unavailable", "blocked", "failed")
+CODES = ("access_denied", "admin_required", "invalid_command", "not_found", "conflict", "busy",
+         "old_copy_left", "unavailable", "blocked", "failed")
 DETAIL = {"invalid_command", "not_found", "conflict", "unavailable", "blocked", "failed"}
 
 # A fake translator: every word is marked, so the test sees which key was asked.
@@ -46,26 +46,26 @@ def _texts(cases):
 
 
 def test_a_refusal_is_said_by_its_code():
-    """Each of the nine codes gives its own sentence; the server's text is added exactly for
+    """Each of the ten codes gives its own sentence; the server's text is added exactly for
     the detail codes; an unknown code and no code show the server's text; an empty or missing
     text falls back to `failed`; the code token itself is never the answer.
     MUTATIONS: `admin_required` in DETAIL_CODES - red; return the text for a known code - red;
     return '' for an empty text - red."""
-    cases = [[code, "why"] for code in NINE] + [[code, ""] for code in NINE]
+    cases = [[code, "why"] for code in CODES] + [[code, ""] for code in CODES]
     cases += [["room_rate", "slow down"], [None, "older server"], ["nope", ""], [None, None],
               [42, "a number"], ["busy", "   "], ["failed", None]]
     out = _texts(cases)
-    for code, got in zip(NINE, out[:9]):
+    for code, got in zip(CODES, out[:10]):
         want = f"[<{code}>|why]" if code in DETAIL else f"<{code}>"
         assert got == want, (code, got)
-    for code, got in zip(NINE, out[9:18]):
+    for code, got in zip(CODES, out[10:20]):
         assert got == f"<{code}>", (code, got)
-    assert out[18:] == ["slow down", "older server", "<failed>", "<failed>", "a number",
+    assert out[20:] == ["slow down", "older server", "<failed>", "<failed>", "a number",
                         "<busy>", "<failed>"]
 
 
 def test_the_two_code_lists_are_the_registry_codes():
-    """`REFUSAL_CODES` and `DETAIL_CODES` hold the nine codes and the six detail codes, typed
+    """`REFUSAL_CODES` and `DETAIL_CODES` hold the ten codes and the six detail codes, typed
     by the generated registry (a code that leaves it fails the build). MUTATION: add a code to
     DETAIL_CODES - red."""
     src = REFUSAL.read_text(encoding="utf-8")
@@ -74,25 +74,25 @@ def test_the_two_code_lists_are_the_registry_codes():
     for name in ("REFUSAL_CODES", "DETAIL_CODES"):
         block = _between(src, f"export const {name}: readonly WsErrorCode[] = [", "];")
         lists[name] = re.findall(r"'([a-z_]+)'", block)
-    assert tuple(lists["REFUSAL_CODES"]) == NINE
+    assert tuple(lists["REFUSAL_CODES"]) == CODES
     assert set(lists["DETAIL_CODES"]) == DETAIL and len(lists["DETAIL_CODES"]) == len(DETAIL)
 
 
-def test_every_catalogue_words_the_nine_codes():
-    """The `wsRefusal` namespace holds exactly the nine codes and `withDetail` in all seven
+def test_every_catalogue_words_the_ten_codes():
+    """The `wsRefusal` namespace holds exactly the ten codes and `withDetail` in all seven
     catalogues, `withDetail` with both placeholders; and every code the server puts on an
     answer frame (a literal, a conditional branch, a name's bindings, a return of
-    `_answer_code`, read by tests/test_ws_protocol.py's own scan) is one of the nine.
+    `_answer_code`, read by tests/test_ws_protocol.py's own scan) is one of the ten.
     MUTATIONS: delete `wsRefusal.busy` from ko.json - red; make `_answer_code` return a
-    registered code outside the nine (`room_rate`) for a new case - red."""
+    registered code outside the ten (`room_rate`) for a new case - red."""
     for loc in LOCALES:
         words = json.loads((ROOT / "web" / "messages" / f"{loc}.json").read_text(encoding="utf-8"))["wsRefusal"]
-        assert set(words) == set(NINE) | {"withDetail"}, loc
+        assert set(words) == set(CODES) | {"withDetail"}, loc
         assert all(isinstance(v, str) and v.strip() for v in words.values()), loc
         assert "{lead}" in words["withDetail"] and "{detail}" in words["withDetail"], loc
     used = _answer_codes_used()
     assert used, "the scan found no answer codes"
-    assert used <= set(NINE), sorted(used - set(NINE))
+    assert used <= set(CODES), sorted(used - set(CODES))
 
 
 # The ten frames whose error text a person reads, and the expression each passes on.
@@ -171,7 +171,7 @@ def test_refusal_text_fuzz():
     registered code; contains the trimmed text exactly when the code is a detail code or not
     registered (and the text is not empty)."""
     rng = random.Random(679)
-    pool = list(NINE) + ["room_rate", "bad_frame", "", "BUSY", "failed ", "x" * 40]
+    pool = list(CODES) + ["room_rate", "bad_frame", "", "BUSY", "failed ", "x" * 40]
     alphabet = "ab cd\u00e9\u4e2d\u0e01!.:{}<>|"
     cases = []
     for _ in range(int(os.environ.get("VAF_REFUSAL_FUZZ_DRAWS", "500"))):
@@ -181,7 +181,7 @@ def test_refusal_text_fuzz():
         if kind < 0.6:
             text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 30)))
         elif kind < 0.7:
-            text = rng.choice(NINE)
+            text = rng.choice(CODES)
         elif kind < 0.8:
             text = None
         elif kind < 0.9:
@@ -193,7 +193,7 @@ def test_refusal_text_fuzz():
     mismatches = []
     for (code, text), got in zip(cases, out):
         detail = text.strip() if isinstance(text, str) else ""
-        registered = isinstance(code, str) and code in NINE
+        registered = isinstance(code, str) and code in CODES
         ok = isinstance(got, str) and got != ""
         if registered:
             ok = ok and f"<{code}>" in got and got != code

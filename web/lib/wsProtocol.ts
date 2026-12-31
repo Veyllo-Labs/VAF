@@ -286,6 +286,7 @@ export const WS_ERROR_CODES = [
     'invalid_command',
     'invitation_closed',
     'not_found',
+    'old_copy_left',
     'own_account',
     'room_failed',
     'room_files_left',

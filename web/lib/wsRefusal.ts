@@ -25,6 +25,7 @@ export const REFUSAL_CODES: readonly WsErrorCode[] = [
     'not_found',
     'conflict',
     'busy',
+    'old_copy_left',
     'unavailable',
     'blocked',
     'failed',

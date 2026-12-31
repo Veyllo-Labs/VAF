@@ -675,6 +675,8 @@ ERROR_CODES: Dict[str, str] = {
     "conflict": "the command collides with the current state (exists already, decided "
                 "already, too close to another automation)",
     "busy": "the resource is busy; the same command may succeed later",
+    "old_copy_left": "an old copy of the notes or to-dos could not be removed and would undo "
+                     "the change; nothing was changed, the server logged the file",
     "unavailable": "the feature is off or not installed on this server, or no provider answered",
     "blocked": "a security scan blocked it; `can_override` says whether an override is offered",
     "failed": "the server tried and failed; the text says why",

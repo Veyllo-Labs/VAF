@@ -1227,7 +1227,8 @@ class CommandTargetMissing(CommandRefused):
 def _answer_code(exc: BaseException) -> str:
     """The registry code (vaf/harness/ws_protocol.py) of an answer frame built from a caught
     exception: the handler's own refusals and a path that names no single entry by their
-    meaning (a folder that moved under the server's check is the server's, `failed`), a busy automation or planner store as `busy` (the same command may succeed later), anything
+    meaning (a folder that moved under the server's check is the server's, `failed`), a busy automation or planner store as `busy` (the same command may succeed later), an old
+    copy of notes or to-dos that would undo the change as `old_copy_left`, anything
     else as `failed`. Every return is a literal, which tests/test_ws_protocol.py checks."""
     if isinstance(exc, FolderMoved):
         # A link swapped in or a folder renamed on the server after the check: nothing the
@@ -1243,9 +1244,11 @@ def _answer_code(exc: BaseException) -> str:
         from vaf.core.automation import AutomationStoreBusy
     except Exception:
         return "failed"
-    from vaf.core.automation_planner import PlannerStoreBusy
+    from vaf.core.automation_planner import PlannerOldCopyLeft, PlannerStoreBusy
     if isinstance(exc, (AutomationStoreBusy, PlannerStoreBusy)):
         return "busy"
+    if isinstance(exc, PlannerOldCopyLeft):
+        return "old_copy_left"
     return "failed"
 
 

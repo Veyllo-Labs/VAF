@@ -46,9 +46,11 @@ def test_no_planner_call_runs_on_the_event_loop(monkeypatch):
 
 
 @pytest.mark.parametrize("error, code", [
-    (ap.PlannerStoreBusy("busy"), "busy"), (ap.PlannerUnreadable("unreadable"), "failed")])
+    (ap.PlannerStoreBusy("busy"), "busy"), (ap.PlannerUnreadable("unreadable"), "failed"),
+    (ap.PlannerOldCopyLeft("old copy"), "old_copy_left")])
 def test_every_refusal_carries_its_code(monkeypatch, error, code):
-    """MUTATION: drop `PlannerStoreBusy` from `_answer_code` - red."""
+    """And the connection stays open for the next frame. MUTATION: drop `PlannerStoreBusy` or
+    `PlannerOldCopyLeft` from `_answer_code` - red."""
     def refuse(*_a, **_kw):
         raise error
 

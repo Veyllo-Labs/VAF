@@ -4252,6 +4252,7 @@
     "not_found": "Das gibt es nicht oder nicht mehr.",
     "conflict": "Das kollidiert mit etwas, das es schon gibt.",
     "busy": "Gerade ausgelastet. Versuch es gleich noch einmal.",
+    "old_copy_left": "Eine alte Kopie der Notizen oder To-dos ließ sich nicht entfernen. Es wurde nichts geändert. Details stehen im Log.",
     "unavailable": "Das ist auf diesem Server nicht verfügbar.",
     "blocked": "Die Sicherheitsprüfung hat das blockiert.",
     "failed": "Das hat nicht geklappt.",

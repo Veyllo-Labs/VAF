@@ -343,7 +343,7 @@ def test_a_change_that_an_old_copy_would_undo_is_refused(base, monkeypatch, chan
 
     with monkeypatch.context() as kept:
         kept.setattr(type(stray), "unlink", unlink)
-        with pytest.raises(OSError, match="nothing was changed") as refused:
+        with pytest.raises(ap.PlannerOldCopyLeft, match="nothing was changed") as refused:
             change()
         assert str(base) not in str(refused.value)
         ap.add_note(OWNER, "B")

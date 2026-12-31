@@ -4252,6 +4252,7 @@
     "not_found": "This does not exist, or no longer.",
     "conflict": "This collides with something that already exists.",
     "busy": "Busy right now. Try again in a moment.",
+    "old_copy_left": "An old copy of the notes or to-dos could not be removed. Nothing was changed. The log has the details.",
     "unavailable": "This is not available on this server.",
     "blocked": "The security check blocked this.",
     "failed": "That did not work.",

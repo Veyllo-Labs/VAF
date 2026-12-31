@@ -4252,6 +4252,7 @@
     "not_found": "Bu mevcut değil ya da artık yok.",
     "conflict": "Bu, zaten var olan bir şeyle çakışıyor.",
     "busy": "Şu an meşgul. Birazdan tekrar dene.",
+    "old_copy_left": "Notların veya yapılacakların eski bir kopyası kaldırılamadı. Hiçbir şey değişmedi. Ayrıntılar günlükte.",
     "unavailable": "Bu, bu sunucuda kullanılamıyor.",
     "blocked": "Güvenlik denetimi bunu engelledi.",
     "failed": "Bu işe yaramadı.",

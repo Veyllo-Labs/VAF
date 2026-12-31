@@ -328,7 +328,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A file of notes or to-dos that cannot be read is no longer overwritten. When a note or to-do
   cannot be loaded or saved, the calendar says so and keeps what you typed.
 - For interfaces built on VAF: `create_automation_note` and `create_automation_todo` take a `client_id`,
-  a UUID you make up, and their answers give it back.
+  a UUID you make up, and their answers give it back. A new code, `old_copy_left`, says that an old copy
+  of the notes or to-dos could not be removed and nothing was changed (wire contract `86c6b3e1765d`).
 - A new workflow named like one that comes with VAF gets an ID of its own and no longer replaces it.
   To replace it, type its ID.
 - For applications built on VAF: an agent's own listener also hears a workflow's timeout warning.

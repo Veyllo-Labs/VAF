@@ -222,6 +222,7 @@ def test_an_attached_terminal_leaves_the_learning_to_the_service(home, monkeypat
     monkeypatch.setattr(app_mod, "append_history", lambda _text: None)
     for attached, words in ((True, {}), (False, {"passwort"})):
         app = app_mod.VafApp(SimpleNamespace(attached=attached, busy=False,
+                                             queued_line=lambda: "",
                                              submit_turn=lambda text: True))
         box = SimpleNamespace(_history=[LINE])
         app.query_one = lambda *_a: box

@@ -89,8 +89,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   leaves no empty folder. While `download_file`, `ssh` or `ftp` download a file, it is called
   `vaf_...tmp`; a file of your own that ends in `.part` stays as it is.
 - `move_file` also makes a missing target folder for a single file. A folder that you may enter but not
-  list is refused as source or target; give it read permission. A move to another disk that breaks off,
-  for example because the disk is full, leaves the original whole and no half copy. What is added to
+  list is refused as source or target; give it read permission. A move to another disk that breaks off
+  while it copies, for example because the disk is full, leaves the original whole and no half copy.
+  The original is removed only once the copy is complete. What is added to
   the original or changed in it after it was copied stays there, and the answer says so; on
   Windows a folder moved to another drive is removed there as a whole.
 - A room's shared folder stays in its place; the files and folders in it can be moved as before.

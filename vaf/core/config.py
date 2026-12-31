@@ -6,7 +6,6 @@ import os
 import json
 import tempfile
 import threading
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -2473,11 +2472,10 @@ def local_admin_former(config: dict) -> Dict[str, Any]:
         return [v for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else []
 
     def _is_scope(value: str) -> bool:
-        # Folders are named after it: "-" has none, and every chat of the owner failed on it.
-        try:
-            return str(uuid.UUID(value)) == value.lower()
-        except ValueError:
-            return False
+        # Folders are named after it (`session.get_user_projects_root`): "-" has none, and every
+        # chat of the owner failed on it. Older installs can have an owner scope that is no UUID.
+        from vaf.core.whatsapp_auth import is_one_folder_name
+        return is_one_folder_name(value.replace("-", "").lower()[:8])
 
     return {"names": _texts("names"), "scopes": [s for s in _texts("scopes") if _is_scope(s)],
             "placeholder_taken": bool(raw.get("placeholder_taken")),

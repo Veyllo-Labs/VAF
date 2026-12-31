@@ -1716,6 +1716,19 @@ def _with_present_name(identity: Identity) -> Identity:
     return replace(identity, username=present_lane_name(identity.scope, identity.username))
 
 
+def _reads_general_memory(task, binding: TurnBinding) -> bool:
+    """Whether the knowledge search of this turn reads the owner's general memory. A CONTACT's turn
+    (Front Office) reads the Front Office knowledge the owner handed the agent, and the general
+    memory only when the owner's profile says so: a stranger is driving that turn."""
+    if not (task.metadata or {}).get("from_contact"):
+        return True
+    try:
+        from vaf.core.front_office_profile import load_front_office_profile
+        return bool(load_front_office_profile(binding.identity.username).get("use_general_memory"))
+    except Exception:
+        return False
+
+
 def _task_turn_binding(task, session_mgr) -> TurnBinding:
     """What a queued task's turn is bound to, decided from the task and its chat.
 
@@ -2759,18 +2772,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             # A turn inside a chat with a contact also reads what the agent learned
                             # in THAT chat; the owner's own chats read only the general lane.
                             _chat_ns = ChatNamespace.from_task(task.session_id, task.metadata or {})
-                            # A CONTACT's turn (Front Office) reads the Front Office knowledge the
-                            # owner handed the agent, and the owner's general memory only when the
-                            # profile says so: a stranger is driving this turn.
                             _fo_turn = bool((task.metadata or {}).get("from_contact"))
-                            _fo_general = True
-                            if _fo_turn:
-                                try:
-                                    from vaf.core.front_office_profile import load_front_office_profile
-                                    _fo_general = bool(load_front_office_profile(
-                                        _binding.identity.username).get("use_general_memory"))
-                                except Exception:
-                                    _fo_general = False
+                            _fo_general = _reads_general_memory(task, _binding)
                             try:
                                 _rag_t0 = time.time()
                                 if is_debug_logging_enabled():

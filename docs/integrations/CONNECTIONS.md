@@ -254,7 +254,7 @@ After linking, the agent can use the tools `github_list_repos`, `github_get_file
 - **Proactive messaging**: The agent can send you messages via Discord (e.g. "send me the result via Discord") using the `send_discord` tool
 - **Admin verification**: Only the verified admin controls the bot; with Inbound switched on for Discord, anyone else who writes the bot a direct message is answered as a contact of the admin's book (see [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md))
 - **Persistent bridge**: Messages are routed through the headless agent; replies are sent back to Discord automatically
-- **Message history**: The per-chat conversation is the source of truth; `read_discord_chat` reads it directly (always complete, including the agent's own replies), and `find_discord_messages` / `inbox` query a searchable index that is re-synced from the conversation on use.
+- **Message history**: The per-chat conversation is the source of truth; `read_discord_chat` reads it directly (always complete, including the agent's own replies), and `find_discord_messages` / `inbox` query a searchable index that is re-synced from the conversation on use. `find_discord_messages` answers the machine's admin only, whose Discord account it is.
 - **Edits & deletes**: When you edit or delete a Discord message, the history is updated to match - edits replace the original text, deletes leave a `[deleted]` placeholder. (Edits/deletes of messages no longer in the bot's cache cannot be matched and are skipped.)
 - **Attachments**: Images sent in a DM are processed by the vision pipeline; documents (PDF, DOCX, …) are extracted and indexed for retrieval.
 - **Secure**: Token stored locally, never sent to external servers

@@ -493,6 +493,15 @@ def test_a_former_scope_that_names_no_folder_is_none(mgr):
     assert claimable_owner_scopes(owner) == (PLACEHOLDER, FORMER)
 
 
+def test_a_former_scope_that_is_no_uuid_counts(mgr):
+    """Settings of an old installation can hold any text as the owner's scope.
+    MUTATION: accept a UUID only."""
+    path = _chat(mgr, "teal000001", "legacy-owner")
+    owner = _owner_scope(scopes=["legacy-owner"], placeholder_taken=True)
+    assert mgr.claim_unscoped(owner) == 1
+    assert _owner(mgr, path) == owner
+
+
 def _in_chat(session_id, run):
     """`run()` in a context of its own: the current chat is declared there and nowhere else."""
     import contextvars

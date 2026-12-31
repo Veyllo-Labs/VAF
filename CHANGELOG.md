@@ -201,7 +201,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Other interfaces ask for that name with `GET /api/auth/needs-setup?present_name=true`
   (wire contract `ac76c7bab586`).
 - When the administrator is not called "admin", the agent on Discord knows their profile, their time
-  zone and their Front Office rules again, and the Discord chats from before are all in one list.
+  zone and their Front Office rules, and the Discord chats from before are all in one list. If your
+  administrator account got its present name with an earlier version and you use Discord, check your
+  profile and your Front Office rules in Settings: Discord reads those now, not what was saved under
+  "admin" before.
 - Chats from before the first admin account was created are in the list again after the next start,
   archived ones too. When an administrator deletes somebody's chat and keeps a copy, the copy is in
   that person's archive. A chat file copied or renamed by hand is no longer opened under the other

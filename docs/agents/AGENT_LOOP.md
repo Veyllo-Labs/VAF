@@ -331,7 +331,7 @@ further model call, every tool call answered. The turn is not held open for the 
 chat worker serves every chat by default, so a turn waiting on a person would stall every
 other chat and channel for as long as they read. Send wakes the chat instead (a queued wake
 turn, `kind="draft"`), Discard ends it. At the start of the chat's next turn, right BEFORE the
-input, `_note_decided_drafts` adds one `[Context:` note for every draft the history created
+input, `_note_decided_drafts` adds one `[Context:` note for every draft of this chat the history created
 and nothing since has reported (`outbound_hold.decision_notes`), so the agent learns about a
 discard, a replacement or a send from the terminal once. Before, not after: the person's
 message stays the last one, which is what `_append_turn_block` needs to place the turn block

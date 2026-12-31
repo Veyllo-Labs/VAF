@@ -647,6 +647,71 @@ def test_a_stop_while_the_store_is_collected(h, monkeypatch, stop):
         assert _waiting() == ({"mine": None} if stop == "after the rows" else {"mine": None, "milk": b"the file"})
 
 
+def test_a_store_that_could_not_be_collected_stays_where_it_is(h, monkeypatch):
+    """The file step runs all the same and must not take the store out of the next start's sight.
+    MUTATION: move the database, or the kept files, with the folder."""
+    from vaf.core import secure_store
+    aside = _separate_discord_store(h)
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
+    (aside / "notes.txt").write_bytes(b"mine")
+    before = {p: p.read_bytes() for p in aside.rglob("*.bin")}
+    asked = []
+
+    def _fail(*a, **k):
+        asked.append(a)
+        raise OSError("disk full")
+    with monkeypatch.context() as m:
+        m.setattr(secure_store, "atomic_write_bytes", _fail)
+        assert _start() == ["admin"]
+    assert asked and len(before) == 1
+    assert {p: p.read_bytes() for p in aside.rglob("*.bin")} == before
+    assert local_admin_former(Config.load())["names"] == ["admin"]
+    assert (aside.parent / "dana" / "notes.txt").read_bytes() == b"mine"
+    for _ in range(2):
+        assert _start() == []
+        assert _discord_found() == ["tea"] and _waiting() == {"mine": None, "milk": b"the file"}
+
+
+def test_sends_parked_at_the_same_moment_all_come(h, monkeypatch):
+    """Two in the old store, and one of the owner's own. MUTATION: compare the time and the tool only;
+    compare with the rows of this run too."""
+    _separate_discord_store(h)
+    scope = get_local_admin_scope_id()
+    mine = Platform.data_dir() / "channel_messages.db"
+    aside = Platform.data_dir() / "users" / "admin" / "channel_messages.db"
+    import sqlite3
+    for path, sends in ((aside, [("+1", "{}", "a"), ("+2", "{}", "b"), ("+2", '{"n": 1}', "c"), ("+2", "{}", "d")]),
+                        (mine, [("+3", "{}", "e")])):
+        conn = sqlite3.connect(path)
+        with conn:
+            conn.executemany("INSERT INTO held_sends (username, channel, tool, recipient, args, preview, "
+                             "created_ts) VALUES (?, 'discord', 'send_discord', ?, ?, ?, 7.0)",
+                             [("admin" if path == aside else "dana", *send) for send in sends])
+        conn.close()
+    assert _start() == []
+    assert set(_waiting()) == {"mine", "milk", "a", "b", "c", "d", "e"}
+    assert scope == get_local_admin_scope_id()
+
+
+def test_a_send_changed_after_a_stop_does_not_come_twice(h, monkeypatch):
+    """Its rows arrived, the old ones could not be deleted, and the person changed the words since.
+    MUTATION: compare the arguments although they were changed."""
+    import shutil
+    aside = _separate_discord_store(h)
+    kept = aside.parent / "kept"
+    shutil.copytree(aside, kept)
+    assert _start() == []
+    scope = get_local_admin_scope_id()
+    row = next(r for r in messages.held_sends("dana", scope) if r["preview"] == "milk")
+    assert messages.revise_held_send(row["id"], "dana", '{"message": "tea"}', "tea", scope)
+    shutil.rmtree(aside)
+    os.replace(kept, aside)
+    former = Config.get("local_admin_former")
+    Config.set("local_admin_former", {**former, "admin_store_done": False})
+    assert _start() == []
+    assert _waiting() == {"mine": None, "tea": b"the file"}
+
+
 def test_the_store_of_an_account_called_admin_stays(h):
     """Byte for byte, and also when the account is deleted later.
     MUTATION: do not ask for the accounts' names; do not write down that it was looked at."""
@@ -726,6 +791,41 @@ def test_the_discord_tools_read_and_write_where_the_bridge_does(h, monkeypatch):
     monkeypatch.setattr(discord_send, "send_discord_dm", lambda *a, **k: True)
     send_discord.SendDiscordTool().run(message="milk", **who)
     assert sorted(_discord_found()) == ["milk", "tea"]
+
+
+@pytest.mark.parametrize("scope,name,finds", [
+    (None, "dana", True), (None, "admin", True), ("owner", "dana", True),
+    (None, "bob", False), (REAL, "bob", False), (REAL, "admin", False)])
+def test_only_the_owner_finds_the_discord_messages(h, monkeypatch, scope, name, finds):
+    """MUTATION: ask for the scope only; ask for nothing."""
+    from vaf.core import discord_history
+    from vaf.tools.find_discord_messages import FindDiscordMessagesTool
+    _create(h)
+    _discord()
+    monkeypatch.setattr(discord_history, "sync_discord_history", lambda: None)
+    found = FindDiscordMessagesTool().run(
+        query="tea", username=name, user_scope_id=get_local_admin_scope_id() if scope == "owner" else scope)
+    assert ("Found 1 " in found) is finds
+    assert finds or "belongs to the machine's admin" in found
+
+
+def test_a_contact_reads_the_general_memory_as_the_owner_set_it(h):
+    """On Discord, whose tasks say "admin". MUTATION: read the profile of the task's name; answer
+    yes for every turn."""
+    from vaf.core import headless_runner as runner
+    from vaf.core.front_office_profile import save_front_office_profile
+    from vaf.core.session import SessionManager
+    _create(h)
+
+    def _reads(**meta):
+        task = _discord_task(**meta)
+        return runner._reads_general_memory(task, runner._task_turn_binding(task, SessionManager()))
+    assert _reads() and not _reads(from_contact=True)
+    save_front_office_profile("dana", use_general_memory=True)
+    assert _reads(from_contact=True)
+    save_front_office_profile("admin", use_general_memory=True)
+    save_front_office_profile("dana", use_general_memory=False)
+    assert not _reads(from_contact=True)
 
 
 @pytest.mark.parametrize("folder", ["", "users/admin"])
@@ -1075,6 +1175,34 @@ def test_the_browser_setup_stops_the_bridge_moves_the_login_and_starts_it(h, mon
     assert steps == [("stop", True), ("ended", True), ("start", False)]
     assert whatsapp_auth.whatsapp_auth_exists("dana")
     assert local_admin_former(Config.load())["names"] == []
+
+
+def test_no_step_of_the_move_asks_for_the_lock_it_runs_under(h, monkeypatch):
+    """`run_while_stopped` holds a lock that cannot be taken twice: a step that asked for it would
+    never end. MUTATION: ask `login_in_use` in `_whatsapp`."""
+    from vaf.api import whatsapp_bridge as wa
+    _everything()
+    login = whatsapp_auth.get_whatsapp_auth_dir("admin")
+    _create(h)
+    begun = login.parent.parent / "dana" / "whatsapp"
+    begun.mkdir(parents=True, exist_ok=True)
+    (begun / "half.json").write_bytes(b"{}")
+    real, twice = wa._spawned_nodes_lock, []
+
+    class Lock:
+        def __enter__(self):
+            if real.locked():
+                twice.append(1)
+                raise RuntimeError("taken twice")
+            real.acquire()
+
+        def __exit__(self, *a):
+            real.release()
+    monkeypatch.setattr(wa, "_spawned_nodes_lock", Lock())
+    left = []
+    assert wa.run_while_stopped(lambda: left.append(owner_claim.claim_names(move_login=True)), [login])
+    assert left == [[]] and not twice
+    assert whatsapp_auth.whatsapp_auth_exists("dana") and _all_found()
 
 
 @pytest.mark.parametrize("why", ["bridge", "link"])

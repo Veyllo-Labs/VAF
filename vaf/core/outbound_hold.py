@@ -1227,7 +1227,7 @@ def draft_rows(ref: str, *, username: Optional[str],
 
 
 def decision_notes(texts: Iterable[str], *, username: Optional[str],
-                   user_scope_id: Optional[str]) -> str:
+                   user_scope_id: Optional[str], session_id: str) -> str:
     """The `[Context:` note that tells the agent what became of its drafts, or "".
 
     `texts` is what the agent has read so far in this chat (its history, plus the turn's own
@@ -1236,6 +1236,9 @@ def decision_notes(texts: Iterable[str], *, username: Optional[str],
     carries the reporting shape. A draft still waiting is not news. The history is the ledger,
     so nothing extra is stored: a discard, a replacement and a send from the terminal all
     arrive the same way, and a chat whose history no longer holds the draft asks about nothing.
+    A draft of another chat than `session_id` is not reported: a number in an old text can name
+    another send since (`channel_message_store.rename_owner` gives new ones), and its recipient
+    is none of this chat's business.
     """
     created: List[str] = []
     reported = set()
@@ -1256,7 +1259,7 @@ def decision_notes(texts: Iterable[str], *, username: Optional[str],
     for ref in open_refs:
         parsed = parse_ref(ref)
         row = _chat_row(parsed[0], parsed[1], who, user_scope_id) if parsed else None
-        if row is None:
+        if row is None or str(row.get("session_id") or "") != str(session_id or ""):
             continue
         _with_names([row], who, user_scope_id)
         line = decision_line(row)

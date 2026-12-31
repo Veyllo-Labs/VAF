@@ -621,13 +621,27 @@ def test_a_decided_draft_is_reported_once(scratch):
                              tools={"send_whatsapp": _FakeTool()}, wake=False)
     outbound_hold.discard_draft("call", dropped, username=USER, user_scope_id=SCOPE)
 
-    note = outbound_hold.decision_notes(history, username=USER, user_scope_id=SCOPE)
+    who = {"username": USER, "user_scope_id": SCOPE, "session_id": "chat-a"}
+    note = outbound_hold.decision_notes(history, **who)
     assert note.startswith("[Context:")
     assert f"Draft call:{sent} was SENT by the user" in note
     assert f"Draft call:{dropped} was DISCARDED by the user" in note
     assert f"call:{waiting}" not in note, "a draft still waiting is not news"
-    assert outbound_hold.decision_notes(history + [note], username=USER, user_scope_id=SCOPE) == ""
-    assert outbound_hold.decision_notes(["no drafts here"], username=USER, user_scope_id=SCOPE) == ""
+    assert outbound_hold.decision_notes(history + [note], **who) == ""
+    assert outbound_hold.decision_notes(["no drafts here"], **who) == ""
+
+
+@pytest.mark.parametrize("asking", ["chat-b", ""])
+def test_a_draft_of_another_chat_is_not_reported(scratch, asking):
+    """An old text can name a number that is another chat's send by now, and its recipient would be
+    told here. MUTATION: do not compare the chat."""
+    dropped = outbound_hold.park_messenger_call("send_whatsapp", {"to_phone": "+2", "message": "b"},
+                                                username=USER, user_scope_id=SCOPE, session_id="chat-a")
+    history = [outbound_hold.held_result("send_whatsapp", {"to_phone": "+1"}, entry_id=dropped)]
+    outbound_hold.discard_draft("call", dropped, username=USER, user_scope_id=SCOPE)
+    who = {"username": USER, "user_scope_id": SCOPE}
+    assert outbound_hold.decision_notes(history, session_id=asking, **who) == ""
+    assert "DISCARDED" in outbound_hold.decision_notes(history, session_id="chat-a", **who)
 
 
 def test_a_send_wakes_the_chat_once_nothing_else_waits(scratch, monkeypatch):

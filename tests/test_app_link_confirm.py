@@ -919,9 +919,10 @@ def test_the_send_report_is_reported_once(app_link_home, held_store):
     agent = _Runner()
     agent.tools = {"send_whatsapp": _FakeSend()}
     report = confirmations.run_confirmed(agent, _confirm_task(card["id"]))
+    chat = outbound_hold.draft_rows(ref, username="alice", user_scope_id=SCOPE_A)[0]["session_id"]
     assert outbound_hold.decision_notes([created, report], username="alice",
-                                        user_scope_id=SCOPE_A) == ""
-    assert outbound_hold.decision_notes([created], username="alice", user_scope_id=SCOPE_A)
+                                        user_scope_id=SCOPE_A, session_id=chat) == ""
+    assert outbound_hold.decision_notes([created], username="alice", user_scope_id=SCOPE_A, session_id=chat)
 
 
 # ── web, vocabulary, docs ─────────────────────────────────────────────────────────────────

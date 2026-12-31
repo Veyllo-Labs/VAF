@@ -15668,7 +15668,8 @@ class Agent:
                 return
             note = outbound_hold.decision_notes(
                 texts, username=getattr(self, "_current_username", None),
-                user_scope_id=getattr(self, "_current_user_scope_id", None))
+                user_scope_id=getattr(self, "_current_user_scope_id", None),
+                session_id=str(getattr(self, "current_session_id", "") or ""))
             if note:
                 entry = {"role": "system", "content": note}
                 if self.history and isinstance(self.history[-1], dict) \

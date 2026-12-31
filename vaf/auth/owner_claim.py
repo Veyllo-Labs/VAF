@@ -226,11 +226,13 @@ def _user_folders(old: str, new: str) -> Optional[bool]:
 def _move_tree(source: Path, target: Path, new: str, *, top: bool = False) -> None:
     """What `target` lacks or has only as a default comes from `source`. A folder both have is
     gone through; an entry that is the new name's own stays, and so does the old one."""
+    from vaf.core.channel_message_store import is_store_entry
     from vaf.core.front_office_profile import PROFILE_FILE
     target.mkdir(parents=True, exist_ok=True)
     for entry in sorted(source.iterdir()):
-        if top and (entry.name.startswith("whatsapp") or entry.name == PROFILE_FILE):
-            continue                                    # `_whatsapp`, `_front_office`
+        if top and (entry.name.startswith("whatsapp") or entry.name == PROFILE_FILE
+                    or is_store_entry(entry.name)):
+            continue                                    # `_whatsapp`, `_front_office`, `rename_owner`
         place = target / entry.name
         if not os.path.lexists(place) or _is_default(place, new):
             os.replace(entry, place)

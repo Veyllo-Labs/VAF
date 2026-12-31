@@ -207,7 +207,7 @@ REASONS = {
     "copy not written": (os.strerror(28), lambda c, a, m: (
         m.setattr(data_files, "write_bytes_atomic", _broken), a[0] / "a" / "b" / "f.txt")[1]),
     "row not written": (os.strerror(28), lambda c, a, m: (
-        m.setattr(store, "_get_conn", _after(store._get_conn, 1)), a[0] / "a" / "b" / "f.txt")[1]),
+        m.setattr(store, "_get_conn", _broken), a[0] / "a" / "b" / "f.txt")[1]),
     "no store": ("could not be saved", lambda c, a, m: (
         m.setattr(store, "init_store", lambda *_a: 1 / 0), a[0] / "a" / "b" / "f.txt")[1]),
     "not decided": ("(RuntimeError)", lambda c, a, m: (
@@ -219,16 +219,6 @@ REASONS = {
 
 def _undecided(*_a, **_k):
     raise RuntimeError("no answer")
-
-
-def _after(real, calls):
-    """``real`` for the first ``calls`` calls, then an error (the store is set up, the row fails)."""
-    seen = []
-
-    def call(*args):
-        seen.append(1)
-        return real(*args) if len(seen) <= calls else _broken()
-    return call
 
 
 @pytest.mark.parametrize("asked", [False, True], ids=["person", "app agent"])

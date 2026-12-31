@@ -52,6 +52,12 @@ class FindDiscordMessagesTool(BaseTool):
         if not query:
             return "query is required (e.g. 'invoice' or 'meeting')."
 
+        # The Discord account is the machine owner's, and so are its messages. A caller without a
+        # scope is the owner only under one of the owner's names.
+        from vaf.core.config import is_local_admin_lane, messenger_lane_identity
+        if not is_local_admin_lane(user_scope_id) or messenger_lane_identity(user_scope_id, username) is None:
+            return "Discord is not connected for this account; it belongs to the machine's admin."
+
         try:
             from vaf.core.channel_message_store import search_messages
         except ImportError as e:

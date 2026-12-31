@@ -1133,11 +1133,18 @@ def has_separate_store(name: str) -> bool:
     return is_one_folder_name(name) and _is_there(_separate_store(name))
 
 
+def is_store_entry(name: str) -> bool:
+    """Whether the entry `name` of an account's data folder belongs to this store: the database, its
+    journals, the older file name, the kept files. Whoever moves such a folder leaves them to
+    `rename_owner`, which finds a store that is not collected yet by its folder."""
+    return name == _HELD_FILES or name.startswith((_DB_NAME, _OLD_DB_NAME))
+
+
 def _collect_separate_store(old: str, conn: Any, folder: Path) -> None:
     """What `users/<old>/` holds, into the owner's store `conn` in `folder`: the files of the waiting
     sends, then all rows in one commit, and only then is it removed there. Stopped anywhere it can
     be done again: nothing is missing and nothing comes twice."""
-    from vaf.core.secure_store import atomic_write_bytes
+    from vaf.core.secure_store import atomic_write_bytes, read_past_a_writer
     aside = _separate_store(old)
     _init_db(aside)
     conn.execute("ATTACH DATABASE ? AS aside", (str(aside),))
@@ -1146,18 +1153,19 @@ def _collect_separate_store(old: str, conn: Any, folder: Path) -> None:
     for row in held:
         ref = str(row["file_ref"] or "")
         if _HELD_FILE_NAME.fullmatch(ref) and (kept / ref).is_file():
-            atomic_write_bytes(folder / _HELD_FILES / ref, (kept / ref).read_bytes())
+            atomic_write_bytes(folder / _HELD_FILES / ref, read_past_a_writer(kept / ref))
     with conn:
         for table, twice in (("channel_messages", "ON CONFLICT DO NOTHING"), ("chat_marks", _LATER_MARKS)):
             columns = ", ".join(row["name"] for row in conn.execute(f"PRAGMA main.table_info({table})"))
             conn.execute(f"INSERT INTO main.{table} ({columns}) "
                          f"SELECT {columns} FROM aside.{table} WHERE true {twice}")
         numbers, answers = {}, []
+        # A send that came before a stop may be decided by now and must not wait again. Compared is
+        # what a decision leaves alone, and the arguments unless the person changed them since.
+        here = [dict(row) for row in conn.execute("SELECT * FROM main.held_sends")]
         for row in held:
-            # The moment it was parked names a send: one that came before a stop may be decided by
-            # now, and must not wait again.
-            if conn.execute("SELECT 1 FROM main.held_sends WHERE created_ts = ? AND tool = ?",
-                            (row["created_ts"], row["tool"])).fetchone():
+            if any(all(row[c] == came[c] for c in ("created_ts", "tool", "channel", "recipient", "session_id"))
+                   and (came["edited"] or row["args"] == came["args"]) for came in here):
                 continue
             number = row["id"]
             if conn.execute("SELECT 1 FROM main.held_sends WHERE id = ?", (number,)).fetchone():

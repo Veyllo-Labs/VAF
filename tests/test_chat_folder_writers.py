@@ -11,6 +11,7 @@ in place finished: `write_file`, `edit_file`, `edit_spreadsheet` and the web edi
 import ast
 import asyncio
 import base64
+import errno
 import hashlib
 import inspect
 import io
@@ -860,6 +861,28 @@ def test_only_the_empty_folders_it_made_are_removed_again(files):
 def test_a_folder_that_cannot_be_made_leaves_none_of_the_others(chat):
     """The third level has a name no file system takes. MUTATION: no `_drop_empty` in
     `make_folder` - red."""
+    chat.folder.mkdir()
+    with pytest.raises(OSError):
+        path_jail.make_folder(chat.folder / "a" / "b" / ("x" * 300) / "c")
+    assert not list(chat.folder.iterdir())
+
+
+def test_a_name_windows_calls_invalid_is_no_folder_that_is_there(chat, monkeypatch):
+    """Windows says ERROR_INVALID_NAME (EINVAL) to a name of 300 characters, not ENAMETOOLONG.
+    MUTATION: only ENAMETOOLONG in `_from_nearest` - red, the two made before it stay."""
+    def as_windows(real):
+        def call(path, *args, **kwargs):
+            try:
+                return real(path, *args, **kwargs)
+            except OSError as e:
+                if e.errno != errno.ENAMETOOLONG:
+                    raise
+                error = OSError(errno.EINVAL, "The filename syntax is incorrect", str(path))
+                error.winerror = 123
+                raise error from None
+        return call
+    for name in ("lstat", "mkdir"):
+        monkeypatch.setattr(path_jail.os, name, as_windows(getattr(os, name)))
     chat.folder.mkdir()
     with pytest.raises(OSError):
         path_jail.make_folder(chat.folder / "a" / "b" / ("x" * 300) / "c")

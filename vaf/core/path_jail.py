@@ -1113,7 +1113,8 @@ def _from_nearest(folder: str, ask):
             except (FileNotFoundError, NotADirectoryError):
                 return True
             except OSError as e:        # too long to be there; no permission: whoever asks finds out
-                return e.errno == errno.ENAMETOOLONG
+                # 123 is ERROR_INVALID_NAME, Windows' answer to a name no folder can hold.
+                return e.errno == errno.ENAMETOOLONG or getattr(e, "winerror", None) == 123
             return False
         there, first_gone = len(parts), len(parts) + 1
         if gone(there):

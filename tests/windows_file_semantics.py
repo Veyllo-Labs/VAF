@@ -266,10 +266,10 @@ def folders_in_use_stay(monkeypatch):
     real = os.rename
 
     def open_below(folder):
-        for fd in os.listdir("/proc/self/fd"):
+        for fd in range(4096):                  # which file, not how many: a free number has none
             try:
                 target = os.readlink(f"/proc/self/fd/{fd}")
-            except OSError:                     # the handle of the listing itself
+            except OSError:
                 continue
             if target.startswith(folder + os.sep) and os.path.isfile(target):
                 return True

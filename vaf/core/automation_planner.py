@@ -7,64 +7,78 @@ Stored under automation_planner / user_scope_id so data is isolated per user.
 
 The machine owner has one folder, whatever name a caller gives them: no scope, "default" and the
 configured local-admin scope all resolve to it (`thinking_mode.scope_data_id`). Entries that lie
-under one of the owner's other names (`_owner_folders_to_merge`) are merged into that folder the
+under one of the owner's other names (`_locate`) are merged into that folder the
 first time it is used. Without that, a note written without a scope was stored and never shown:
 the calendar asks for the scope.
 
 A caller with a blank scope ("") is nobody in particular. Its entries go to `_default`, as they
 always did, and end up with the machine owner like everything else without an account.
 
-A file that cannot be read is never written over: lists answer without it, a change raises.
+A file that cannot be read is never written over: a list and a change of it both raise
+`PlannerUnreadable`, so nobody takes it for an empty one.
 """
 import contextlib
 import hashlib
 import json
 import logging
 import threading
+import time
 import uuid
 from pathlib import Path
 from datetime import datetime
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Tuple
 
 from vaf.core.platform import Platform
 
 logger = logging.getLogger("vaf.core.automation_planner")
 
 _NO_SCOPE_DIR = "_default"
+_LOCK_NAME = ".planner.lock"
 _LOCK_TIMEOUT_S = 5.0
+# A list does not need the merge to be done now; the next one can do it.
+_LIST_MERGE_WAIT_S = 0.2
 _lock = threading.Lock()
 _reported: set = set()
+
+
+class PlannerStoreBusy(OSError):
+    """Another writer held the store past the wait. The same call may succeed later."""
+
+
+class PlannerUnreadable(OSError):
+    """The stored file is there and cannot be read, or holds no list."""
 
 
 def _base_dir() -> Path:
     return Platform.vaf_dir() / "automation_planner"
 
 
-def _planner_dir(user_scope_id: Optional[str]) -> Path:
-    from vaf.core.thinking_mode import scope_data_id
-    return _base_dir() / (scope_data_id(user_scope_id) or _NO_SCOPE_DIR)
-
-
 @contextlib.contextmanager
-def _store_lock():
-    """One reader-changer-writer at a time, in this process and across processes. The merge
-    removes a file after moving its entries, so a change that read the owner's list before the
-    merge and wrote it afterwards would lose them. Not reentrant. A plain read needs no lock:
-    files are replaced whole."""
+def _store_lock(wait_s: Optional[float] = None):
+    """One reader-changer-writer at a time, in this process and across processes, or
+    `PlannerStoreBusy` after `wait_s`. The merge removes a file after moving its entries, so a
+    change that read the owner's list before the merge and wrote it afterwards would lose them.
+    Not reentrant. A plain read needs no lock: files are replaced whole."""
     from vaf.core.secure_store import _get_filelock_cls
-    if not _lock.acquire(timeout=_LOCK_TIMEOUT_S):
-        raise OSError("the notes and to-dos are being written by another process")
+    wait_s = _LOCK_TIMEOUT_S if wait_s is None else wait_s
+    until = time.monotonic() + wait_s
+    if not _lock.acquire(timeout=wait_s):
+        raise PlannerStoreBusy("the notes and to-dos are being changed elsewhere")
     try:
         lock_cls = _get_filelock_cls()
         if lock_cls is None:
             yield
             return
+        from filelock import Timeout
         _base_dir().mkdir(parents=True, exist_ok=True)
-        held = lock_cls(str(_base_dir() / ".planner.lock"), timeout=_LOCK_TIMEOUT_S)
+        held = lock_cls(str(_base_dir() / _LOCK_NAME), timeout=max(0.0, until - time.monotonic()))
         try:
             held.acquire()
-        except OSError:     # filelock's Timeout is one, and its text names the path
-            raise OSError("the notes and to-dos are being written by another process") from None
+        except Timeout:     # an OSError whose text names the path
+            raise PlannerStoreBusy("the notes and to-dos are being changed elsewhere") from None
+        except OSError as e:
+            logger.warning("Planner lock file not opened: %r", e)
+            raise OSError("the lock of the notes and to-dos could not be opened") from None
         try:
             yield
         finally:
@@ -96,10 +110,10 @@ def _read_entries(path: Path) -> Optional[List[Any]]:
     return data
 
 
-def _entries_to_change(path: Path) -> List[Any]:
+def _entries_of(path: Path) -> List[Any]:
     entries = _read_entries(path)
     if entries is None:
-        raise OSError(f"{path.name} cannot be read, so nothing was changed in it")
+        raise PlannerUnreadable("the stored notes or to-dos cannot be read; nothing was changed")
     return entries
 
 
@@ -110,24 +124,52 @@ def _save_json(path: Path, data: List[Any]) -> None:
     write_json_atomic(path, data, encrypt=False, indent=2)
 
 
-def _owner_folders_to_merge(user_scope_id: Optional[str], name: str) -> List[Path]:
-    """The files called `name` under the machine owner's other names, when `user_scope_id` is the
-    owner: entries without a scope, the alias "default", and the placeholder scope that stands
-    for the owner until the first admin account exists (or while the settings cannot be read).
-    Empty for every other account and when no owner scope can be read."""
+def _placeholder_is_the_owner() -> bool:
+    """Whether the placeholder scope really stands for the owner: no admin account is set up. The
+    settings answer the same placeholder when `config.json` could not be read (some of those
+    answers carry no mark), and then the owner's own folder is another one."""
+    from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID, Config
+    try:
+        stored = Config._read_config_file(last_good=False)
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return False
+    return isinstance(stored, dict) and (
+        stored.get("local_admin_scope_id") or LEGACY_LOCAL_ADMIN_SCOPE_ID) == LEGACY_LOCAL_ADMIN_SCOPE_ID
+
+
+def _locate(user_scope_id: Optional[str], name: str) -> Tuple[Path, List[Path]]:
+    """The caller's file called `name`, and the files under the machine owner's other names that
+    belong into it: entries without a scope, the alias "default", and the placeholder scope that
+    stands for the owner until the first admin account exists. None of those for every other
+    account and when it is not certain who the owner is.
+
+    Both from one answer about who the owner is, which every caller passes on: the settings can
+    change between two questions, and the file in use would then count as one to merge away."""
     from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID
     from vaf.core.thinking_mode import scope_data_id, scope_storage_key
-    if scope_storage_key(user_scope_id) != "default":
-        return []
+    is_owner = scope_storage_key(user_scope_id) == "default"
     own = scope_data_id(user_scope_id)
-    if not own:
-        return []
-    target = _base_dir() / own / name
-    paths = [_base_dir() / folder / name
-             for folder in (_NO_SCOPE_DIR, "default", LEGACY_LOCAL_ADMIN_SCOPE_ID) if folder != own]
-    # A folder that is a link to the owner's own holds the same file: removing it "after the
-    # merge" would remove the only copy.
-    return [p for p in paths if p.exists() and not (target.exists() and p.samefile(target))]
+    path = _base_dir() / (own or _NO_SCOPE_DIR) / name
+    if not is_owner or not own:
+        return path, []
+    strays = [_base_dir() / folder / name
+              for folder in (_NO_SCOPE_DIR, "default", LEGACY_LOCAL_ADMIN_SCOPE_ID) if folder != own]
+    strays = [p for p in strays if _is_another_file(p, path)]
+    if strays and own == LEGACY_LOCAL_ADMIN_SCOPE_ID and not _placeholder_is_the_owner():
+        return path, []
+    return path, strays
+
+
+def _is_another_file(stray: Path, path: Path) -> bool:
+    """Whether `stray` exists and is not the file in use, also not under a linked folder: it is
+    removed after the merge. A file that went away meanwhile, or cannot be asked, is nothing to
+    merge."""
+    try:
+        return stray != path and stray.exists() and not (path.exists() and stray.samefile(path))
+    except OSError:
+        return False
 
 
 def _with_new_id(entry: dict, merged: List[Any], ids: set) -> dict:
@@ -160,11 +202,13 @@ def _merge_entries(own: List[Any], other: List[Any]) -> List[Any]:
     return merged
 
 
-def _merge_owner_files(user_scope_id: Optional[str], path: Path) -> None:
-    """Move the owner's stray entries into `path`; the caller holds the store lock. The owner's
-    file is written before the other one is removed, so a crash in between repeats the merge and
-    loses nothing. When either file cannot be read, or a step fails, both stay as they are."""
-    for source in _owner_folders_to_merge(user_scope_id, path.name):
+def _merge(path: Path, strays: List[Path]) -> None:
+    """Move the entries of `strays` into `path`; the caller holds the store lock. The owner's file
+    is written before the other one is removed, so a crash in between repeats the merge and loses
+    nothing. When either file cannot be read, or a step fails, both stay as they are."""
+    for source in strays:
+        if not _is_another_file(source, path):
+            continue
         try:
             own, other = _read_entries(path), _read_entries(source)
             if own is None or other is None:
@@ -179,26 +223,26 @@ def _merge_owner_files(user_scope_id: Optional[str], path: Path) -> None:
 
 def _path_to_change(user_scope_id: Optional[str], name: str) -> Path:
     """The caller's file with everything that belongs into it. Under the store lock."""
-    path = _planner_dir(user_scope_id) / name
-    _merge_owner_files(user_scope_id, path)
+    path, strays = _locate(user_scope_id, name)
+    _merge(path, strays)
     return path
 
 
 def _list_entries(user_scope_id: Optional[str], name: str) -> List[dict]:
-    if _owner_folders_to_merge(user_scope_id, name):
+    path, strays = _locate(user_scope_id, name)
+    if strays:
         try:
-            with _store_lock():
-                _path_to_change(user_scope_id, name)
+            with _store_lock(_LIST_MERGE_WAIT_S):
+                _merge(path, strays)
         except OSError as e:
             logger.warning("Notes or to-dos not merged now: %s", e)
-    raw = _read_entries(_planner_dir(user_scope_id) / name) or []
-    return [e for e in raw if isinstance(e, dict) and e.get("id")]
+    return [e for e in _entries_of(path) if isinstance(e, dict) and e.get("id")]
 
 
 def _delete_entry(user_scope_id: Optional[str], name: str, entry_id: str) -> bool:
     with _store_lock():
         path = _path_to_change(user_scope_id, name)
-        entries = _entries_to_change(path)
+        entries = _entries_of(path)
         kept = [e for e in entries if not (isinstance(e, dict) and e.get("id") == entry_id)]
         if len(kept) == len(entries):
             return False
@@ -234,7 +278,7 @@ def add_note(
     }
     with _store_lock():
         path = _path_to_change(user_scope_id, "notes.json")
-        _save_json(path, _entries_to_change(path) + [note])
+        _save_json(path, _entries_of(path) + [note])
     return note
 
 
@@ -243,7 +287,7 @@ def set_note_handled(user_scope_id: Optional[str], note_id: str, handled: bool =
     Used to stop a processed note from being re-processed every run; reversible (handled=False)."""
     with _store_lock():
         path = _path_to_change(user_scope_id, "notes.json")
-        notes = _entries_to_change(path)
+        notes = _entries_of(path)
         for n in notes:
             if isinstance(n, dict) and n.get("id") == note_id:
                 n["handled"] = bool(handled)
@@ -280,7 +324,7 @@ def add_todo(
     }
     with _store_lock():
         path = _path_to_change(user_scope_id, "todos.json")
-        _save_json(path, _entries_to_change(path) + [todo])
+        _save_json(path, _entries_of(path) + [todo])
     return todo
 
 
@@ -294,7 +338,7 @@ def update_todo(
     """Update a todo by id. Returns the updated todo or None if not found."""
     with _store_lock():
         path = _path_to_change(user_scope_id, "todos.json")
-        todos = _entries_to_change(path)
+        todos = _entries_of(path)
         for t in todos:
             if isinstance(t, dict) and t.get("id") == todo_id:
                 if text is not None:

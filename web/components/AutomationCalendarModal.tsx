@@ -17,6 +17,8 @@ import { X, ChevronRight, Zap, Trash2, Plus, ExternalLink, Loader2, MapPin, User
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { NO_PLANNER_ANSWER, type PlannerState } from '@/lib/plannerAnswer';
+import { refusalText } from '@/lib/wsRefusal';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import CreateAutomationPopup, { type CreateAutomationPayload } from './CreateAutomationPopup';
 
@@ -249,7 +251,11 @@ export interface AutomationCalendarModalProps {
     /** To-dos for the planner (per user). */
     automationTodos?: AutomationTodoItem[];
     /** Send WebSocket message for planner (notes/todos create/update/delete). */
-    onSendPlannerMessage?: (msg: object) => void;
+    /** Answers false when the message could not be sent. */
+    onSendPlannerMessage?: (msg: object) => boolean;
+    /** What the server answered about notes and to-dos: a refusal is shown, and an entry that was
+     *  just typed stays in its popup until the server has saved it. */
+    plannerState?: PlannerState;
     /** User's time format from settings for timestamp display. */
     userTimeFormat?: '24h' | '12h';
     /** When provided, clicking an hour slot in the automations lane opens CreateAutomationPopup and this is used to submit. */
@@ -265,10 +271,11 @@ export interface AutomationCalendarModalProps {
 }
 
 export default function AutomationCalendarModal({
-    isOpen, onClose, currentUser, automations = [], automationNotes = [], automationTodos = [], onSendPlannerMessage,
+    isOpen, onClose, currentUser, automations = [], automationNotes = [], automationTodos = [], onSendPlannerMessage, plannerState = NO_PLANNER_ANSWER,
     userTimeFormat, onSubmitCreateAutomation, onAutomationCreated, onEditAutomation, calendarVersion = 0, initialDayTs = null,
 }: AutomationCalendarModalProps) {
     const t = useTranslations('settings.automations');
+    const tRefusal = useTranslations('wsRefusal');
     const isMobile = useIsMobile();
     const [viewDate, setViewDate] = useState(() => new Date());
     const [selectedDayForView, setSelectedDayForView] = useState<Date | null>(null);
@@ -279,6 +286,10 @@ export default function AutomationCalendarModal({
     const [showAddNotePopup, setShowAddNotePopup] = useState(false);
     const [addNoteTitle, setAddNoteTitle] = useState('');
     const [addNoteContent, setAddNoteContent] = useState('');
+    // The entry whose answer the popup waits for; `late` once it took so long that the button is
+    // given back. A late answer still closes the popup.
+    const [adding, setAdding] = useState<{ type: string; late: boolean } | null>(null);
+    const [plannerUnsent, setPlannerUnsent] = useState(false);
 
     // ── the VAF calendar ─────────────────────────────────────────────────────
     const [events, setEvents] = useState<CalendarEventItem[]>([]);
@@ -423,8 +434,40 @@ export default function AutomationCalendarModal({
     }, [status]);
 
     // ── escape ladder: window, then what covers it ───────────────────────────
-    const closeNotePopup = useCallback(() => { setShowAddNotePopup(false); setAddNoteTitle(''); setAddNoteContent(''); }, []);
-    const closeTodoPopup = useCallback(() => { setShowAddTodoPopup(false); setAddTodoText(''); setAddTodoDueAt(''); }, []);
+    const closeNotePopup = useCallback(() => { setShowAddNotePopup(false); setAddNoteTitle(''); setAddNoteContent(''); setAdding(null); }, []);
+    const closeTodoPopup = useCallback(() => { setShowAddTodoPopup(false); setAddTodoText(''); setAddTodoDueAt(''); setAdding(null); }, []);
+    const sendPlanner = (msg: { type: string } & Record<string, unknown>) => {
+        const sent = onSendPlannerMessage?.(msg) ?? false;
+        setPlannerUnsent(!sent);
+        if (sent && msg.type.startsWith('create_')) setAdding({ type: `${msg.type}_result`, late: false });
+    };
+    const adds = adding !== null && !adding.late;
+    useEffect(() => {
+        if (!adding || adding.late) return;
+        const id = window.setTimeout(() => setAdding((a) => a && { ...a, late: true }), 10_000);
+        return () => window.clearTimeout(id);
+    }, [adding]);
+    const plannerReply = plannerState.reply;
+    useEffect(() => {
+        if (!plannerReply || !adding || plannerReply.type !== adding.type) return;
+        if (!plannerReply.ok) setAdding(null);
+        else if (adding.type === 'create_automation_note_result') closeNotePopup();
+        else closeTodoPopup();
+    }, [plannerReply]);  // eslint-disable-line react-hooks/exhaustive-deps
+    // Busy and gone are said as such; for the rest the catalogue has one sentence, and the
+    // server's English detail stays out of it.
+    const plannerRefusal = (code: string) =>
+        code === 'busy' || code === 'not_found' ? refusalText(tRefusal, code, '') : t('plannerFailed');
+    const plannerErrors = Array.from(new Set([
+        ...(plannerUnsent ? [t('plannerFailed')] : []),
+        ...(adding?.late ? [plannerRefusal('busy')] : []),
+        ...Object.values(plannerState.errors).map((e) => plannerRefusal(e.code)),
+    ]));
+    const plannerNotice = (className: string) => plannerErrors.length > 0 && (
+        <div role="alert" className={cn('p-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 shrink-0', className)}>
+            {plannerErrors.map((text) => <p key={text}>{text}</p>)}
+        </div>
+    );
     const closeDraft = useCallback(() => { setDraft(null); setSaveError(null); setContactQuery(''); }, []);
 
     useEscapeLayer({ active: isOpen, level: 60, onEscape: () => { if (selectedDayForView) setSelectedDayForView(null); else onClose(); } });
@@ -554,7 +597,7 @@ export default function AutomationCalendarModal({
                     <div key={note.id} className="flex flex-col p-3 rounded-lg bg-white border border-gray-200 min-w-[180px] max-w-[280px] max-h-[120px] shrink-0 overflow-hidden">
                         <div className="flex items-start justify-between gap-2 shrink-0">
                             {note.title ? <span className="text-sm font-medium text-gray-800 min-w-0 flex-1 truncate">{note.title}</span> : <span className="flex-1" />}
-                            <button type="button" onClick={() => onSendPlannerMessage?.({ type: 'delete_automation_note', id: note.id })} className="p-1 text-gray-400 hover:text-red-600 shrink-0" title={t('deleteTooltip')}>
+                            <button type="button" onClick={() => sendPlanner({ type: 'delete_automation_note', id: note.id })} className="p-1 text-gray-400 hover:text-red-600 shrink-0" title={t('deleteTooltip')}>
                                 <Trash2 className="w-3.5 h-3.5" />
                             </button>
                         </div>
@@ -639,6 +682,7 @@ export default function AutomationCalendarModal({
                 {eventsError && (
                     <div className="mx-4 mt-3 p-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 shrink-0">{t('loadError')}</div>
                 )}
+                {plannerNotice('mx-4 mt-3')}
 
                 {/* Body: to-do (left) + calendar (center) */}
                 <div className="flex-1 flex gap-4 min-h-0 p-4 overflow-auto max-md:flex-col max-md:p-3 max-md:flex-none max-md:overflow-visible">
@@ -657,7 +701,7 @@ export default function AutomationCalendarModal({
                                     <input
                                         type="checkbox"
                                         checked={!!todo.done}
-                                        onChange={() => onSendPlannerMessage?.({ type: 'update_automation_todo', id: todo.id, done: !todo.done })}
+                                        onChange={() => sendPlanner({ type: 'update_automation_todo', id: todo.id, done: !todo.done })}
                                         className="mt-0.5 shrink-0 rounded border-gray-300 dark:accent-[#d9d9d9]"
                                     />
                                     <div className="flex-1 min-w-0">
@@ -667,7 +711,7 @@ export default function AutomationCalendarModal({
                                             {todo.due_at ? <span className="block">{t('todo.due', { when: formatPlannerDate(todo.due_at, userTimeFormat) })}</span> : null}
                                         </p>
                                     </div>
-                                    <button type="button" onClick={() => onSendPlannerMessage?.({ type: 'delete_automation_todo', id: todo.id })} className="p-1 text-gray-400 hover:text-red-600 shrink-0" title={t('deleteTooltip')}>
+                                    <button type="button" onClick={() => sendPlanner({ type: 'delete_automation_todo', id: todo.id })} className="p-1 text-gray-400 hover:text-red-600 shrink-0" title={t('deleteTooltip')}>
                                         <Trash2 className="w-3.5 h-3.5" />
                                     </button>
                                 </div>
@@ -853,17 +897,16 @@ export default function AutomationCalendarModal({
                         <h3 className="text-sm font-semibold text-gray-900 mb-3">{t('notes.add')}</h3>
                         <input type="text" value={addNoteTitle} onChange={(e) => setAddNoteTitle(e.target.value)} placeholder={t('notes.titlePlaceholder')} className={cn(inputClass, 'mb-2')} />
                         <textarea value={addNoteContent} onChange={(e) => setAddNoteContent(e.target.value)} placeholder={t('notes.contentPlaceholder')} rows={4} className={cn(inputClass, 'resize-none mb-4')} />
+                        {plannerNotice('mb-4')}
                         <div className="flex justify-end gap-2">
                             <button type="button" onClick={closeNotePopup} className={ghostButtonClass}>{t('createPopup.cancel')}</button>
                             <button
                                 type="button"
                                 onClick={() => {
                                     const content = addNoteContent.trim();
-                                    if (content && onSendPlannerMessage) {
-                                        onSendPlannerMessage({ type: 'create_automation_note', title: addNoteTitle.trim() || undefined, content });
-                                        closeNotePopup();
-                                    }
+                                    if (content) sendPlanner({ type: 'create_automation_note', title: addNoteTitle.trim() || undefined, content });
                                 }}
+                                disabled={adds}
                                 className={primaryButtonClass}
                             >
                                 {t('add')}
@@ -880,17 +923,16 @@ export default function AutomationCalendarModal({
                         <h3 className="text-sm font-semibold text-gray-900 mb-3">{t('todo.add')}</h3>
                         <input type="text" value={addTodoText} onChange={(e) => setAddTodoText(e.target.value)} placeholder={t('todo.textPlaceholder')} className={cn(inputClass, 'mb-2')} />
                         <input type="text" value={addTodoDueAt} onChange={(e) => setAddTodoDueAt(e.target.value)} placeholder={t('todo.duePlaceholder')} className={cn(inputClass, 'mb-4')} />
+                        {plannerNotice('mb-4')}
                         <div className="flex justify-end gap-2">
                             <button type="button" onClick={closeTodoPopup} className={ghostButtonClass}>{t('createPopup.cancel')}</button>
                             <button
                                 type="button"
                                 onClick={() => {
                                     const text = addTodoText.trim();
-                                    if (text && onSendPlannerMessage) {
-                                        onSendPlannerMessage({ type: 'create_automation_todo', text, ...(addTodoDueAt.trim() ? { due_at: addTodoDueAt.trim() } : {}) });
-                                        closeTodoPopup();
-                                    }
+                                    if (text) sendPlanner({ type: 'create_automation_todo', text, ...(addTodoDueAt.trim() ? { due_at: addTodoDueAt.trim() } : {}) });
                                 }}
+                                disabled={adds}
                                 className={primaryButtonClass}
                             >
                                 {t('add')}

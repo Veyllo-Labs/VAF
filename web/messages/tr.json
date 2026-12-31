@@ -2337,6 +2337,7 @@
       "legendEvent": "Etkinlik",
       "legendAutomation": "Otomasyon",
       "loadError": "Etkinlikler yüklenemedi.",
+      "plannerFailed": "Notlar ve yapılacaklar okunamadı veya kaydedilemedi. Hiçbir şey değişmedi.",
       "todo": {
         "title": "Yapılacaklar",
         "hint": "Takviminin yanında küçük görevler.",

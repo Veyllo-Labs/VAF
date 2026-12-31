@@ -7,6 +7,7 @@ without reaching another account. On a scratch store.
 """
 import json
 import threading
+import time
 
 import pytest
 
@@ -47,7 +48,7 @@ def _contents(scope):
 
 
 def test_no_scope_and_the_owners_scope_are_one_list(base):
-    """MUTATION: `_planner_dir` files no scope under `_default` again - red."""
+    """MUTATION: `_locate` files no scope under `_default` again - red."""
     ap.add_note(None, "without")
     ap.add_note("default", "alias")
     ap.add_note(OWNER, "with")
@@ -65,7 +66,7 @@ def test_no_scope_and_the_owners_scope_are_one_list(base):
 @pytest.mark.parametrize("name", FILES)
 def test_stored_entries_move_to_the_owner_once(base, folder, name):
     """From each of the owner's other names, notes and to-dos alike. An entry without an id moves
-    along. MUTATION: drop a folder from `_owner_folders_to_merge` - red."""
+    along. MUTATION: drop a folder from `_locate` - red."""
     stray = _put(base, folder, [{"id": "a1", "content": "A"}, {"content": "no id"}], name)
     own = _put(base, OWNER, [{"id": "b1", "content": "B"}], name)
     lister = ap.list_notes if name == "notes.json" else ap.list_todos
@@ -122,8 +123,8 @@ BROKEN = [b'[{"id": "a1", "conte', b"\xff\xfe[]", b'{"id": "a1"}', b"[" * 200_00
 
 @pytest.mark.parametrize("raw", BROKEN, ids=["half", "not-utf8", "no-list", "too-deep"])
 def test_an_unreadable_file_is_never_written(base, raw):
-    """On either side: the merge leaves both files, a list answers with what it can read, and a
-    change of an unreadable file raises instead of writing over it. MUTATION: `_read_entries`
+    """On either side: the merge leaves both files, and a list or a change of an unreadable file
+    raises instead of taking it for an empty one. MUTATION: `_read_entries`
     answers [] for what it cannot read - red."""
     good = json.dumps([_note("a1", "A")]).encode("utf-8")
     stray, own = _put(base, "_default", raw), _put(base, OWNER, good)
@@ -134,10 +135,9 @@ def test_an_unreadable_file_is_never_written(base, raw):
 
     stray.write_bytes(good)
     own.write_bytes(raw)
-    assert ap.list_notes(OWNER) == []
-    for change in (lambda: ap.add_note(OWNER, "C"), lambda: ap.set_note_handled(OWNER, "a1"),
+    for change in (lambda: ap.list_notes(OWNER), lambda: ap.add_note(OWNER, "C"), lambda: ap.set_note_handled(OWNER, "a1"),
                    lambda: ap.delete_note(OWNER, "a1")):
-        with pytest.raises(OSError):
+        with pytest.raises(ap.PlannerUnreadable):
             change()
     assert (stray.read_bytes(), own.read_bytes()) == (good, raw)
 
@@ -153,11 +153,14 @@ def test_without_an_owner_scope_nothing_moves(base, monkeypatch):
 
 def test_notes_from_before_the_first_admin_account_follow_the_owner(base, monkeypatch):
     """Until then the owner's scope is a placeholder; the notes filed under it come along when the
-    account exists. MUTATION: drop the placeholder from `_owner_folders_to_merge` - red."""
+    account exists. MUTATION: drop the placeholder from `_locate` - red."""
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID)
+    monkeypatch.setattr(cfg.Config, "CONFIG_FILE", base.parent / "config.json")
+    _put(base, "_default", [_note("a0", "stored before")])
     ap.add_note(None, "early")
+    assert _contents(None) == ["early", "stored before"]
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER)
-    assert _contents(OWNER) == ["early"] and _contents(None) == ["early"]
+    assert _contents(OWNER) == _contents(None) == ["early", "stored before"]
 
 
 def test_a_folder_linked_to_the_owners_own_keeps_its_file(base):
@@ -204,3 +207,121 @@ def test_a_note_that_cannot_be_saved_keeps_the_old_file(base, monkeypatch):
     with pytest.raises((UnicodeError, OSError)):
         ap.add_note(OWNER, "half a pair \ud800")
     assert own.read_bytes() == before
+
+
+@pytest.mark.parametrize("known", range(1, 6))
+@pytest.mark.parametrize("lane", ["change", "list"])
+def test_the_file_in_use_is_never_merged_away(base, monkeypatch, lane, known):
+    """The first admin account is created while a call runs: the first `known` questions about the
+    owner answer the placeholder, the rest the new account. Wherever that falls, every note stays.
+    MUTATION: ask for the owner again after the path is built, and drop `_is_another_file` -
+    red in both lanes."""
+    monkeypatch.setattr(cfg.Config, "CONFIG_FILE", base.parent / "config.json")
+    _put(base, cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID, [_note("a1", "old")])
+    asked = []
+
+    def owner():
+        asked.append(1)
+        return cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID if len(asked) <= known else OWNER
+
+    monkeypatch.setattr(cfg, "get_local_admin_scope_id", owner)
+    if lane == "change":
+        ap.add_note(None, "new")
+    else:
+        ap.list_notes(None)
+    monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER)
+    assert _contents(OWNER) == (["new", "old"] if lane == "change" else ["old"])
+
+
+def test_the_merge_never_removes_the_file_in_use(base):
+    """Whatever list of strays it is given. MUTATION: drop the check from `_merge` - red."""
+    own = _put(base, OWNER, [_note("a1", "A")])
+    ap._merge(own, [own, base / "_default" / ".." / OWNER / "notes.json"])
+    assert _contents(OWNER) == ["A"]
+
+
+@pytest.mark.parametrize("raw", [b"{half", b"[]", "folder"])
+def test_settings_that_cannot_be_read_name_no_owner(base, monkeypatch, raw):
+    """`Config.load` then answers the defaults, and the owner in them is the placeholder: nothing
+    is merged or removed. MUTATION: `_placeholder_is_the_owner` answers True - red."""
+    config = base.parent / "config.json"
+    config.mkdir() if raw == "folder" else config.write_bytes(raw)
+    monkeypatch.setattr(cfg.Config, "CONFIG_FILE", config)
+    monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: cfg.LEGACY_LOCAL_ADMIN_SCOPE_ID)
+    stray = _put(base, "_default", [_note("a1", "A")])
+    assert ap.list_notes(None) == []
+    ap.add_note(None, "meanwhile")
+    assert _get(stray) == [_note("a1", "A")]
+    monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER)
+    assert _contents(None) == ["A", "meanwhile"]
+
+
+def test_a_stray_file_that_vanishes_is_nothing_to_merge(base, monkeypatch):
+    """Another process merged it between the two looks. MUTATION: let the error through - red."""
+    _put(base, OWNER, [_note("a1", "A")])
+    stray = _put(base, "_default", [_note("b1", "B")])
+    real = type(stray).samefile
+
+    def gone(self, other):
+        if self == stray and stray.exists():
+            stray.unlink()
+        return real(self, other)
+
+    monkeypatch.setattr(type(stray), "samefile", gone)
+    assert _contents(OWNER) == ["A"]
+
+
+def test_a_change_merges_first(base):
+    """An entry that still lies under another name can be changed and deleted by its id.
+    MUTATION: drop the merge from `_path_to_change` - red."""
+    _put(base, "_default", [_note("a1", "A"), _note("a2", "B")])
+    assert ap.set_note_handled(OWNER, "a1") is True
+    _put(base, "_default", [_note("a3", "C")])
+    assert ap.delete_note(OWNER, "a3") is True
+    assert _contents(OWNER) == ["B"]
+
+
+@pytest.fixture
+def held_elsewhere(base):
+    """The store's lock file held as another process holds it."""
+    filelock = pytest.importorskip("filelock")
+    base.mkdir(parents=True, exist_ok=True)
+    with filelock.FileLock(str(base / ".planner.lock")):
+        yield
+
+
+def test_a_change_waits_for_another_process(base, held_elsewhere, monkeypatch):
+    """MUTATION: `lock_cls = None` in `_store_lock` - red."""
+    monkeypatch.setattr(ap, "_LOCK_TIMEOUT_S", 0.1)
+    with pytest.raises(ap.PlannerStoreBusy):
+        ap.add_note(OWNER, "x")
+    assert not (base / OWNER).exists()
+
+
+def test_a_list_does_not_wait_for_the_merge(base, held_elsewhere):
+    """It answers what the owner's file holds and leaves the merge to the next one.
+    MUTATION: wait as long as a change does - red."""
+    _put(base, OWNER, [_note("a1", "A")])
+    stray = _put(base, "_default", [_note("b1", "B")])
+    began = time.monotonic()
+    assert _contents(OWNER) == ["A"]
+    assert time.monotonic() - began < ap._LOCK_TIMEOUT_S / 2
+    assert stray.exists()
+
+
+def test_a_lock_file_that_cannot_be_opened_is_not_called_busy(base):
+    """MUTATION: catch OSError as the wait's end - red. The text names no path."""
+    pytest.importorskip("filelock")
+    (base / ".planner.lock").mkdir(parents=True)
+    with pytest.raises(OSError) as refused:
+        ap.add_note(OWNER, "x")
+    assert not isinstance(refused.value, ap.PlannerStoreBusy)
+    assert "could not be opened" in str(refused.value) and str(base) not in str(refused.value)
+
+
+def test_an_unreadable_todo_file_does_not_hide_the_notes(base):
+    """MUTATION: read both lists in one `try` in `collect_existing_task_sources` - red."""
+    from vaf.core.thinking_workspace import collect_existing_task_sources
+    _put(base, OWNER, b"{half", "todos.json")
+    ap.add_note(OWNER, "the note")
+    assert "the note" in [s["content"] for s in collect_existing_task_sources(OWNER)]

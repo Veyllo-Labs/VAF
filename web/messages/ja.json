@@ -2337,6 +2337,7 @@
       "legendEvent": "予定",
       "legendAutomation": "自動化",
       "loadError": "予定を読み込めませんでした。",
+      "plannerFailed": "メモとToDoの読み込みまたは保存ができませんでした。何も変更されていません。",
       "todo": {
         "title": "ToDoリスト",
         "hint": "カレンダーの横に置く小さなタスク。",

@@ -792,7 +792,7 @@ def collect_existing_task_sources(user_scope_id: Optional[str], limit: int = 5) 
     """
     out: List[Dict[str, str]] = []
     try:
-        from vaf.core.automation_planner import list_todos, list_notes
+        from vaf.core.automation_planner import list_todos
 
         for t in list_todos(user_scope_id):
             if bool(t.get("done")):
@@ -804,6 +804,12 @@ def collect_existing_task_sources(user_scope_id: Optional[str], limit: int = 5) 
                     "content": (t.get("text") or "").strip(),
                 }
             )
+    except Exception:
+        pass
+    # On its own: a to-do file that cannot be read must not hide the notes.
+    try:
+        from vaf.core.automation_planner import list_notes
+
         for n in list_notes(user_scope_id):
             out.append(
                 {

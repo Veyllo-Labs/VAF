@@ -37,6 +37,7 @@ import {
     type AnsweredDocument, type DocumentPanel,
 } from '@/lib/sidebarDocuments';
 import { refusalText } from '@/lib/wsRefusal';
+import { NO_PLANNER_ANSWER, plannerAnswer, type PlannerState } from '@/lib/plannerAnswer';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
 import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, repeatsTurnEnd, restoreDropped, holdsRestored, chatOpenNoticeKey, ChatTurns, ComposerDrafts, LoadAsks, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type ChatOpenNoticeKey, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
@@ -3609,6 +3610,12 @@ function VAFDashboardContent() {
     type AutomationTodo = { id: string; text: string; created_at: string; due_at?: string | null; done: boolean };
     const [automationNotes, setAutomationNotes] = useState<AutomationNote[]>([]);
     const [automationTodos, setAutomationTodos] = useState<AutomationTodo[]>([]);
+    const [plannerState, setPlannerState] = useState<PlannerState>(NO_PLANNER_ANSWER);
+    const sendPlannerMessage = (msg: object): boolean => {
+        if (ws?.readyState !== WebSocket.OPEN) return false;
+        ws.send(JSON.stringify(msg));
+        return true;
+    };
     const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
     const [notifications, setNotifications] = useState<NotificationItem[]>([]);
     // Announcement modal: first-run Open-Alpha notice, reused as a per-version "what's new".
@@ -8333,37 +8340,52 @@ function VAFDashboardContent() {
                     setNotifications(data.notifications);
                 }
                 else if (data.type === 'automation_notes_list') {
-                    setAutomationNotes(Array.isArray(data.notes) ? data.notes : []);
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    if (!data.error) setAutomationNotes(Array.isArray(data.notes) ? data.notes : []);
                 }
                 else if (data.type === 'automation_todos_list') {
-                    setAutomationTodos(Array.isArray(data.todos) ? data.todos : []);
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    if (!data.error) setAutomationTodos(Array.isArray(data.todos) ? data.todos : []);
                 }
-                else if (data.type === 'create_automation_note_result' && data.ok === true) {
-                    if (data.note && typeof data.note === 'object' && data.note.id) {
+                else if (data.type === 'create_automation_note_result') {
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    // A refused entry stays in its popup (AutomationCalendarModal).
+                    if (data.ok === true && data.note && typeof data.note === 'object' && data.note.id) {
                         setAutomationNotes(prev => [...prev, data.note]);
-                    } else {
+                    } else if (data.ok === true) {
                         wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_notes' }));
                     }
                 }
-                else if (data.type === 'create_automation_todo_result' && data.ok === true) {
-                    if (data.todo && typeof data.todo === 'object' && data.todo.id) {
+                else if (data.type === 'create_automation_todo_result') {
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    // A refused entry stays in its popup (AutomationCalendarModal).
+                    if (data.ok === true && data.todo && typeof data.todo === 'object' && data.todo.id) {
                         setAutomationTodos(prev => [...prev, data.todo]);
-                    } else {
+                    } else if (data.ok === true) {
                         wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
                     }
                 }
-                else if (data.type === 'update_automation_todo_result' && data.ok === true) {
-                    wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
+                else if (data.type === 'update_automation_todo_result') {
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    if (data.ok === true || data.code === 'not_found') {
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
+                    }
                 }
-                else if (data.type === 'delete_automation_note_result' && data.ok === true) {
-                    if (data.id) {
+                else if (data.type === 'delete_automation_note_result') {
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    if (data.ok !== true) {
+                        if (data.code === 'not_found') wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_notes' }));
+                    } else if (data.id) {
                         setAutomationNotes(prev => prev.filter(n => n.id !== data.id));
                     } else {
                         wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_notes' }));
                     }
                 }
-                else if (data.type === 'delete_automation_todo_result' && data.ok === true) {
-                    if (data.id) {
+                else if (data.type === 'delete_automation_todo_result') {
+                    setPlannerState(prev => plannerAnswer(prev, data));
+                    if (data.ok !== true) {
+                        if (data.code === 'not_found') wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
+                    } else if (data.id) {
                         setAutomationTodos(prev => prev.filter(t => t.id !== data.id));
                     } else {
                         wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
@@ -14524,7 +14546,8 @@ function VAFDashboardContent() {
                 onDeleteAutomationAnimationEnd={onDeleteAutomationAnimationEnd}
                 automationNotes={automationNotes}
                 automationTodos={automationTodos}
-                onSendPlannerMessage={(msg) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }}
+                onSendPlannerMessage={sendPlannerMessage}
+                plannerState={plannerState}
                 userTimeFormat={userTimeFormat}
                 calendarVersion={calendarVersion}
                 onOpenAutomationCalendar={() => { if (ws?.readyState === WebSocket.OPEN) { ws.send(JSON.stringify({ type: 'get_automation_notes' })); ws.send(JSON.stringify({ type: 'get_automation_todos' })); } }}
@@ -14558,7 +14581,8 @@ function VAFDashboardContent() {
                 automations={automations}
                 automationNotes={automationNotes}
                 automationTodos={automationTodos}
-                onSendPlannerMessage={(msg) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }}
+                onSendPlannerMessage={sendPlannerMessage}
+                plannerState={plannerState}
                 userTimeFormat={userTimeFormat}
                 onSubmitCreateAutomation={createAutomationSubmit}
                 onAutomationCreated={refreshAutomations}

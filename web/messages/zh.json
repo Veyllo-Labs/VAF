@@ -2337,6 +2337,7 @@
       "legendEvent": "日程",
       "legendAutomation": "自动化",
       "loadError": "无法加载日程。",
+      "plannerFailed": "无法读取或保存笔记和待办事项。未做任何更改。",
       "todo": {
         "title": "待办清单",
         "hint": "日历旁的小任务。",

@@ -2337,6 +2337,7 @@
       "legendEvent": "일정",
       "legendAutomation": "자동화",
       "loadError": "일정을 불러올 수 없어요.",
+      "plannerFailed": "메모와 할 일을 불러오거나 저장하지 못했어요. 바뀐 내용은 없어요.",
       "todo": {
         "title": "할 일 목록",
         "hint": "캘린더 옆에 두는 작은 할 일.",

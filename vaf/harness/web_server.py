@@ -1227,7 +1227,7 @@ class CommandTargetMissing(CommandRefused):
 def _answer_code(exc: BaseException) -> str:
     """The registry code (vaf/harness/ws_protocol.py) of an answer frame built from a caught
     exception: the handler's own refusals and a path that names no single entry by their
-    meaning (a folder that moved under the server's check is the server's, `failed`), a busy automation store as `busy` (the same command may succeed later), anything
+    meaning (a folder that moved under the server's check is the server's, `failed`), a busy automation or planner store as `busy` (the same command may succeed later), anything
     else as `failed`. Every return is a literal, which tests/test_ws_protocol.py checks."""
     if isinstance(exc, FolderMoved):
         # A link swapped in or a folder renamed on the server after the check: nothing the
@@ -1243,7 +1243,8 @@ def _answer_code(exc: BaseException) -> str:
         from vaf.core.automation import AutomationStoreBusy
     except Exception:
         return "failed"
-    if isinstance(exc, AutomationStoreBusy):
+    from vaf.core.automation_planner import PlannerStoreBusy
+    if isinstance(exc, (AutomationStoreBusy, PlannerStoreBusy)):
         return "busy"
     return "failed"
 
@@ -10328,7 +10329,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     try:
                         from vaf.core.automation_planner import list_notes
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
-                        notes = list_notes(user_scope_id)
+                        notes = await asyncio.to_thread(list_notes, user_scope_id)
                         await websocket.send_json({"type": "automation_notes_list", "notes": notes})
                     except Exception as e:
                         await websocket.send_json({"type": "automation_notes_list", "notes": [], "error": describe_error(e), "code": _answer_code(e)})
@@ -10337,7 +10338,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     try:
                         from vaf.core.automation_planner import list_todos
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
-                        todos = list_todos(user_scope_id)
+                        todos = await asyncio.to_thread(list_todos, user_scope_id)
                         await websocket.send_json({"type": "automation_todos_list", "todos": todos})
                     except Exception as e:
                         await websocket.send_json({"type": "automation_todos_list", "todos": [], "error": describe_error(e), "code": _answer_code(e)})
@@ -10562,7 +10563,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if not content:
                             await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": "content required", "code": "invalid_command"})
                             continue
-                        note = add_note(user_scope_id, content, title=title)
+                        note = await asyncio.to_thread(add_note, user_scope_id, content, title=title)
                         await websocket.send_json({"type": "create_automation_note_result", "ok": True, "note": note})
                     except Exception as e:
                         await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
@@ -10576,7 +10577,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": "text required", "code": "invalid_command"})
                             continue
                         due_at = cmd.get("due_at")
-                        todo = add_todo(user_scope_id, text, due_at=due_at)
+                        todo = await asyncio.to_thread(add_todo, user_scope_id, text, due_at=due_at)
                         await websocket.send_json({"type": "create_automation_todo_result", "ok": True, "todo": todo})
                     except Exception as e:
                         await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
@@ -10592,7 +10593,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         text = cmd.get("text")
                         done = cmd.get("done")
                         due_at = cmd.get("due_at")
-                        updated = update_todo(user_scope_id, todo_id, text=text, done=done, due_at=due_at)
+                        updated = await asyncio.to_thread(update_todo, user_scope_id, todo_id, text=text, done=done, due_at=due_at)
                         if not updated:
                             await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": "Todo not found", "code": "not_found"})
                             continue
@@ -10608,8 +10609,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if not note_id:
                             await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": "id required", "code": "invalid_command"})
                             continue
-                        ok = delete_note(user_scope_id, note_id)
-                        await websocket.send_json({"type": "delete_automation_note_result", "ok": ok, "id": note_id if ok else None})
+                        ok = await asyncio.to_thread(delete_note, user_scope_id, note_id)
+                        if not ok:
+                            await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "id": None, "error": "Note not found", "code": "not_found"})
+                            continue
+                        await websocket.send_json({"type": "delete_automation_note_result", "ok": True, "id": note_id})
                     except Exception as e:
                         await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
@@ -10621,8 +10625,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if not todo_id:
                             await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": "id required", "code": "invalid_command"})
                             continue
-                        ok = delete_todo(user_scope_id, todo_id)
-                        await websocket.send_json({"type": "delete_automation_todo_result", "ok": ok, "id": todo_id if ok else None})
+                        ok = await asyncio.to_thread(delete_todo, user_scope_id, todo_id)
+                        if not ok:
+                            await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "id": None, "error": "Todo not found", "code": "not_found"})
+                            continue
+                        await websocket.send_json({"type": "delete_automation_todo_result", "ok": True, "id": todo_id})
                     except Exception as e:
                         await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 

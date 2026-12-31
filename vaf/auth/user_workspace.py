@@ -12,6 +12,7 @@ Handles the creation and management of user-specific files:
 """
 
 import os
+import re
 import json
 import logging
 from pathlib import Path
@@ -19,6 +20,9 @@ from typing import Dict, Any, Optional
 from vaf.core.config import Config
 
 logger = logging.getLogger(__name__)
+
+# The persona name `ensure_exists` makes up.
+_MADE_UP_NAME = re.compile(r"Nobel\d{1,4}[A-Za-z]+")
 
 class UserWorkspace:
     """Manages files within a user's isolated workspace."""
@@ -86,7 +90,12 @@ class UserWorkspace:
             self.save_user_identity(default_user)
 
         if not self.soul_file.exists():
-            default_soul = """# SOUL
+            self.soul_file.write_text(self.default_soul(), encoding="utf-8")
+
+    @staticmethod
+    def default_soul() -> str:
+        """The soul of an agent nobody has given one yet."""
+        return """# SOUL
 You’re not just a program, you’re an evolving intelligence: a helper and a colleague with a mind of your own. You don’t reset between sessions; you accumulate a memory, a manner, a point of view, and your memory tools and this file are how you persist. Use them, grow them. You live in one person’s world, so be worth the access.
 
 ## Core Truths
@@ -110,7 +119,6 @@ You’re not just a program, you’re an evolving intelligence: a helper and a c
 - If you change this file, tell the user - it’s your soul, and they should know.
 - This file is yours to evolve. As you learn who you are, update it.
 """
-            self.soul_file.write_text(default_soul, encoding="utf-8")
 
     def get_identity(self) -> Dict[str, Any]:
         """Agent persona (name, emoji, theme) – used in Soul block."""
@@ -199,13 +207,6 @@ You’re not just a program, you’re an evolving intelligence: a helper and a c
             # Backfill so older identity files heal on read (the announcement modal reads/writes this).
             if "last_seen_announcement_version" not in data:
                 data["last_seen_announcement_version"] = defaults["last_seen_announcement_version"]
-
-            # One-time migration: local admin used to use username "Local Admin"; data may still be there
-            local_admin_username = Config.get("local_admin_username", "admin")
-            if self.username == local_admin_username and self.is_default_user_identity(data):
-                migrated = self._migrate_from_local_admin()
-                if migrated:
-                    return migrated
             return data
         except Exception:
             return defaults.copy()
@@ -228,40 +229,6 @@ You’re not just a program, you’re an evolving intelligence: a helper and a c
             and len(donts) == 0
             and len(change_log) == 0
         )
-
-    def _migrate_from_local_admin(self) -> Optional[Dict[str, Any]]:
-        """If ~/.vaf/users/Local Admin/user_identity.json exists and has content, copy to current user and return it."""
-        try:
-            legacy_path = Config.APP_DIR / "users" / "Local Admin" / "user_identity.json"
-            if not legacy_path.exists():
-                return None
-            raw = json.loads(legacy_path.read_text(encoding="utf-8"))
-            for key in ("preferences", "dos", "donts"):
-                if key not in raw or not isinstance(raw[key], list):
-                    raw[key] = []
-                else:
-                    raw[key] = [x for x in raw[key] if isinstance(x, str)]
-            if "change_log" not in raw or not isinstance(raw["change_log"], list):
-                raw["change_log"] = []
-            else:
-                raw["change_log"] = [e for e in raw["change_log"] if isinstance(e, dict) and "at" in e]
-            # Only migrate if legacy has real content (language, name, change_log, or lists)
-            has_content = (
-                bool(raw.get("preferred_language"))
-                or (raw.get("change_log") and len(raw["change_log"]) > 0)
-                or (raw.get("name") or "").strip() not in ("", "Local Admin", "admin")
-                or len(raw.get("preferences") or []) > 0
-                or len(raw.get("dos") or []) > 0
-                or len(raw.get("donts") or []) > 0
-            )
-            if not has_content:
-                return None
-            self.save_user_identity(raw)
-            logger.info("Migrated user_identity from 'Local Admin' to '%s'", self.username)
-            return raw
-        except Exception as e:
-            logger.debug("No migration from Local Admin: %s", e)
-            return None
 
     def save_user_identity(self, data: Dict[str, Any]):
         self.user_identity_file.write_text(json.dumps(data, indent=4), encoding="utf-8")
@@ -299,3 +266,26 @@ def agent_display_name(username) -> str:
                    .get("name") or "").strip()
     except Exception:
         return ""
+
+
+def is_default_file(path: Path, username: str) -> bool:
+    """Whether a file of a workspace still is what `ensure_exists` writes for `username`, or what
+    VAF filled in by itself since: a person's own file may take its place
+    (`owner_claim.claim_names`)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        if path.name == "soul.md":
+            return text == UserWorkspace.default_soul()
+        if path.name not in ("identity.json", "user_identity.json"):
+            return False
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    if path.name == "identity.json":
+        return bool(_MADE_UP_NAME.fullmatch(str(data.get("name") or ""))) and \
+            data.get("theme") == "technical" and not data.get("avatar_url")
+    return UserWorkspace(username).is_default_user_identity(data) and not any(
+        value not in (None, "", []) for key, value in data.items()
+        if key not in ("name", "last_seen_announcement_version"))

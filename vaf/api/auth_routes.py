@@ -20,6 +20,7 @@ Endpoints:
 - POST /api/auth/tokens                      a token for programs (the 2FA code)
 """
 
+import asyncio
 import io
 import base64
 import logging
@@ -341,6 +342,21 @@ async def needs_setup(request: Request):
     ) from last_exc
 
 
+def _bring_whatsapp_along() -> None:
+    """The WhatsApp login linked before the account, under the account's name. The bridge runs in
+    this process and stops for it. Never fails the set-up: the next start finishes it."""
+    from vaf.core.config import local_admin_former
+    from vaf.core.owner_claim import claim_names
+    from vaf.core.whatsapp_auth import get_whatsapp_auth_dir, is_one_folder_name
+    try:
+        for old in local_admin_former(Config.load())["names"]:
+            if is_one_folder_name(old) and get_whatsapp_auth_dir(old).exists():
+                from vaf.api.whatsapp_bridge import run_while_stopped
+                run_while_stopped(lambda: claim_names(move_login=True), get_whatsapp_auth_dir(old))
+    except Exception as e:
+        logger.warning("The WhatsApp login moves to the new account at the next start: %s", e)
+
+
 @router.post("/bootstrap")
 async def bootstrap(body: BootstrapRequest, request: Request, response: Response):
     """
@@ -372,6 +388,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
                 # reader's language.
                 return JSONResponse(status_code=e.http_status,
                                     content={"detail": e.message, "code": e.code})
+            await asyncio.to_thread(_bring_whatsapp_along)
 
             # The wizard's own session, for its remaining steps (the soul, the settings). It is
             # past the second factor before one exists, so it lives an hour, not the 30 days a

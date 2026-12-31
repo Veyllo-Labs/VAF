@@ -324,6 +324,17 @@ def test_boot_claims_legacy_unscoped_sessions_for_the_owner(boot_env):
     assert StubMgr.instances[0].claimed_scope == SCOPE
 
 
+def test_boot_brings_along_what_the_owner_had_under_a_former_name(boot_env, monkeypatch):
+    """Without the WhatsApp login: a service beside this terminal may be writing into it.
+    MUTATION: drop the call; pass `move_login=True` - red."""
+    from vaf.cli.tui_app.agent_bridge import boot_bridge
+    from vaf.core import owner_claim
+    calls = []
+    monkeypatch.setattr(owner_claim, "claim_names", lambda **k: calls.append(k))
+    boot_bridge(_events(), "vaf", None, False).shutdown()
+    assert calls == [{}]
+
+
 def test_the_heartbeat_runs_while_the_bridge_lives_and_ends_with_it(boot_env):
     """The tray's liveness signal starts with the booted bridge and ends at its
     shutdown; before, the thread ran an endless loop and outlived the session.

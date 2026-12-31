@@ -538,7 +538,7 @@ def accounts_in_memory() -> tuple:
     import contextlib
 
     from sqlalchemy import create_engine
-    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.dialects.postgresql import JSONB, UUID
     from sqlalchemy.ext.compiler import compiles
     from sqlalchemy.orm import Session
     from sqlalchemy.pool import StaticPool
@@ -548,6 +548,12 @@ def accounts_in_memory() -> tuple:
     @compiles(JSONB, "sqlite")
     def _jsonb_on_sqlite(_type, _compiler, **_kw):
         return "JSON"
+
+    # A column of the type "UUID" is a number to SQLite where the value has only digits: the
+    # scope VAF works under before the first account came back as 1.
+    @compiles(UUID, "sqlite")
+    def _uuid_on_sqlite(_type, _compiler, **_kw):
+        return "CHAR(32)"
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)

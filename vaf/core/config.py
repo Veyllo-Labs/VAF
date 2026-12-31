@@ -8,7 +8,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from vaf.core import model_catalog as _model_catalog
 from vaf.core.channels import CHAT_CHANNELS as _CHAT_CHANNELS
@@ -2454,6 +2454,20 @@ def get_local_admin_scope_id() -> str:
     return str(Config.get("local_admin_scope_id", LEGACY_LOCAL_ADMIN_SCOPE_ID) or LEGACY_LOCAL_ADMIN_SCOPE_ID).strip()
 
 
+def local_admin_former(config: dict) -> Dict[str, Any]:
+    """`local_admin_former` out of a settings dict, whatever is stored there:
+    `{"names": [str], "scopes": [str], "placeholder_taken": bool}`."""
+    raw = config.get("local_admin_former")
+    raw = raw if isinstance(raw, dict) else {}
+
+    def _texts(key: str) -> List[str]:
+        value = raw.get(key)
+        return [v for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else []
+
+    return {"names": _texts("names"), "scopes": _texts("scopes"),
+            "placeholder_taken": bool(raw.get("placeholder_taken"))}
+
+
 def former_owner_scopes() -> Tuple[str, ...]:
     """The other scopes this machine's owner worked under before the present one: the one
     question for every store that looks for the owner's earlier data.
@@ -2465,13 +2479,9 @@ def former_owner_scopes() -> Tuple[str, ...]:
     when they were written down. Finding a file under one of them is always right; whoever gives
     a record another owner asks `claimable_owner_scopes`."""
     own = get_local_admin_scope_id()
-    former = Config.get("local_admin_former")
-    former = former if isinstance(former, dict) else {}
-    recorded = former.get("scopes")
-    recorded = [s for s in recorded if isinstance(s, str) and s.strip()] \
-        if isinstance(recorded, list) else []
-    placeholder = [] if former.get("placeholder_taken") else [LEGACY_LOCAL_ADMIN_SCOPE_ID]
-    return tuple(s for s in dict.fromkeys([*placeholder, *recorded]) if s != own)
+    former = local_admin_former({"local_admin_former": Config.get("local_admin_former")})
+    placeholder = [] if former["placeholder_taken"] else [LEGACY_LOCAL_ADMIN_SCOPE_ID]
+    return tuple(s for s in dict.fromkeys([*placeholder, *former["scopes"]]) if s != own)
 
 
 def claimable_owner_scopes(user_scope_id: Optional[str]) -> Tuple[str, ...]:
@@ -2486,8 +2496,8 @@ def claimable_owner_scopes(user_scope_id: Optional[str]) -> Tuple[str, ...]:
     if scope != get_local_admin_scope_id():
         return ()
     former = former_owner_scopes()
-    recorded = (Config.get("local_admin_former") or {}).get("scopes") if former else None
-    asked = [s for s in former if isinstance(recorded, list) and s in recorded]
+    recorded = local_admin_former({"local_admin_former": Config.get("local_admin_former")})["scopes"]
+    asked = [s for s in former if s in recorded]
     if not asked:
         return former
     from vaf.core.tool_dispatch import resolve_account_directory

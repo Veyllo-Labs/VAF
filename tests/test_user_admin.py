@@ -45,12 +45,16 @@ class FakeDb:
         self.deleted = []
         self._next = None
 
-    # user_admin asks exactly two questions: "is there an active admin" and
-    # "which names are taken". They are told apart by the shape of the select:
-    # the name list selects the username column alone and has no WHERE - NOT by
-    # looking for "role", which appears in every statement of the whole row.
+    # user_admin asks "is there an active admin", "which names are taken" and
+    # "which names and scopes do the accounts have". They are told apart by the
+    # shape of the select: the lists select their columns alone and have no
+    # WHERE - NOT by looking for "role", which appears in every statement of
+    # the whole row.
     async def execute(self, statement, *_a, **_k):
         sql = str(statement).lower()
+        if "where" not in sql and "role" not in sql and "user_scope_id" in sql:
+            rows = [(r.username, r.user_scope_id) for r in self.rows]
+            return type("R", (), {"all": staticmethod(lambda: rows)})
         if "where" not in sql and "role" not in sql:
             return _Result([r.username for r in self.rows])
         if "lower(" in sql:

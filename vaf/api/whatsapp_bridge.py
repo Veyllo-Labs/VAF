@@ -73,7 +73,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, messenger_lane_identity
 from vaf.core.contacts_store import whatsapp_send_jid, learn_whatsapp_lid, whatsapp_jid_digits, whatsapp_lid_key
@@ -3087,6 +3087,44 @@ def _restarted_text(not_started: List[str]) -> str:
             "not ended yet. Press Restart WhatsApp again in a minute. If it still fails, restart VAF.")
 
 
+def _stop_and_wait() -> bool:
+    """Stop the bridge and wait for its full shutdown; False when it did not end in time. The
+    caller holds `_lifecycle_lock`, so nothing starts in between."""
+    old = _bridge_thread
+    if old is None or not old.is_alive():
+        return True
+    # Spawning is closed first, so the count the deadline is taken from cannot grow.
+    stop_bridge()
+    deadline = _shutdown_deadline()
+    try:
+        old.join(timeout=deadline)
+    except Exception:
+        pass
+    if old.is_alive():
+        logger.error("WhatsApp: the bridge did not stop within %.0f s; not started again", deadline)
+        return False
+    return True
+
+
+def run_while_stopped(work: Callable[[], Any], auth_dir: Path) -> bool:
+    """`work()` on the login folder `auth_dir` while no Node of VAF writes into it, a QR link
+    included; the bridge runs again afterwards if it ran before. False, and `work` is not called,
+    when a process did not end. What `work` raises is the caller's, after the start."""
+    with _lifecycle_lock:
+        ran = is_bridge_running()
+        if not _stop_and_wait():
+            return False
+        try:
+            if login_in_use(auth_dir):
+                logger.warning("WhatsApp: a process still runs on the login %s", auth_dir)
+                return False
+            work()
+            return True
+        finally:
+            if ran:
+                start_bridge()
+
+
 def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:
     """Stop the bridge, wait for its full shutdown, then start again: (ok, message,
     not_started). Not ok when the old bridge did not end in time (SHUTDOWN_OVERRAN), since a
@@ -3097,20 +3135,9 @@ def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:
     process could not be started is reported as well (`start_report`): in the message, or as a
     failed restart when nobody runs. `report=False`
     answers at once and names nobody (`restart_bridge`, whose callers read only `ok`)."""
-    global _bridge_thread
     with _lifecycle_lock:
-        if _bridge_thread is not None and _bridge_thread.is_alive():
-            old = _bridge_thread
-            # Spawning is closed first, so the count the deadline is taken from cannot grow.
-            stop_bridge()
-            deadline = _shutdown_deadline()
-            try:
-                old.join(timeout=deadline)
-            except Exception:
-                pass
-            if old.is_alive():
-                logger.error("WhatsApp: the bridge did not stop within %.0f s; not started again", deadline)
-                return False, SHUTDOWN_OVERRAN, []
+        if not _stop_and_wait():
+            return False, SHUTDOWN_OVERRAN, []
         if not start_bridge():
             return False, (START_FAILED if anyone_to_run() else NOBODY_TO_RUN), []
         outcome = _run_outcome

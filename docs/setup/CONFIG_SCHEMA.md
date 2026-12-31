@@ -613,7 +613,8 @@ all `*_oauth_*_client_secret`, `cloud_credentials_key`, `cloud_oauth_callback_ba
 `email_oauth_callback_base_url`, `mcp_oauth_callback_base_url`.
 
 `local_admin_former` (default `None`) is what VAF called the machine owner before the present
-account: `names`, `scopes` (no account had them when they were written down) and
+account: `names` (what is kept by name still has to move, `vaf/core/owner_claim.py`; empty when
+it has), `scopes` (no account had them when they were written down) and
 `placeholder_taken`, true once an account has the placeholder scope. `former_owner_scopes()` in
 `vaf/core/config.py` reads it.
 

@@ -2897,6 +2897,13 @@ async def _run_one_time_repairs() -> None:
             log("WebServer", f"Claimed {claimed} legacy session(s) for the machine owner")
     except Exception as e:
         log("WebServer", f"Legacy session claim skipped: {e}")
+    # What the owner had under the name from before the first account, when the set-up could not
+    # finish it. The bridges start later, so nothing writes into the WhatsApp login yet.
+    try:
+        from vaf.core.owner_claim import claim_names
+        await asyncio.to_thread(claim_names, move_login=True)
+    except Exception as e:
+        log("WebServer", f"Claim of the owner's former name skipped: {e}")
 
     # At-rest migration + retention, under the SAME once-per-process gate. The CLI
     # start path calls this too: a repair wired into one lane only is how a

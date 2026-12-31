@@ -52,6 +52,15 @@ machine must bring the code `vaf setup code` shows in a terminal on it
 (`first_run_setup_code`, `setup_code_matches`, checked by `create_first_admin`).
 The desktop window and `vaf setup` need none.
 
+THE FIRST ADMIN TAKES OVER WHAT WAS THERE. Before an account exists, VAF works under a placeholder
+scope and the name "admin". The first account gets that scope, so nothing kept by scope moves
+(measured with a random one: automations no longer ran, and the calendar, reminders, memories and
+paired devices were empty); what is kept by name is brought along by `owner_claim.claim_names`.
+Every doubt gives a random scope: the placeholder is an account's or was one's, the settings or
+the accounts cannot be read, or the keyring knows an earlier admin. An admin set up again after a
+lost database gets a new scope too, never the recorded one, because tokens issued for that one
+would be valid again; the old one is written down (`local_admin_former`).
+
 NAMED BOUNDARY (Rule 0b). This is not exported on the framework facade. An
 embedder brings their own user model - EMBEDDING.md tells them `user_scope` is
 an assertion THEY make after authenticating their own users, so local account
@@ -60,10 +69,12 @@ comes first.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+import uuid
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Optional
+from typing import Any, Dict, FrozenSet, Optional, Set, Tuple
 
 from sqlalchemy import func, select
 
@@ -176,8 +187,10 @@ async def create_local_user(
     permissions: Optional[Dict[str, Any]] = None,
     requires_2fa_setup: bool = True,
     first_admin: bool = False,
+    user_scope_id: Optional[uuid.UUID] = None,
 ) -> LocalUser:
-    """Insert one account. Validation, hashing and the keyring mirror included.
+    """Insert one account. Validation, hashing and the keyring mirror included. Its scope is a
+    random one unless `create_first_admin` names it (`user_scope_id`).
 
     Any account but the first admin (`first_admin`, only `create_first_admin` passes it) is
     refused a name `config.is_local_admin_name` holds ("admin" or the owner's name, in any
@@ -229,6 +242,8 @@ async def create_local_user(
     )
     if permissions is not None:
         user.permissions = permissions
+    if user_scope_id is not None:
+        user.user_scope_id = user_scope_id
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -415,6 +430,48 @@ def _retire_setup_code() -> None:
         logger.warning("The first-run setup code could not be removed from the keyring: %s", e)
 
 
+async def _first_admin_identity(db, username: str) -> Tuple[uuid.UUID, Dict[str, Any], Set[str]]:
+    """The scope of the first admin account, what `local_admin_former` holds from then on, and
+    the names of the accounts that are there.
+
+    The owner of before counts as the same person unless an account still has their scope: then
+    that account is theirs, nothing of theirs is handed on, and the placeholder counts as taken."""
+    from vaf.auth import account_seal
+    from vaf.core.config import LEGACY_LOCAL_ADMIN_SCOPE_ID, Config, local_admin_former
+    from vaf.core.path_jail import portable_name_key
+    fresh = uuid.uuid4()
+    nothing: Dict[str, Any] = {"names": [], "scopes": [], "placeholder_taken": True}
+    stored = Config.stored_or_none()
+    try:
+        rows = (await db.execute(select(LocalUser.username, LocalUser.user_scope_id))).all()
+    except Exception as e:
+        logger.warning("The accounts could not be read (%s): the first admin gets a new scope", e)
+        await db.rollback()
+        rows = None
+    if stored is None or rows is None:
+        return fresh, nothing, set()
+    names = {str(row[0]) for row in rows}
+    scopes = {str(row[1]).lower() for row in rows}
+
+    owner = str(stored.get("local_admin_scope_id") or LEGACY_LOCAL_ADMIN_SCOPE_ID).strip()
+    if owner.lower() in scopes:
+        return fresh, nothing, names
+    former = local_admin_former(stored)
+    former["placeholder_taken"] = former["placeholder_taken"] or LEGACY_LOCAL_ADMIN_SCOPE_ID in scopes
+    taken = {portable_name_key(name) for name in names}
+    before = str(stored.get("local_admin_username") or "admin").strip()
+    former["names"] = [name for name in dict.fromkeys([*former["names"], before])
+                       if name != username and portable_name_key(name) not in taken]
+
+    if owner == LEGACY_LOCAL_ADMIN_SCOPE_ID and not former["placeholder_taken"]:
+        # Whoever had it before the settings were lost cannot be told from here.
+        doubt = account_seal.admin_established()
+        former["placeholder_taken"] = True
+        return (fresh if doubt else uuid.UUID(owner)), former, names
+    former["scopes"] = list(dict.fromkeys([*former["scopes"], owner]))
+    return fresh, former, names
+
+
 async def create_first_admin(
     db,
     *,
@@ -431,9 +488,11 @@ async def create_first_admin(
     human can understand:
 
     1. refuse if an admin already exists (the "first" in the name is a rule)
-    2. the account row
-    3. the config identity - who the CLI and tokenless localhost are
-    4. the user directory and the agent workspace
+    2. the account row, with the scope VAF works under already (`_first_admin_identity`)
+    3. the config identity - who the CLI and tokenless localhost are, and in the same write what
+       the owner was called before
+    4. what is kept under the owner's former name, then the user directory and the agent
+       workspace: in this order, or the defaults would stand where the owner's files go
 
     If step 3 fails, the row from step 2 is removed again: a machine with an
     admin account whose identity was never recorded resolves every local caller
@@ -459,6 +518,7 @@ async def create_first_admin(
             "The setup code is not right. Show it with `vaf setup code` in a terminal on the "
             "machine VAF runs on.", 401)
 
+    scope, former, other_names = await _first_admin_identity(db, validate_username(username))
     user = await create_local_user(
         db,
         username=username,
@@ -466,6 +526,7 @@ async def create_first_admin(
         role="admin",
         requires_2fa_setup=True,
         first_admin=True,
+        user_scope_id=scope,
     )
 
     try:
@@ -473,6 +534,7 @@ async def create_first_admin(
         config = Config.load()
         config["local_admin_scope_id"] = str(user.user_scope_id)
         config["local_admin_username"] = user.username
+        config["local_admin_former"] = former
         Config.save(config)
     except Exception as e:
         try:
@@ -510,6 +572,9 @@ async def create_first_admin(
     # The code opened exactly this; it opens nothing more.
     _retire_setup_code()
 
+    # Never raises; what it cannot finish, the next start does. In a thread: files and a database.
+    from vaf.core.owner_claim import claim_names
+    await asyncio.to_thread(claim_names, in_use=other_names)
     _prepare_user_home(user.username, agent_name)
     return user
 

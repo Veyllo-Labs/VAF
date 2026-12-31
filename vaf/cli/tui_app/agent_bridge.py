@@ -1653,6 +1653,13 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
             boot_tui.info(f"Claimed {claimed} legacy session(s) for the machine owner.")
     except Exception:
         pass
+    # The same for what is kept under the owner's former name. Not the WhatsApp login: a service
+    # may be running beside this terminal and write into it.
+    try:
+        from vaf.core.owner_claim import claim_names
+        claim_names()
+    except Exception:
+        pass
 
     agent = _make_cli_agent(verbose=verbose)
 

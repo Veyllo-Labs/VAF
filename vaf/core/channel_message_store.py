@@ -54,7 +54,7 @@ _FILE_STATES = ("held", "sending", "failed")
 __all__ = [
     "init_store", "append_message", "search_messages",
     "list_chats_from_store", "chat_overview", "get_chat_messages", "last_message_ts", "oldest_message",
-    "delete_message", "mark_deleted", "replace_chat_rows",
+    "delete_message", "mark_deleted", "replace_chat_rows", "rename_owner",
     "chat_marks", "mark_seen", "mark_channel_seen", "mark_done", "mark_owner_asked",
 ]
 
@@ -1098,6 +1098,31 @@ def list_chats_from_store(
     keys = ("chat_id", "last_ts", "message_count", "chat_name", "last_body", "last_direction")
     return [{k: row[k] for k in keys}
             for row in chat_overview(username, user_scope_id=user_scope_id, channel=channel or None, limit=limit)]
+
+
+def rename_owner(old: str, new: str) -> None:
+    """The machine owner's rows under the name `old` get the name `new`, in one transaction: the
+    messages, the marks per chat and the waiting sends. A message `new` already has stays that
+    one; of two marks for one chat the later times count. Run again, it finds nothing."""
+    scope = _local_admin_scope_id()
+    if old == new or not store_exists(new, scope):
+        return
+    init_store(new, scope)
+    conn = _get_conn(new, scope)
+    try:
+        with conn:
+            conn.execute("UPDATE OR IGNORE channel_messages SET username = ? WHERE username = ?", (new, old))
+            conn.execute("DELETE FROM channel_messages WHERE username = ?", (old,))
+            later = ", ".join(f"{c} = NULLIF(MAX(COALESCE({c}, 0), COALESCE(excluded.{c}, 0)), 0)"
+                              for c in ("seen_ts", "done_ts", "owner_asked_ts"))
+            conn.execute(
+                "INSERT INTO chat_marks (username, channel, chat_id, seen_ts, done_ts, owner_asked_ts) "
+                "SELECT ?, channel, chat_id, seen_ts, done_ts, owner_asked_ts FROM chat_marks WHERE username = ? "
+                f"ON CONFLICT (username, channel, chat_id) DO UPDATE SET {later}", (new, old))
+            conn.execute("DELETE FROM chat_marks WHERE username = ?", (old,))
+            conn.execute("UPDATE held_sends SET username = ? WHERE username = ?", (new, old))
+    finally:
+        conn.close()
 
 
 def store_exists(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> bool:

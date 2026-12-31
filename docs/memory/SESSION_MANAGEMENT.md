@@ -323,8 +323,10 @@ to every account.
 
 **The owner's chats under an earlier scope are claimed in the same pass**, live
 and archived. Before the first account exists, the machine owner's scope is the
-placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; an owner whose account has another
-scope found those chats gone from the list, though every file was there.
+placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`. The first account takes that scope
+over, so its chats are never gone. An owner whose account has another scope (an
+earlier version gave it a random one, or the database was lost) found them gone
+from the list, though every file was there.
 `config.former_owner_scopes()` names the earlier scopes: the placeholder, unless
 it is the owner's own or an account ever got it, and the scopes recorded in
 `local_admin_former`. `claimable_owner_scopes` leaves a recorded one out unless

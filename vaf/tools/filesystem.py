@@ -2024,6 +2024,11 @@ class MoveFileTool(BaseTool):
                 return f"{where} Error: {refusal}"
             places.append((folder, name))
         source, target = (os.path.join(*place) for place in places)
+        # The members of a room find its folder by the room's id, whoever would move it.
+        from vaf.core.a2a.room import is_room_folder
+        if is_room_folder(source):
+            return ("Source Error: this is the shared folder of a room and stays where its members "
+                    "find it. Move the files and folders in it instead.")
         # A FOLDER that lands where a missing parent of VAF's state belongs brings that state
         # with it (Documents/cfg holding vaf/trust/ moved to where the config folder's parent
         # belongs), and one that lands where a missing parent of the home directory's

@@ -477,7 +477,8 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   two folders that were judged or not at all (`move_below` in `vaf/core/path_jail.py`): a folder
   that is a link by then is refused on either side, for administrators too, and a link below
   `VAF_Projects` that leads out of a chat's folder is no place to move from or to. The link itself
-  can be moved. It is not one of the chat's
+  can be moved. The shared folder of a room stays in its place for everybody (`is_room_folder` in
+  `vaf/core/a2a/room.py`); what lies in it can be moved, and so can a folder above it. It is not one of the chat's
   own tools; the librarian and workflow steps run it, each through a funnel that hands on its
   caller. Guarded by `tests/test_move_file_jail.py` and `tests/test_move_below.py`.
 - **A tool that takes a path declares `file_access`, or is named with the reason.**

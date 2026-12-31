@@ -91,6 +91,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - `move_file` also makes a missing target folder for a single file. A folder that you may enter but not
   list is refused as source or target; give it read permission. A move to another disk that breaks off,
   for example because the disk is full, leaves the original whole and no half copy.
+- A room's shared folder stays in its place; the files and folders in it can be moved as before.
 - `write_file` and `edit_file` keep the permissions of a file they change, for example the execute
   bit of a script.
 - Word and PowerPoint files are read in a separate process with a memory and time limit, as Excel

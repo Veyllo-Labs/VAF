@@ -670,6 +670,10 @@ and nothing syncs it: a peer on another machine shares files the way it shares
 anything - by saying so in the room. Members from other tenants do not reach it
 either; their file jail ends at their own projects root, and opening the folder
 across that line is a containment decision this protocol deliberately does not make.
+The folder stays in its place: `move_file` does not move or rename it, for no member, the account
+that opened the room or an administrator, because every member finds it there. The files and folders
+in it are moved as usual. A folder above it (an account's folder, `VAF_Projects`) can be moved by
+whoever may.
 Deleting the room deletes the folder with it. Everything in it that can be removed goes.
 When something cannot, because the folder's name is a link or a file in it is held open, the room
 is deleted all the same; the folder, or part of it, stays: `Room.files_left` names the folder

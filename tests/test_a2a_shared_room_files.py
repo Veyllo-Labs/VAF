@@ -150,3 +150,92 @@ def test_the_download_lane_lets_a_member_fetch_what_it_put_there():
         "the download lane no longer asks the tools' rule, the one that knows the rooms")
     assert "_shared_room_roots" not in src, (
         "a second copy of the room exception is back in the web server; it drifted before")
+
+
+STAYS = ("Source Error: this is the shared folder of a room and stays where its members find it. "
+         "Move the files and folders in it instead.")
+
+
+@pytest.fixture()
+def home(rooms, monkeypatch):
+    """A home folder of this one test."""
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(rooms / "home"))
+    (rooms / "home" / "Documents").mkdir(parents=True)
+    return rooms / "home"
+
+
+def _move(src, dst, scope=OWNER, role="user"):
+    return fs.MoveFileTool().run(src=str(src), dst=str(dst), user_scope_id=scope, user_role=role)
+
+
+@pytest.mark.parametrize("who", ["opener", "member", "administrator"])
+def test_a_rooms_folder_stays_and_its_content_moves(rooms, home, who):
+    """MUTATION, one each - red: the question in `MoveFileTool.run` left out, or asked only for an
+    account that did not open the room; every folder of a room refused, also what lies in it."""
+    folder = _shared_room(rooms).workspace_dir(create=True)
+    (folder / "plans").mkdir()
+    (folder / "plans" / "a.txt").write_bytes(b"mine")
+    scope, role = {"opener": (OWNER, "user"), "member": (GUEST, "user"),
+                   "administrator": (OUTSIDER, "admin")}[who]
+    away = home / "Documents" / "VAF_Projects" / scope[:8] / "away"
+    away.parent.mkdir(parents=True, exist_ok=True)
+    for dst in (away, folder / "plans", folder.with_name("renamed")):
+        said = _move(folder, dst, scope, role)
+        # Another member may not write beside the folder, and is told that first.
+        assert said == STAYS or who == "member" and said.startswith("Dest Error: "), said
+        assert (folder / "plans" / "a.txt").read_bytes() == b"mine"
+    assert _move(folder, away, scope, role) == STAYS
+
+    assert _move(folder / "plans" / "a.txt", folder / "b.txt", scope, role).startswith("Moved ")
+    assert _move(folder / "plans", folder / "ideas", scope, role).startswith("Moved ")
+    assert _move(folder / "ideas", away, scope, role).startswith("Moved ")
+    assert (folder / "b.txt").read_bytes() == b"mine" and away.is_dir()
+
+
+def test_only_the_folder_of_a_room_that_is_here_stays(rooms, home, monkeypatch):
+    """MUTATION, one each - red: the name alone decides; the names compared with their case; a
+    link counted as the folder; a room that cannot be read counted as none."""
+    import vaf.core.a2a.room as room_mod
+    room = _shared_room(rooms)
+    folder = room.workspace_dir(create=True)
+    ordinary = folder.parent / "chat1" / room.room_id
+    ordinary.mkdir(parents=True)
+    way, note = folder.parent / "way", folder.parent / "note"
+    note.write_bytes(b"x")
+    assert room_mod.is_room_folder(folder) is True
+    for path in (ordinary, folder.parent, folder.parent.parent, note, folder / "gone"):
+        assert room_mod.is_room_folder(path) is False, path
+    try:
+        way.symlink_to(folder, target_is_directory=True)
+        (ordinary.parent / "x").mkdir()
+        (ordinary.parent / "x" / room.room_id).symlink_to(folder, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        assert room_mod.is_room_folder(ordinary.parent / "x" / room.room_id) is False
+
+    # A disk that ignores case finds the same folder under both spellings.
+    other_case = folder.parent / room.room_id.upper()
+    other_case.mkdir(exist_ok=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(room_mod.os.path, "samefile", lambda a, b: True)
+        assert room_mod.is_room_folder(other_case) is True
+
+    opened = []
+    real = Room.open.__func__
+    with monkeypatch.context() as mp:
+        mp.setattr(Room, "open", classmethod(
+            lambda cls, *a, **k: (opened.append(a), real(cls, *a, **k))[1]))
+        assert room_mod.is_room_folder(folder.parent) is False
+    assert opened == [], "an ordinary folder opens no room"
+
+    (rooms / room.room_id / "room.json").write_bytes(b"")
+    assert room_mod.is_room_folder(folder) is True
+    assert _move(folder, folder.with_name("away")) == STAYS
+
+    def unreadable(_base=None):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(room_mod, "list_rooms", unreadable)
+    assert room_mod.is_room_folder(folder.parent / "chat1") is True
+    assert room_mod.is_room_folder(note) is False

@@ -2452,6 +2452,9 @@ class Room:
         jail exception to lose. A room turn somebody other than the user woke reaches
         this folder and nothing else (`Agent._room_file_scope`).
 
+        It stays in its place: `is_room_folder` is what ``move_file`` asks before it moves a
+        folder. What lies in it is moved like any other file.
+
         Returns None when the room has no owner tenant to anchor the path under
         (a manifest without an owner is a legacy shape the loader tolerates), and when the
         folder is not where its name says (`vaf.core.session.folder_where_it_lies`): what a
@@ -3349,6 +3352,33 @@ def audit(room: "Room", *, since_lamport: int = 0) -> List[Dict[str, Any]]:
 
 
 # ── how a local participant finds its own rooms ─────────────────────────────
+
+def is_room_folder(path, *, base: Optional[Path] = None) -> bool:
+    """Whether ``path`` is the shared folder of a room on this machine (`Room.workspace_dir`),
+    whoever asks: every member finds it by the room's id in the account that opened the room, so
+    it is no folder to move, for that account and an administrator neither.
+
+    A link is never one: the folder counts only where it really lies. Only the names of the rooms
+    are read, and a room is opened when the entry is called like it (in another case too, where the
+    disk ignores that). A room of that name that cannot be read answers True, and so does a list of
+    rooms that cannot be: the answer that keeps the folder is the recoverable one.
+
+    NAMED BOUNDARY: a folder ABOVE it (an account's, ``VAF_Projects``) is no room's folder. Only
+    that account or an administrator can move one, to another disk for example."""
+    path = os.path.abspath(os.fspath(path))
+    if os.path.islink(path) or not os.path.isdir(path):
+        return False
+    name = os.path.basename(path).casefold()
+    try:
+        for room_id in list_rooms(base):
+            if room_id.casefold() == name:
+                place = Room.open(room_id, base=base)._workspace_place()
+                if place is not None and place.exists() and os.path.samefile(place, path):
+                    return True
+        return False
+    except Exception:
+        return True
+
 
 def joined_rooms(key: str, *, base: Optional[Path] = None) -> List[Tuple[Room, Identity]]:
     """Every room on this machine this participant has joined, with its identity.

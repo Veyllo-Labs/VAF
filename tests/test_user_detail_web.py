@@ -133,7 +133,7 @@ def test_a_long_name_keeps_the_close_button_inside():
         assert re.search(r'gap-\d min-w-0">', before), "the row around it may shrink"
         assert re.search(r'"w-1\d h-1\d shrink-0 rounded-full', before)
         assert "shrink-0" in re.findall(r'<button [^\n]*className="([^"]*)"', header)[-1].split()
-        assert not re.search(r'[" ]h-20 ', header), "the header grows with the name"
+        assert "h-20" not in " ".join(re.findall(r'className="([^"]*)"', header)).split(), "the header grows with the name"
         if badges:
             assert "flex-wrap" in re.search(r'</h2>\s*<div className="([^"]*)"', header)[1].split()
 

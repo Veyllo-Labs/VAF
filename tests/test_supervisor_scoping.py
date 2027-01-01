@@ -47,7 +47,7 @@ def fake_ipc(monkeypatch):
 
     async def no_names(_ids):
         return {}
-    monkeypatch.setattr(srv, "_usernames_for_sessions", no_names)
+    monkeypatch.setattr(srv, "_usernames_for_tasks", no_names)
     return ipc
 
 

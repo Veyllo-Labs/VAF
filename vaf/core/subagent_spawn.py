@@ -207,7 +207,8 @@ def spawn_subagent(
             options. Free text (a task, a topic, values) belongs in `task` or `payload`.
         payload: what the child reads instead of `task`, when its input is not the human
             description (e.g. a JSON job spec).
-        extra_env: agent-specific child env; caller wins over the base keys.
+        extra_env: agent-specific child env; caller wins over the base keys. Its
+            VAF_USER_SCOPE_ID is also the account the IPC record names.
         title: terminal window title; default "VAF <Agent Type> [<task_id>]".
         marker_note: text after the marker; default names the task's first 80 chars.
         session_id: session for the IPC record; default = the calling context's.
@@ -239,7 +240,8 @@ def spawn_subagent(
         # own start could run on another provider than the record says.
         provider = _child_provider(override, extra_env)
         task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id,
-                                  provider=provider)
+                                  provider=provider,
+                                  user_scope_id=(extra_env or {}).get("VAF_USER_SCOPE_ID"))
     except Exception:
         UI.warning(_NOT_SAVED)
         return None

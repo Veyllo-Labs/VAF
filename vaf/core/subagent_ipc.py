@@ -207,9 +207,15 @@ class SubAgentTask:
     # user_scope_id (`SubAgentIPC.mark_automation`). Such a record names no chat; this says
     # whose result it is.
     automation: Optional[Dict[str, Any]] = None
+    # The account the work is for, set when the task is created (`create_task`), so it is known also
+    # without the chat. Read with `task_owner`. It goes to no client.
+    user_scope_id: Optional[str] = None
     # The result as a person reads it, where the helper wrote one (`vaf.core.helper_answer`).
     # `result` stays the model's text, whole; loading a record puts the two together again.
     result_for_person: Optional[str] = None
+
+    def __post_init__(self):
+        self.user_scope_id = str(self.user_scope_id or "").strip() or None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -231,6 +237,45 @@ class SubAgentTask:
             record.result = HelperAnswer(record.result, record.result_for_person)
         record.result_for_person = getattr(record.result, 'person', None)
         return record
+
+
+def task_owner(task: Any) -> Optional[str]:
+    """The account a sub-agent's task is for: the one recorded in it, or the one of the
+    automation that started it. None for a record from before tasks named one, and then the
+    owner of its chat is the answer. Decides whose a task is; it gives nobody a right."""
+    scope = getattr(task, "user_scope_id", None)
+    automation = getattr(task, "automation", None)
+    if not scope and isinstance(automation, dict):
+        scope = automation.get("user_scope_id")
+    return str(scope or "").strip() or None
+
+
+def is_task_of(task: Any, user_scope_id: Any) -> Optional[bool]:
+    """Whether the task is this account's (`scope_storage_key` of both, so every name of the
+    machine owner is one), or None when the task does not say whose it is."""
+    owner = task_owner(task)
+    if owner is None:
+        return None
+    from vaf.core.thinking_mode import scope_storage_key
+    who = str(user_scope_id or "").strip()
+    return bool(who) and scope_storage_key(owner) == scope_storage_key(who)
+
+
+def _scope_of_new_task(session_id: Optional[str]) -> Optional[str]:
+    """Whose a task is when its creator does not say: in a helper's own process the account that
+    process works for, else the owner of the chat. The server's environment is never asked: it is
+    one for all accounts."""
+    if os.environ.get("VAF_IN_SUBAGENT_TERMINAL"):
+        scope = str(os.environ.get("VAF_USER_SCOPE_ID") or "").strip()
+        if scope:
+            return scope
+    if not session_id:
+        return None
+    try:
+        from vaf.core.session import chat_owner
+        return chat_owner(session_id)
+    except Exception:                                                     # noqa: BLE001
+        return None
 
 
 @dataclass
@@ -509,7 +554,8 @@ class SubAgentIPC:
     # ═══════════════════════════════════════════════════════════════════════════
     
     def create_task(self, agent_type: str, task_description: str, session_id: str = None,
-                    provider: Optional[str] = None) -> str:
+                    provider: Optional[str] = None,
+                    user_scope_id: Optional[str] = None) -> str:
         """
         Create a new sub-agent task and return its ID.
         Called by main agent before spawning sub-agent.
@@ -523,6 +569,8 @@ class SubAgentIPC:
             session_id: Optional session ID to associate with this task.
                        If not provided, uses the global current session ID.
             provider: What the child process runs on; None without one (`SubAgentTask`).
+            user_scope_id: The account the work is for. Without it, the account the calling
+                       helper process works for, else the owner of the chat.
         
         Returns:
             task_id: Unique identifier for tracking this task
@@ -542,6 +590,7 @@ class SubAgentIPC:
             room_id=get_current_room_id(),
             fanout_id=current_fanout(),
             provider=provider,
+            user_scope_id=user_scope_id or _scope_of_new_task(effective_session_id),
         )
 
         # Add to pending tasks

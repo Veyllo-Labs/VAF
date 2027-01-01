@@ -76,20 +76,38 @@ def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
     return owned
 
 
-async def _usernames_for_sessions(session_ids: List[str]) -> Dict[str, str]:
-    """session_id -> username for the admin view (defensive, {} on any failure)."""
+def _tasks_of(user_scope_id: Optional[str], tasks) -> list:
+    """Those of ``tasks`` that are this account's: by the account the task names
+    (`subagent_ipc.is_task_of`), and for a record that names none by its chat."""
+    from vaf.core.subagent_ipc import is_task_of
+    said = [(t, is_task_of(t, user_scope_id)) for t in tasks]
+    owned = _owned_session_ids(user_scope_id, [getattr(t, "session_id", None)
+                                               for t, mine in said if mine is None])
+    return [t for t, mine in said
+            if (str(getattr(t, "session_id", "") or "") in owned if mine is None else mine)]
+
+
+async def _usernames_for_tasks(tasks) -> Dict[str, str]:
+    """task_id -> username for the admin view (defensive, {} on any failure)."""
     out: Dict[str, str] = {}
     try:
         from vaf.api.security_routes import _scope_username_map
-        from vaf.core.config import get_local_admin_username
+        from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
         from vaf.core.session import SessionManager
+        from vaf.core.subagent_ipc import is_task_of, task_owner
         names = await _scope_username_map()
         mgr = SessionManager()
-        for sid in session_ids:
+        for task in tasks:
             try:
-                loaded = mgr.load(sid)
-                scope = (getattr(loaded, "metadata", None) or {}).get("user_scope_id")
-                out[sid] = names.get(str(scope), "") if scope else get_local_admin_username()
+                if is_task_of(task, get_local_admin_scope_id()):
+                    out[task.task_id] = get_local_admin_username()
+                    continue
+                scope = task_owner(task)
+                if scope is None:
+                    loaded = mgr.load(task.session_id)
+                    scope = (getattr(loaded, "metadata", None) or {}).get("user_scope_id")
+                out[task.task_id] = (names.get(str(scope), "") if scope
+                                     else get_local_admin_username())
             except Exception:
                 continue
     except Exception:
@@ -106,9 +124,9 @@ async def supervisor_status(request: Request, session: Optional[str] = Query(Non
     enable /cancel - both leaked cross-user before this gate):
       - admin / local desktop: unchanged - ?session filters, no ?session = all
         units (the dashboard watchdog view), each attributed with a username.
-      - non-admin: restricted to units of sessions OWNED by the caller's scope;
-        a foreign or unowned ?session yields an empty list, never 403 noise
-        (the web tool bubble polls generically).
+      - non-admin: restricted to the caller's own units (`_tasks_of`), also when
+        their chat is gone; a foreign or unowned ?session yields an empty list,
+        never 403 noise (the web tool bubble polls generically).
     """
     user = request_account(request)
     admin = is_admin_identity(user["role"], user["user_scope_id"])
@@ -122,9 +140,7 @@ async def supervisor_status(request: Request, session: Optional[str] = Query(Non
         return {"units": [], "error": describe_error(exc)}
 
     if not admin:
-        owned = _owned_session_ids(user["user_scope_id"],
-                                   [getattr(t, "session_id", None) for t in tasks])
-        tasks = [t for t in tasks if str(getattr(t, "session_id", "") or "") in owned]
+        tasks = _tasks_of(user["user_scope_id"], tasks)
 
     units = []
     for t in tasks:
@@ -142,9 +158,9 @@ async def supervisor_status(request: Request, session: Optional[str] = Query(Non
             "stale": (hb_age is not None and hb_age > liveness),
         })
     if admin and units:
-        by_session = await _usernames_for_sessions(sorted({u["session_id"] for u in units if u["session_id"]}))
+        by_task = await _usernames_for_tasks(tasks)
         for u in units:
-            u["username"] = by_session.get(u["session_id"] or "", "")
+            u["username"] = by_task.get(u["task_id"], "")
     units.sort(key=lambda u: (u.get("runtime_s") or 0), reverse=True)
     return {"units": units, "liveness_timeout_s": liveness, "count": len(units)}
 
@@ -157,8 +173,7 @@ class CancelBody(BaseModel):
 def supervisor_cancel(body: CancelBody, request: Request):
     """Kill the child process for one unit and fail its IPC task (the watchdog 'kill' action).
 
-    Same authorization as /status: a non-admin may only kill units belonging to
-    their OWN sessions (before this gate any authenticated user could enumerate
+    Same authorization as /status: a non-admin may only kill their OWN units (before this gate any authenticated user could enumerate
     task_ids via /status and kill other users' sub-agents)."""
     task_id = (body.task_id or "").strip()
     if not task_id:
@@ -170,9 +185,7 @@ def supervisor_cancel(body: CancelBody, request: Request):
             target = next((t for t in _get_ipc().get_active_tasks() if t.task_id == task_id), None)
         except Exception:
             target = None
-        owned = _owned_session_ids(user["user_scope_id"],
-                                   [getattr(target, "session_id", None)] if target else [])
-        if target is None or str(getattr(target, "session_id", "") or "") not in owned:
+        if target is None or not _tasks_of(user["user_scope_id"], [target]):
             return {"ok": False, "error": "not permitted"}
     killed = 0
     try:

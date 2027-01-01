@@ -274,7 +274,8 @@ Guarded by `tests/test_subagent_fanout.py`.
 │   │      "task_description": "Show files...",                │              │
 │   │      "status": "pending",                                │              │
 │   │      "created_at": "2025-01-01T12:00:00",                │              │
-│   │      "session_id": "sess_xyz123"  ◄── Tracks session     │              │
+│   │      "session_id": "sess_xyz123", ◄── Tracks session     │              │
+│   │      "user_scope_id": "6f9619ff-..."  ◄── The account    │              │
 │   │    }                                                     │              │
 │   │  ]                                                       │              │
 │   └──────────────────────────────────────────────────────────┘              │
@@ -646,6 +647,15 @@ setting saved before the child is up changes neither. A switch of the local engi
 server, so `agent.local_replies_running` counts the running tasks on `local`. It is None for a
 record without a process of its own (`execute_workflow` registers its run inside a reply) and for
 one written before the field.
+
+### The account on the record
+
+`SubAgentTask.user_scope_id` is the account the work is for. `create_task` takes it as an argument
+(the spawn hands it over); without it the record gets the account the calling helper process works
+for, else the owner of the chat. `is_task_of(task, scope)` answers whose a task is, and None for a
+record written before the field, which is then judged by its chat. So the owner can still see and stop
+a helper whose chat was deleted, and ending an account stops its helpers. The field decides whose a
+task is and gives nobody a right; it goes to no client.
 
 ### Progress counts on the record
 

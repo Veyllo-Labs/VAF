@@ -345,6 +345,7 @@ class ExecuteWorkflowTool(BaseTool):
                         agent_type=f"workflow:{workflow_id}",
                         task_description=f"execute_workflow: {template.get('name', workflow_id)}",
                         session_id=session_id,
+                        user_scope_id=getattr(_agent, "_current_user_scope_id", None),
                     )
                     _ipc.mark_task_running(_ipc_task_id)
                     _wf_log(wf_run_id, "IPC_REGISTERED", task_id=_ipc_task_id)

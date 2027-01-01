@@ -203,8 +203,37 @@ def stop_account_work(user_scope_id) -> Dict:
     for sid in sorted(sessions):
         stop_session(sid, include_subagents=True, reason=reason)
     summary["sessions"] = len(sessions)
+    summary["processes"] += _stop_own_tasks(key, reason)
     _listeners.tell(key)
     return summary
+
+
+def _stop_own_tasks(key: str, reason: str) -> int:
+    """End the account's sub-agents by the account their task names, so also those without a
+    chat here, or whose chat is gone. Returns how many processes were stopped."""
+    stopped = 0
+    try:
+        from vaf.core.platform import Platform
+        from vaf.core.subagent_ipc import get_ipc, is_task_of
+        ipc = get_ipc()
+        for task in list(ipc.get_active_tasks()) + list(ipc.get_pending_tasks()):
+            if not is_task_of(task, key):
+                continue
+            try:
+                stopped += Platform.stop_webui_subagent_process_by_task(task.task_id)
+            except Exception:
+                pass
+            try:
+                # A torn file of results stays as it is: writing this one would replace it, and a
+                # deletion of the account could no longer say that something was left in it.
+                if not ipc._read_json(ipc.results_file):
+                    ipc._say_unreadable(ipc.results_file)
+                ipc.fail_task(task.task_id, reason)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return stopped
 
 
 def revoke_account(user_scope_id) -> Optional[Dict]:

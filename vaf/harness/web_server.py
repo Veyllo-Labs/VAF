@@ -302,9 +302,10 @@ def _viewer_agent_workers(user_scope_id) -> list:
 
     Mirrors what the chat's TasksLine already shows - the IPC active list - rather
     than inventing a second status lane. The filter is the point, and it FAILS
-    CLOSED: the IPC file is global to every user and its records carry a session
-    id, not a scope, so a task is shown only when its session PROVABLY belongs to
-    the viewer (same ownership rule the workspace resolver applies: a scopeless
+    CLOSED: the IPC file is global to every user, so a task is shown only when it
+    names the viewer's account (`subagent_ipc.is_task_of`). A record from before
+    tasks named one is shown only when its session PROVABLY belongs to the viewer
+    (same ownership rule the workspace resolver applies: a scopeless
     session belongs to the local admin, never to everyone). A task with
     neither a session nor a room is never shown - its description is user
     content, and "probably mine" is not an ownership answer. A SESSIONLESS task
@@ -319,8 +320,13 @@ def _viewer_agent_workers(user_scope_id) -> list:
     out = []
     try:
         from vaf.core.config import get_local_admin_scope_id
-        from vaf.core.subagent_ipc import get_ipc
+        from vaf.core.subagent_ipc import get_ipc, is_task_of
         for task in get_ipc().get_active_tasks(None):
+            mine = is_task_of(task, user_scope_id)
+            if mine is not None:
+                if mine:
+                    out.append(_worker_card_entry(task))
+                continue
             sid = getattr(task, "session_id", None)
             if not sid:
                 # A room turn may spawn with NO session at all (the runner's

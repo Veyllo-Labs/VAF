@@ -22,7 +22,8 @@ class _FakeIpc:
         self.running = []
         self.cancelled = []
 
-    def create_task(self, agent_type, task_description, session_id=None, provider=None):
+    def create_task(self, agent_type, task_description, session_id=None, provider=None,
+                    user_scope_id=None):
         self.created.append((agent_type, task_description, session_id))
         self.provider = provider
         return "tid12345"

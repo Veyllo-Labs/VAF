@@ -1,0 +1,387 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""Two writers of one account at the same moment leave a sealed row with both changes.
+
+The seal covers the values a writer's session holds. A writer that read the row before another
+one stored it sealed what it had read: the seal then did not match the row, and the account could
+neither sign in nor be edited. `account_seal.row_for_update` reads the row under its lock.
+
+The real routes on a SQLite FILE with one connection per session, so a session really holds what
+it read. SQLite has no row lock, so the shim gives `FOR UPDATE` one: an asyncio lock per row,
+held until the session commits, rolls back or closes, as PostgreSQL holds it. The first writer is
+stopped right before its commit, the second one started, and the first goes on once the second is
+done or waits for the row. No sleeping, no luck. That the statement PostgreSQL gets says
+FOR UPDATE is compiled, not run: no PostgreSQL server takes part here.
+"""
+import ast
+import asyncio
+import contextlib
+import contextvars
+import json
+from pathlib import Path
+
+import pyotp
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
+
+import auth_harness
+from auth_harness import PROXY_PEER, Harness, code_at
+from vaf.auth import account_seal, crypto, user_admin
+from vaf.auth.models import LocalUser, UserSession
+
+ROOT = Path(__file__).resolve().parents[1]
+OLD, NEW = "the-old-password-1", "the-new-password-1"
+_who = contextvars.ContextVar("writer", default="")
+
+
+class _Rows:
+    """The row locks of one store, and the meeting of two writers."""
+
+    def __init__(self):
+        self.locks = {}
+        self.held = 0                       # rows locked right now
+        self.statements = []
+        self.stop = ""                      # the writer to stop before its commit
+        self.stopped = asyncio.Event()
+        self.go_on = asyncio.Event()
+        self.waits = asyncio.Event()        # the other writer waits for the row
+
+
+class _Shim(auth_harness.AsyncSessionShim):
+    rows = None
+
+    def __init__(self, session):
+        super().__init__(session)
+        self._mine = []
+
+    async def execute(self, statement, *a, **k):
+        if getattr(statement, "_for_update_arg", None) is None:
+            return await super().execute(statement, *a, **k)
+        rows = type(self).rows
+        rows.statements.append(str(statement.compile(dialect=postgresql.dialect())))
+        for user in (await super().execute(statement, *a, **k)).scalars().all():
+            lock = rows.locks.setdefault(user.id, asyncio.Lock())
+            if lock not in self._mine:
+                if lock.locked():
+                    rows.waits.set()
+                await lock.acquire()
+                self._mine.append(lock)
+                rows.held += 1
+        # As PostgreSQL does it: whoever waited reads the row as it is now.
+        return await super().execute(statement, *a, **k)
+
+    def _let_go(self):
+        for lock in self._mine:
+            lock.release()
+            type(self).rows.held -= 1
+        self._mine.clear()
+
+    async def commit(self):
+        rows = type(self).rows
+        if rows.stop and rows.stop == _who.get() and any(
+                isinstance(o, LocalUser) for o in self._s.dirty):
+            rows.stop = ""
+            rows.stopped.set()
+            await rows.go_on.wait()
+        try:
+            await super().commit()
+        finally:
+            self._let_go()
+
+    async def rollback(self):
+        await super().rollback()
+        self._let_go()
+
+
+@pytest.fixture
+def h(monkeypatch, tmp_path):
+    harness = Harness(monkeypatch)
+    engine = create_engine(f"sqlite:///{tmp_path / 'accounts.db'}")
+    LocalUser.__table__.create(engine)
+    UserSession.__table__.create(engine)
+    harness.engine, harness.shim = engine, type("Shim", (_Shim,), {"rows": _Rows()})
+
+    @contextlib.asynccontextmanager
+    async def _store():
+        with Session(engine, expire_on_commit=False, autoflush=False) as session:
+            db = harness.shim(session)
+            try:
+                yield db
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+            finally:
+                db._let_go()
+
+    import vaf.auth.database as database
+    from vaf.api import auth_routes, user_routes
+    from vaf.core import revocation
+    database.use_auth_store(_store)
+    # The person at this machine changes alice's password in Settings: she is its owner there.
+    monkeypatch.setattr(auth_routes, "get_local_admin_username", lambda: "alice")
+    for name in ("revoke_account", "restore_account", "stop_account_work"):
+        monkeypatch.setattr(revocation, name, lambda scope: None)
+    # A hash costs a few hundredths of a second, and some two hundred are made here.
+    monkeypatch.setattr(crypto, "_ph", crypto.PasswordHasher(time_cost=1, memory_cost=64))
+    harness.id, _ = harness.add_user("alice", OLD, no_second_factor=True)
+    harness.http = harness.app()
+    yield harness
+    engine.dispose()
+
+
+def _changed(h, **columns):
+    """Set columns the way VAF would: an ORM write, sealed by the hook."""
+    with Session(h.engine) as s:
+        user = s.query(LocalUser).one()
+        for name, value in columns.items():
+            setattr(user, name, value)
+        s.commit()
+
+
+def _signing_in(h) -> dict:
+    """Alice between her password and her second factor: a secret, not confirmed yet."""
+    secret = pyotp.random_base32()
+    cipher, nonce = crypto.encrypt_totp_secret(secret)
+    _changed(h, totp_secret=cipher, totp_nonce=nonce, requires_2fa_setup=True, last_login=None)
+    step = Harness.login(h.client("192.168.1.60", app=h.http), "alice", OLD).json()["temp_token"]
+    _changed(h, last_login=None)
+    return {"step": step, "secret": secret, "cipher": cipher}
+
+
+# Every writer of a sealed column: its request, and what it leaves in the row by column.
+WRITERS = {
+    "edit": (lambda w, u: ("PUT", f"/api/users/{u}", {"tools": ["read_file"]}, {}),
+             lambda w: {"permissions": lambda v: (v or {}).get("tools") == ["read_file"]}),
+    "reset 2FA": (lambda w, u: ("POST", f"/api/users/{u}/reset-2fa", None, {}),
+                  lambda w: {"totp_secret": lambda v: v is None,
+                             "requires_2fa_setup": lambda v: v is True}),
+    "set up 2FA": (lambda w, u: ("POST", "/api/auth/setup-2fa", None,
+                                 {"Authorization": f"Bearer {w['step']}"}),
+                   lambda w: {"totp_secret": lambda v: v is not None and v != w["cipher"],
+                              "requires_2fa_setup": lambda v: v is True}),
+    "confirm 2FA": (lambda w, u: ("POST", "/api/auth/verify-2fa",
+                                  {"temp_token": w["step"], "code": code_at(w["secret"])}, {}),
+                    lambda w: {"requires_2fa_setup": lambda v: v is False,
+                               "last_login": lambda v: v is not None}),
+    "sign in": (lambda w, u: ("POST", "/api/auth/login", {"username": "alice", "password": OLD}, {}),
+                lambda w: {"last_login": lambda v: v is not None}),
+    "reset password": (lambda w, u: ("POST", f"/api/users/{u}/reset-password", None, {}),
+                       lambda w: {"password_hash": lambda v: not crypto.verify_password(v, OLD)}),
+    "own password": (lambda w, u: ("POST", "/api/auth/change-password",
+                                   {"current_password": OLD, "new_password": NEW}, {}),
+                     lambda w: {"password_hash": lambda v: crypto.verify_password(v, NEW)}),
+}
+
+# What the second writer hears when the first one took away what it stands on. Every other pair
+# answers 200 twice.
+REFUSED = {
+    ("reset 2FA", "confirm 2FA"): 400,          # there is nothing to confirm any more
+    ("set up 2FA", "confirm 2FA"): 401,         # a code of the secret before
+    ("confirm 2FA", "set up 2FA"): 400,         # it is set up
+    **{(first, second): code for first in ("reset password", "own password")
+       for second, code in (("set up 2FA", 401), ("confirm 2FA", 401), ("sign in", 401),
+                            ("reset password", 409), ("own password", 409))},
+    ("confirm 2FA", "confirm 2FA"): 400,        # a code works once
+    ("confirm 2FA", "own password"): 400,       # now the change needs a code too
+}
+
+
+async def _send(h, writer, w, name=""):
+    import httpx
+    _who.set(name)
+    method, path, body, headers = WRITERS[writer][0](w, h.id)
+    if path.startswith("/api/auth/") and not path.endswith("change-password"):
+        headers = {**headers, "X-Forwarded-For": "192.168.1.60"}
+    transport = httpx.ASGITransport(app=h.http, client=PROXY_PEER)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+        return await c.request(method, path, json=body, headers=headers)
+
+
+async def _at_once(h, first, second, w):
+    """The first writer stands before its commit while the second one runs."""
+    rows = h.shim.rows = _Rows()
+    rows.stop = "first"
+    one = asyncio.create_task(_send(h, first, w, "first"))
+    stopped = asyncio.create_task(rows.stopped.wait())
+    await asyncio.wait({one, stopped}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+    assert rows.stopped.is_set(), f"{first} wrote nothing: {one.done() and one.result().text}"
+    two = asyncio.create_task(_send(h, second, w, "second"))
+    waits = asyncio.create_task(rows.waits.wait())
+    await asyncio.wait({two, waits}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+    assert two.done() or rows.waits.is_set(), f"{second} neither ended nor waited"
+    rows.go_on.set()
+    answers = [await asyncio.wait_for(one, 20), await asyncio.wait_for(two, 20)]
+    waits.cancel()
+    assert rows.held == 0, "a row stayed locked"
+    return answers
+
+
+@pytest.mark.parametrize("second", sorted(WRITERS))
+@pytest.mark.parametrize("first", sorted(WRITERS))
+def test_two_writers_at_once_leave_both_changes_and_the_seal(h, first, second):
+    """All 49 ordered pairs. MUTATION: read the row with a plain select in one writer - its pairs
+    go red (another one's change is lost, or the seal does not match)."""
+    w = _signing_in(h)
+    one, two = asyncio.run(_at_once(h, first, second, w))
+    assert one.status_code == 200, (first, one.status_code, one.text)
+    assert two.status_code == REFUSED.get((first, second), 200), (second, two.text)
+    row = h.user("alice")
+    assert account_seal.is_sealed(row) and h.kinds("account_seal_broken") == []
+    expected = {**WRITERS[first][1](w), **(WRITERS[second][1](w) if two.status_code == 200 else {})}
+    left = {column: getattr(row, column) for column, holds in expected.items()
+            if not holds(getattr(row, column))}
+    assert left == {}, "a change of the two is lost"
+
+
+def test_of_two_password_resets_one_hands_out_a_password_that_works(h):
+    """MUTATION: leave out the comparison with the hash read first - both answer 200, and the
+    first administrator hands out a password that does not work."""
+    one, two = asyncio.run(_at_once(h, "reset password", "reset password", {}))
+    assert (one.status_code, two.status_code) == (200, 409)
+    assert two.json()["code"] == "record_changed_meanwhile" and "temporary_password" not in two.text
+    assert crypto.verify_password(h.user("alice").password_hash, one.json()["temporary_password"])
+
+
+def test_a_refused_change_of_the_own_password_spends_no_code(h):
+    """The code comes last, on the locked row. MUTATION: check it before the hash comparison -
+    the same code is "used already" at the next try."""
+    secret = pyotp.random_base32()
+    cipher, nonce = crypto.encrypt_totp_secret(secret)
+    _changed(h, totp_secret=cipher, totp_nonce=nonce, requires_2fa_setup=False)
+    code = code_at(secret)
+
+    async def _raced():
+        rows = h.shim.rows = _Rows()
+        rows.stop = "first"
+        one = asyncio.create_task(_send(h, "reset password", {}, "first"))
+        await asyncio.wait_for(rows.stopped.wait(), 20)
+
+        async def _change():
+            from vaf.auth.database import get_auth_db
+            from sqlalchemy import select
+            async with get_auth_db() as db:
+                user = (await db.execute(select(LocalUser))).scalar_one()
+                with pytest.raises(user_admin.UserAdminError) as refused:
+                    await user_admin.change_own_password(db, user, OLD, NEW, code)
+                return refused.value.code
+        two = asyncio.create_task(_change())
+        await asyncio.wait_for(rows.waits.wait(), 20)
+        rows.go_on.set()
+        return (await one).json()["temporary_password"], await two
+
+    temporary, refused = asyncio.run(_raced())
+    assert refused == "record_changed_meanwhile"
+    c = h.client("192.168.1.61", app=h.http)
+    step = Harness.login(c, "alice", temporary).json()["temp_token"]
+    assert Harness.verify(c, step, code).status_code == 200
+
+
+@pytest.mark.parametrize("writer", sorted(WRITERS))
+def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
+    """No Argon2 and no keyring: everybody else's write to this account waits for the lock, and a
+    keyring may wait for a person. MUTATION: hash the new password after the locked read (reset,
+    own password), or ask the keyring before the commit (sign-in) - red."""
+    import keyring
+
+    from vaf.auth import owner_password
+    w = _signing_in(h)
+    h.shim.rows = _Rows()
+    seen, slow = [], []
+
+    def _watch(what, real):
+        def _run(*a, **k):
+            seen.append(what)
+            if h.shim.rows.held:
+                slow.append(what)
+            return real(*a, **k)
+        return _run
+
+    class _Hasher:
+        hash = staticmethod(_watch("hash", crypto._ph.hash))
+        verify = staticmethod(_watch("verify", crypto._ph.verify))
+
+    monkeypatch.setattr(crypto, "_ph", _Hasher)
+    monkeypatch.setattr(owner_password, "mirror_if_owner",
+                        _watch("mirror", lambda *_a, **_k: None))
+    for name in ("get_password", "set_password", "delete_password"):
+        monkeypatch.setattr(keyring, name, _watch("keyring", lambda *_a, **_k: None))
+    answer = asyncio.run(_send(h, writer, w))
+    assert answer.status_code == 200, answer.text
+    assert slow == []
+    if "password" in writer or writer == "sign in":
+        assert "mirror" in seen and {"hash", "verify"} & set(seen)
+    assert [s for s in h.shim.rows.statements if s.rstrip().endswith("FOR UPDATE")], writer
+
+
+def test_the_one_time_adoption_locks_the_rows_it_seals(h, monkeypatch):
+    """MUTATION: a plain select in `adopt_once` - red."""
+    from vaf.core import data_keyring
+    monkeypatch.setattr(account_seal, "_enforced_cache", None)
+    monkeypatch.setattr(data_keyring, "peek_data_secret", lambda *_a, **_k: "")
+    monkeypatch.setattr(data_keyring, "set_data_secret", lambda *_a, **_k: None)
+    h.shim.rows = _Rows()
+    assert asyncio.run(account_seal.adopt_once()) == 1
+    assert h.shim.rows.statements and all(
+        s.rstrip().endswith("FOR UPDATE") for s in h.shim.rows.statements)
+
+
+def test_a_session_that_had_the_row_already_reads_it_again(h):
+    """MUTATION: drop `populate_existing` from `row_for_update` - the session keeps the old
+    values, and seals them."""
+    from sqlalchemy import select
+
+    async def _go():
+        from vaf.auth.database import get_auth_db
+        async with get_auth_db() as db:
+            before = (await db.execute(select(LocalUser))).scalar_one()
+            _changed(h, permissions={"tools": ["read_file"]})
+            row = await account_seal.row_for_update(db, LocalUser.id == before.id)
+            return row.permissions, await account_seal.row_for_update(db, LocalUser.username == "x")
+
+    assert asyncio.run(_go()) == ({"tools": ["read_file"]}, None)
+
+
+# ── every writer, also the next one ───────────────────────────────────────────
+
+# `create_local_user` writes a row nobody else can know yet; the terminal's reset reads the row
+# again under the lock (`refresh(with_for_update=True)`) in its caller, before it hands it over.
+_WITHOUT_A_LOCK = {"create_local_user", "apply_terminal_reset"}
+_LOCKS = ("row_for_update", "with_for_update")
+
+
+def _unlocked_writers(source: str):
+    """The functions that set a sealed column on something and never lock a row."""
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        inner = list(ast.walk(node))
+        targets = [t for n in inner if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+                   for t in (n.targets if isinstance(n, ast.Assign) else [n.target])]
+        writes = any(isinstance(t, ast.Attribute) and t.attr in account_seal.SEALED_COLUMNS
+                     and not (isinstance(t.value, ast.Name) and t.value.id == "self")
+                     for t in targets)
+        names = {getattr(n, "attr", getattr(n, "id", getattr(n, "arg", None))) for n in inner}
+        if writes and not names & set(_LOCKS):
+            yield node.name
+
+
+def test_the_scan_sees_a_writer_without_the_lock():
+    assert list(_unlocked_writers(
+        "async def bad(db, user):\n    user.role = 'admin'\n"
+        "async def good(db):\n    user = await row_for_update(db)\n    user.role = 'admin'\n"
+        "def reads(user):\n    role = user.role\n")) == ["bad"]
+
+
+def test_every_writer_of_a_sealed_column_locks_the_row():
+    """MUTATION: `row_for_update` back to a plain select in one writer - red by its name."""
+    found = {}
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        source = path.read_bytes().decode("utf-8")
+        if "LocalUser" in source:
+            for name in _unlocked_writers(source):
+                found.setdefault(name, path.relative_to(ROOT).as_posix())
+    assert set(found) == _WITHOUT_A_LOCK, json.dumps(found, indent=1)

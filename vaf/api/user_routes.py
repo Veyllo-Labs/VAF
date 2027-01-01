@@ -20,12 +20,6 @@ Endpoints:
 import logging
 import secrets
 import uuid as uuid_module
-from datetime import datetime, timezone
-from vaf import describe_error
-
-def _utc_now_naive():
-    """Return naive UTC datetime for DB columns that use DateTime without timezone."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
@@ -34,7 +28,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vaf.auth.models import LocalUser, UserRole
+from vaf import describe_error
+from vaf.auth.models import LocalUser, UserRole, utc_now_naive
 from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
 from vaf.auth import account_seal, owner_password, user_admin
@@ -244,7 +239,7 @@ async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admi
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to create user: {e}")
+        logger.error("Failed to create user: %s", describe_error(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create user: {describe_error(e)}"
@@ -324,7 +319,7 @@ async def get_user(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get user: {e}")
+        logger.error("Failed to get user: %s", describe_error(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to get user: {describe_error(e)}"
@@ -370,10 +365,7 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
     """Update a user's details (admin only)."""
     try:
         async with get_auth_db() as db:
-            result = await db.execute(
-                select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id))
-            )
-            user = result.scalar_one_or_none()
+            user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
 
             if not user:
                 raise HTTPException(
@@ -423,7 +415,7 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
             if data.confirmation_bypass is not None:
                 permissions["confirmation_bypass"] = bool(data.confirmation_bypass)
             user.permissions = permissions
-            user.updated_at = _utc_now_naive()
+            user.updated_at = utc_now_naive()
             scope = str(user.user_scope_id)
             narrowed = (
                 (data.tools is not None and _narrowed(old_permissions.get("tools"), data.tools))
@@ -451,7 +443,7 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to update user: {e}")
+        logger.error("Failed to update user: %s", describe_error(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update user: {describe_error(e)}"
@@ -495,7 +487,10 @@ async def sign_out_everywhere(user_id: str, _: Dict[str, Any] = Depends(require_
 @router.post("/{user_id}/reset-password")
 async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
     """Reset a user's password to a freshly generated temporary one (admin only). Returns the temporary
-    password ONCE so the admin can hand it over; it is hashed (Argon2) before storage."""
+    password ONCE so the admin can hand it over; it is hashed (Argon2) before storage. A password
+    changed meanwhile, by a second reset or by the account itself, stays (409, code
+    ``record_changed_meanwhile``): of two resets at once only one password can work, and nobody
+    is handed the other."""
     try:
         async with get_auth_db() as db:
             result = await db.execute(select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id)))
@@ -503,9 +498,22 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
             if not user:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
             _refuse_unsealed(user, "/api/users reset-password")
+            before = user.password_hash
             new_password = secrets.token_urlsafe(12)
-            user.password_hash = await hash_password_async(new_password)
-            user.updated_at = _utc_now_naive()
+            # Hashed before the row is locked: Argon2 is slow, and everybody else's write to this
+            # account would wait for it.
+            new_hash = await hash_password_async(new_password)
+            user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
+            if not user:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+            _refuse_unsealed(user, "/api/users reset-password")
+            if user.password_hash != before:
+                return _refusal(user_admin.UserAdminError(
+                    "record_changed_meanwhile",
+                    "This account was changed at the same moment, so nothing was reset. Try again.",
+                    409))
+            user.password_hash = new_hash
+            user.updated_at = utc_now_naive()
             await db.commit()
             owner_password.mirror_if_owner(user.password_hash, username=user.username,
                                            user_scope_id=user.user_scope_id)
@@ -520,7 +528,7 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to reset password: {e}")
+        logger.error("Failed to reset password: %s", describe_error(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to reset password: {describe_error(e)}"
@@ -574,22 +582,21 @@ async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
     the user's next login."""
     try:
         async with get_auth_db() as db:
-            result = await db.execute(select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id)))
-            user = result.scalar_one_or_none()
+            user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
             if not user:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
             _refuse_unsealed(user, "/api/users reset-2fa")
             user.totp_secret = None
             user.totp_nonce = None
             user.requires_2fa_setup = True
-            user.updated_at = _utc_now_naive()
+            user.updated_at = utc_now_naive()
             await db.commit()
             await _end_every_session(db, user)
             return {"message": "2FA reset; the user will set it up again on next login"}
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to reset 2FA: {e}")
+        logger.error("Failed to reset 2FA: %s", describe_error(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to reset 2FA: {describe_error(e)}"
@@ -603,11 +610,12 @@ _deletions: set = set()
 
 def _refusal(e: user_admin.UserAdminError) -> JSONResponse:
     """The code travels with the sentence, so the page can say it in the admin's language; with
-    the name of the stored file that could not be read, or the entry in config.json that names
-    old connections, when that is the reason."""
+    the name of the stored file that could not be read, the entry in config.json that names
+    old connections, or the numbers in the sentence (``params``), when that is the reason."""
     return JSONResponse(status_code=e.http_status, content={
         "detail": e.message, "code": e.code, **({"file": e.file} if e.file else {}),
-        **({"entry": e.entry, "entries": list(e.entries)} if e.entry else {})})
+        **({"entry": e.entry, "entries": list(e.entries)} if e.entry else {}),
+        **({"params": e.params} if e.params else {})})
 
 
 async def _to_its_end(work, doing: str):
@@ -625,7 +633,7 @@ async def _to_its_end(work, doing: str):
     except user_admin.UserAdminError as e:
         return _refusal(e)
     except Exception as e:
-        logger.error(f"Failed to {doing}: {e}")
+        logger.error("Failed to %s: %s", doing, describe_error(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to {doing}: {describe_error(e)}"

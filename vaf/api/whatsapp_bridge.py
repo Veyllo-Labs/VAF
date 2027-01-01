@@ -1077,7 +1077,7 @@ def _get_allowed_phones_for_user(username: str, user_scope_id: str) -> Tuple[Lis
         # local admin's scope on top: for the admin it is user_scope_id already, and
         # for anyone else it would admit the admin's Front Office contacts to a
         # tenant's agent number (the contact book keeps that door shut on its side
-        # as well, see contacts_store._contacts_path_candidates).
+        # as well, see contacts_store._contacts_paths).
         for scope_arg in (user_scope_id, None):
             for key in sorted(front_office_endpoints(username, scope_arg or None, "whatsapp")):
                 if key not in seen_phones:

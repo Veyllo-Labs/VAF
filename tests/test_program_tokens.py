@@ -115,11 +115,11 @@ def test_a_program_token_needs_the_code_and_acts_as_the_account(h, monkeypatch):
     assert listed[session_id]["idle_until"] is None
     # Unused for 8 days: still live (a program has no inactivity limit).
     from vaf.auth import sessions
-    base = sessions._utc_naive()
-    monkeypatch.setattr(sessions, "_utc_naive", lambda: base + timedelta(days=8))
+    base = sessions.utc_now_naive()
+    monkeypatch.setattr(sessions, "utc_now_naive", lambda: base + timedelta(days=8))
     sessions.forget_cached_sessions()
     assert asyncio.run(sessions.session_standing_async(token)) == "live"
-    monkeypatch.setattr(sessions, "_utc_naive", lambda: base)
+    monkeypatch.setattr(sessions, "utc_now_naive", lambda: base)
     sessions.forget_cached_sessions()
     # Revoked: 401.
     assert lan.delete(f"/api/auth/sessions/{session_id}").status_code == 200

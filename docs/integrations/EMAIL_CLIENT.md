@@ -40,7 +40,7 @@ Gmail-API/Graph transports are gone); email stays OUT of the messaging channel
 model (`KNOWN_CHANNELS`), so `send_to_user` cannot deliver via email, while it IS a
 Front Office ingress channel (`FRONT_OFFICE_CHANNELS`, the ingress policy's `email`
 entry); the sync engine's new-mail event (`supervisor.on_new_mail`) has one subscriber,
-the answering lane in `vaf/mail/inbound.py` (see [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md#mail)),
+the answering lane in `vaf/mail/inbound.py` (one chat per account and correspondent, see [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md#mail)),
 and no other automation trigger; message bodies are encrypted at rest via the secure_store DEK;
 body-cache retention defaults to 12 months with headers kept indefinitely.
 

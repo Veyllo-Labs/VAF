@@ -48,7 +48,7 @@ def test_facade_exports_exactly_the_documented_surface():
     none of them. Unique N for a new engine method: zero."""
     assert vaf.__version__
     assert sorted(vaf.__all__) == [
-        "AccountEndError", "Agent", "AgentEvent", "AuditFinding", "AuditReport",
+        "AccountEndError", "AccountNameRefused", "Agent", "AgentEvent", "AuditFinding", "AuditReport",
         "BOOKKEEPING_KINDS", "BaseTool",
         "ConfirmationNotice", "CoreAgent", "DocumentText",
         "EgressPolicy",
@@ -66,7 +66,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "account_allows_tool", "add_account_end_step", "add_confirmation_listener", "add_event_listener",
         "add_revocation_listener", "advise_tools",
         "announce_change", "announce_document", "announce_file", "answer_confirmation",
-        "begin_account_end", "build_capability_addendum", "code_audit", "contained_path", "current_work_folder",
+        "begin_account_end", "build_capability_addendum", "check_account_name", "code_audit", "contained_path", "current_work_folder",
         "delete_kept_data", "derive_peer_id", "describe_error", "describe_room_entry", "document_text", "edit_workbook",
         "egress_session", "ended_accounts",
         "extract_pdf_markdown",
@@ -142,6 +142,9 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.delete_kept_data is ae.delete_kept_data
     assert vaf.resume_account_ends is ae.resume_account_ends
     assert issubclass(vaf.AccountEndError, RuntimeError)
+    import vaf.core.account_names as an
+    assert vaf.check_account_name is an.check_account_name
+    assert vaf.AccountNameRefused is an.AccountNameRefused
     assert callable(vaf.account_allows_tool)
     assert callable(vaf.contained_path)
     assert callable(vaf.safe_entry_name)

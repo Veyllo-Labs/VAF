@@ -45,10 +45,10 @@ NAMED BOUNDARIES:
 - Once the data is deleted for good nothing records the account any more. While no account
   directory answers, `revocation.account_stands` then answers for its scope as for any unknown
   one.
-- `front_office.json` and `contacts.json` are looked up under a reduced form of the name
-  ("al.ice" opens the folder "alice"), so two accounts from before `free_the_name` refused
-  such a pair can share one. Whose such a file is cannot be told from the file: while a
-  standing account opens it, it stays.
+- Older `front_office.json` and `contacts.json` files lie under a reduced form of the name
+  ("al.ice" wrote into the folder "alice"). Whose such a file is cannot be told from the file:
+  while an account stands whose name has that form, it stays. It is read by the account whose
+  name is the form, or by the only one that has it, and by nobody else (`account_names.py`).
 - While no keyring answers, nobody can say whether a listed connection has a key in one that
   is out of reach. The end stays open and the list stays, so the key can be found when the
   keyring answers, unless the key was in a file and this installation has never had a keyring
@@ -71,6 +71,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
+from vaf.core.account_names import reduced_name, refuse_a_name_in_use
 from vaf.core.path_jail import PathEscape, describe_error, portable_name_key, safe_entry_name
 
 logger = logging.getLogger("vaf.core.account_end")
@@ -118,22 +119,6 @@ class NoSuchEnd(AccountEndError):
 
 class OwnersData(AccountEndError):
     """The data is the machine owner's and is never deleted with an account."""
-
-
-class NameReserved(AccountEndError):
-    """The name is the name of a folder kept for a deleted account."""
-
-
-class NameTaken(AccountEndError):
-    """The name would share a file with another account, standing or deleted with its data kept."""
-
-
-class NameStands(NameTaken):
-    """The name is an account's that stands; ``owner`` when it is one of the machine owner's."""
-
-    def __init__(self, message: str, *, owner: bool):
-        super().__init__(message)
-        self.owner = owner
 
 
 class Standing(NamedTuple):
@@ -312,10 +297,8 @@ def _standing(accounts: Optional[Iterable[Any]], ended: str = "") -> Optional[Li
 
 
 def _reduced(name: str) -> Set[str]:
-    """The other folder names two lanes make of an account name."""
-    from vaf.core import contacts_store, front_office_profile
-    return {form for form in (front_office_profile._safe_username(name),
-                              contacts_store._safe_username(name)) if form}
+    """The other folder names two lanes make of an account name: older files lie there."""
+    return {form for form in (reduced_name(name), reduced_name(name, lower=True)) if form}
 
 
 # ── What lies under the name: the two `users` folders ─────────────────────────
@@ -706,9 +689,9 @@ def _chat_prefixes() -> Tuple[str, ...]:
 
 def _name_prefixes(name: str) -> Tuple[str, ...]:
     from vaf.core.messaging_connections import whatsapp_session_id
-    from vaf.mail.inbound import email_session_id
+    from vaf.mail.inbound import email_session_prefix
     return tuple(portable_name_key(p) for p in (
-        whatsapp_session_id(name, "0")[:-1], email_session_id(name, "x")[:-1]))
+        whatsapp_session_id(name, "0")[:-1], email_session_prefix(name)))
 
 
 # A chat that names no owner goes into a folder of its own inside the ended account's archive, or
@@ -1537,9 +1520,8 @@ def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
     An unfinished end of that name is finished as far as the name goes. What an account that
     ended without a record left is set aside as ``<name>.previous-<UTC time>`` and recorded
     without a scope; while something of it could not be moved, that record stays open and the
-    next start or the next try goes on. Raises `NameReserved` for the name of a folder that is
-    kept, `NameTaken` for a name that would share a file with another account (`_reduced`) or is
-    one's (`NameStands`), and
+    next start or the next try goes on. Raises `account_names.AccountNameRefused` for a name
+    another account has, would share a file with or left with its data kept, and
     `AccountEndError` when something under the name can be neither moved nor left to a standing
     account; then the account must not be created. Hold `names_held` around this call and the
     storing of the new account, and take ``accounts`` inside it: otherwise somebody else's end
@@ -1548,17 +1530,14 @@ def free_the_name(username: str, accounts: Iterable[Tuple[str, str]]) -> None:
     NAMED BOUNDARY: not on the facade. An application that ends its accounts through
     `begin_account_end` has their names freed by it; only an account store that deleted
     accounts before this module existed has older leftovers, and VAF's is the one known. The
-    refusal of a name that would share a file is the other half; docs/EMBEDDING.md gives an
-    application that names its accounts itself the rule, which is one comparison."""
+    rules a new name has to meet are (`check_account_name`)."""
     name = _text(username)
-    if _ASIDE.search(name):
-        raise NameReserved("this is the name of a folder kept for a deleted account")
     with names_held():
         entries = _load()
         standing = _standing(list(accounts)) or []
         live = {s.scope.casefold() for s in standing if s.scope}
         key = portable_name_key(name)
-        _refuse_a_shared_name(name, standing, entries)
+        refuse_a_name_in_use(name, standing, entries)
         problems: List[Dict[str, str]] = []
         for entry in entries:
             if entry["state"] == KEPT or entry["name_freed"] or entry["scope"].casefold() in live \
@@ -1602,27 +1581,6 @@ def _refuse_with(problems: List[Dict[str, Any]]) -> None:
             "; ".join(f"{p['what']}: {p['why']}" for p in problems[:3]),
             file=next((p["file"] for p in problems if p.get("file")), ""),
             entries=[entry for p in problems for entry in p.get("entries") or ()])
-
-
-def _refuse_a_shared_name(name: str, standing: List[Standing],
-                          entries: List[Dict[str, Any]]) -> None:
-    """Two names whose reduced forms meet read one front office profile and one contact list. So
-    a new one is refused next to an account that stands, "admin" (the machine owner's in every
-    lane without a name) and an account whose data is kept. The deleted account's own name may
-    be given again: what lay under it was set aside."""
-    from vaf.core.config import is_local_admin_name
-    key = portable_name_key(name)
-    for s in standing:
-        if s.name and portable_name_key(s.name) == key:
-            # One that stands without a scope is a name the machine owner answers to.
-            raise NameStands("an account of this name stands",
-                             owner=s is standing[0] or not s.scope)
-    forms = {portable_name_key(form) for form in _reduced(name)}
-    others = [s.name for s in standing if s.name] + [
-        e["name"] for e in entries if portable_name_key(e["name"]) != key]
-    if any(is_local_admin_name(form, standing[0].name) for form in forms if form) or any(
-            portable_name_key(form) in forms for other in others for form in _reduced(other)):
-        raise NameTaken("another account's name differs only in signs that file names leave out")
 
 
 def _still_there(name: str) -> List[Dict[str, str]]:

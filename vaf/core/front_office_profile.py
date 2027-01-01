@@ -6,7 +6,9 @@ answers on their behalf.
 
 One JSON file per user next to the user identity (`~/.vaf/users/<username>/front_office.json`),
 the way `soul.md` and `user_identity.json` are per user: a Front Office answers for ONE
-owner, and two accounts on a LAN install brief their agents differently.
+owner, and two accounts on a LAN install brief their agents differently. Older profiles of names
+with spaces or signs lie under the name without them; whose such a file is, and who still reads
+it, is decided in `vaf/core/account_names.py`.
 
 - `briefing`: the owner's own instructions for those turns, appended to the Front Office
   block of the system prompt (who the agent speaks for, tone, what it may offer and
@@ -23,8 +25,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from vaf.core.account_names import NoOwnFolder, older_folder, own_folder, readable_folder
 from vaf.core.config import Config, get_local_admin_username
 
 PROFILE_FILE = "front_office.json"
@@ -36,14 +39,33 @@ DEFAULT_PROFILE: Dict[str, Any] = {
 }
 
 
-def _safe_username(username: Optional[str]) -> str:
-    u = (username or "").strip() or get_local_admin_username()
-    safe = "".join(c for c in u if c.isalnum() or c in "_-")
-    return safe or get_local_admin_username()
+def _of(username: Optional[str]) -> Tuple[Path, str, str]:
+    """The machine owner's for a lane without a name."""
+    return (Path(Config.APP_DIR) / "users",
+            (username or "").strip() or get_local_admin_username(), PROFILE_FILE)
 
 
 def profile_path(username: Optional[str]) -> Path:
-    return Config.APP_DIR / "users" / _safe_username(username) / PROFILE_FILE
+    """Where the profile is written; `account_names.NoOwnFolder` when the name leaves no place
+    that is this account's alone."""
+    return own_folder(*_of(username)[:2]) / PROFILE_FILE
+
+
+def _stored_path(username: Optional[str]) -> Optional[Path]:
+    """Where it is read: an older one can lie under the reduced form of the name."""
+    folder = readable_folder(*_of(username))
+    return None if folder is None else folder / PROFILE_FILE
+
+
+def profile_folders(username: Optional[str]) -> List[Path]:
+    """The folders this account's Front Office files lie in, the present one first."""
+    folders = []
+    try:
+        folders.append(profile_path(username).parent)
+    except NoOwnFolder:
+        pass
+    older = older_folder(*_of(username), entries=("front_office",))
+    return folders + ([older] if older is not None and older not in folders else [])
 
 
 def _coerce(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -58,7 +80,9 @@ def _coerce(raw: Dict[str, Any]) -> Dict[str, Any]:
 def load_front_office_profile(username: Optional[str]) -> Dict[str, Any]:
     """The profile with every key present; the defaults when there is no file yet."""
     from vaf.core.secure_store import read_past_a_writer
-    path = profile_path(username)
+    path = _stored_path(username)
+    if path is None:
+        return dict(DEFAULT_PROFILE)
     try:
         raw = json.loads(read_past_a_writer(path))
     except (OSError, ValueError):
@@ -68,14 +92,16 @@ def load_front_office_profile(username: Optional[str]) -> Dict[str, Any]:
 
 def save_front_office_profile(username: Optional[str], **changes: Any) -> Dict[str, Any]:
     """Merge the given keys into the profile and write it. Unknown keys are refused with a
-    ValueError, so a typo never lands silently; a briefing longer than the cap is cut."""
+    ValueError, so a typo never lands silently; a briefing longer than the cap is cut. A save
+    starts from what a load finds, so what lay under the reduced form of the name comes along;
+    the old file stays."""
     from vaf.core.secure_store import read_past_a_writer
     unknown = sorted(set(changes) - set(DEFAULT_PROFILE))
     if unknown:
         raise ValueError(f"unknown Front Office profile keys: {unknown}")
-    path = profile_path(username)
+    path, before = profile_path(username), _stored_path(username)
     try:
-        stored = json.loads(read_past_a_writer(path))
+        stored = json.loads(read_past_a_writer(before)) if before is not None else {}
         if not isinstance(stored, dict):
             stored = {}
     except FileNotFoundError:

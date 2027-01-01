@@ -4232,9 +4232,9 @@ format character, a Windows device name such as `CON`, the shape of a Windows 8.
 name such as `ALEXAN~1`, more than 255 UTF-8 bytes), that is "admin" or the machine
 owner's name (any case or Unicode form), that starts with `scope_`, or that more than one
 scope carries (compared casefolded and in one Unicode form). The name becomes the per-user
-folder, so two scopes never get one folder. That check (`vaf.core.path_jail.portable_entry_name`)
-is not on the facade: its one caller is this lookup, so there is nothing for you to call;
-VAF's own account store is the second user it is waiting for. If asking your backend is expensive,
+folder, so two scopes never get one folder. Ask `vaf.check_account_name` when you create an
+account ("What a new account may be called" below), and its name is never one of these.
+If asking your backend is expensive,
 or it can be down, cache or remember that inside your resolver, as VAF's own does for
 its auth store (30 seconds after a failed connect).
 
@@ -4360,16 +4360,42 @@ vaf.resume_account_ends()                        # once, when your application s
   the account's are free again. It raises `AccountEndError` for an id that is not there, for the
   machine owner's data, and while nobody can say which accounts stand. It does not ask who calls.
 
-Your own account names have rules VAF cannot check for you. Two stores look a file up under a
-form of the name without dots, spaces and other signs, so `al.ice` and `alice` share
-`front_office.json` and `contacts.json`; refuse a new name that differs from another only in
-such signs, from that of an ended account too. And keep names to 50 characters, or a folder set
-aside may have no room for its suffix.
-
 VAF does not decide who may delete an account, and the account of the machine owner is special:
 its data is the machine's own, so `finish` moves nothing of it. The table of what is kept and what
 goes is in "The end of an account" in
 [USER_ISOLATION.md](security/USER_ISOLATION.md#the-end-of-an-account).
+
+### What a new account may be called
+
+The name of an account is a folder name for VAF, so it has to open one folder, and only its own,
+on Linux, Windows and macOS. Ask before you create an account, as VAF's own account store does:
+
+```python
+import vaf
+
+try:
+    name = vaf.check_account_name(typed, my_accounts.pairs())     # (username, user_scope_id)
+except vaf.AccountNameRefused as refused:
+    show(refused.message)                # an English sentence, or word refused.code yourself
+else:
+    my_accounts.create(name)             # what it returned, not what was typed
+```
+
+It returns the name without spaces around it and in composed Unicode form, the form to store.
+`refused.code` is one of these; `refused.params` holds the numbers a sentence needs:
+
+| `code` | Why |
+|---|---|
+| `username_invalid` | shorter or longer than `params["min"]` and `params["max"]` (2 and 50) characters |
+| `username_characters` | no letter or digit; a character file names do not allow, such as `/` or `:`; one nobody can see; a dot at the beginning or end; a name Windows reserves, such as `CON`; `scope_` at the beginning |
+| `username_reserved` | "admin", the machine owner's name, or the name of a kept folder |
+| `username_taken` | another account's, or that of an ended one whose data is kept, or one that differs from it only in capitals, accents, dots, spaces or other signs |
+
+It reads the list of ended accounts, and raises `vaf.AccountEndError` with `file` when that cannot
+be read: create nothing then. It holds no lock, so check and create in one step of your own when
+two people can create accounts at once. Accounts you created before keep working, whatever they
+are called; a name that is no folder of its own only gives their scheduled work a folder of
+another name. `first_admin=True` is for setting up the machine owner's own account.
 
 **The Veyllo App link is not on the facade (named boundary).** `vaf/core/app_link/` pairs a
 device with an account and carries its chat over the Veyllo relay or a direct WebSocket. It is
@@ -5236,6 +5262,10 @@ Stable public surface (safe to build on):
   owner's, nothing of a standing account moved or removed, a failed step named and not raised, and every call
   safe to repeat. New keys may join the answers, and `data` may get further values. See "When an
   account is deleted" above.
+- `vaf.check_account_name(name, accounts, *, first_admin=False)` / `vaf.AccountNameRefused` with
+  `.code`, `.message` and `.params` - what a new account may be called. The promise: no two names
+  it accepted, each asked beside the ones before, open one folder on Linux, Windows or macOS. New
+  codes may join. See "What a new account may be called" above.
 - `vaf.mark_trusted_dir` / `vaf.set_tool_policy` / `vaf.list_standing_grants` /
   `vaf.revoke_standing_grants` - standing grants, per account, and their read and
   undo. See "Headless safety: tool confirmation" above.

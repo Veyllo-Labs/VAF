@@ -145,40 +145,72 @@ def test_every_field_subset_over_every_start_record(h, start):
 
 # ── the class, statically ───────────────────────────────────────────────────
 
-_MUTATORS = {"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"}
+_MUTATORS = {"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__",
+             "append", "extend", "insert", "remove", "sort", "reverse"}
 
 
 def _is_permissions(node) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == "permissions"
 
 
+def _loaded(node) -> bool:
+    """Whether the expression can be the loaded record itself: `x.permissions`, `... or {}`,
+    `x.permissions if ... else ...`, or a name given to one of them on the way (`:=`)."""
+    if isinstance(node, ast.BoolOp):
+        return any(_loaded(v) for v in node.values)
+    if isinstance(node, ast.IfExp):
+        return _loaded(node.body) or _loaded(node.orelse)
+    if isinstance(node, ast.NamedExpr):
+        return _loaded(node.value)
+    return _is_permissions(node)
+
+
+def _inside(node) -> bool:
+    """Whether the expression is the record or a part of it: `x.permissions[...]`, `.get(...)`."""
+    if isinstance(node, ast.Subscript):
+        return _inside(node.value)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+        return _inside(node.func.value)
+    if isinstance(node, ast.BoolOp):
+        return any(_inside(v) for v in node.values)
+    return _loaded(node)
+
+
 def _in_place_writes(tree):
-    """`x = <obj>.permissions` (or `... or {}`), `<obj>.permissions[k] = ...` / `del`, and
-    `<obj>.permissions.update(...)` and its siblings: each leaves the loaded object to be
-    changed in place."""
+    """An alias of the loaded record (`_loaded`, also as `:=`), `<obj>.permissions[k] = ...` /
+    `del`, also deeper, and `<obj>.permissions.update(...)` and its siblings, also on a list in the
+    record (`<obj>.permissions["tools"].append(...)`): each leaves the loaded object to be changed
+    in place."""
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            value = node.value
-            if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
-                value = value.values[0]
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if _is_permissions(value) and any(not _is_permissions(t) for t in targets):
+            if _loaded(node.value) and any(not _is_permissions(t) for t in targets):
                 yield node.lineno, "alias"
+        if isinstance(node, ast.NamedExpr) and _loaded(node.value):
+            yield node.lineno, "alias"
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             targets = (node.targets if isinstance(node, (ast.Assign, ast.Delete))
                        else [node.target])
-            if any(isinstance(t, ast.Subscript) and _is_permissions(t.value) for t in targets):
+            if any(isinstance(t, ast.Subscript) and _inside(t.value) for t in targets):
                 yield node.lineno, "item write"
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr in _MUTATORS and _is_permissions(node.func.value)):
+                and node.func.attr in _MUTATORS and _inside(node.func.value)):
             yield node.lineno, f".{node.func.attr}()"
 
 
 def test_the_scan_sees_each_shape():
-    src = ("p = user.permissions or {}\nq = user.permissions\nuser.permissions['a'] = 1\n"
-           "del user.permissions['a']\nuser.permissions.update(a=1)\n"
-           "ok = dict(user.permissions or {})\nuser.permissions = ok\n")
-    assert [line for line, _ in _in_place_writes(ast.parse(src))] == [1, 2, 3, 4, 5]
+    """MUTATION: drop one branch of `_loaded` or `_inside` - its line goes missing, red."""
+    shapes = ["p = user.permissions or {}", "q = user.permissions", "user.permissions['a'] = 1",
+              "del user.permissions['a']", "user.permissions.update(a=1)",
+              "r = user.permissions if user else {}", "s = {} if user is None else user.permissions",
+              "f(t := user.permissions)", "user.permissions['tools'].append('x')",
+              "user.permissions.get('tools', []).remove('x')", "user.permissions['a']['b'] = 1",
+              "(user.permissions.get('tools') or []).sort()"]
+    fine = ["ok = dict(user.permissions or {})", "user.permissions = ok",
+            "tools = list(user.permissions.get('tools') or [])", "n = user.permissions.get('a')",
+            "has = 'x' in user.permissions['tools']"]
+    found = {line for line, _ in _in_place_writes(ast.parse("\n".join(shapes + fine)))}
+    assert found == set(range(1, len(shapes) + 1))
 
 
 def test_no_in_place_permission_write_in_vaf():

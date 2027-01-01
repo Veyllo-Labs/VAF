@@ -39,6 +39,7 @@ from vaf.auth.user_admin import UserAdminError
 from vaf.auth.user_workspace import UserWorkspace
 from vaf.core import (account_end, credential_store, data_files, data_stores, front_office_profile,
                       messaging_connections, revocation, tool_dispatch, trust, user_secrets)
+from vaf.core.account_names import AccountNameRefused, reduced_name
 from vaf.core.config import Config
 from vaf.core.path_jail import portable_name_key
 from vaf.core.platform import Platform
@@ -381,13 +382,19 @@ def test_a_twins_folder_stays(world):
     assert (aside / "soul.md").read_text("utf-8") == "his" and answer["left"] == []
 
 
+def _old_briefing(world, folder, text):
+    """A profile from before each name had its own: under the name without its signs."""
+    (world.app_users / folder).mkdir(parents=True, exist_ok=True)
+    (world.app_users / folder / "front_office.json").write_text(json.dumps({"briefing": text}), "utf-8")
+
+
 def test_the_folder_of_a_reduced_name_stays(world):
-    """"al.ice" keeps its front office profile and its old contacts in the folder "alice".
+    """"al.ice" has an old front office profile and old contacts in the folder "alice".
     MUTATION: ask neither `owner_of` nor `shares` - red."""
     world.add("alice")
     _put(world.app_users, "alice", "hers")
     world.add("al.ice")
-    front_office_profile.save_front_office_profile("al.ice", briefing="whose?")
+    _old_briefing(world, "alice", "whose?")
     before = _hashes(world.app_users / "alice")
     assert "front_office.json" in before
     answer = world.delete("al.ice")
@@ -400,7 +407,7 @@ def test_a_folder_that_is_only_a_reduced_form_is_not_taken_apart(world):
     folder. MUTATION: treat the reduced form as the ended account's own folder - red."""
     world.add("al.ice")
     world.add("a.lice")
-    front_office_profile.save_front_office_profile("a.lice", briefing="whose?")
+    _old_briefing(world, "alice", "whose?")
     _put(world.app_users, "alice", "somebody's")
     before = _hashes(world.app_users)
     world.delete("al.ice")
@@ -408,14 +415,15 @@ def test_a_folder_that_is_only_a_reduced_form_is_not_taken_apart(world):
 
 
 def test_a_standing_accounts_one_file_stays_in_a_deleted_accounts_folder(world):
-    """The other way round: "alice" goes and "al.ice" stands. MUTATION: move the whole folder -
-    red."""
+    """The other way round: "alice" goes and "al.ice" stands. The one file can be either's, so it
+    stays, and nobody reads it. MUTATION: move the whole folder - red; leave the recorded ends out
+    of `_only_ours` - red."""
     world.add("alice")
     _put(world.app_users, "alice", "hers")
     world.add("al.ice")
-    front_office_profile.save_front_office_profile("al.ice", briefing="briefing of al.ice")
+    _old_briefing(world, "alice", "whose?")
     world.delete("alice")
-    assert front_office_profile.front_office_briefing("al.ice")
+    assert not front_office_profile.front_office_briefing("al.ice")
     assert os.listdir(world.app_users / "alice") == ["front_office.json"]
     (kept,) = world.app_users.glob("alice.ended-*")
     assert (kept / "soul.md").read_text("utf-8") == "hers"
@@ -446,10 +454,9 @@ def test_a_name_that_would_share_files_is_refused(world, theirs, new, stands):
         assert not front_office_profile.front_office_briefing(theirs)
 
 
-@pytest.mark.parametrize("name", ["ol.ga", "ad.min", "..."])
+@pytest.mark.parametrize("name", ["ol.ga", "ad.min"])
 def test_a_name_that_would_share_the_machine_owners_files_is_refused(world, name):
-    """"..." has no sign a file name keeps, and the briefing falls back to the owner's. MUTATION:
-    leave out the owner, or "admin" - red."""
+    """MUTATION: leave out the owner, or "admin" - red."""
     with pytest.raises(UserAdminError) as refused:
         world.create(name)
     assert refused.value.code == "username_taken"
@@ -462,7 +469,7 @@ def test_a_name_that_stands_without_a_scope_is_protected(world):
     _save_chat("whatsapp_alice_1", "", "alice", "hers")
     accounts = [("carl", "")]
     for name in ("carl", "ca.rl"):
-        with pytest.raises(account_end.NameTaken) as refused:
+        with pytest.raises(AccountNameRefused) as refused:
             account_end.free_the_name(name, accounts)
         said = user_admin._name_refusal(refused.value)
         assert (said.code, "machine's owner" in said.message, "too close" in said.message) == (
@@ -593,8 +600,8 @@ def test_a_file_that_stays_behind_somebodys_link_is_read_by_no_new_account(world
 
 def test_the_machine_owners_old_folder_stays(world):
     """"Local Admin" held the machine owner's data once and is still read; the name is refused
-    before anything looks at the folder. MUTATION: drop the look at `EARLIEST_NAME` in
-    `create_local_user` - red."""
+    before anything looks at the folder. MUTATION: drop the look at `_OWNER_LEGACY_FOLDER` in
+    `account_names.refuse_a_name_in_use` - red."""
     _put(world.app_users, "Local Admin", "the owner's")
     with pytest.raises(UserAdminError) as refused:
         world.create("Local Admin")
@@ -680,8 +687,8 @@ def test_a_name_that_opens_another_folder_is_refused_and_moves_nothing(world, na
     _put(world.app_users, "alice", "hers")
     with pytest.raises(UserAdminError) as refused:
         world.create(name)
-    assert refused.value.code in ("username_taken", "login_leftover")
-    with pytest.raises(account_end.AccountEndError):
+    assert refused.value.code == "username_characters"
+    with pytest.raises((AccountNameRefused, account_end.AccountEndError)):
         account_end.free_the_name(name, [])        # and when nobody of that name is known
     world.add(name)                      # one from before
     world.delete(name)
@@ -1581,7 +1588,7 @@ def test_a_new_account_and_its_name_are_one_step(world, monkeypatch):
         try:
             account_end.free_the_name("al.ice", [(r["username"], r["user_scope_id"]) for r in rows])
             results["al.ice"] = "free"
-        except account_end.NameTaken:
+        except AccountNameRefused:
             results["al.ice"] = "taken"
         except BaseException as e:                                        # noqa: BLE001
             results["al.ice"] = repr(e)
@@ -1900,7 +1907,7 @@ def _fuzz_world(rng, tmp, monkeypatch):
     users = tmp / ".vaf" / "users"
     for name, _scope in accounts:
         for root, file, form in ((users, "soul.md", name), (tmp / "data" / "users", "db", name),
-                                 (users, "front_office.json", front_office_profile._safe_username(name))):
+                                 (users, "front_office.json", reduced_name(name))):
             if rng.random() < 0.8 and form.strip(". ") and "/" not in form:
                 (root / form).mkdir(parents=True, exist_ok=True)
                 with open(root / form / file, "a", encoding="utf-8") as f:
@@ -1924,7 +1931,7 @@ def _opens(tmp, name):
     if name == "..":                    # opens the root itself, which the record is written to
         return out
     for root in (tmp / ".vaf" / "users", tmp / "data" / "users"):
-        for form, only in ((name, None), (front_office_profile._safe_username(name), "front_office.json")):
+        for form, only in ((name, None), (reduced_name(name), "front_office.json")):
             folder = root / form
             if folder.is_dir():
                 for entry in os.listdir(folder):
@@ -1961,15 +1968,15 @@ def _fuzz_round(seed, base, monkeypatch):
     if (tmp / "canary").read_text("utf-8") != "outside" or sorted(os.listdir(tmp)) != [".vaf", "canary", "data"]:
         problems.append("something outside users/ was touched")
     taken = {portable_name_key(n) for n, _s in standing}
-    shared = {portable_name_key(front_office_profile._safe_username(n)) for n, _s in standing} | {"olga"}
+    shared = {portable_name_key(form) for n, _s in standing if (form := reduced_name(n))} | {"olga"}
     for name, _scope in ended:
         if portable_name_key(name) in taken:
             continue                                       # account creation refuses it first
         try:
             account_end.free_the_name(name, standing)
-        except account_end.AccountEndError:
+        except (AccountNameRefused, account_end.AccountEndError):
             continue                                       # refused: nobody reads anything
-        if portable_name_key(front_office_profile._safe_username(name)) in shared:
+        if portable_name_key(reduced_name(name)) in shared:
             problems.append(f"{name!r} was freed and shares a file with a standing account")
         for (root, form, entry), text in _opens(tmp, name).items():
             problems.append(f"a new {name!r} reads {root}/users/{form}/{entry}: {text}")
@@ -1996,7 +2003,7 @@ def _bare(monkeypatch):
 
 def test_fuzz_no_standing_folder_moves_and_no_name_reads_a_foreign_file(world, tmp_path, monkeypatch):
     """300 seeded worlds (a larger count runs outside the suite with VAF_FUZZ_DRAWS). MUTATION: no
-    `owner_of` - red; no `shares` - red; no `_refuse_a_shared_name` - red."""
+    `owner_of` - red; no `shares` - red; no `refuse_a_name_in_use` - red."""
     _bare(monkeypatch)
     draws = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
     bad = {seed: p for seed in range(draws) if (p := _fuzz_round(seed, tmp_path / "fuzz", monkeypatch))}

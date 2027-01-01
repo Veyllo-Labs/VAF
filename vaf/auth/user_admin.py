@@ -36,18 +36,14 @@ forced change of an older password. A missing list file logs ERROR once and skip
 check, the length still applies: a packaging error must not block every password change,
 and tests/test_wheel_ships_runtime_assets.py catches the error before a release.
 
-A name has 2 to 50 characters. ONE NAME, ONE ACCOUNT. A new name is refused when an existing account's name, "admin" or
-the local admin's name has the same `path_jail.portable_name_key` (NFC, casefolded, NFC
-again): the per-account folder `users/<name>/` and the WhatsApp login inside it are keyed by
-the name, and Windows and macOS open "Straße" and "strasse", or a composed and a decomposed
-"josé", as one folder. Only the first admin may carry "admin" or the owner's name. Before an
-ordinary account exists, everything an earlier account left under its name is set aside
+ONE NAME, ONE ACCOUNT. What a new account may be called is decided in one place,
+`vaf/core/account_names.py` (`check_account_name`), for every door here and for applications
+built on VAF: its length, its characters, the names that are reserved, and the names that are
+too close to another account's or to a deleted one's whose data is kept. Before an ordinary
+account exists, everything an earlier account left under its name is set aside
 (`account_end.free_the_name`): folders, connections, chat addresses, messenger chats. Deleting
-one (`delete_account`) does the same at once. A name that differs from another account's, or
-from a deleted one's whose data is kept, only in signs that file names leave out ("al.ice",
-"alice") is refused too: both would open one `front_office.json` and one `contacts.json`. Named boundary: accounts created before this rule keep their
-names and still sign in (login compares `lower()`), twins included; only a NEW name that
-collides with one of them is refused.
+one (`delete_account`) does the same at once. Named boundary: accounts created before a rule
+keep their names and still sign in (login compares `lower()`), twins included.
 
 THE FIRST-RUN SETUP CODE. While no admin exists, a browser that is not on this
 machine must bring the code `vaf setup code` shows in a terminal on it
@@ -83,12 +79,11 @@ from sqlalchemy import func, select
 from vaf.auth import owner_password
 from vaf.auth.crypto import hash_password, hash_password_async
 from vaf.auth.models import LocalUser
+from vaf.core.account_names import AccountNameRefused, check_account_name, check_name_shape
 from vaf.core.path_jail import describe_error
 
 logger = logging.getLogger(__name__)
 
-MIN_USERNAME_LEN = 2
-MAX_USERNAME_LEN = 50       # the column's width (vaf/auth/models.py)
 MIN_PASSWORD_LEN = 12
 
 _COMMON_PASSWORDS_FILE = Path(__file__).resolve().parent / "data" / "common_passwords.txt"
@@ -105,7 +100,8 @@ class UserAdminError(Exception):
     """
 
     def __init__(self, code: str, message: str, http_status: int = 400, *, file: str = "",
-                 entry: str = "", entries: Tuple[str, ...] = ()):
+                 entry: str = "", entries: Tuple[str, ...] = (),
+                 params: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.code = code
         self.message = message
@@ -113,6 +109,7 @@ class UserAdminError(Exception):
         self.file = file                # the stored file that could not be read, if that is it
         self.entry = entry              # the places in config.json that name old connections
         self.entries = tuple(entries)   # the same, one by one (`forget_connection` takes one)
+        self.params = dict(params or {})    # the numbers in the sentence, for one's own wording
 
 
 _RECORD_FILE = "ended_accounts.json"
@@ -136,27 +133,13 @@ def _unreadable(file: str, before: str = "") -> UserAdminError:
         "entered again, for every account.", 500, file=file)
 
 
-_OWNERS_NAME = "This user name is reserved for this machine's owner. Choose another user name."
-_NAME_TAKEN = ("This user name is already taken; names that differ only in capitals, accents or "
-               "similar letters count as the same. Choose another user name.")
-
-
 def _name_refusal(e: Exception) -> UserAdminError:
-    """What `account_end` says about a new account's name, in the words of this module."""
-    from vaf.core.account_end import NameReserved, NameStands, NameTaken
-    if isinstance(e, NameReserved):
-        return UserAdminError("username_reserved",
-                              "This user name belongs to the kept data of a deleted account. "
-                              "Choose another user name.", 409)
-    if isinstance(e, NameStands):
-        return UserAdminError("username_reserved", _OWNERS_NAME, 409) if e.owner \
-            else UserAdminError("username_taken", _NAME_TAKEN, 409)
-    if isinstance(e, NameTaken):
+    """What the name rules and `account_end` say about a new account's name, as an error of this
+    module."""
+    if isinstance(e, AccountNameRefused):
         return UserAdminError(
-            "username_taken",
-            "This user name is too close to the name of another account, or of a deleted one "
-            "whose data is kept: names that differ only in dots, spaces or other signs share "
-            "some files. Choose another user name.", 409)
+            e.code, e.message,
+            400 if e.code in ("username_invalid", "username_characters") else 409, params=e.params)
     if getattr(e, "file", ""):
         return _unreadable(e.file)
     if getattr(e, "entries", ()):
@@ -222,21 +205,12 @@ class _NamesHeld:
 
 
 def validate_username(username: str) -> str:
-    """Trim and check. Returns the cleaned name that must be stored."""
-    cleaned = (username or "").strip()
-    if len(cleaned) < MIN_USERNAME_LEN:
-        raise UserAdminError(
-            "username_invalid",
-            f"Username must be at least {MIN_USERNAME_LEN} characters",
-            400,
-        )
-    if len(cleaned) > MAX_USERNAME_LEN:
-        raise UserAdminError(
-            "username_invalid",
-            f"Username must be at most {MAX_USERNAME_LEN} characters",
-            400,
-        )
-    return cleaned
+    """The rules for the first admin's name that need no database (`account_names`), for a set-up
+    that asks for the name before one is there. Returns the name that must be stored."""
+    try:
+        return check_name_shape(username, first_admin=True)
+    except AccountNameRefused as e:
+        raise _name_refusal(e) from e
 
 
 def _common_passwords() -> FrozenSet[str]:
@@ -271,24 +245,6 @@ def validate_password(password: str) -> None:
         )
 
 
-async def username_taken(db, username: str) -> bool:
-    """Whether an account already has this name, by `path_jail.portable_name_key`: names
-    that differ only in letter case or Unicode form count as the same.
-
-    A case-sensitive check let "Alice" and "alice" coexist while every lookup that matters -
-    login, and `is_local_admin_account` - compares lowercased. The `lower()` that replaced it
-    folds ASCII only (SQLite's, and the comparison neither store makes in one Unicode form),
-    so "Straße" next to "strasse", "ſam" next to "sam" and a decomposed "josé" next to the
-    composed one were all accepted, and each pair is one `users/<name>/` folder on Windows
-    or macOS. Compared in Python over every stored name, since neither SQLite nor PostgreSQL
-    computes NFC plus casefold; accounts are counted in tens.
-    """
-    from vaf.core.path_jail import portable_name_key
-    key = portable_name_key(username)
-    result = await db.execute(select(LocalUser.username))
-    return any(portable_name_key(name) == key for name in result.scalars().all())
-
-
 async def active_admin(db) -> Optional[LocalUser]:
     """The admin that makes this machine "already set up", or None."""
     result = await db.execute(
@@ -309,13 +265,12 @@ async def create_local_user(
     user_scope_id: Optional[uuid.UUID] = None,
 ) -> LocalUser:
     """Insert one account. Validation, hashing and the keyring mirror included. Its scope is a
-    random one unless `create_first_admin` names it (`user_scope_id`).
+    random one unless `create_first_admin` names it (`user_scope_id`). Every rule on its name is
+    `account_names.check_account_name`'s; ``first_admin`` is only passed by `create_first_admin`.
 
-    Any account but the first admin (`first_admin`, only `create_first_admin` passes it) is
-    refused a name `config.is_local_admin_name` holds ("admin" or the owner's name, in any
-    case or Unicode form), and starts empty: what an earlier account left under its name is set
-    aside before the row exists (`account_end.free_the_name`), so nothing resolves the name to
-    the new account while the old data is in place. The last look at the names, that step and the
+    Any account but the first admin starts empty: what an earlier account left under its name
+    is set aside before the row exists (`account_end.free_the_name`), so nothing resolves the
+    name to the new account while the old data is in place. The last look at the names, that step and the
     commit are one: nobody else's new name or deletion comes between them, or it would look at
     the folders without knowing this account. The password is hashed before, because that takes
     long. The first admin keeps its folder: the owner set up again after a lost database is the
@@ -329,20 +284,13 @@ async def create_local_user(
     again (auth_routes login), so a mirror that fails here repairs itself the
     first time the owner signs in.
     """
-    cleaned = validate_username(username)
+    from vaf.core.account_end import AccountEndError, free_the_name
+    try:
+        cleaned = await asyncio.to_thread(check_account_name, username, await _names_and_scopes(db),
+                                          first_admin=first_admin)
+    except (AccountNameRefused, AccountEndError) as e:
+        raise _name_refusal(e) from e
     validate_password(password)
-    # What the owner was called before "admin": the start brings that folder to the owner.
-    from vaf.auth.owner_claim import EARLIEST_NAME
-    from vaf.core.path_jail import portable_name_key
-    if portable_name_key(cleaned) == portable_name_key(EARLIEST_NAME):
-        raise UserAdminError("username_reserved",
-                             "This user name is reserved. Choose another user name.", 409)
-    if not first_admin:
-        from vaf.core.config import is_local_admin_name
-        if is_local_admin_name(cleaned):
-            raise UserAdminError("username_reserved", _OWNERS_NAME, 409)
-    if await username_taken(db, cleaned):
-        raise UserAdminError("username_taken", _NAME_TAKEN, 409)
 
     password_hash = await hash_password_async(password)
     user = LocalUser(
@@ -359,7 +307,6 @@ async def create_local_user(
         db.add(user)
         await db.commit()
     else:
-        from vaf.core.account_end import AccountEndError, free_the_name
         try:
             async with _NamesHeld() as held:
                 # Read again: the name can have been given since. `free_the_name` compares it.
@@ -370,7 +317,7 @@ async def create_local_user(
                     raise _name_refusal(e) from e
                 db.add(user)
                 await db.commit()
-        except AccountEndError as e:
+        except (AccountNameRefused, AccountEndError) as e:
             raise _name_refusal(e) from e
     await db.refresh(user)
 
@@ -703,7 +650,11 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
     second factor's code when one is set up, so a session left open on someone else's screen
     is not enough. The code is checked like at sign-in (vaf/auth/second_factor.py: counted in
     the account's window, spent once). The row must still verify (vaf/auth/account_seal.py);
-    the write re-seals it. The owner's account also refreshes the terminal door's hash copy."""
+    the write re-seals it. The owner's account also refreshes the terminal door's hash copy.
+
+    The passwords are judged and hashed first, because Argon2 is slow; then the row is read again
+    under its lock, and the change is refused when the password is no longer the one that was
+    checked. The code comes last, so no refusal costs the person their code."""
     from vaf.auth import account_seal, second_factor
     from vaf.auth.crypto import verify_password_async
     if not account_seal.check(user, where="change own password"):
@@ -716,6 +667,12 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
     validate_password(new_password)
     if await verify_password_async(user.password_hash, new_password):
         raise UserAdminError("same_password", "The new password is the current one", 400)
+    checked, new_hash = user.password_hash, await hash_password_async(new_password)
+    user = await account_seal.row_for_update(db, LocalUser.id == user.id)
+    if user is None or user.password_hash != checked \
+            or not account_seal.check(user, where="change own password"):
+        raise UserAdminError("record_changed_meanwhile", "This account was changed at the same "
+                             "moment, so your password was not changed. Try again.", 409)
     if user.totp_secret and user.totp_nonce and not user.requires_2fa_setup:
         reason = second_factor.check_second_factor(user, code, ip=ip, where="change-password")
         if reason == second_factor.THROTTLED:
@@ -727,7 +684,7 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
                                  "in your authenticator app.", 400)
         if reason is not None:
             raise UserAdminError("wrong_code", "The 2FA code is not right", 400)
-    user.password_hash = await hash_password_async(new_password)
+    user.password_hash = new_hash
     await db.commit()
     owner_password.mirror_if_owner(user.password_hash, username=user.username,
                                    user_scope_id=user.user_scope_id)

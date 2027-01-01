@@ -77,6 +77,8 @@ async def rotate_role_password(source_dsn: str) -> str:
     # The role as Postgres knows it (a DSN percent-encodes its user), quoted as an identifier.
     role = unquote(parts.username or "vaf")
     ident = '"' + role.replace('"', '""') + '"'
+    # Neither engine here needs `hide_parameters`: the password stands in the text of the one
+    # statement, and when that statement fails the password was never set.
     engine = create_async_engine(normalize_async_dsn(source_dsn), poolclass=None)
     try:
         async with engine.begin() as conn:

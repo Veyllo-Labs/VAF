@@ -527,18 +527,18 @@ the caller's own process for anybody else:
   process that wrote them; a cached answer goes only to that scope. Measured before: with a
   deleted "bob"'s chat list still cached, a new account "bob" read it. A deletion drops the
   deleted scope's entries before anything else.
-- **Deletion removes only one folder.** An account name is not checked for its shape when the
-  account is created, so `users/<name>/whatsapp` of a name such as `admin/`, `./alice` or `..`
+- **Deletion removes only one folder.** Accounts from before the rule on the shape of a name can
+  be called `admin/`, `./alice` or `..`, and `users/<name>/whatsapp` of such a name
   opens another account's login or a folder outside `users/`. Deletion and `/qr/reset`
   remove nothing for such a name (`whatsapp_auth.is_one_folder_name`), and deletion keeps a
   folder that the kernel resolves to any other account's (`os.path.samefile`, asked of every
   account), and the whole login when the account directory gives no answer to ask it by.
-  Measured before: deleting an account named `admin/` removed the owner's login. For admins:
-  give every account a name that is one plain folder name on Linux, Windows and macOS
-  (`path_jail.portable_entry_name`). Refused, for example: a `/` or `\`, `.` or `..`, a
+  Measured before: deleting an account named `admin/` removed the owner's login. A new
+  account's name has to be one plain folder name on Linux, Windows and macOS
+  (`account_names.check_account_name`, which asks `path_jail.portable_entry_name`). Refused, for example: a `/` or `\`, `.` or `..`, a
   leading or trailing dot, a trailing space, `con` or `com1` (Windows device names), `a:b`
   or `a*b` (characters Windows refuses), `a~1` (the shape of a Windows short name), invisible
-  characters such as a zero-width space, a decomposed accent, and more than 255 bytes.
+  characters such as a zero-width space, and more than 50 characters. A decomposed accent is stored composed.
   WhatsApp linked under such a name stays in its folder after the account is deleted, and its
   Re-link answers "This account's name cannot be used as a folder name, so its WhatsApp login
   cannot be removed here. The folder this name opens may belong to another account; ask
@@ -1026,7 +1026,7 @@ Only the numbers in the config whitelist, contacts you set to **allowed** who ha
 
 ### Per-User Auth and Isolation
 
-Each VAF user has a separate WhatsApp session. Credentials and Baileys state are stored under the user’s directory (e.g. `~/.vaf/users/<username>/whatsapp/`). One Node process per account, started for that account's scope, keeps sessions isolated, and a request reaches only the process started for its own scope (see [One process per account](#one-process-per-account)). The folder is keyed by the account NAME, so a name stands for one account for as long as anything is stored under it: a new account whose name differs from an existing one, "admin" or the owner's name only in letter case or Unicode form is refused ("Straße" next to "strasse", a decomposed "josé" next to the composed one; `user_admin.username_taken`, `config.is_local_admin_name`), deleting an account removes its login, and a login left under a reused name is moved aside. Accounts created before that rule keep their names and still sign in. Named boundary: the folder is not re-keyed by scope, which would move every existing login on disk.
+Each VAF user has a separate WhatsApp session. Credentials and Baileys state are stored under the user’s directory (e.g. `~/.vaf/users/<username>/whatsapp/`). One Node process per account, started for that account's scope, keeps sessions isolated, and a request reaches only the process started for its own scope (see [One process per account](#one-process-per-account)). The folder is keyed by the account NAME, so a name stands for one account for as long as anything is stored under it: a new account whose name differs from an existing one, "admin" or the owner's name only in letter case, Unicode form, dots, spaces or other signs, or is no folder name on every system, is refused (`account_names.check_account_name`), deleting an account removes its login, and a login left under a reused name is moved aside. Accounts created before that rule keep their names and still sign in. Named boundary: the folder is not re-keyed by scope, which would move every existing login on disk.
 
 ### Sensitive Data
 

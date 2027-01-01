@@ -22,7 +22,9 @@ grants nothing:
   permissions (vaf/auth/permissions.py). A broken seal is refused and recorded as the
   security event `account_seal_broken`.
 - Every ORM write re-seals the row on its own (`install`, a mapper hook), so the
-  thirteen places that write an account need no seal call each. The hook checks the
+  thirteen places that write an account need no seal call each. They read the row through
+  `row_for_update`, so a second writer never seals what it read before the first one stored
+  (tests/test_account_row_lock.py). The hook checks the
   OLD seal first: a tampered row is frozen, and a harmless write (a login time, an
   admin's edit) can never launder it. The only ways to re-establish one are the
   trusted rewrites: the one-time adoption below and the terminal recovery. The OLD
@@ -269,7 +271,7 @@ async def adopt_once() -> int:
     has_admin = False
     with trusted_rewrite():
         async with get_auth_db() as db:
-            for user in (await db.execute(select(LocalUser))).scalars().all():
+            for user in (await db.execute(select(LocalUser).with_for_update())).scalars().all():
                 user.seal = compute(values_of(user))
                 count += 1
                 has_admin = has_admin or is_admin_identity(user.role, str(user.user_scope_id or ""))
@@ -279,6 +281,25 @@ async def adopt_once() -> int:
     set_data_secret(_ADOPTED, "1")
     _enforced_cache = True
     return count
+
+
+async def row_for_update(db: Any, *where: Any) -> Any:
+    """The account row a writer is about to change, locked until its transaction ends, or None.
+
+    The hook seals the values its session holds. Two writers that had both read the row before
+    either stored it each sealed what they held, and the second seal did not cover what the
+    first had written: the account could then neither sign in nor be edited. So whoever writes a
+    sealed column reads the row here first; the second one waits and then reads what the first
+    one stored (`populate_existing`: also when its session had loaded the row before).
+
+    Hold it for the write and nothing slow: no password hashing and no keyring before the commit
+    (the keys of the seal and of the second factor are cached). A lock on one row per
+    transaction, so two writers cannot wait for each other."""
+    from sqlalchemy import select
+
+    from vaf.auth.models import LocalUser
+    return (await db.execute(select(LocalUser).where(*where).with_for_update().execution_options(
+        populate_existing=True))).scalar_one_or_none()
 
 
 def reset_caches() -> None:

@@ -150,14 +150,15 @@ def test_a_username_must_not_be_too_long(length, fits):
     """The folders of a deleted account get a suffix, and the column holds 50. MUTATION: no upper
     limit, or one above the column's - red."""
     from vaf.auth.models import LocalUser
-    assert LocalUser.__table__.c.username.type.length == user_admin.MAX_USERNAME_LEN
+    from vaf.core import account_names
+    assert LocalUser.__table__.c.username.type.length == account_names.MAX_NAME_LEN
     if fits:
         assert user_admin.validate_username(f" {'x' * length} ") == "x" * length
         return
     with pytest.raises(UserAdminError) as e:
         asyncio.run(user_admin.create_local_user(
             _lookup(FakeDb(), "a"), username="x" * length, password="longenough12"))
-    assert e.value.code == "username_invalid" and "at most 50" in e.value.message
+    assert e.value.code == "username_invalid" and "2 to 50" in e.value.message
 
 
 def test_the_first_admin_requires_2fa_setup():

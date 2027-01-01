@@ -276,6 +276,8 @@ key = f"memory_graph:{user_scope_id}:{limit}"
 ~/.vaf/users/<username>/contacts.json
 ```
 
+Older `contacts.json` files (and Front Office profiles, `users/<username>/front_office.json`) lie under the name without dots, spaces and other signs. An account reads one only while no other name has that form (`vaf/core/account_names.py`); new ones are written under the name itself, and no file is moved.
+
 This makes user data independent of username changes.
 
 #### Config (JSON)

@@ -139,8 +139,8 @@ def test_a_refused_cookie_is_deleted_for_every_reason(h, monkeypatch):
     user = h.user("alice")
     expired = create_access_token(str(user.id), "alice", "user", str(user.user_scope_id),
                                   expires_hours=-1, is_2fa_verified=True)
-    base = sessions._utc_naive()
-    monkeypatch.setattr(sessions, "_utc_naive", lambda: base + timedelta(days=7, minutes=1))
+    base = sessions.utc_now_naive()
+    monkeypatch.setattr(sessions, "utc_now_naive", lambda: base + timedelta(days=7, minutes=1))
     sessions.forget_cached_sessions()
     for token in (idle, expired, "not.a.token"):
         browser = h.client("192.168.53.2", app=app)

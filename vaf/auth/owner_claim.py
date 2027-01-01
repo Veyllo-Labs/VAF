@@ -23,7 +23,7 @@ Discord history in `users/admin/` is collected all the same, once (`admin_store_
 
 "Local Admin" is what the owner was called before "admin". No installation wrote that down, so its
 folder is looked for, once: `earliest_done` is set when it was moved or when an account had the
-name, and new accounts are refused it (`user_admin.create_local_user`).
+name, and new accounts are refused it (`account_names.check_account_name`).
 
 The WhatsApp login moves only when the caller says that no bridge process writes into it
 (`move_login`): the web start before the bridges, and the browser set-up through
@@ -45,10 +45,12 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
 
+from vaf.core.account_end import _OWNER_LEGACY_FOLDER
+
 logger = logging.getLogger(__name__)
 
 #: The name before "admin".
-EARLIEST_NAME = "Local Admin"
+EARLIEST_NAME = _OWNER_LEGACY_FOLDER
 #: What the Discord lane calls the owner, whatever the owner is called.
 DISCORD_NAME = "admin"
 
@@ -279,17 +281,27 @@ def _move_file(source: Path, target: Path) -> None:
 
 
 def _front_office(old: str, new: str, in_use: List[str]) -> None:
-    # Its folder is the name without spaces and signs, so "Local Admin" and "LocalAdmin" have one.
-    from vaf.core.front_office_profile import profile_path
-    from vaf.core.path_jail import portable_name_key
-
-    def key(name: str) -> str:
-        return portable_name_key(profile_path(name).parent.name)
-    if profile_path(old).is_file() and {key(old), key(new)} & {key(name) for name in in_use}:
-        logger.warning("The front office profile of the owner's former name %r stays where it is: "
-                       "another account's name gives the same folder", old)
-        return
-    _move_file(profile_path(old), profile_path(new))
+    """From the folder of the old name, or an older one from the folder without its signs, while no
+    other account's name gives that folder too."""
+    from vaf.core.account_names import NoOwnFolder, _only_ours, own_folder, reduced_name
+    from vaf.core.config import Config
+    from vaf.core.front_office_profile import PROFILE_FILE
+    users, form = Path(Config.APP_DIR) / "users", reduced_name(old)
+    own = _folder(Path(Config.APP_DIR), old)
+    source = own if own is not None and own.name != form else None
+    if source is None or not (source / PROFILE_FILE).is_file():
+        source = users / form
+        if not form or not (source / PROFILE_FILE).is_file():
+            return
+        if not _only_ours(form, old, same=(new,), accounts=[(name, "another") for name in in_use]):
+            logger.warning("The front office profile of the owner's former name %r stays where it "
+                           "is: another account's name gives the same folder", old)
+            return
+    try:
+        target = own_folder(users, new)
+    except NoOwnFolder:
+        return              # it stays, like the owner's other files there (`_no_folder_name`)
+    _move_file(source / PROFILE_FILE, target / PROFILE_FILE)
 
 
 def _github_activity(old: str, new: str) -> None:

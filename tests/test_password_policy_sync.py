@@ -59,8 +59,8 @@ def test_the_admin_door_words_the_rule():
     refusal = src[src.index("const passwordRefusal"):].split("};", 1)[0]
     assert "'password_too_short') return t('account.tooShort', { n: MIN_PASSWORD_LEN })" in refusal
     assert "'password_common') return t('account.errCommonPassword')" in refusal
-    assert "alert(passwordRefusal(err) || storeRefusal(err) || `Failed to create user:" in src
-    assert "alert(passwordRefusal(err)\n                    || `${tModals('editUser.resetPasswordFailed')}" in src
+    assert "alert(passwordRefusal(err) || storeRefusal(err) || codedText(tNames, err," in src
+    assert "alert(passwordRefusal(err) || codedText(tNames, err, tModals('editUser.resetPasswordFailed')))" in src
     assert "{tModals('addUser.passwordRule', { n: MIN_PASSWORD_LEN })}" in src
     for locale in sorted(p.stem for p in (ROOT / "web" / "messages").glob("*.json")):
         rule = json.loads((ROOT / "web" / "messages" / f"{locale}.json").read_bytes())["modals"]["addUser"]["passwordRule"]
@@ -75,7 +75,7 @@ def test_the_page_says_which_stored_file_cannot_be_read():
     refusal = src[src.index("const storeRefusal"):].split("return '';", 1)[0]
     assert "'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', values)" in refusal
     assert "'ended_accounts_unreadable') return tModals('addUser.errRecordUnreadable', values)" in refusal
-    assert "storeRefusal(err) || `Failed to create user:" in src
+    assert "|| storeRefusal(err) || codedText(tNames, err, tNames('createFailed')))" in src
     # Deleting says it in its own dialog (tests/test_account_end_web.py).
     leftovers = (ROOT / "web" / "components" / "settings" / "AccountLeftovers.tsx").read_text(encoding="utf-8")
     assert "'passwords_unreadable') return tModals('addUser.errPasswordsUnreadable', { file })" in leftovers

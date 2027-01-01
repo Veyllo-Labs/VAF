@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .core.log_helper import install_thread_excepthook
     from .core.account_end import (AccountEndError, add_account_end_step, begin_account_end,
                                    delete_kept_data, ended_accounts, resume_account_ends)
+    from .core.account_names import AccountNameRefused, check_account_name
     from .core.agent_events import (UI_EVENT_TYPES, AgentEvent, add_event_listener,
                                     announce_change, announce_document, announce_file,
                                     remove_event_listener)
@@ -76,7 +77,7 @@ if TYPE_CHECKING:
     from .tools.base import BaseTool
     from .tools.filesystem import jail_allows, user_jail, walk_allowed
 
-__all__ = ["__version__", "AccountEndError", "Agent", "AgentEvent",
+__all__ = ["__version__", "AccountEndError", "AccountNameRefused", "Agent", "AgentEvent",
            "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
            "ConfirmationNotice", "CoreAgent", "DocumentText", "RECALC_REASON_CODES",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
@@ -97,7 +98,7 @@ __all__ = ["__version__", "AccountEndError", "Agent", "AgentEvent",
            "add_event_listener",
            "add_revocation_listener", "advise_tools", "announce_change", "announce_document",
            "announce_file", "answer_confirmation",
-           "begin_account_end", "build_capability_addendum",
+           "begin_account_end", "build_capability_addendum", "check_account_name",
            "code_audit", "contained_path", "current_work_folder", "delete_kept_data",
            "derive_peer_id", "describe_error",
            "describe_room_entry", "document_text", "edit_workbook", "egress_session", "ended_accounts",
@@ -487,6 +488,12 @@ def __getattr__(name):
         # it. See docs/EMBEDDING.md, "When an account is deleted".
         from .core import account_end
         return getattr(account_end, name)
+    if name in ("AccountNameRefused", "check_account_name"):
+        # What a new account may be called: its name is a folder name for VAF, so it has to open
+        # one folder, and only its own, on every system. VAF's own account store asks it.
+        # See docs/EMBEDDING.md, "What a new account may be called".
+        from .core import account_names
+        return getattr(account_names, name)
     if name in ("revoke_account", "restore_account", "stop_account_work", "stop_session",
                 "add_revocation_listener", "remove_revocation_listener"):
         # Taking an account's access away so that it reaches work ALREADY running: its turns

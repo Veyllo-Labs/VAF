@@ -43,6 +43,7 @@ from pydantic import BaseModel
 
 from vaf.api.user_routes import require_admin
 from vaf.auth.caller import request_account
+from vaf.core.account_names import NoOwnFolder
 from vaf.core.channel_ingress_policy import FRONT_OFFICE_CHANNELS, front_office_state, set_front_office
 from vaf.core.config import Config, is_admin_identity, is_local_admin_lane
 from vaf.core.front_office_profile import (
@@ -116,8 +117,19 @@ def _channel_connected(channel: str, caller: Dict[str, Any]) -> bool:
 # ── knowledge: the Front Office lane, listed and written ─────────────────────────────────
 
 def _knowledge_dir(caller: Dict[str, Any]) -> Path:
+    """Where a new document is written; `NoOwnFolder` when the account's name leaves no place."""
     from vaf.core.front_office_profile import profile_path
     return profile_path(caller["username"]).parent / "front_office" / "knowledge"
+
+
+def _knowledge_dirs(caller: Dict[str, Any]) -> List[Path]:
+    """Every folder this account's documents lie in, an older one under the reduced form of its
+    name too (`vaf/core/account_names.py`)."""
+    from vaf.core.front_office_profile import profile_folders
+    return [folder / "front_office" / "knowledge" for folder in profile_folders(caller["username"])]
+
+
+_NO_FOLDER = "This account's name cannot be used as a folder name, so this cannot be saved here."
 
 
 def _safe_filename(name: str) -> str:
@@ -335,6 +347,8 @@ async def put_front_office_profile(body: FrontOfficeProfileUpdate, request: Requ
         raise HTTPException(status_code=400, detail="Nothing to change")
     try:
         profile = save_front_office_profile(caller["username"], **changes)
+    except NoOwnFolder as exc:
+        raise HTTPException(status_code=409, detail=_NO_FOLDER) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"profile": profile}
@@ -367,7 +381,10 @@ async def add_front_office_knowledge(body: KnowledgeUpload, request: Request) ->
     scope = _scope_uuid(caller)
     if background_learn_running(doc_tag, scope):
         raise HTTPException(status_code=409, detail="This document is being learned right now")
-    folder = _knowledge_dir(caller)
+    try:
+        folder = _knowledge_dir(caller)
+    except NoOwnFolder as exc:
+        raise HTTPException(status_code=409, detail=_NO_FOLDER) from exc
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name
     if target.exists():
@@ -407,7 +424,7 @@ async def remove_front_office_knowledge(doc_tag: str, request: Request) -> Dict[
     if ledger is not None:
         try:
             src = Path(ledger.source_path)
-            if src.is_file() and src.resolve().parent == _knowledge_dir(caller).resolve():
+            if src.is_file() and src.resolve().parent in [d.resolve() for d in _knowledge_dirs(caller)]:
                 src.unlink()
         except OSError:
             pass

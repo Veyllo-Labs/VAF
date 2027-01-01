@@ -21,12 +21,10 @@ which `linked_usernames` never reads), before the folder itself is set aside
 the deleted account's linked WhatsApp as its own agent number, with its `linked_phone`.
 
 Named boundaries: the folder is not re-keyed by scope. That would move every existing login on
-disk; the name is kept to one account instead (`user_admin.username_taken`). And an account
-name is not checked for its shape when the account is created (`validate_username` checks the
-length only), so `get_whatsapp_auth_dir` of a name such as "alice/", "./admin" or ".." opens
-another account's folder or one outside `users/`. Creating an account is refused when a folder
-answers to its name and cannot be set aside (`account_end.free_the_name`); accounts from before
-that can still carry such a name. Everything that REMOVES a login therefore
+disk; the name is kept to one account instead (`account_names.check_account_name`). A new
+account's name is one folder name on every system, but accounts from before that rule can carry
+one such as "alice/", "./admin" or "..", and `get_whatsapp_auth_dir` of it opens another
+account's folder or one outside `users/`. Everything that REMOVES a login therefore
 first asks whether the name is one folder name (`is_one_folder_name`) and removes nothing
 otherwise: measured before, deleting an account named "admin/" removed the owner's login and
 one named ".." removed `APP_DIR/whatsapp`.

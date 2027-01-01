@@ -12,8 +12,9 @@ import logging
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
+from vaf.core.account_names import own_folder, readable_folder, reduced_name
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 from vaf.core.platform import Platform
 from vaf.core.channels import CHAT_CHANNELS
@@ -29,14 +30,6 @@ def _local_admin() -> str:
 
 def _local_admin_scope_id() -> str:
     return get_local_admin_scope_id()
-
-
-def _safe_username(username: Optional[str]) -> str:
-    """Return a safe username for path construction. Prevents path traversal (e.g. '../../other')."""
-    u = (username or "").strip()
-    # Allow only alphanumeric, underscore, hyphen; collapse any other to empty → treat as invalid
-    safe = "".join(c for c in u if c.isalnum() or c in "_-")
-    return safe.lower() if safe else ""
 
 
 def _normalize_scope(scope: Any) -> str:
@@ -62,54 +55,46 @@ def _contacts_path(username: Optional[str] = None, user_scope_id: Optional[str] 
         scope_dir = data_dir / "scopes" / scope_str
         scope_dir.mkdir(parents=True, exist_ok=True)
         return scope_dir / "contacts.json"
-    u = _safe_username(username)
-    if not u or u == _local_admin():
+    if is_local_admin_caller(username, None):
         return data_dir / "contacts.json"
-    user_dir = data_dir / "users" / u
-    user_dir.mkdir(parents=True, exist_ok=True)
-    return user_dir / "contacts.json"
+    return own_folder(data_dir / "users", username, lower=True) / "contacts.json"
 
 
-def _contacts_path_candidates(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> List[Path]:
-    """Return candidate paths to try (primary first, then fallbacks) so we find contacts whether saved by scope or username."""
+def _contacts_paths(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> Iterator[Path]:
+    """The files to try, so contacts are found whether they were saved by scope or by name. One
+    at a time: whose a file under a name is (`account_names.readable_folder`) is a question an
+    account with contacts under its scope never asks."""
     data_dir = Platform.data_dir()
-    primary = _contacts_path(username, user_scope_id)
-    candidates = [primary]
     if user_scope_id:
+        yield _contacts_path(username, user_scope_id)
         scope_str = str(user_scope_id).strip()
-        alt = data_dir / "scopes" / scope_str / "contacts.json"
-        if alt != primary and alt not in candidates:
-            candidates.append(alt)
-        try:
-            canonical = str(uuid.UUID(scope_str))
-            if canonical != scope_str:
-                alt2 = data_dir / "scopes" / canonical / "contacts.json"
-                if alt2 not in candidates:
-                    candidates.append(alt2)
-        except (ValueError, TypeError):
-            pass
-    if username:
-        u = _safe_username(username)
-        if u and u != _local_admin():
-            alt_user = data_dir / "users" / u / "contacts.json"
-            if alt_user not in candidates:
-                candidates.append(alt_user)
-    # The local admin's book is a candidate for the local admin only. Deliberate: _load_all
-    # walks on past an empty or missing file, so with the admin path in every caller's list
-    # a tenant without contacts read the admin's whole book, and the next write copied it
-    # into the tenant's own file.
-    if is_local_admin_caller(username, user_scope_id) and data_dir / "contacts.json" not in candidates:
-        candidates.append(data_dir / "contacts.json")
-    return candidates
+        for folder in dict.fromkeys((scope_str, _normalize_scope(scope_str))):
+            yield data_dir / "scopes" / folder / "contacts.json"
+    elif is_local_admin_caller(username, None):
+        yield data_dir / "contacts.json"
+    # The local admin's book is here for the local admin only. Deliberate: _load_all walks on
+    # past an empty or missing file, so with the admin path in every caller's list a tenant
+    # without contacts read the admin's whole book, and the next write copied it into the
+    # tenant's own file.
+    name = (username or "").strip()
+    if name and not (_is_the_local_admins(name) and reduced_name(name, lower=True) == _local_admin()):
+        folder = readable_folder(data_dir / "users", name, "contacts.json", lower=True)
+        if folder is not None:
+            yield folder / "contacts.json"
+
+
+def _is_the_local_admins(name: str) -> bool:
+    return name.lower() == _local_admin()
 
 
 def is_local_admin_caller(username: Optional[str], user_scope_id: Optional[str]) -> bool:
     """Whether this identity is the machine's local admin: by scope when a scope is given,
-    by username otherwise (an empty username has always meant the local admin here)."""
+    by username otherwise (an empty username has always meant the local admin here). Compared
+    as it is, not reduced: a name of signs alone is not an empty one."""
     if user_scope_id:
         return _normalize_scope(user_scope_id) == _normalize_scope(_local_admin_scope_id())
-    u = _safe_username(username)
-    return not u or u == _local_admin()
+    name = (username or "").strip()
+    return not name or _is_the_local_admins(name)
 
 
 CHANNEL_TYPES = ("phone", "whatsapp", "telegram", "email", "discord")
@@ -183,7 +168,7 @@ def _load_path(path: Path) -> List[Dict[str, Any]]:
 
 def _load_all(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Load contacts; try candidate paths (scope, username, local) so we find them regardless of save path."""
-    for path in _contacts_path_candidates(username, user_scope_id):
+    for path in _contacts_paths(username, user_scope_id):
         rows = _load_path(path)
         if rows:
             return rows

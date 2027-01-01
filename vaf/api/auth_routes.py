@@ -37,7 +37,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vaf.auth.models import LocalUser, UserSession
+from vaf.auth.models import LocalUser, UserSession, utc_now_naive
 from vaf.auth.database import get_auth_db
 from vaf.auth import account_seal, owner_password
 from vaf.auth.access_token import (
@@ -395,10 +395,11 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
             except UserAdminError as e:
                 # The code travels with the sentence: a wrong setup code (a 401 the address
                 # window counts) sends the wizard back to the step that asks for it, and a
-                # refused password (`password_too_short`, `password_common`) is said in the
-                # reader's language.
+                # refused user name or password (`username_characters`, `password_too_short`)
+                # is said in the reader's language, with the numbers it names (`params`).
                 return JSONResponse(status_code=e.http_status,
-                                    content={"detail": e.message, "code": e.code})
+                                    content={"detail": e.message, "code": e.code,
+                                             **({"params": e.params} if e.params else {})})
             await asyncio.to_thread(_bring_whatsapp_along)
 
             # The wizard's own session, for its remaining steps (the soul, the settings). It is
@@ -571,10 +572,8 @@ async def setup_2fa(request: Request):
 
     user_id = payload.get("sub")
     async with get_auth_db() as db:
-        result = await db.execute(
-            select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id), LocalUser.is_active == True)
-        )
-        user = result.scalar_one_or_none()
+        user = await account_seal.row_for_update(
+            db, LocalUser.id == uuid_module.UUID(user_id), LocalUser.is_active == True)  # noqa: E712
         if not user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         if not _minted_with_current_password(payload, user):
@@ -623,10 +622,8 @@ async def verify_2fa(body: Verify2FARequest, request: Request, response: Respons
     user_id_uuid = uuid_module.UUID(user_id)
 
     async with get_auth_db() as db:
-        result = await db.execute(
-            select(LocalUser).where(LocalUser.id == user_id_uuid, LocalUser.is_active == True)
-        )
-        user = result.scalar_one_or_none()
+        user = await account_seal.row_for_update(
+            db, LocalUser.id == user_id_uuid, LocalUser.is_active == True)  # noqa: E712
         if user is not None and not _minted_with_current_password(payload, user):
             _log_auth_failure("twofa_failed", request, username=user.username or "",
                               detail="temp token from before a password change")
@@ -669,7 +666,7 @@ async def verify_2fa(body: Verify2FARequest, request: Request, response: Respons
 
         second_factor.signed_in(user)
         user.requires_2fa_setup = False
-        user.last_login = datetime.utcnow()
+        user.last_login = utc_now_naive()
         await db.commit()
 
         await _complete_sign_in(db, request, response, user)
@@ -826,9 +823,8 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
     if not row or not password_ok:
         raise _refuse("unknown user" if not row else "wrong password")
     async with get_auth_db() as db:
-        user = (await db.execute(
-            select(LocalUser).where(LocalUser.id == row.id, LocalUser.is_active == True)
-        )).scalar_one_or_none()
+        user = await account_seal.row_for_update(
+            db, LocalUser.id == row.id, LocalUser.is_active == True)  # noqa: E712
         # Deactivated or given a new password while the check ran: the password that was
         # checked is not this account's any more.
         if user is None or user.password_hash != row.password_hash:
@@ -838,14 +834,6 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
         # neither signs in nor unlocks the terminal.
         if not account_seal.check(user, where="/api/auth/login", ip=_client_ip(request)):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=account_seal.REFUSAL_LOGIN)
-
-        # Backfill the terminal door's hash copy. Every installation that
-        # predates the door has an admin account whose password was set before
-        # any mirroring existed, so without this the terminal would stay open
-        # forever and tell the user no password was set. A verified login is the
-        # one moment the correct hash and the confirmed identity are both here.
-        owner_password.mirror_if_owner(user.password_hash, username=user.username,
-                                       user_scope_id=user.user_scope_id)
 
         # 2FA data may become undecryptable after key/config changes.
         # Repair this state here so login can continue with fresh 2FA setup,
@@ -858,8 +846,17 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
                 user.totp_nonce = None
                 user.requires_2fa_setup = True
 
-        user.last_login = datetime.utcnow()
+        user.last_login = utc_now_naive()
         await db.commit()
+
+        # Backfill the terminal door's hash copy. Every installation that
+        # predates the door has an admin account whose password was set before
+        # any mirroring existed, so without this the terminal would stay open
+        # forever and tell the user no password was set. A verified login is the
+        # one moment the correct hash and the confirmed identity are both here.
+        # After the commit: it may ask the keyring, and the row is locked until then.
+        owner_password.mirror_if_owner(user.password_hash, username=user.username,
+                                       user_scope_id=user.user_scope_id)
 
         # Check if 2FA is required
         has_2fa_configured = user.totp_secret and user.totp_nonce and not user.requires_2fa_setup
@@ -928,7 +925,7 @@ async def _me_user_from_token(token: str) -> dict | None:
                 )).scalar_one_or_none()
                 if session is None or not _sessions.session_row_live(
                         session.is_active, session.expires_at, session.last_activity,
-                        session.device_info, _sessions._utc_naive()):
+                        session.device_info, _sessions.utc_now_naive()):
                     return None
 
                 return {

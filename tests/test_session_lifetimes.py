@@ -6,7 +6,7 @@
 A sign-in from another device lives 30 days at most and ends after a week without use; the
 window on this machine and a token for programs have no inactivity limit. One rule decides it
 (`sessions.session_row_live`) for the standing check every request asks, the session list
-and `/me`. The clock is `sessions._utc_naive`, moved forward here; the rows were written at
+and `/me`. The clock is `sessions.utc_now_naive`, moved forward here; the rows were written at
 the real now.
 """
 import asyncio
@@ -32,7 +32,7 @@ def _clock(monkeypatch, delta):
     """The sessions' clock, `delta` after the real now."""
     from vaf.auth import sessions
     base = _real_now()
-    monkeypatch.setattr(sessions, "_utc_naive", lambda: base + delta)
+    monkeypatch.setattr(sessions, "utc_now_naive", lambda: base + delta)
     sessions.forget_cached_sessions()
 
 
@@ -169,7 +169,7 @@ def test_last_use_is_written_at_most_hourly(monkeypatch):
     before = _row(t["lan"]).last_activity
     _clock(monkeypatch, timedelta(hours=2))
     from vaf.auth import sessions
-    two_hours_on = sessions._utc_naive()
+    two_hours_on = sessions.utc_now_naive()
     assert _standing(t["lan"]) == "live"
     assert len(updates) == 1 and _row(t["lan"]).last_activity == two_hours_on
     _clock(monkeypatch, timedelta(hours=2, minutes=40))

@@ -10,7 +10,7 @@ Tables:
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from sqlalchemy import (
     Column,
@@ -25,6 +25,12 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from vaf.memory.models import Base
+
+
+def utc_now_naive() -> datetime:
+    """Now, as every time column of the accounts and their sessions stores it: UTC without a
+    zone (TIMESTAMP WITHOUT TIME ZONE)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class UserRole(str, Enum):
@@ -54,8 +60,8 @@ class LocalUser(Base):
     user_scope_id = Column(UUID(as_uuid=True), unique=True, default=uuid.uuid4)
     is_active = Column(Boolean, default=True)
     requires_2fa_setup = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
     last_login = Column(DateTime, nullable=True)
     # HMAC over the columns that grant a login or authority, keyed outside the database
     # (vaf/auth/account_seal.py). Set by a mapper hook on every write, never by hand.
@@ -80,9 +86,9 @@ class UserSession(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("local_users.id", ondelete="CASCADE"), nullable=False)
     token_hash = Column(String(64), unique=True, index=True)  # SHA-256 of JWT
     device_info = Column(JSONB)  # {ip, user_agent, device_type}
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_naive)
     expires_at = Column(DateTime, nullable=False)
-    last_activity = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_activity = Column(DateTime, default=utc_now_naive, nullable=False)
     is_active = Column(Boolean, default=True)
     is_2fa_verified = Column(Boolean, default=False, nullable=False)
 

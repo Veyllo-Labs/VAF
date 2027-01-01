@@ -462,12 +462,13 @@ def portable_entry_name(name: str, *, allow_hidden: bool = False) -> str:
     Named boundaries:
     - Not on the facade. It is asked for the account name a directory gives a scope
       (`config.account_name_for_scope`) and for the file or folder name of a new workflow,
-      skill or saved workbook; VAF's own account store does not apply it when an
-      account is created (docs/security/USER_ISOLATION.md).
+      skill or saved workbook. A new account's name is asked through
+      `account_names.check_account_name`, which is on the facade and adds its own rules.
     - Default-ignorable characters that are not format characters (U+034F, the Hangul
       fillers U+115F, U+1160, U+3164 and U+FFA0, the variation selectors) are kept. They
       only make two names LOOK alike: each such name is its own folder on every file
-      system, so no account opens another's.
+      system, so no account opens another's. A NEW account name with one is refused
+      (`account_names`); here they stay, for the accounts that have such a name already.
     """
     raw = safe_entry_name(name, allow_hidden=allow_hidden)
     if len(raw.encode("utf-8")) > NAME_CHARS_MAX:

@@ -756,10 +756,9 @@ SESSION_COLOURS = ("yellow", "red", "blue", "green", "purple", "cyan", "orange")
 
 #: Upper bound for a session id, in UTF-8 bytes: the 255-byte name limit of the common
 #: filesystems minus ".json", the limit a session file already had. The longest ids the
-#: server builds reach it: a mail correspondent is "email_<account>_<address>" with the
-#: address (up to 254 characters) folded to ASCII, so its id can pass 255 bytes and was
-#: never storable beyond this; a WhatsApp chat is at most "whatsapp_" + a 50-character
-#: account name at 4 bytes each + "_" + 20 digits = 230 bytes. The legacy ".json.gz" form
+#: server builds stay below it: a WhatsApp chat is at most "whatsapp_" + a 50-character
+#: account name at 4 bytes each + "_" + 20 digits = 230 bytes, a mail correspondent
+#: "email_<account>_<address>_<12 hex>" with the address cut, at most 134. The legacy ".json.gz" form
 #: is only rewritten for files that already exist, so their ids already fit. That name is
 #: 3 bytes longer, so for an id of 248-250 bytes it cannot exist at all, and the readers
 #: (`existing_session_files`) count it as absent instead of failing on its stat.
@@ -806,15 +805,16 @@ def check_session_id(session_id) -> str:
     Every form the server mints passes unchanged: ``<colour><6 digits>``, the legacy
     8-character uuid prefix, ``web-default-<8>``, ``telegram_<id>`` (negative group ids
     too), ``discord_<id>``, ``whatsapp_<account name>_<digits|self|unknown>`` (account
-    names are free text and may hold spaces and any letter), ``email_<account>_<address>``
-    (both folded to ASCII; up to `SESSION_ID_MAX_BYTES`), ``thinking_<key>_<run>`` and
+    names are free text and may hold spaces and any letter), ``email_<account>_<address>_<12 hex>``
+    (both folded to ASCII; older ones without the hex), ``thinking_<key>_<run>`` and
     ``system``. Windows device names (CON, NUL) are not refused: the server never mints
     them, and a non-admin cannot start a chat under an id the server did not hand out.
 
-    Named boundary: account names are free text, so an account whose name holds ``/``,
-    ``\\`` or a tab gets WhatsApp chat ids this rule refuses (those chats are not stored),
-    and one whose name holds ``:`` gets ids that pass here but name an alternate data
-    stream on NTFS; closing that needs a username grammar, not a wider id rule.
+    Named boundary: a new account's name holds none of these signs
+    (`account_names.check_account_name`), but one from before that rule may. With ``/``,
+    ``\\`` or a tab in it, the account gets WhatsApp chat ids this rule refuses (those chats
+    are not stored); with ``:`` it gets ids that pass here but name an alternate data stream
+    on NTFS.
     """
     if not isinstance(session_id, str) or not session_id or session_id != session_id.strip():
         raise InvalidSessionId(f"invalid session id: {session_id!r}")

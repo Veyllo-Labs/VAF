@@ -2844,20 +2844,18 @@ def account_name_for_scope(user_scope_id: Optional[str]) -> Optional[str]:
     - exactly one scope in the directory carries it, compared by `portable_name_key` (NFC,
       casefolded, NFC again), and that scope is this one: two scopes never get names that one of
       those file systems opens as one folder.
-    VAF's auth store refuses a new name whose `portable_name_key` another account or the
-    owner already has (`user_admin.username_taken`); rows created before it compared that
-    way can still collide, and for those these decide. A directory an embedder registers is
-    bound by none of it. The
+    A new account's name follows these rules already (`account_names.check_account_name`, which
+    VAF's auth store asks); rows created before it did can still break them, and for those
+    these decide. So they do for a directory an embedder registers without asking it. The
     scope compares stripped and case-insensitively, as the UUID column did; `active` is
     not asked (whether a deactivated account may run is `revocation.account_stands`'s
     question). The owner's scope answers the owner's name from the config without a
     lookup, compared as `resolve_caller_username` compares it. Any error answers None.
 
     Named boundaries:
-    - It decides the name, not every store keyed on one. A store that reduces the name
-      further before using it as a key can still map two accepted names to one key
-      (`front_office_profile._safe_username` and `contacts_store._safe_username` keep only
-      letters, digits, `_` and `-`).
+    - It decides the name, not every store keyed on one. `front_office_profile` and the by-name
+      file of `contacts_store` once reduced a name to letters, digits, `_` and `-`; whose an
+      older file under such a form is, `account_names` decides.
     - On an installation whose config still holds the legacy owner scope while the admin
       signs in with the account's real one (docs/platform/UUID.md, Problem 3), work under
       the real scope gets the synthetic name.

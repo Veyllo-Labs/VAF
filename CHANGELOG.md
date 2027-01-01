@@ -518,15 +518,24 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   list of tools, its own context figures and the output of its own workflows. Only an administrator
   can change the list of trusted sources, and what two administrators change at the same moment is
   both kept.
+- **User names that work on every system.** A new user name has 2 to 50 characters with at least one
+  letter or digit. It can no longer contain characters that file names do not allow or invisible
+  characters, or be a name Windows reserves. It must differ from every other account's, and from a
+  deleted one's whose data is kept, in more than dots, spaces or other signs (`al.ice`, `alice`).
+  Existing accounts keep their names. The refusal is shown in your language.
+  An application built on VAF asks the same rules with `vaf.check_account_name` (`docs/EMBEDDING.md`).
+- **Every account has its own Front Office instructions, contacts and mail chats, whatever its name
+  looks like.** If two of your accounts differ only in dots, spaces or signs, check the Front Office
+  instructions and the contacts of both: the account whose name has no such signs keeps what was
+  stored under the shared name, and the other one may have to enter its own again.
+- Two changes to one account at the same moment no longer lock that account. If two administrators
+  reset the same password at once, the second is told to try again.
 - A new account no longer finds what a deleted account of the same name left: identity, assistant
   instructions, front office briefing, contacts, connections, and messenger and mail chats. The
   registered numbers, stored passwords and keys are removed when the account is deleted; its data
   is kept unless you choose otherwise, and now also the files of its messages that were still waiting to be sent.
   Folders from earlier deletions are set aside when the name is used again.
-  The deleted account's own name can be used again. Otherwise a new user name has at most 50
-  characters and must differ from every other account's, and from a deleted one's whose data is
-  kept, in more than dots, spaces or other signs (`al.ice`, `alice`).
-  Accounts that exist keep their names. While a file of stored passwords or the list of deleted
+  The deleted account's own name can be used again. While a file of stored passwords or the list of deleted
   accounts cannot be read, no account can be created; the message names the file and what to do.
   The same holds for one name while the computer's keyring does not answer and may still hold
   passwords of an earlier account with it. An old connection whose keyring is gone for good can be

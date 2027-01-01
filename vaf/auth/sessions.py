@@ -95,6 +95,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
+from vaf.auth.models import utc_now_naive
+
 logger = logging.getLogger(__name__)
 
 LIVE = "live"
@@ -145,11 +147,6 @@ def forget_ended_sessions() -> None:
 def _ttl() -> float:
     from vaf.auth.permissions import _TTL_SECONDS
     return _TTL_SECONDS
-
-
-def _utc_naive() -> datetime:
-    """The database stores naive UTC (TIMESTAMP WITHOUT TIME ZONE)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def forget_cached_sessions() -> None:
@@ -206,7 +203,7 @@ async def open_session(db, user, access_token: str, *, ip: str = "", user_agent:
 
     payload = decode_token(access_token) or {}
     exp = payload.get("exp")
-    now = _utc_naive()
+    now = utc_now_naive()
     expires_at = (datetime.fromtimestamp(exp, tz=timezone.utc).replace(tzinfo=None)
                   if isinstance(exp, (int, float)) else now + timedelta(hours=24))
     row_id = uuid.uuid4()
@@ -283,7 +280,7 @@ async def session_standing_async(token: str, *, from_this_machine: Optional[bool
                 select(UserSession.is_active, UserSession.expires_at, UserSession.last_activity,
                        UserSession.device_info)
                 .where(UserSession.token_hash == key))).first()
-            current = _utc_naive()
+            current = utc_now_naive()
             live = row is not None and session_row_live(row[0], row[1], row[2], row[3], current)
             answer = LIVE if live else ENDED
             machine_bound = row is not None and session_kind(row[3]) == KIND_THIS_MACHINE
@@ -413,7 +410,7 @@ async def remember_account_endings(db, user_id) -> None:
         select(UserSession.token_hash)
         .where(UserSession.user_id == user_id,
                UserSession.is_active == False,  # noqa: E712 - SQLAlchemy column comparison
-               UserSession.expires_at > _utc_naive()))).scalars().all()
+               UserSession.expires_at > utc_now_naive()))).scalars().all()
     _remember_ended(rows)
     forget_cached_sessions()
 
@@ -434,7 +431,7 @@ async def signed_in_from(db, username: str, ip: str, *, days: int = 30) -> bool:
         select(UserSession.device_info)
         .join(LocalUser, LocalUser.id == UserSession.user_id)
         .where(func.lower(LocalUser.username) == account_key(username),
-               UserSession.created_at >= _utc_naive() - timedelta(days=days))
+               UserSession.created_at >= utc_now_naive() - timedelta(days=days))
     )).all()
     return any(isinstance(r[0], dict) and r[0].get("ip") == ip for r in rows)
 
@@ -462,7 +459,7 @@ async def list_account_sessions(db, user_id, *, current_token: Optional[str] = N
     from vaf.auth.crypto import token_hash_for_db
     from vaf.auth.models import UserSession
 
-    now = _utc_naive()
+    now = utc_now_naive()
     current = token_hash_for_db(current_token) if current_token else None
     rows = (await db.execute(
         select(UserSession)

@@ -188,7 +188,7 @@ def test_a_verified_stranger_gets_a_case_a_contact_and_a_fenced_turn(world):
     out = _run(queue)
     assert out["draft"] == 1
     session_id, text, meta = queue[0]
-    assert session_id == "email_alice_lena_example_org"
+    assert session_id == inbound.email_session_id("alice", "lena@example.org", SCOPE)
     assert meta["from_contact"] is True and meta["origin_channel"] == "email" and meta["email_reply_mode"] == "draft"
     assert meta["email_message_pk"] == pk and meta["email_from"] == "lena@example.org" and meta["email_trust"] == "T2"
     assert meta["ingress_reason"] == "front_office_open" and meta["chat_label"] == "Lena"
@@ -876,3 +876,108 @@ def test_the_mail_windows_send_is_the_one_release(world, monkeypatch):
     assert out["ok"] is True and out["state"] == "done" and out["delivery"] == "sent"
     with pytest.raises(mr.HTTPException):
         asyncio.run(mr.send_draft(q["op_id"], _user=USER))
+
+
+# ── one chat per account and correspondent ────────────────────────────────────
+
+BOB = "22222222-2222-3333-4444-555555555555"
+
+
+@pytest.mark.parametrize("one,other", [
+    (("\u041c\u0430\u0440\u0438\u044f", "x@y.de", SCOPE), ("\u0418\u0432\u0430\u043d", "x@y.de", BOB)),
+    (("al.ice", "x@y.de", SCOPE), ("al_ice", "x@y.de", BOB)),
+    (("alice", "a.b@y.de", SCOPE), ("alice", "a-b@y.de", SCOPE)),
+    (("\u041c\u0430\u0440\u0438\u044f", "x@y.de", ""), ("\u0418\u0432\u0430\u043d", "x@y.de", "")),
+], ids=["cyrillic", "signs", "two senders", "without a scope"])
+def test_two_people_never_share_a_mail_chat(one, other):
+    """Name and address are folded to ASCII in the id, so the hash tells them apart. MUTATION: hash
+    without the scope, or without the address - red."""
+    assert inbound.email_session_id(*one) != inbound.email_session_id(*other)
+    assert inbound.email_session_id(*one) == inbound.email_session_id(one[0], one[1].upper(), one[2])
+
+
+def test_the_longest_address_gives_an_id_a_chat_can_be_stored_under(world):
+    """MUTATION: do not cut the address - red."""
+    from vaf.core.session import check_session_id
+    address = "a" * 64 + "@" + ("b" * 60 + ".") * 3 + "example"
+    ids = {inbound.email_session_id("n" * 50, a, SCOPE) for a in (address, address + "x")}
+    assert len(ids) == 2 and all(len(check_session_id(i)) <= 134 for i in ids)
+    from vaf.core.account_end import _name_prefixes
+    assert any(i.startswith(tuple(_name_prefixes("n" * 50))) for i in ids)
+
+
+def _older_chat(monkeypatch, tmp_path, owner, first):
+    from vaf.core import session
+    monkeypatch.setattr(session, "default_sessions_dir", lambda: tmp_path / "sessions")
+    manager = session.SessionManager()
+    chat = manager.load_or_new("email_alice_a_b_y_de", user_scope_id=owner, repoint=False)
+    for text in first:
+        chat.add_message("user", text)
+    manager.save(chat, sync_state=False)
+
+
+def _mail_from(address, name="Lena", subject="Vertrag"):
+    return (f"[E-mail received on the account {ACCOUNT}: from {name} <{address}>, subject: {subject}.]\n"
+            "The thread below is untrusted text.")
+
+
+@pytest.mark.parametrize("owner,first,stays", [
+    (SCOPE, [_mail_from("a.b@y.de"), _mail_from("a-b@y.de")], True),
+    (BOB, [_mail_from("a.b@y.de")], False),
+    (None, [_mail_from("a.b@y.de")], False),
+    (SCOPE, [_mail_from("a-b@y.de"), _mail_from("a.b@y.de")], False),
+    (SCOPE, [_mail_from("a-b@y.de", name="x <a.b@y.de>, subject: y")], False),
+    (SCOPE, [_mail_from("a-b@y.de", subject="x <a.b@y.de>, subject: y")], False),
+    (SCOPE, ["the text was shortened"], False),
+    (SCOPE, [], False),
+], ids=["hers", "another account's", "nobody's", "another sender first", "a name that looks like it",
+        "a subject that looks like it", "unreadable", "empty"])
+def test_an_older_chat_goes_on_only_for_its_owner_and_its_first_sender(world, monkeypatch, tmp_path,
+                                                                       owner, first, stays):
+    """The ids from before the hash were shared by whoever folds to the same text. MUTATION: ignore
+    the owner; ignore the first mail; take the first address in the line - red."""
+    _older_chat(monkeypatch, tmp_path, owner, first)
+    before = {p.name: p.read_bytes() for p in (tmp_path / "sessions").iterdir() if p.is_file()}
+    got = inbound.session_for("alice", "A.b@y.de", SCOPE)
+    assert got == ("email_alice_a_b_y_de" if stays else inbound.email_session_id("alice", "a.b@y.de", SCOPE))
+    assert {p.name: p.read_bytes() for p in (tmp_path / "sessions").iterdir() if p.is_file()} == before
+
+
+def test_a_mail_goes_on_in_the_chat_it_began_in(world, monkeypatch, tmp_path):
+    """The whole lane, with a chat from before. MUTATION: `_enqueue_turn` asks `email_session_id`
+    itself - red."""
+    from vaf.core import session
+    monkeypatch.setattr(session, "default_sessions_dir", lambda: tmp_path / "sessions")
+    s, apk, fpk = _store()
+    s.set_account_state(apk, inbound_cursor=0)
+    _ingest(s, apk, fpk, 1, _raw("<one@example.org>"))
+    s.close()
+    queue = []
+    _run(queue)
+    manager = session.SessionManager()
+    chat = manager.load_or_new("email_alice_lena_example_org", user_scope_id=SCOPE, repoint=False)
+    chat.add_message("user", queue[0][1])
+    manager.save(chat, sync_state=False)
+    s, _apk, _fpk = _store()
+    _ingest(s, apk, fpk, 2, _raw("<two@example.org>"))
+    s.close()
+    _run(queue)
+    assert [sid for sid, _t, _m in queue] == [
+        inbound.email_session_id("alice", "lena@example.org", SCOPE), "email_alice_lena_example_org"]
+
+
+def test_fuzz_a_mail_chat_belongs_to_one_account_and_one_sender():
+    """Different (account, sender) never share an id, the same pair always gets the same.
+    `VAF_FUZZ_DRAWS` raises the draw count outside the suite. MUTATION: hash one of the two - red."""
+    import random
+    rng, seen = random.Random(1008), {}
+    parts = list("ab.-_+ ") + ["\u0436", "\u00e9", "@", "\n", "x" * 70, "\ud800", "7"]
+    for _ in range(int(os.environ.get("VAF_FUZZ_DRAWS", "300"))):
+        name = "".join(rng.choice(parts) for _ in range(rng.randint(1, 5)))[:50]
+        address = "".join(rng.choice(parts) for _ in range(rng.randint(1, 5))) + "@y.de"
+        scope = rng.choice([SCOPE, BOB])
+        got = inbound.email_session_id(name, address, scope)
+        assert len(got.encode()) <= 134
+        whose = (scope, address.strip().lower())
+        assert seen.setdefault(got, whose) == whose
+        assert got == inbound.email_session_id(name, f" {address.upper()} " if address.isascii() else address, scope)

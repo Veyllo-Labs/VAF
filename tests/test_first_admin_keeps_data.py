@@ -1051,10 +1051,14 @@ def test_the_briefing_of_an_account_with_the_same_folder_stays(h):
 
 @pytest.mark.parametrize("name", ["Dana B.", "Who?", "a:b", "jose\u0301"])
 def test_a_name_that_is_no_folder_name_stays_on_the_list(h, name, caplog):
-    """MUTATION: return nothing for it in `_user_folders` or in `_whatsapp`."""
+    """An owner's name from before names were checked. MUTATION: return nothing for it in
+    `_user_folders` or in `_whatsapp`."""
     _soul()
     _link("admin")
-    _create(h, name)
+    h.add_user(name, "x" * 14, role="admin")
+    Config.set("local_admin_username", name)
+    Config.set("local_admin_scope_id", str(h.user(name).user_scope_id))
+    Config.set("local_admin_former", {"names": ["admin"], "placeholder_taken": True})
     assert _start() == ["admin"] == local_admin_former(Config.load())["names"]
     assert "the files" in caplog.text and "the WhatsApp login" in caplog.text
     assert UserWorkspace("admin").get_soul() == "tea" and whatsapp_auth.whatsapp_auth_exists("admin")

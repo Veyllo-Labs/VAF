@@ -4536,10 +4536,10 @@
     "unreadableName": "Adı okunamayan sohbet",
     "gone": "Kalıcı olarak silindi.",
     "putAway": "\"{name}\" artık \"Silinenler\" altında.",
-    "busy": "Sohbet hâlâ duruyor, çünkü şu anda kaydediliyor veya temizleniyor. Birazdan yeniden dene.",
+    "busy": "Sohbet şu anda silinemedi, hâlâ duruyor. Birazdan yeniden dene.",
     "lost": "Silinmiş {count} sohbet okunamıyor. Kimsenin listesinde görünmezler ve kendiliğinden kaybolmazlar.",
     "lostRemove": "Okunamayan sohbetleri sil",
     "lostTitle": "Okunamayan {count} sohbet kalıcı olarak silinsin mi?",
-    "lostBody": "Bu sohbetlerin kime ait olduğu bilinmiyor. Eklenmiş belgeler kalır, çünkü hangi sohbete ait oldukları anlaşılamıyor. Bu geri alınamaz."
+    "lostBody": "{count, plural, one {Bu sohbetin kime ait olduğu bilinmiyor. Yeniden okunabilir olursa sahibine geri döner, silindikten sonra dönmez. Eklenmiş belgeler kalır, çünkü hangi sohbete ait oldukları anlaşılamıyor. Bu geri alınamaz.} other {Bu sohbetlerin kime ait olduğu bilinmiyor. Yeniden okunabilir olurlarsa sahiplerine geri dönerler, silindikten sonra dönmezler. Eklenmiş belgeler kalır, çünkü hangi sohbete ait oldukları anlaşılamıyor. Bu geri alınamaz.}}"
   }
 }

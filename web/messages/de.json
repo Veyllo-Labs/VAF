@@ -4536,10 +4536,10 @@
     "unreadableName": "Chat ohne lesbaren Namen",
     "gone": "Endgültig gelöscht.",
     "putAway": "„{name}“ liegt jetzt unter „Gelöscht“.",
-    "busy": "Der Chat ist noch da, weil er gerade gespeichert oder aufgeräumt wird. Versuch es gleich noch einmal.",
+    "busy": "Der Chat ist noch da, er ließ sich gerade nicht löschen. Versuch es gleich noch einmal.",
     "lost": "{count, plural, one {# gelöschter Chat ist nicht lesbar. Er steht in keiner Liste und verschwindet nicht von selbst.} other {# gelöschte Chats sind nicht lesbar. Sie stehen in keiner Liste und verschwinden nicht von selbst.}}",
     "lostRemove": "Nicht lesbare Chats löschen",
     "lostTitle": "{count, plural, one {# nicht lesbaren Chat} other {# nicht lesbare Chats}} endgültig löschen?",
-    "lostBody": "Niemand kann sagen, wem diese Chats gehören. Angehängte Dokumente bleiben, weil sie sich nicht zuordnen lassen. Das lässt sich nicht rückgängig machen."
+    "lostBody": "{count, plural, one {Niemand kann sagen, wem dieser Chat gehört. Wird er wieder lesbar, kommt er zu seiner Person zurück, nach dem Löschen nicht mehr. Angehängte Dokumente bleiben, weil sie sich nicht zuordnen lassen. Das lässt sich nicht rückgängig machen.} other {Niemand kann sagen, wem diese Chats gehören. Werden sie wieder lesbar, kommen sie zu ihren Personen zurück, nach dem Löschen nicht mehr. Angehängte Dokumente bleiben, weil sie sich nicht zuordnen lassen. Das lässt sich nicht rückgängig machen.}}"
   }
 }

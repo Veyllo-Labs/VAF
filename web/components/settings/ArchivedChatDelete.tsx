@@ -33,10 +33,13 @@ export default function ArchivedChatDelete({ apiBase, chat, days, returnFocus, o
     const [armedIn, setArmedIn] = useState(0);
     const dialog = useRef<HTMLDivElement>(null);
     const cancel = useRef<HTMLButtonElement>(null);
-    useDialogFocus(dialog, chat !== null, { initialFocus: cancel, returnFocus });
+    // Cancelled, the button is still there and gets the focus back: `returnFocus` would come first.
+    const removed = useRef(false);
+    useDialogFocus(dialog, chat !== null, { initialFocus: cancel, returnFocus: removed.current ? returnFocus : null });
     useEffect(() => {
         if (!chat) { setArmedIn(0); return; }
         setChoice(NOTHING);
+        removed.current = false;
         setArmedIn(3);
         const timer = setInterval(() => setArmedIn(n => (n <= 1 ? 0 : n - 1)), 1000);
         return () => clearInterval(timer);
@@ -45,13 +48,16 @@ export default function ArchivedChatDelete({ apiBase, chat, days, returnFocus, o
 
     const gone = goesForGood('archive', days, choice);
     const remove = async () => {
-        let ok = false;
+        let note: Note = { ok: false, text: t('removeFailed') };
         try {
             const forGood = choice.forGood ? '?for_good=true' : '';
-            ok = (await fetch(`${apiBase}/api/archive/chats/${encodeURIComponent(chat.id)}${forGood}`,
-                { method: 'DELETE', credentials: 'include' })).ok;
-        } catch { /* ok stays false */ }
-        onDone(ok ? { ok, text: gone ? t('gone') : t('putAway', { name: chat.name }) } : { ok, text: t('removeFailed') });
+            const res = await fetch(`${apiBase}/api/archive/chats/${encodeURIComponent(chat.id)}${forGood}`,
+                { method: 'DELETE', credentials: 'include' });
+            // Whether it can come back is VAF's answer; the days known here can be out of date.
+            if (res.ok) note = { ok: true, text: (await res.json()).recoverable_until ? t('putAway', { name: chat.name }) : t('gone') };
+        } catch { /* said already */ }
+        removed.current = note.ok;
+        onDone(note);
         onClose();
     };
     return (

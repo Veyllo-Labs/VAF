@@ -4536,10 +4536,10 @@
     "unreadableName": "Chat without a readable name",
     "gone": "Deleted for good.",
     "putAway": "“{name}” is now under “Deleted”.",
-    "busy": "The chat is still there, because it is being saved or cleaned up right now. Try again in a moment.",
+    "busy": "The chat is still there, it could not be deleted just now. Try again in a moment.",
     "lost": "{count, plural, one {# deleted chat cannot be read. It is on nobody’s list and does not go away by itself.} other {# deleted chats cannot be read. They are on nobody’s list and do not go away by themselves.}}",
     "lostRemove": "Delete unreadable chats",
     "lostTitle": "Delete {count, plural, one {# unreadable chat} other {# unreadable chats}} for good?",
-    "lostBody": "Nobody can say whose chats these are. Attached documents stay, because nobody can tell which ones belong to them. This cannot be undone."
+    "lostBody": "{count, plural, one {Nobody can say whose chat this is. If it becomes readable again, it goes back to its owner, but not once it is deleted. Attached documents stay, because nobody can tell which ones belong to it. This cannot be undone.} other {Nobody can say whose chats these are. If they become readable again, they go back to their owners, but not once they are deleted. Attached documents stay, because nobody can tell which ones belong to them. This cannot be undone.}}"
   }
 }

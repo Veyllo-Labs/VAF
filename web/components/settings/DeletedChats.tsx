@@ -164,13 +164,15 @@ export default function DeletedChats({ apiBase, onRestored }: {
         setAsked(null);
         setBusy(true);
         setNote(null);
-        let ok = false;
+        let said: Note = { ok: false, text: t('removeFailed') };
         try {
             const res = await fetch(what === 'all' ? url : `${url}/${encodeURIComponent(what.entry)}`,
                 { method: 'DELETE', credentials: 'include' });
-            ok = res.ok || res.status === 404;
-        } catch { /* ok stays false */ }
-        await done({ ok, text: t(ok ? 'gone' : 'removeFailed') });
+            if (res.ok) said = { ok: true, text: t('gone') };
+            // Brought back elsewhere, it is in the list and not gone.
+            else if (res.status === 404 && what !== 'all') said = { ok: false, text: t('notThere', { name: nameOf(what) }) };
+        } catch { /* said already */ }
+        await done(said);
     };
 
     const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(locale, { dateStyle: 'medium' }) : '');
@@ -327,7 +329,7 @@ function UnreadableChats({ apiBase }: { apiBase: string }) {
             <Question
                 open={asked}
                 title={t('lostTitle', { count })}
-                body={t('lostBody')}
+                body={t('lostBody', { count })}
                 confirmLabel={t('deleteForGood')}
                 cancelLabel={tCommon('cancel')}
                 onConfirm={() => void remove()}

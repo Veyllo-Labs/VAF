@@ -10,25 +10,20 @@ import pytest
 
 from test_live_view_web import _run
 from vaf.core import deleted_chats
-from vaf.core.config import Config
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGES = sorted((ROOT / "web" / "messages").glob("*.json"))
 VALUES = [30, 0, 1, 365, 366, 99999, "7", " 7 ", 30.0, -1, 0.5, True, False, None, "", "soon", "-3", "1.0", [], {}]
 
 
-def test_the_page_reads_the_setting_like_the_server(tmp_path, monkeypatch):
+def test_the_page_reads_the_setting_like_the_server():
     """What it shows and when it asks. MUTATION: let it read a negative value as 0, or ask for a
     longer time as well."""
     pairs = "[[30,7],[7,30],[30,30],[30,0],[0,30],['x',365],[30,'x'],[undefined,7]]"
     said = _run(ROOT / "web" / "lib" / "deletedChats.ts",
                 f"{{read: {json.dumps(VALUES)}.map(v => m.readKeepDays(v)),"
                 f" shorter: {pairs}.map(([a, b]) => m.isShorter(a, b))}}")
-    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
-    server = []
-    for value in VALUES:
-        Config.CONFIG_FILE.write_text(json.dumps({deleted_chats.SETTING: value}), encoding="utf-8")
-        server.append(deleted_chats.keep_days())
+    server = [deleted_chats._days_in_settings({deleted_chats.SETTING: value}) for value in VALUES]
     assert said["read"] == server
     assert said["shorter"] == [True, False, False, True, False, True, False, True]
 
@@ -79,12 +74,16 @@ def test_the_page_speaks_only_to_an_open_connection():
 
 
 def test_the_setting_is_found_and_the_archive_dialog_is_one():
-    """MUTATIONS: take the title off the search; take the role or the focus off the dialog."""
+    """Cancelled, it gives the focus back to its button, and only a removed chat's button is gone.
+    MUTATIONS: take the title off the search; take the role or the focus off the dialog; always hand
+    the focus to the line above the archive."""
     modal = (ROOT / "web" / "components" / "SettingsModal.tsx").read_text(encoding="utf-8")
     [line] = [x for x in modal.splitlines() if "addSecs('advanced'" in x]
     assert "tDeletedChats('settingTitle')" in line
     dialog = (ROOT / "web" / "components" / "settings" / "ArchivedChatDelete.tsx").read_text(encoding="utf-8")
-    assert "useDialogFocus(dialog, chat !== null, { initialFocus: cancel, returnFocus })" in dialog
+    assert ("useDialogFocus(dialog, chat !== null, { initialFocus: cancel, "
+            "returnFocus: removed.current ? returnFocus : null })") in dialog
+    assert dialog.index("removed.current = note.ok;") < dialog.index("onDone(note);")
     assert 'ref={dialog} role="dialog" aria-modal="true" aria-labelledby="archive-delete-title"' in dialog
     assert 'id="archive-delete-title"' in dialog and "returnFocus={archiveNoteRef}" in modal
 
@@ -98,6 +97,16 @@ def test_what_an_action_came_to_is_announced_and_keeps_the_focus():
     assert 'role="status" tabIndex={-1}' in line and "if (!note)" not in line
     assert "document.activeElement?.contains(own.current)) own.current?.focus()" in line
     assert box.count("<ResultNote note={note}") == 2
+
+
+def test_the_page_says_what_became_of_a_chat_and_not_what_it_expected():
+    """A chat that is not there any more may be back in the list, and the days known to the page can
+    be out of date. MUTATIONS: take a 404 for a removal; go by the page's own days."""
+    box = (ROOT / "web" / "components" / "settings" / "DeletedChats.tsx").read_text(encoding="utf-8")
+    remove = box[box.index("const removeForGood"):box.index("const day =")]
+    assert "res.status === 404 && what !== 'all') said = { ok: false, text: t('notThere'" in remove
+    dialog = (ROOT / "web" / "components" / "settings" / "ArchivedChatDelete.tsx").read_text(encoding="utf-8")
+    assert "(await res.json()).recoverable_until ? t('putAway', { name: chat.name }) : t('gone')" in dialog
 
 
 def test_every_deletion_of_the_page_says_what_was_chosen():

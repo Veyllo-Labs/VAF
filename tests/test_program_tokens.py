@@ -205,7 +205,8 @@ def test_the_account_tab_words_every_refusal():
     assert ("{activeTab === 'account' && <><AccountSection onAppsGone={() => setAppsGone(n => n + 1)} /><SecondFactorSection username={currentUser?.username} /><SessionsSection key={appsGone} />"
             "<StandingGrantsSection"
             " endpoint=\"/api/security/grants\" own sectionId={slugifySection(tGrants('title'))} /></>}") in modal
-    assert "fetch(`/api/users/${target}/sign-out`" in modal
+    everywhere = (root / "web" / "components" / "settings" / "SignOutEverywhere.tsx").read_text(encoding="utf-8")
+    assert "fetch(`/api/users/${user.id}/sign-out`" in everywhere and "<SignOutEverywhere" in modal
 
 
 def test_the_account_tab_reads_on_a_phone_and_in_dark():

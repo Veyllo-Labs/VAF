@@ -3222,8 +3222,8 @@
       "selfRoleLocked": "your own account",
       "sessions": "Sessions",
       "signOutEverywhere": "Sign out everywhere",
-      "signOutKeepsApps": "Paired Veyllo Apps stay connected.",
-      "confirmSignOutEverywhere": "Sign this user out on every device and revoke their tokens for programs? Their open chats disconnect.",
+      "signOutKeepsApps": "Paired Veyllo Apps stay connected. You can remove them under Settings, Connections, Veyllo App: press Next twice, then \"Devices of every account\".",
+      "confirmSignOutEverywhere": "Sign {username} out on every device and revoke this account's tokens for programs? Open chats disconnect.",
       "signedOutEverywhere": "{count, plural, =0 {Nothing was signed in} one {# session ended} other {# sessions ended}}",
       "signOutFailed": "Signing out failed"
     },
@@ -4498,6 +4498,7 @@
     "disconnected": "{count, plural, =0 {No Veyllo App was paired any more.} one {# Veyllo App was disconnected.} other {# Veyllo Apps were disconnected.}}",
     "failed": "The Veyllo Apps of this account are still connected. Remove them under Settings, Connections, Veyllo App: press Next twice, then use the list \"Devices of every account\". In a terminal on this computer, vaf devices list shows them and vaf devices remove ID removes one.",
     "failedSignedOut": "Your Veyllo Apps are still connected. After you have signed in again, remove them under Settings, Account, \"Signed-in devices\".",
+    "unsureSignedOut": "VAF could not tell whether a Veyllo App is still connected. After you have signed in again, check under Settings, Account, \"Signed-in devices\".",
     "failedOwn": "Your Veyllo Apps are still connected. Remove them below under Signed-in devices."
   }
 }

@@ -3222,8 +3222,8 @@
       "selfRoleLocked": "自分自身のアカウント",
       "sessions": "セッション",
       "signOutEverywhere": "すべてのデバイスからログアウト",
-      "signOutKeepsApps": "ペアリング済みのVeyllo Appは接続されたままです。",
-      "confirmSignOutEverywhere": "このユーザーをすべてのデバイスからログアウトさせ、プログラム用トークンも取り消しますか？開いているチャットは切断されます。",
+      "signOutKeepsApps": "ペアリング済みのVeyllo Appは接続されたままです。削除するには、設定の「連携」、「Veyllo App」で「次へ」を2回押し、「すべてのアカウントのデバイス」を開いてください。",
+      "confirmSignOutEverywhere": "{username}をすべてのデバイスからログアウトさせ、このアカウントのプログラム用トークンも取り消しますか？開いているチャットは切断されます。",
       "signedOutEverywhere": "{count, plural, =0 {ログイン中のセッションはありません} other {#件のセッションを終了}}",
       "signOutFailed": "ログアウトできませんでした"
     },
@@ -4498,6 +4498,7 @@
     "disconnected": "{count, plural, =0 {ペアリングされたVeyllo Appはもうありませんでした。} other {#台のVeyllo Appを切断しました。}}",
     "failed": "このアカウントのVeyllo Appはまだ接続されています。設定の「連携」、「Veyllo App」で「次へ」を2回押し、「すべてのアカウントのデバイス」から削除してください。このコンピューターのターミナルでは、vaf devices listで一覧を表示し、vaf devices remove IDで削除できます。",
     "failedSignedOut": "Veyllo Appはまだ接続されています。もう一度ログインしてから、設定の「アカウント」、「ログイン中のデバイス」で削除してください。",
+    "unsureSignedOut": "Veyllo Appがまだ接続されているかどうかを確認できませんでした。もう一度ログインしてから、設定の「アカウント」、「ログイン中のデバイス」で確認してください。",
     "failedOwn": "Veyllo Appはまだ接続されています。下の「ログイン中のデバイス」で削除してください。"
   }
 }

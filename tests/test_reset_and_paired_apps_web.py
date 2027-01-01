@@ -43,7 +43,10 @@ const own = load('lib/ownSignOut.ts', stubs);
 stubs['@/lib/ownSignOut'] = own;
 const component = load('components/settings/' + input.component, stubs).default;
 const say = (word) => (x) => events.push(x === undefined ? word : [word, x]);
-const {host} = await mount(h(component, {...input.props, onClose: () => events.push('closed'), onDone: say('done'), onAppsGone: say('apps gone')}));
+global.confirm = (text) => { events.push(['asked', text]); return input.yes; };
+global.alert = (text) => events.push(['told', text]);
+const shown = (props) => h(component, {key: props.user?.id, ...props, onClose: () => events.push('closed'), onDone: say('done'), onAppsGone: say('apps gone')});
+const {host, render} = await mount(shown(input.props));
 const settle = () => act(async () => { for (let i = 0; i < 40; i += 1) await Promise.resolve(); });
 await settle();
 const all = (n) => [n, ...[...n.childNodes].flatMap(all)];
@@ -52,12 +55,15 @@ const look = () => ({text: host.textContent + document.body.textContent,
   disabled: both().filter((n) => n.nodeName === 'BUTTON' && n.getAttribute('disabled') !== null).map((n) => n.textContent.trim()),
   described: both().filter((n) => n.nodeType === 1 && n.getAttribute('role') === 'dialog').map((n) => (n.getAttribute('aria-describedby') || '')
     .split(' ').map((id) => both().find((o) => o.nodeType === 1 && o.getAttribute('id') === id)?.textContent ?? '').join(' ')),
+  dialogs: both().filter((n) => n.nodeType === 1 && n.getAttribute('role') === 'dialog').map((n) => n.textContent),
   focus: document.activeElement?.textContent ?? '',
   alerts: both().filter((n) => n.nodeType === 1 && n.getAttribute('role') === 'alert').map((n) => n.textContent),
   chosen: both().filter((n) => n.nodeName === 'INPUT' && n.getAttribute('type') === 'radio' && n.checked).map((n) => n.getAttribute('value') ?? n.value)});
 const seen = [look()];
 for (const step of input.steps) {
   if (step === 'go on') await act(async () => { waiting.splice(0).forEach((go) => go()); });
+  else if (step === 'gone') await render(null);
+  else if (step.startsWith('user:')) { const [, id, username] = step.split(':'); await render(shown({user: {id, username}})); }
   else if (step === 'submit') await dispatch(both().filter((n) => n.nodeName === 'FORM').pop(), 'submit', {});
   else if (step.startsWith('type:')) {
     const [, id, text] = step.split(':'); const box = both().find((n) => n.nodeName === 'INPUT' && n.getAttribute('id') === id);
@@ -73,7 +79,7 @@ for (const step of input.steps) {
   await settle();
   seen.push(look());
 }
-return {seen, calls, events};
+return {seen, calls, events, holds: own.staysHere()};
 """
 
 DONE = {"temporary_password": "tmp-1", "apps_disconnected": 0}
@@ -109,9 +115,10 @@ def test_without_a_paired_app_nothing_is_asked():
 
 def test_nothing_is_reset_before_the_answer_and_nothing_twice():
     """Too early the question is not there yet; a second click would reset again, and the password shown
-    first would be dead. MUTATIONS: the button free before the number is here; free while it runs - red."""
+    first would be dead. Meanwhile the dialog says that it reads. MUTATIONS: no such line; the button free before the number is here; free while it runs - red."""
     got = _reset(["reset", "go on"], slow=["GET users/7"])
     assert ["reset" in s["disabled"] for s in got["seen"]] == [True, True, False]
+    assert ["loading" in s["text"] for s in got["seen"]] == [True, True, False]
     assert [call for call, _ in got["calls"]] == ["GET users/7"]
     got = _reset(["reset", "reset", "go on"], slow=["POST users/7/reset-password"])
     assert [set(s["disabled"]) for s in got["seen"]] == [set(), {"reset", "cancel"}, {"reset", "cancel"}, set()]
@@ -238,6 +245,48 @@ def test_apps_that_are_still_connected_are_said_before_the_sign_in():
     assert got["events"] == ["the page stays", "goes to /login"]
 
 
+def test_without_a_known_app_the_failure_does_not_claim_one():
+    """One paired between the question and the change, or the list not readable: the server could not
+    tell, so the page says just that. MUTATIONS: leave at once after a 0; "still connected" - red."""
+    nobody_knows = (200, {"ok": True, "apps_disconnected": None})
+    for devices, steps in (([200, {"devices": []}], []), ([500, {}], ["press:replace"])):
+        got = _factor([*steps, "press:signIn"], devices=devices, answer=nobody_knows, ends=MOVE)
+        assert got["seen"][-2]["alerts"] == ["unsureSignedOut"] and "replaceDone" in got["seen"][-2]["text"]
+        assert got["events"] == ["the page stays", "goes to /login"]
+    got = _factor(["radio:keep", "press:replace"], answer=nobody_knows)
+    assert got["events"] == ["goes to /login"]
+
+
+def test_the_form_of_a_new_app_waits_while_the_device_list_is_read():
+    """MUTATION: not busy meanwhile - red."""
+    got = _factor(["go on"], devices=[200, {"devices": []}], slow=["GET app-link/devices"])
+    assert ["replace" in s["disabled"] for s in got["seen"][-3:-1]] == [False, True]
+    assert got["events"] == ["goes to /login"] and _sent(got) == [True]
+
+
+def test_the_settings_are_covered_while_the_change_runs():
+    """Closed then, they would take along what is said afterwards. MUTATIONS: no dialog; one that Escape
+    or a button closes; left standing after a refusal - red."""
+    for devices, steps in ((PHONES, ["press:replace"]), ([200, {"devices": []}], [])):
+        seen = _factor([*steps, "go on"], devices=devices, slow=[MOVE], answer=(401, {"code": "wrong_password", "detail": "x"}))["seen"]
+        assert [s["dialogs"] for s in seen[-2:]] == [["replacesaving"], []]
+    source = (ROOT / "web/components/settings/SecondFactorSection.tsx").read_bytes().decode("utf-8")
+    moving = source[source.index("function Moving()"):source.index("function AppsLeft(")]
+    assert "useEscapeLayer({ active: true, level: 90, onEscape: null })" in moving and "<button" not in moving
+
+
+def test_a_section_that_is_gone_holds_nothing():
+    """Taken away by something else than the person: nobody can read a sentence there, so the page leaves.
+    MUTATIONS: hold on; show the sentence in the section that is gone - red."""
+    nobody_knows = (200, {"ok": True, "apps_disconnected": None})
+    got = _factor(["press:replace", "gone", "go on"], answer=nobody_knows, slow=[MOVE], ends=MOVE)
+    assert got["events"] == ["the page stays", "goes to /login", "goes to /login"] and got["holds"] is False
+    got = _factor(["press:replace", "gone", "go on"], answer=nobody_knows, slow=[MOVE])
+    assert got["events"] == ["goes to /login"] and got["holds"] is False
+    got = _factor(["press:replace", "gone"], answer=nobody_knows, ends=MOVE)
+    assert got["events"] == ["the page stays", "goes to /login"] and got["holds"] is False
+
+
 def test_a_refused_change_lets_the_page_go_again():
     """Where it wanted to leave meanwhile it does now: the answer got lost, not the change.
     MUTATION: hold on - red."""
@@ -255,14 +304,48 @@ def test_the_chat_page_asks_before_it_leaves():
     assert closed.index("if (staysHere()) return;") < closed.index("setIsAuthenticated(false);")
 
 
-def test_signing_out_everywhere_says_that_veyllo_apps_stay():
-    """Read when it is asked, like the reset. MUTATIONS: say it without an app; take the number of the
-    list in the page - red."""
+SIGN_OUT = "POST users/7/sign-out"
+
+
+def _sign_out(steps, *, user=(200, {"paired_apps": 2}), answer=(200, {"ended": 3}), yes=True):
+    return run_dom(_PAGE, {"component": "SignOutEverywhere.tsx", "steps": steps, "yes": yes, "slow": ["GET users/7"],
+                           "props": {"user": {"id": "7", "username": "alice", "paired_apps": 0}},
+                           "server": {"GET users/7": user, SIGN_OUT: answer}})
+
+
+@pytest.mark.parametrize("user, stays", [((200, {"paired_apps": 2}), True), ((500, {}), True), ((200, {"paired_apps": 0}), False)])
+def test_signing_out_everywhere_names_the_account_and_says_that_veyllo_apps_stay(user, stays):
+    """Read when it is asked, like the reset; not known is not none. MUTATIONS: say it without an app;
+    take the number of the list in the page; leave the name out - red."""
+    got = _sign_out(["press:signOutEverywhere", "go on"], user=user)
+    ((_, asked),) = got["events"]
+    assert asked == 'confirmSignOutEverywhere{"username":"alice"}' + ("\n\nsignOutKeepsApps" if stays else "")
+    assert [call for call, _ in got["calls"]] == ["GET users/7", SIGN_OUT]
+    assert got["seen"][-1]["text"] == 'signedOutEverywhere{"count":3}'
+    assert [s["disabled"] for s in got["seen"]] == [[], ["signOutEverywhere"], []]
+
+
+def test_signing_out_everywhere_ends_nothing_without_a_yes():
+    got = _sign_out(["press:signOutEverywhere", "go on"], yes=False)
+    assert [call for call, _ in got["calls"]] == ["GET users/7"] and got["seen"][-1]["disabled"] == []
+
+
+def test_a_question_goes_with_the_editor_it_belongs_to():
+    """The editor closed, or another account's opened, while the number is read. MUTATION: ask all the
+    same, or one button for every account; the name that is typed there - red."""
+    for step in ("gone", "user:8:bob"):
+        got = _sign_out(["press:signOutEverywhere", step, "go on"])
+        assert got["events"] == [] and [call for call, _ in got["calls"]] == ["GET users/7"], step
     source = (ROOT / "web/components/SettingsModal.tsx").read_bytes().decode("utf-8")
-    ask = source[source.index("const handleSignOutEverywhere"):]
-    ask = ask[:ask.index("method: 'POST'")]
-    assert ask.index("await pairedAppsOf(target)") < ask.index("confirm(")
-    assert "...(apps === 0 ? [] : [tModals('editUser.signOutKeepsApps')])" in ask
+    assert "<SignOutEverywhere key={editingUser.id} user={users.find(u => u.id === editingUser.id) ?? editingUser} />" in source
+
+
+def test_a_failed_sign_out_names_the_account():
+    for answer, said in (((500, {"detail": "no database"}), "alice labelSeparator signOutFailed labelSeparator no database"),
+                         (None, "alice labelSeparator signOutFailed")):
+        got = _sign_out(["press:signOutEverywhere", "go on"], answer=answer)
+        assert got["events"][-1] == ["told", said.replace(" labelSeparator ", "labelSeparator")]
+        assert got["seen"][-1]["text"] == "signOutEverywhere"
 
 
 def test_your_own_password_asks_when_the_list_cannot_be_read():
@@ -283,14 +366,18 @@ def test_every_language_has_every_sentence_and_names_the_veyllo_app():
         for key in ("paired", "pairedOwn", "disconnected"):
             assert "{count, plural," in own[key], (path.stem, key)
         # Where it says to go is what the page calls that place.
-        for name in (m["settings"]["title"], m["settings"]["tabs"]["connections"], m["common"]["next"],
-                     m["settings"]["veylloApp"]["allDevicesTitle"], "vaf devices list", "vaf devices remove ID"):
+        names = (m["settings"]["title"], m["settings"]["tabs"]["connections"], m["common"]["next"],
+                 m["settings"]["veylloApp"]["allDevicesTitle"], "vaf devices list", "vaf devices remove ID")
+        for name in names:
             assert name in own["failed"], (path.stem, name)
         assert m["account"]["devicesTitle"] in own["failedOwn"], path.stem
         for name in (m["settings"]["title"], m["settings"]["tabs"]["account"], m["account"]["devicesTitle"]):
-            assert name in own["failedSignedOut"], (path.stem, name)
+            assert name in own["failedSignedOut"] and name in own["unsureSignedOut"], (path.stem, name)
         assert "Veyllo App" not in m["backupCodes"]["replaceHint"]           # asked, not announced
-        assert "Veyllo App" in m["modals"]["editUser"]["signOutKeepsApps"]
+        editor = m["modals"]["editUser"]
+        for name in ("Veyllo App", *names[:4]):
+            assert name in editor["signOutKeepsApps"], (path.stem, name)
+        assert "{username}" in editor["confirmSignOutEverywhere"], path.stem
 
 
 def test_the_way_to_every_accounts_devices_is_two_times_next():

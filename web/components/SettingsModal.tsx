@@ -47,6 +47,7 @@ import SessionsSection from './settings/SessionsSection';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { codedText } from '@/lib/apiRefusal';
 import ResetAccountDialog, { type ResetAnswer } from '@/components/settings/ResetAccountDialog';
+import SignOutEverywhere from '@/components/settings/SignOutEverywhere';
 import { pairedAppsOf } from '@/components/settings/AppsChoice';
 import SandboxSection from './settings/SandboxSection';
 import RemoteAccessSection from './settings/RemoteAccessSection';
@@ -2261,8 +2262,6 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const [pwResetTemp, setPwResetTemp] = useState<string | null>(null);
     const [twoFaResetDone, setTwoFaResetDone] = useState(false);
     const [resetting, setResetting] = useState<{ user: any; what: 'password' | 'twofa' } | null>(null);
-    // How many sessions "Sign out everywhere" ended for the user on screen (null: not done).
-    const [signedOutCount, setSignedOutCount] = useState<number | null>(null);
     // ONE way to open the user editor. Two entry points (table row, detail modal) each carried
     // their own reset list and the detail modal's was empty, so a preset picked for the PREVIOUS
     // user stayed selected and the effect below rewrote the newly opened user's tools to that
@@ -2274,7 +2273,6 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         setEditAccessPreset('custom');
         setPwResetTemp(null);
         setTwoFaResetDone(false);
-        setSignedOutCount(null);
     }, []);
     useAccessPreset(editAccessPreset, pickerTools, workflows,
         (resolved) => setEditingUser((prev: any) => prev ? { ...prev, tools: resolved.tools, workflows: resolved.workflows } : prev),
@@ -2978,33 +2976,6 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         else setTwoFaResetDone(true);
         if (what === 'password') setEditingUser((u: any) => (u && u.id === id ? { ...u, must_change_password: true } : u));
         loadUsers();
-    };
-
-    // Admin-only: every session of the account ends (devices, this computer, tokens for programs)
-    // and its open chats disconnect (POST /api/users/<id>/sign-out).
-    const askingSignOut = useRef(false);
-    const handleSignOutEverywhere = async () => {
-        if (!editingUser || askingSignOut.current) return;
-        const target = editingUser.id;
-        askingSignOut.current = true;
-        try {
-            // A paired Veyllo App signs in with its own key and stays: whoever signs a lost device out
-            // has to know that.
-            const apps = await pairedAppsOf(target);
-            if (!confirm([tModals('editUser.confirmSignOutEverywhere'),
-                ...(apps === 0 ? [] : [tModals('editUser.signOutKeepsApps')])].join('\n\n'))) return;
-            const res = await fetch(`/api/users/${target}/sign-out`, { method: 'POST', credentials: 'include' });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok) {
-                setSignedOutCount(Number(data.ended) || 0);
-            } else {
-                alert(`${tModals('editUser.signOutFailed')}${tCommon('labelSeparator')}${data.detail || ''}`);
-            }
-        } catch {
-            alert(tModals('editUser.signOutFailed'));
-        } finally {
-            askingSignOut.current = false;
-        }
     };
 
     const accountsChanged = () => {
@@ -8606,11 +8577,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             </div>
                                             <span className="text-sm font-medium text-gray-700">{tModals('editUser.sessions')}</span>
                                         </div>
-                                        {signedOutCount !== null ? (
-                                            <span className="text-xs text-green-600">{tModals('editUser.signedOutEverywhere', { count: signedOutCount })}</span>
-                                        ) : (
-                                            <button onClick={handleSignOutEverywhere} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tModals('editUser.signOutEverywhere')}</button>
-                                        )}
+                                        <SignOutEverywhere key={editingUser.id} user={users.find(u => u.id === editingUser.id) ?? editingUser} />
                                     </div>
 
                                     <div className="flex items-center justify-between p-3 border border-gray-200 rounded-lg hover:border-gray-300 transition-colors">

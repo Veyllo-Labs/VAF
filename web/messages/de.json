@@ -3222,8 +3222,8 @@
       "selfRoleLocked": "dein eigenes Konto",
       "sessions": "Sitzungen",
       "signOutEverywhere": "Überall abmelden",
-      "signOutKeepsApps": "Gekoppelte Veyllo Apps bleiben verbunden.",
-      "confirmSignOutEverywhere": "Diesen Nutzer auf allen Geräten abmelden und seine Tokens für Programme widerrufen? Offene Chats werden getrennt.",
+      "signOutKeepsApps": "Gekoppelte Veyllo Apps bleiben verbunden. Entfernen kannst du sie unter Einstellungen, Verbindungen, Veyllo App: zweimal „Weiter“, dann „Geräte aller Konten“.",
+      "confirmSignOutEverywhere": "{username} auf allen Geräten abmelden und die Tokens dieses Kontos für Programme widerrufen? Offene Chats werden getrennt.",
       "signedOutEverywhere": "{count, plural, =0 {Nichts war angemeldet} one {# Sitzung beendet} other {# Sitzungen beendet}}",
       "signOutFailed": "Abmelden fehlgeschlagen"
     },
@@ -4498,6 +4498,7 @@
     "disconnected": "{count, plural, =0 {Es war keine Veyllo App mehr gekoppelt.} one {# Veyllo App wurde getrennt.} other {# Veyllo Apps wurden getrennt.}}",
     "failed": "Die Veyllo Apps dieses Kontos sind noch verbunden. Entferne sie unter Einstellungen, Verbindungen, Veyllo App: Klicke zweimal auf „Weiter“, dort stehen sie unter „Geräte aller Konten“. Im Terminal auf diesem Rechner zeigt vaf devices list die Geräte, und vaf devices remove ID entfernt eines.",
     "failedSignedOut": "Deine Veyllo Apps sind noch verbunden. Entferne sie nach der nächsten Anmeldung unter Einstellungen, Konto, „Angemeldete Geräte“.",
+    "unsureSignedOut": "VAF konnte nicht feststellen, ob noch eine Veyllo App verbunden ist. Sieh nach der nächsten Anmeldung unter Einstellungen, Konto, „Angemeldete Geräte“ nach.",
     "failedOwn": "Deine Veyllo Apps sind noch verbunden. Entferne sie weiter unten unter Angemeldete Geräte."
   }
 }

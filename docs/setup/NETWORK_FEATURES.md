@@ -390,7 +390,7 @@ Rejections from the layers above are recorded in an always-on security event log
   `POST /api/auth/second-factor/replace` disconnects them unless `disconnect_apps` is `false`. That one
   ends the caller's session too, so say a failure before you show the sign-in. The answer's
   `apps_disconnected` is how many were; `null` means that it did not work: the change stands and the
-  apps are still connected. Every removed app is a `channel_unpaired` in the security log. The terminal
+  apps that were paired are still connected. Every removed app is a `channel_unpaired` in the security log. The terminal
   takes `--disconnect-apps` or `--keep-apps` in place of the question, and keeps them, saying so, when
   nobody can answer. `--disconnect-apps` also ends a pairing that is open when no app is paired yet. A new
   authenticator app is set up in the web interface or over the route, not in the terminal: there

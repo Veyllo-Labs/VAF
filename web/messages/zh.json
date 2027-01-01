@@ -3222,8 +3222,8 @@
       "selfRoleLocked": "你自己的账户",
       "sessions": "会话",
       "signOutEverywhere": "在所有设备上退出登录",
-      "signOutKeepsApps": "已配对的 Veyllo App 会保持连接。",
-      "confirmSignOutEverywhere": "让这个用户在所有设备上退出登录，并撤销其程序令牌？打开的聊天会断开。",
+      "signOutKeepsApps": "已配对的 Veyllo App 会保持连接。如需移除，请在“设置”、“连接”、“Veyllo App”中点两次“下一步”，然后查看“所有账号的设备”。",
+      "confirmSignOutEverywhere": "让 {username} 在所有设备上退出登录，并撤销此账号的程序令牌？打开的聊天会断开。",
       "signedOutEverywhere": "{count, plural, =0 {没有已登录的会话} other {已结束 # 个会话}}",
       "signOutFailed": "退出登录失败"
     },
@@ -4498,6 +4498,7 @@
     "disconnected": "{count, plural, =0 {已没有配对的 Veyllo App。} other {已断开 # 个 Veyllo App。}}",
     "failed": "此账户的 Veyllo App 仍然连接着。请在“设置”、“连接”、“Veyllo App”中点两次“下一步”，然后在“所有账号的设备”中移除。也可以在这台电脑的终端中用 vaf devices list 查看设备，用 vaf devices remove ID 移除。",
     "failedSignedOut": "你的 Veyllo App 仍然连接着。请重新登录后在“设置”、“账户”、“已登录的设备”中移除。",
+    "unsureSignedOut": "无法确定是否仍有 Veyllo App 处于连接状态。请重新登录后在“设置”、“账户”、“已登录的设备”中查看。",
     "failedOwn": "你的 Veyllo App 仍然连接着。请在下方“已登录的设备”中移除。"
   }
 }

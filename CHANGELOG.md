@@ -95,8 +95,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Restart a running VAF and reload open tabs.
 - For interfaces built on VAF: `GET /api/users` has the field `paired_apps`, and the two resets, the
   sign-out everywhere, `POST /api/auth/change-password` and `POST /api/auth/second-factor/replace` take
-  `disconnect_apps` and answer `apps_disconnected`. Without the field everything stays as before: only
-  the last one disconnects the apps (wire contract `c436fed28c84`).
+  `disconnect_apps` and answer `apps_disconnected`. Without the field the routes behave as before: only
+  `POST /api/auth/second-factor/replace` disconnects the apps (wire contract `c436fed28c84`).
+- The question before "Sign out everywhere" in the user editor names the account. When a Veyllo App
+  cannot be paired because the device list was written by another version of VAF, VAF says so;
+  `POST /api/app-link/pairings/current/confirm` then answers `reason: list_format`.
 - The security log shows when an administrator changes which tools or workflows an account may use, or
   whether its agent runs tools without asking: who did it, for whom, and the names added and removed.
   Restart a running VAF.

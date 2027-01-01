@@ -3222,8 +3222,8 @@
       "selfRoleLocked": "kendi hesabın",
       "sessions": "Oturumlar",
       "signOutEverywhere": "Her yerde oturumu kapat",
-      "signOutKeepsApps": "Eşleştirilmiş Veyllo App bağlantıları açık kalır.",
-      "confirmSignOutEverywhere": "Bu kullanıcının tüm cihazlarda oturumu kapatılsın ve programlar için belirteçleri geri alınsın mı? Açık sohbetlerin bağlantısı kesilir.",
+      "signOutKeepsApps": "Eşleştirilmiş Veyllo App bağlantıları açık kalır. Kaldırmak için Ayarlar, Bağlantılar, Veyllo App altında iki kez \"Devam\"a bas ve \"Tüm hesapların cihazları\" listesini aç.",
+      "confirmSignOutEverywhere": "{username} hesabının tüm cihazlarda oturumu kapatılsın ve programlar için belirteçleri geri alınsın mı? Açık sohbetlerin bağlantısı kesilir.",
       "signedOutEverywhere": "{count, plural, =0 {Açık oturum yoktu} other {# oturum sonlandırıldı}}",
       "signOutFailed": "Oturum kapatılamadı"
     },
@@ -4498,6 +4498,7 @@
     "disconnected": "{count, plural, =0 {Artık eşleştirilmiş Veyllo App yoktu.} other {# Veyllo App bağlantısı kesildi.}}",
     "failed": "Bu hesabın Veyllo App bağlantıları hâlâ açık. Ayarlar, Bağlantılar, Veyllo App altında iki kez \"Devam\"a bas ve \"Tüm hesapların cihazları\" listesinden kaldır. Bu bilgisayardaki bir terminalde vaf devices list cihazları gösterir, vaf devices remove ID birini kaldırır.",
     "failedSignedOut": "Veyllo App bağlantıların hâlâ açık. Yeniden giriş yaptıktan sonra Ayarlar, Hesap, \"Oturum açık cihazlar\" altında kaldır.",
+    "unsureSignedOut": "Hâlâ bağlı bir Veyllo App olup olmadığı belirlenemedi. Yeniden giriş yaptıktan sonra Ayarlar, Hesap, \"Oturum açık cihazlar\" altında kontrol et.",
     "failedOwn": "Veyllo App bağlantıların hâlâ açık. Aşağıda Oturum açık cihazlar altında kaldır."
   }
 }

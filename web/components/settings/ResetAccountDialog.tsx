@@ -8,7 +8,7 @@ import { useTranslations } from 'next-intl';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { codedText } from '@/lib/apiRefusal';
-import { DialogShell, PLAIN_BUTTON } from '@/components/settings/AccountLeftovers';
+import { DialogShell, PLAIN_BUTTON, Working } from '@/components/settings/AccountLeftovers';
 import { AppsChoice, MAIN_BUTTON, pairedAppsOf, useAppsResult, type AppsAnswer } from '@/components/settings/AppsChoice';
 
 /** What the reset answered: the temporary password of a password reset, and how many apps it
@@ -96,6 +96,7 @@ export default function ResetAccountDialog({ user, what, onClose, onDone }: {
     return (
         <DialogShell dialogRef={dialogRef} title={title} describedBy={`${text} ${text}-apps`}>
             <p id={text} className="text-sm text-gray-600">{t(what === 'password' ? 'confirmResetPassword' : 'confirmResetTwoFa')}</p>
+            {paired === undefined && <Working text={tCommon('loading')} />}
             {paired !== 0 && paired !== undefined && (
                 <AppsChoice id={`${text}-apps`} count={paired} value={apps} onChange={setApps} disabled={busy} />
             )}

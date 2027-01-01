@@ -372,6 +372,30 @@ def test_a_clean_up_later_says_nothing_about_a_turn_now(place):
     assert place.manager.deleted_after(CHAT, asked) is False
 
 
+def test_a_copy_deleted_from_the_archive_says_nothing_about_the_list(place):
+    """Neither in this process nor in another one. MUTATIONS: note the time of that deletion;
+    do not look for the entry's mark."""
+    place.chat()
+    place.manager.archive(CHAT)
+    asked = time.time()
+    place.manager.delete_archived(CHAT, ALICE)
+    assert place.manager.deleted_after(CHAT, asked) is False
+    assert deleted_chats.recoverable_until(CHAT), "and it can come back"
+    deleted_chats._deleted_here.clear()
+    assert place.manager.deleted_after(CHAT, asked) is False
+
+
+def test_an_entry_with_a_time_ahead_still_says_that_the_chat_was_deleted(place):
+    """After a clock that was ahead every new entry gets that time (`_now_name`). In another process
+    the folder's own time says when it was. MUTATION: compare with the entry's time alone."""
+    place.chat()
+    deleted_chats._write_clock(place.manager, time.time() + 3600, None)
+    asked = time.time() - 5
+    place.manager.delete(CHAT)
+    deleted_chats._deleted_here.clear()
+    assert place.manager.deleted_after(CHAT, asked) is True
+
+
 def test_a_removal_waits_for_a_save_that_runs(place):
     """MUTATION: drop `_not_while_saving` in `delete`."""
     place.chat()
@@ -588,8 +612,10 @@ def test_settings_that_cannot_be_read_remove_nothing(place):
     assert place.clean_up() == 0 and len(place.folders()) == 1
 
 
-@pytest.mark.parametrize("value,days", [(0, 0), (1, 1), ("7", 7), (30.0, 30), (365, 365), (99999, 365)])
+@pytest.mark.parametrize("value,days", [(0, 0), (1, 1), ("7", 7), (30.0, 30), (365, 365), (99999, 365),
+                                        ("00000000030", 30), ("0000000000000", 0), ("9" * 40, 365)])
 def test_a_readable_setting(place, value, days):
+    """MUTATION: cut a long text before its leading zeros are gone."""
     place.days(value)
     assert deleted_chats.keep_days() == days
 
@@ -617,6 +643,8 @@ def test_a_chat_that_cannot_be_read_is_kept(place, caplog):
     assert "cannot be read" in caplog.text and place.attachments() == ["a.pdf"]
     [row] = place.rows()
     assert row["readable"] is False and row["name"] == CHAT
+    assert row["until"] is None, "nobody can say when it goes"
+    assert [deleted_chats.count_over(place.manager, d) for d in (10, 0)] == [0, 1]
     with pytest.raises(deleted_chats.DeletedChatError):
         place.manager.restore_deleted(row["entry"], ALICE)
     assert place.manager.delete_deleted(row["entry"], ALICE) == 1 and place.folders() == []
@@ -702,6 +730,357 @@ def test_off_empties_what_cannot_be_read_as_well(place):
     place.days(0)
     assert place.rows() == [] and place.manager.restore_deleted(place.folders()[0].name, ALICE) is None
     assert place.clean_up() == 1 and place.folders() == []
+
+
+def test_a_shorter_time_nobody_saved_waits(place, caplog):
+    """Settings that broke are written anew with 30 days, and the clean-up goes on with the 365 an
+    administrator saved. MUTATIONS: go by the settings alone; do not keep the saved days."""
+    place.chat()
+    place.manager.delete(CHAT)
+    place.age(100)
+    place.ran_lately()
+    place.days(365)
+    assert place.clean_up() == 0
+    place.days(30)
+    with caplog.at_level("WARNING", logger="vaf.core.deleted_chats"):
+        assert place.clean_up() == 0
+    assert "no administrator saved" in caplog.text and len(place.folders()) == 1
+    deleted_chats._purge_quietly(30)                # what a save in the settings starts
+    assert place.folders() == []
+
+
+def test_chats_that_name_nobody_go_by_their_number(place):
+    """For an administrator: a number, and one step that removes those alone. MUTATIONS: leave out
+    the question whether it can be read; take every unreadable entry, also one in its person's list."""
+    place.chat()
+    place.manager.delete(CHAT)
+    for sid in ("red654321", "yellow012345"):
+        place.chat(sid)
+        whole = place.file(sid).read_bytes()
+        place.file(sid).write_text("{broken", encoding="utf-8")
+        place.manager.delete(sid)
+        assert deleted_chats.recoverable_until(sid) is None and deleted_chats.kept_unreadable(sid)
+    next(place.folders()[0].glob("*.json")).write_text("{broken", encoding="utf-8")   # CHAT's own
+    [back] = [p for p in place.folders() if (p / "yellow012345.json").exists()]
+    (back / "yellow012345.json").write_bytes(whole)     # can be read again: it has an owner
+    assert len(deleted_chats.unreadable(place.manager)) == 1
+    assert deleted_chats.delete_unreadable(place.manager) == 1
+    assert deleted_chats.unreadable(place.manager) == [] and len(place.folders()) == 2
+    assert place.attachments("red654321") == ["a.pdf"], "nobody knows whose it was"
+
+
+# ── one at a time, and what the disk refuses ──────────────────────────────────
+
+def test_who_cannot_have_a_lock_changes_nothing(place, monkeypatch):
+    """A save or a clean-up that takes too long is not overtaken: the chat is where it was, and the
+    next try works. MUTATIONS: go on without the chat's lock; go on without the trash's."""
+    from vaf.core.session import ChatNotRemoved
+    place.chat()
+    ways = (lambda: place.manager.delete(CHAT), lambda: place.manager.delete(CHAT, for_good=True),
+            lambda: place.manager.archive(CHAT))
+    lock = session_module._append_lock(CHAT)
+    with lock:
+        for way in ways[:1]:
+            with pytest.raises(ChatNotRemoved):
+                way()
+    real = deleted_chats._lock
+    import contextlib
+
+    @contextlib.contextmanager
+    def busy(*_a, **_k):
+        yield False
+    monkeypatch.setattr(deleted_chats, "_lock", busy)
+    for way in ways:
+        with pytest.raises(ChatNotRemoved):
+            way()
+    assert place.file().exists() and place.folders() == [] and place.attachments() == ["a.pdf"]
+    assert place.manager.list_archived(ALICE) == []
+    monkeypatch.setattr(deleted_chats, "_lock", real)
+    place.manager.archive(CHAT)
+    place.chat("red654321")
+    place.manager.delete("red654321")
+    monkeypatch.setattr(deleted_chats, "_lock", busy)
+    with pytest.raises(ChatNotRemoved):
+        place.manager.delete_archived(CHAT, ALICE)
+    with pytest.raises(deleted_chats.DeletedChatError):
+        place.manager.delete_deleted(None, ALICE)
+    with pytest.raises(deleted_chats.DeletedChatError):
+        place.manager.restore_archived(CHAT, ALICE)
+    assert place.clean_up() == 0
+    assert len(place.rows()) == 1 and len(place.manager.list_archived(ALICE)) == 1
+    lock.acquire(timeout=5) and lock.release()      # free again after every refusal
+
+
+def test_a_chat_the_disk_refuses_to_move_is_where_it_was(place, monkeypatch):
+    """Both files of it, when the second one fails. MUTATION: leave the first one in the trash."""
+    from vaf.core.session import ChatNotRemoved
+    place.chat()
+    legacy = place.file().with_name(f"{CHAT}.json.gz")
+    legacy.write_bytes(b"older")
+    real = Path.replace
+
+    def refuse(self, target):
+        if self == place.file():
+            raise PermissionError(13, "refused", str(self))
+        return real(self, target)
+    monkeypatch.setattr(Path, "replace", refuse)
+    with pytest.raises(ChatNotRemoved) as e:
+        place.manager.delete(CHAT)
+    assert str(place.root) not in str(e.value)
+    assert place.file().exists() and legacy.read_bytes() == b"older" and place.rows() == []
+    assert place.manager.deleted_after(CHAT, time.time() - 5) is False
+
+
+@pytest.mark.parametrize("step", ["list", "count", "clean-up", "all", "files"])
+def test_one_the_disk_refuses_stops_no_other(place, monkeypatch, caplog, step):
+    """It stays, is named in the log, and goes when the disk lets it. MUTATION: drop the `except`
+    in `_with_chats`, `files`, `purge` or `_delete`."""
+    for sid in ("red654321", CHAT, "yellow012345"):
+        place.chat(sid)
+        place.manager.delete(sid)
+    bad = next(p for p in place.folders() if (p / f"{CHAT}.json").exists())
+    for folder in place.folders():
+        place.age(31, folder.name)
+    bad = next(p for p in place.folders() if (p / f"{CHAT}.json").exists())
+    place.ran_lately()
+    real, refused = os.listdir, [True]
+    names = os.replace
+
+    def listdir(path="."):
+        if refused[0] and Path(path) == bad:
+            raise PermissionError(13, "refused", str(path))
+        return real(path)
+
+    def replace(src, target, **kw):
+        if refused[0] and Path(src) == bad:
+            raise PermissionError(13, "refused", str(src))
+        return names(src, target, **kw)
+    # Reading the folder is refused, or only its new name.
+    monkeypatch.setattr(os, "replace" if step in ("all",) else "listdir",
+                        replace if step in ("all",) else listdir)
+    with caplog.at_level("WARNING", logger="vaf.core.deleted_chats"):
+        if step == "list":
+            place.days(365)
+            assert {r["id"] for r in place.rows()} == {"red654321", "yellow012345"}
+        elif step == "count":
+            assert deleted_chats.count_over(place.manager, 30) == 2
+        elif step == "files":
+            assert len(list(deleted_chats.files(place.manager))) == 2
+        elif step == "all":
+            assert place.manager.delete_deleted(None, ALICE) == 2
+        else:
+            assert place.clean_up() == 2
+    assert "disk refuses" in caplog.text and bad.exists()
+    if step in ("all", "clean-up"):
+        assert place.folders() == [bad]
+        refused[0] = False
+        assert place.clean_up() == 1 and place.folders() == []
+
+
+@pytest.mark.parametrize("step", ["_clear_memory", "_clear_attachments", "copies"])
+def test_a_step_that_failed_is_tried_again(place, monkeypatch, caplog, step):
+    """The chat is what says what is still to go, so it waits. MUTATION: remove the entry although
+    a step failed."""
+    place.chat()
+    memory = _memory(place)
+    place.manager.delete(CHAT)
+    place.ran_lately()
+
+    def refuse(*_a, **_k):
+        raise PermissionError(13, "refused")
+    with monkeypatch.context() as m, caplog.at_level("WARNING", logger="vaf.core.deleted_chats"):
+        if step == "copies":
+            m.setattr("vaf.core.context.archived_histories", refuse)
+        else:
+            m.setattr(deleted_chats, step, refuse)
+        assert place.manager.delete_deleted(None, ALICE) == 1
+    assert "tried again" in caplog.text and place.rows() == []
+    assert len(place.folders()) == 1 and place.folders()[0].name.endswith(".gone")
+    place.clean_up()
+    assert place.folders() == [] and place.attachments() is None and not memory.exists()
+
+
+_MOVERS = """
+import random, sys, time
+from pathlib import Path
+from vaf.core import deleted_chats
+from vaf.core.session import ChatNotRemoved, SessionManager
+import vaf.core.session as s
+store, owner, seed, until = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+s.default_sessions_dir = lambda: store
+manager, rng, did = SessionManager(), random.Random(seed), 0
+assert manager.storage_dir == store
+while time.time() < until:
+    try:
+        step = rng.randrange(4)
+        live = [p.stem for p in store.glob("*.json")]
+        if step == 0 and live:
+            did += manager.archive(rng.choice(live), user_scope_id=owner)
+        elif step == 1:
+            rows = manager.list_archived(owner)
+            did += bool(rows and manager.restore_archived(rng.choice(rows)["id"], owner))
+        elif step == 2 and live:
+            did += manager.delete(rng.choice(live))
+        else:
+            rows = manager.list_deleted(owner)
+            did += bool(rows and manager.restore_deleted(rng.choice(rows)["entry"], owner))
+    except (ChatNotRemoved, deleted_chats.DeletedChatError, FileNotFoundError):
+        pass
+print(did)
+"""
+
+
+def stress_moves(root, chats, processes, seconds, seed):
+    """Several processes archive, delete and bring back the same chats, half of them archived at the
+    start; (texts there before, texts there after, moves)."""
+    import subprocess
+    import sys
+    store = root / "stress" / "sessions"
+    for i in range(chats):
+        folder = (store, store / "archive" / ALICE)[i % 2]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"green{100000 + i}.json").write_text(json.dumps({
+            "id": f"green{100000 + i}", "name": "n", "metadata": {"user_scope_id": ALICE},
+            "messages": [{"role": "user", "content": f"<{i}>", "metadata": {}}]}), encoding="utf-8")
+
+    def texts():
+        return {m["content"] for p in store.rglob("*.json") if not p.name.startswith(".")
+                for m in json.loads(p.read_text(encoding="utf-8"))["messages"]}
+    before = texts()
+    script = root / "stress" / "move.py"
+    script.write_text(_MOVERS, encoding="utf-8")
+    # None of them comes near the real store: a home of their own, on every system.
+    home = str(root / "stress")
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "HOME": home, "USERPROFILE": home, "APPDATA": home,
+           "LOCALAPPDATA": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home, "XDG_CACHE_HOME": home,
+           "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"}
+    until = time.time() + seconds
+    running = [subprocess.Popen([sys.executable, str(script), str(store), ALICE, str(seed + n), str(until)],
+                                env=env, cwd=root / "stress", stdout=subprocess.PIPE, text=True)
+               for n in range(processes)]
+    moves = [int(p.communicate(timeout=seconds + 120)[0] or 0) for p in running]
+    return before, texts(), moves
+
+
+def test_moves_in_several_processes_lose_no_chat(tmp_path):
+    """Four seconds here, a longer run outside the suite. What one process brings back is not the
+    file another one archived in the meantime. MUTATION: unlink the archived file whatever it is now,
+    and take no lock in `archive`: red in every few runs, and the next test in every one."""
+    before, after, moves = stress_moves(tmp_path, 4, 3, 4, 809)
+    assert len(before) == 4
+    assert before <= after and all(moves), (before - after, moves)
+
+
+def test_an_archived_chat_is_not_taken_for_another(place, monkeypatch):
+    """A chat of the same id is archived while the first comes back under a new id: the second one
+    stays. MUTATIONS: unlink by name alone; unlink when it came back under its own id."""
+    first = place.chat(text="the first", attach=False)
+    place.manager.archive(CHAT)
+    archived = place.manager.archive_dir(ALICE) / f"{CHAT}.json"
+    place.chat(text="has the id", attach=False)
+    real = deleted_chats._under_a_new_id
+
+    def and_then(*args):
+        new = real(*args)
+        other = {**first.to_dict(), "messages": [{"role": "user", "content": "the second"}]}
+        part = archived.with_suffix(".part")
+        part.write_text(json.dumps(other), encoding="utf-8")
+        part.replace(archived)
+        return new
+    monkeypatch.setattr(deleted_chats, "_under_a_new_id", and_then)
+    new = place.manager.restore_archived(CHAT, ALICE)
+    assert new != CHAT and place.manager.load(
+        new, restore_state=False, repoint=False).messages[0].content == "the first"
+    assert "the second" in archived.read_text(encoding="utf-8")
+
+
+def test_a_path_in_a_record_leads_nowhere(place):
+    """Only one plain folder name counts. MUTATION: take `earlier_folders` as it is written."""
+    place.chat("red654321")
+    other = place.attachments("red654321")
+    outside = place.root / "docs" / "VAF_Projects" / account_key(ALICE, claim=False) / "red654321"
+    bad = ["../" + outside.parent.name + "/red654321", str(outside), "red654321/../red654321", "..", "", 7,
+           None, ["red654321"]]
+    place.chat(earlier_folders=bad)
+    place.manager.delete("red654321")       # not in the list any more: nothing else holds the folder
+    place.manager.delete(CHAT, for_good=True)
+    assert place.attachments("red654321") == other == ["a.pdf"]
+    assert deleted_chats._earlier_folders({"earlier_folders": [*bad, "an-earlier-chat"]}) == ["an-earlier-chat"]
+
+
+def test_copies_from_before_it_was_shortened_go_too(place, monkeypatch):
+    """This chat's and this person's. MUTATIONS: leave them; go by the chat's id alone."""
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: place.root / "vaf"))
+    folder = place.root / "vaf" / "context_archive"
+    folder.mkdir(parents=True)
+    for name, chat, owner in (("mine", CHAT, ALICE), ("unnamed", CHAT, None), ("other", "red654321", ALICE),
+                              ("theirs", CHAT, BOB)):
+        (folder / f"{name}.json").write_text(json.dumps({"chat": chat, "user_scope_id": owner}), encoding="utf-8")
+    (folder / "torn.json").write_text("{torn", encoding="utf-8")
+    place.chat()
+    place.manager.delete(CHAT)
+    assert len(list(folder.iterdir())) == 5, "as long as it can come back"
+    place.manager.delete_deleted(None, ALICE)
+    assert sorted(p.stem for p in folder.iterdir()) == ["other", "theirs", "torn"]
+
+
+def test_what_a_new_chat_of_the_id_has_stays(place):
+    """The old copy of a chat whose id is in use again goes alone. MUTATION: drop `others.has` in
+    front of the working memory and the index."""
+    place.chat()
+    place.manager.delete(CHAT)
+    place.chat()
+    memory = _memory(place)
+    place.age(31)
+    place.ran_lately()
+    assert place.clean_up() == 1 and place.folders() == []
+    assert memory.exists() and place.cleared == [] and place.attachments() == ["a.pdf"]
+
+
+def test_what_is_being_removed_cannot_come_back(place, monkeypatch):
+    """Its name with the ending is no entry to anybody. MUTATION: drop the ending's question in
+    `_own`."""
+    place.chat()
+    place.manager.delete(CHAT)
+    with monkeypatch.context() as m:
+        m.setattr(deleted_chats, "finish", lambda *_a: None)
+        place.manager.delete_deleted(None, ALICE)
+    [gone] = place.folders()
+    assert gone.name.endswith(".gone")
+    assert place.manager.restore_deleted(gone.name, ALICE) is None
+    assert place.manager.delete_deleted(gone.name, ALICE) == 0 and gone.exists()
+
+
+def test_the_sweep_of_empty_chats_leaves_one_that_was_just_asked(place, monkeypatch):
+    """MUTATION: judge the record alone in `cleanup_empty`."""
+    from types import SimpleNamespace
+    chat = place.manager.new(name="Empty", user_scope_id=ALICE)
+    chat.id = CHAT
+    place.manager.save(chat)
+    asked = [SimpleNamespace(input_text="Hello", metadata={}, turn_id="t1", created_at=time.time())]
+    monkeypatch.setattr(session_module, "turns_under_way", lambda sid: asked if sid == CHAT else [])
+    place.manager.cleanup_empty()
+    assert place.file().exists()
+    asked.clear()
+    place.manager.cleanup_empty()
+    assert not place.file().exists()
+
+
+def test_a_link_in_place_of_an_accounts_folder_is_not_followed(place):
+    """MUTATION: drop the first question in `_entries`."""
+    place.chat()
+    place.manager.delete(CHAT)
+    folder = place.folders()[0].parent
+    elsewhere = place.root / "elsewhere"
+    folder.rename(elsewhere)
+    try:
+        folder.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    place.ran_lately()
+    place.days(0)
+    assert place.clean_up() == 0 and place.manager.delete_deleted(None, ALICE) == 0
+    assert len(list(elsewhere.glob("*/*.json"))) == 1
 
 
 # ── a stop in the middle ──────────────────────────────────────────────────────
@@ -956,8 +1335,71 @@ def test_session_commands(place):
     place.chat(scope=None)
     vaf("delete", CHAT, "--force")
     assert vaf("purge")[0] == 2 and vaf("purge", "x", "--all")[0] == 2
+    assert vaf("purge", "--all", "--unreadable")[0] == 2
     assert vaf("purge", "--all", "--force")[0] == 0
     assert place.rows(None) == [] and len(place.rows(BOB)) == 1
     assert "No deleted sessions" in vaf("deleted")[1]
     place.days(0)
     assert "not kept" in vaf("deleted")[1]
+
+
+def test_every_terminal_cleans_up_and_survives_it(place, monkeypatch, caplog):
+    """Without the service nothing else removes what is over, and a store that fails keeps no
+    terminal from starting. MUTATIONS: drop the call in one of them; drop the `except`."""
+    def calls(path, inside):
+        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+        return [n for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == inside
+                for n in ast.walk(f) if isinstance(n, ast.Attribute) and n.attr == "purge_at_start"]
+    assert calls("vaf/cli/cmd/run.py", "_run_modern") and calls("vaf/cli/tui_app/agent_bridge.py", "boot_bridge")
+    raised = []
+    monkeypatch.setattr(threading, "excepthook", raised.append)
+
+    def fails(*_a):
+        raise ConnectionError("no database")
+    monkeypatch.setattr(deleted_chats, "purge", fails)
+    with caplog.at_level("WARNING", logger="vaf.core.deleted_chats"):
+        before = set(threading.enumerate())
+        deleted_chats.purge_at_start()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(20)
+    assert raised == [] and "not cleaned up" in caplog.text
+
+
+def test_the_terminal_asks_and_answers_what_is_true(place, monkeypatch):
+    """The question goes by the setting, the list shows the days on a narrow terminal, and what
+    could not be done is an error. MUTATIONS: one question for every setting; a table; drop the
+    `except` in `delete`."""
+    from typer.testing import CliRunner
+    from vaf.core.session import ChatNotRemoved
+    run = CliRunner()
+
+    def vaf(*args, answer="n\n"):
+        result = run.invoke(session_module.session_app, list(args), input=answer, env={"COLUMNS": "80"})
+        return result.exit_code, result.output
+    place.chat(scope=None)
+    place.days(7)
+    assert "brings it back for 7 days" in vaf("delete", CHAT)[1]
+    assert "cannot be brought back" in vaf("delete", CHAT, "--for-good")[1]
+    place.days(0)
+    assert "cannot be brought back" in vaf("delete", CHAT)[1] and place.file().exists()
+    place.days(7)
+    said = vaf("delete", CHAT, "--force")[1]
+    assert "vaf session restore" in said
+    [row] = place.rows(None)
+    said = vaf("deleted")[1]
+    for day in (row["deleted_at"], row["until"]):
+        assert session_module._local_day(day) in said
+    assert row["entry"] in said and f"About {CHAT}" in said
+
+    place.chat("red654321", scope=None)
+    place.file("red654321").write_text("{broken", encoding="utf-8")
+    assert "cannot be read" in vaf("delete", "red654321", "--force")[1]
+    assert "1 that cannot be read" in vaf("purge", "--unreadable")[1]
+    assert vaf("purge", "--unreadable", "--force")[0] == 0
+    assert "none that cannot be read" in vaf("purge", "--unreadable")[1] and len(place.rows(None)) == 1
+
+    def busy(*_a, **_k):
+        raise ChatNotRemoved("Try again in a moment.")
+    monkeypatch.setattr(SessionManager, "delete", busy)
+    code, said = vaf("delete", CHAT, "--force")
+    assert code == 1 and "Try again" in said and "not found" not in said

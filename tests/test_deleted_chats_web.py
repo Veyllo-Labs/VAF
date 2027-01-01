@@ -99,7 +99,111 @@ def test_a_deletion_stops_what_runs_in_the_chat(monkeypatch):
     assert sid == CHAT and there is False and "MainThread" != thread
 
 
+@pytest.fixture
+def queue(monkeypatch):
+    from vaf.core.task_queue import TaskQueue
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    return TaskQueue()
+
+
+def _ask(queue, scope, text="Tell me about the sea"):
+    return queue.add(CHAT, text, source="web", metadata={
+        "user_scope_id": scope, "username": "somebody", "role": "user", "enqueue_session_id": CHAT,
+        "task_class": "interactive"})
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["an empty record", "no record yet"])
+def test_a_chat_with_a_waiting_message_is_not_empty(monkeypatch, queue, stored):
+    """The server asks, and the message goes with the chat. MUTATIONS: judge the record alone; let
+    nobody but an administrator delete a chat without a file."""
+    manager = SessionManager()
+    if stored:
+        chat = manager.new(name="Empty", user_scope_id=ALICE)
+        chat.id = CHAT
+        manager.save(chat)
+    _ask(queue, ALICE)
+    asked, gone = drafts._ws(monkeypatch, ALICE, [{}, {"confirmed": True}])
+    assert (asked["deleted"], asked["needsConfirm"]) == (False, True)
+    assert gone["deleted"] is True and gone["recoverable_until"]
+    [row] = manager.list_deleted(ALICE)
+    assert row["message_count"] == 1
+
+
+def test_another_accounts_first_message_is_no_way_in(monkeypatch, queue):
+    """The same answer as for any foreign chat. MUTATION: take any waiting turn as leave to delete."""
+    _ask(queue, BOB)
+    [refused] = drafts._ws(monkeypatch, ALICE, [{"confirmed": True}])
+    assert refused["type"] == "error" and SessionManager().list_deleted(BOB) == []
+
+
+@pytest.mark.parametrize("archive", [True, False])
+def test_a_chat_that_cannot_go_now_says_so(monkeypatch, archive):
+    """One answer, with a code an interface can read, and a copy that was asked for is not
+    replaced by a deletion. MUTATION: fall through from the refused archive to `delete`."""
+    from vaf.core.session import ChatNotRemoved
+    manager = _chat()
+
+    def busy(*_a, **_k):
+        raise ChatNotRemoved("Try again in a moment.")
+    monkeypatch.setattr(SessionManager, "archive" if archive else "delete", busy)
+    [said] = drafts._ws(monkeypatch, ALICE, [{"confirmed": True, "archive": archive}])
+    assert (said["type"], said["deleted"], said["needsConfirm"], said["code"]) == (
+        "session_delete_result", False, False, "busy")
+    assert "Try again" in said["error"] and said["recoverable_until"] is None
+    assert list(manager.storage_dir.glob(f"{CHAT}.json"))
+
+
+def test_a_deletion_ends_the_helpers_of_the_chat(monkeypatch):
+    """MUTATION: call `stop_session` with `include_subagents=False`."""
+    from types import SimpleNamespace
+    from vaf.core.platform import Platform
+    _chat()
+    stopped = []
+    helper = SimpleNamespace(task_id="t1")
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_ipc", lambda: SimpleNamespace(
+        get_active_tasks=lambda session_id=None: [helper] if session_id == CHAT else [],
+        fail_task=lambda task, reason: stopped.append(task)))
+    monkeypatch.setattr(Platform, "stop_webui_subagent_processes",
+                        staticmethod(lambda sid, *_a, **_k: stopped.append(sid) or 1))
+    drafts._ws(monkeypatch, ALICE, [{"confirmed": True}])
+    assert stopped == [CHAT, "t1"]
+
+
 # ── the routes ────────────────────────────────────────────────────────────────
+
+def test_a_route_that_cannot_act_now_says_so(monkeypatch):
+    """409, and nothing was changed. MUTATION: let the exception through."""
+    import contextlib
+    manager, client = _chat(), _client()
+    manager.archive(CHAT)
+    _chat("red654321")
+    manager.delete("red654321")
+    [row] = manager.list_deleted(ALICE)
+    monkeypatch.setattr(deleted_chats, "_lock", lambda *_a, **_k: contextlib.nullcontext(False))
+    for path in (f"/api/archive/chats/{CHAT}", f"/api/archive/deleted/{row['entry']}", "/api/archive/deleted"):
+        answer = client.delete(path)
+        assert answer.status_code == 409 and "Try again" in answer.json()["detail"], path
+    assert len(manager.list_archived(ALICE)) == len(manager.list_deleted(ALICE)) == 1
+
+
+def test_the_unreadable_ones_are_an_administrators_and_a_number():
+    """MUTATIONS: drop `require_admin` on one of the two; answer more than the number."""
+    manager = _chat()
+    (manager.storage_dir / f"{CHAT}.json").write_text("{broken", encoding="utf-8")
+    manager.delete(CHAT)
+    member, admin = _client(), _client(get_local_admin_scope_id(), "admin")
+    assert member.get("/api/archive/unreadable").status_code == 403
+    assert member.delete("/api/archive/unreadable").status_code == 403
+    assert _get(admin, "/api/archive/unreadable") == {"count": 1}
+    assert admin.delete("/api/archive/unreadable").json() == {"removed": 1}
+    assert _get(admin, "/api/archive/unreadable") == {"count": 0}
+
+
+def test_a_member_learns_the_days():
+    """The delete dialog of every account names them. MUTATION: leave the key out in
+    `Config.config_for_user`."""
+    assert Config.config_for_user({deleted_chats.SETTING: 0}, ALICE, "user")[deleted_chats.SETTING] == 0
+
 
 def test_the_routes_delete_and_bring_back():
     """MUTATIONS: answer without `recoverable_until`; ignore `for_good`; leave a field out."""

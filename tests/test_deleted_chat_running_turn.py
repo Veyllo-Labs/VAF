@@ -35,6 +35,63 @@ def test_a_running_turn_does_not_revive_a_deleted_chat(world, monkeypatch, tq, h
     assert len(manager.list_deleted(OWNER_SCOPE)) == (how == "delete")
 
 
+@pytest.mark.parametrize("in_the_list", [True, False], ids=["another chat in the list", "its first turn"])
+def test_a_copy_deleted_from_the_archive_stops_no_answer(world, monkeypatch, tq, in_the_list):  # noqa: F811
+    """The chat of that id which is being answered is another one, also before it has a file.
+    MUTATION: note that deletion like one from the list."""
+    manager = SessionManager()
+    live = manager.storage_dir / f"{OWNER_SESSION}.json"
+    was = live.read_bytes()
+    assert manager.archive(OWNER_SESSION)
+    if in_the_list:
+        live.write_bytes(was)
+    manager = _turn(world, monkeypatch, tq,
+                    lambda: manager.delete_archived(OWNER_SESSION, OWNER_SCOPE) or pytest.fail("not there"))
+    said = [m.content for m in manager.load(OWNER_SESSION, restore_state=False, repoint=False).messages]
+    assert "sea" in said[-1]
+    assert len(manager.list_deleted(OWNER_SCOPE)) == 1
+
+
+@pytest.mark.parametrize("how", ["delete", "archive"])
+@pytest.mark.parametrize("first", [True, False], ids=["its first turn", "a later turn"])
+def test_what_the_person_wrote_goes_with_the_chat(world, monkeypatch, tq, first, how):  # noqa: F811
+    """Running and waiting messages are in the chat that can be brought back, once each, and the chat
+    is not in the list again. MUTATION: drop `_keep_what_was_asked` in `delete` or in `archive`."""
+    manager = SessionManager()
+    if first:
+        manager.delete(OWNER_SESSION, for_good=True)
+
+    def gone():
+        _add(tq, "And about the wind")
+        assert getattr(manager, how)(OWNER_SESSION)
+    manager = _turn(world, monkeypatch, tq, gone)
+    assert OWNER_SESSION not in [r["id"] for r in manager.list(user_scope_id=OWNER_SCOPE)]
+    if how == "archive":
+        assert manager.restore_archived(OWNER_SESSION, OWNER_SCOPE) == OWNER_SESSION
+    else:
+        [row] = manager.list_deleted(OWNER_SCOPE)
+        assert manager.restore_deleted(row["entry"], OWNER_SCOPE) == OWNER_SESSION
+    words = [m.content for m in manager.load(OWNER_SESSION, restore_state=False, repoint=False).messages
+             if m.role == "user"]
+    assert words[-2:] == ["Tell me about the sea", "And about the wind"]
+    assert len(words) == (2 if first else 3)
+
+
+def test_the_next_message_of_the_id_knows_nothing_of_the_deleted_chat(world, monkeypatch, tq):  # noqa: F811
+    """The same engine answers both. MUTATION: drop `note_transcript_changed` in `note`."""
+    agent = world.make()
+
+    def gone():
+        assert SessionManager().delete(OWNER_SESSION)
+        _add(tq, "Good morning")
+    log = serve(agent, monkeypatch, LANES[0], [["The sea ", gone, "is wide."]])
+    _add(tq, "Tell me about the sea")
+    _run_loop(monkeypatch, agent, [], None, _Provider(), web=_Web(), queue=tq)
+    last = str(log.requests[-1])
+    assert "Good morning" in last
+    assert "about the sea" not in last and "OWNER7QHIST" not in last
+
+
 def test_a_message_after_the_deletion_starts_a_new_chat(world, monkeypatch, tq):  # noqa: F811
     """And the old one can still be brought back, under a new id."""
     manager = SessionManager()

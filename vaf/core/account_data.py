@@ -289,7 +289,7 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
         else:
             others.add(sid)
 
-    from vaf.core.deleted_chats import entry_folders
+    from vaf.core.deleted_chats import UNREADABLE, entry_folders
     deleted = entry_folders(base)
 
     def folders_of(place: Path) -> List[Path]:
@@ -310,6 +310,9 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
         for name, folder in deleted:
             for path in chats(folder) if name.casefold() in work.mine - work.foreign else ():
                 look(path, own_place=True, by_name=False)
+            # Deleted while nobody could read it: under nobody's name, like a live one.
+            for path in chats(folder) if name == UNREADABLE else ():
+                look(path, own_place=False, by_name=False)
     else:
         # Its chats were put with nobody's, or under the owner they name, whom nobody knows now.
         for name in _names(archive):
@@ -391,22 +394,13 @@ def _chats(work: _Work, rooms: Set[str]) -> None:
 def _context_archives(work: _Work, ids: Set[str], twice: Set[str]) -> None:
     """``twice`` are ids another account has a chat under as well. A copy that names
     the chat alone may be the other account's then and stays until that account's data goes."""
-    from vaf.core import data_files
-    from vaf.core.platform import Platform
-    folder = Platform.vaf_dir() / "context_archive"
+    from vaf.core.context import archived_histories
     unknown = both = 0
-    for name in _names(folder) if ids or twice or work.scope else []:
-        try:
-            copy = json.loads(data_files.read_bytes(folder / name).decode("utf-8"))
-            chat, owner = copy.get("chat"), copy.get("user_scope_id")
-        except FileNotFoundError:
-            continue
-        except Exception:                                                 # noqa: BLE001
-            chat = owner = None
+    for path, chat, owner in archived_histories() if ids or twice or work.scope else ():
         unknown += not chat and not owner
         both += chat in twice and not owner
         if work.is_mine(owner) or (not owner and chat in ids):
-            os.unlink(folder / name)
+            path.unlink(missing_ok=True)
     if both:
         work.stays("the copies of long chats", f"{both} of them can be another account's, which has "
                                                "a chat of the same id", shared=True)

@@ -500,14 +500,16 @@ class ThinkSplit:
 
 
 def deleted_note(session_id, until: Any) -> str:
-    """What is said of a deleted chat; `until` is `recoverable_until`, None when it cannot come back."""
+    """What is said of a deleted chat; `until` is `recoverable_until`, None when nobody can say
+    that it comes back."""
     from datetime import datetime
     said = f"session {str(session_id)[:12]} deleted"
     try:
         day = datetime.fromisoformat(until).astimezone().strftime("%Y-%m-%d") if until else ""
     except (TypeError, ValueError, OverflowError, OSError):
         day = ""
-    return f"{said}; `vaf session deleted` brings it back until {day}" if day else said
+    return (f"{said}; `vaf session deleted` shows its entry and `vaf session restore` brings it back "
+            f"until {day}") if day else said
 
 
 def _mark_prefix_len(text: str, mark: str) -> int:
@@ -1633,6 +1635,8 @@ class ServiceBridge(LocalCommands):
             return
         if frame.get("deleted"):
             self.events.system_note(deleted_note(sid, frame.get("recoverable_until")))
+        elif frame.get("error"):
+            self.events.event_note("Session", str(frame["error"]), "error")
         else:
             self.events.event_note("Session", f"{sid[:12]} not found", "warning")
         self._list_wanted = True

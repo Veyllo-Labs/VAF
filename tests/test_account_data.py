@@ -639,6 +639,18 @@ def test_a_chat_nobody_can_read_is_named(house):
     assert (house.vaf / "sessions" / "torn.json").exists()
 
 
+def test_a_deleted_chat_nobody_can_read_is_named_too(house):
+    """Like one in the list: it may be the account's. MUTATION: do not look into the folder of the
+    unreadable ones."""
+    house.add("alice")
+    torn = house.vaf / "sessions" / "trash" / "_unreadable" / "20270101T120000000000Z-3fa9c1" / "torn.json"
+    torn.parent.mkdir(parents=True)
+    torn.write_text("{torn", "utf-8")
+    answer = _delete(house, "alice")
+    assert answer["data"] == "partly_deleted" and answer["left"][0]["what"] == "the chats"
+    assert torn.exists()
+
+
 @posix_only
 def test_a_link_to_another_place_is_named(house, tmp_path):
     """What lies at its other end is not VAF's to empty, and taking the link away would hide that

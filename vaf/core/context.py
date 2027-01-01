@@ -16,10 +16,11 @@ Inspired by Cursor's context management system.
 import re
 import json
 import hashlib
+import os
 from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Optional
+from typing import Dict, Iterator, List, Any, Optional, Tuple
 from vaf.core.at_files import without_file_blocks
 from vaf.core.config import Config
 
@@ -371,6 +372,26 @@ class StateContext:
     code_snippets: Dict[str, str] = field(default_factory=dict)  # filename -> snippet
     narrative_summary: str = ""  # LLM-generated summary of past conversation
     last_updated: str = ""
+
+
+def archived_histories() -> Iterator[Tuple[Path, Optional[str], Optional[str]]]:
+    """(file, chat, account) of every copy `_archive_history` kept; chat and account are None for
+    one that cannot be read. For what removes a chat's or an account's data."""
+    from vaf.core import data_files
+    from vaf.core.platform import Platform
+    folder = Platform.vaf_dir() / "context_archive"
+    try:
+        names = sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for name in names:
+        try:
+            copy = json.loads(data_files.read_bytes(folder / name).decode("utf-8"))
+            yield folder / name, copy.get("chat"), copy.get("user_scope_id")
+        except FileNotFoundError:
+            continue
+        except Exception:                                                 # noqa: BLE001
+            yield folder / name, None, None
 
 
 class ContextManager:

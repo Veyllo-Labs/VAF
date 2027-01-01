@@ -483,6 +483,19 @@ def test_sessions_panel_over_socket(boot):
     assert _until(lambda: (f"session {other[:12]} deleted",) in events.of("system_note"))
 
 
+def test_a_delete_says_what_became_of_the_chat(boot):
+    """How it comes back, and why it is still there. MUTATIONS: name the list alone; call a refused
+    one "not found"."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    gone = {"type": "session_delete_result", "id": "web_other", "needsConfirm": False}
+    boot.service.push({**gone, "deleted": True, "recoverable_until": "2027-02-01T10:00:00+00:00"})
+    assert _until(lambda: any("vaf session restore" in note[0] for note in events.of("system_note")))
+    boot.service.push({**gone, "deleted": False, "code": "busy", "error": "Try again in a moment."})
+    assert _until(lambda: ("Session", "Try again in a moment.", "error") in events.of("event_note"))
+    assert not any("not found" in str(note) for note in events.of("event_note"))
+
+
 def test_an_untouched_chat_it_created_is_left_to_the_service_to_remove(boot):
     """Leaving (or quitting) a chat this terminal created and nobody wrote in asks the
     service to remove it, without `confirmed`: the service removes only an untouched one."""

@@ -954,7 +954,7 @@ are deliberately NOT rebuilt on top of it - almost every session is two speakers
 and sharing a base would risk that path to save a dozen lines.
 
 Destructive commands (`clear`, `undo`, `restart`, `repair`) ask first, in a modal that
-does not block (`ConfirmScreen`); so do deleting a chat (it can be brought back for a while, `vaf session deleted`), installing vLLM, a download that a
+does not block (`ConfirmScreen`); so do deleting a chat (the question says for how many days `vaf session restore` brings it back, or that it is gone for good), installing vLLM, a download that a
 switch to `local` or to another vLLM model starts, and a switch that cuts off other replies.
 Enter means yes in this window, with one exception: before a switch that cuts off other people's
 replies it means no, and the row of keys says so (`enter_yes`). The window takes a key by the rule

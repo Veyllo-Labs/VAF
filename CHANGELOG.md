@@ -18,6 +18,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   installation. WhatsApp `running` is the asking account's own connection, for an administrator too:
   it was `true` as soon as anybody's ran. Telegram is `false` for an ordinary account that is not on
   the bot itself; an administrator still sees the shared bot. The fields and `protocolVersion` stay.
+- **`delete_session` and `DELETE /api/archive/chats/{id}` keep the chat for 30 days.** Affected: an
+  interface or script of your own that uses one of them and promises removal. Send `for_good: true`, or
+  `?for_good=true`. Deleting or archiving a chat over the message now also stops what runs in it,
+  sub-agents included, and a chat with a message that waits for its answer is asked about first.
 - **`vaf.open_for_write` saves below `Documents/VAF_Projects` only in ordinary folders.** Affected:
   an application built on VAF that calls it without `expect_folder` or `dir_fd` for a file in a
   project or chat folder that is a link, or behind a link that leads out of a chat's folder. It
@@ -107,11 +111,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Archive > Deleted, or with `vaf session deleted` and `vaf session restore`. Archived chats can go back
   into the list as well. Only you see your deleted chats. An administrator sets the days or switches it
   off under Settings > Advanced. To delete a chat at once, tick "Delete for good now"; its attachments go
-  with it, the files the agent made stay.
+  with it, the files the agent made and what it memorised stay. With "Keep a copy" ticked, as
+  preselected, the chat goes to the archive and stays there. An answer that is still being written when
+  you delete its chat no longer brings the chat back.
 - For interfaces of your own: `GET /api/archive/deleted`, `POST /api/archive/deleted/{entry}/restore`,
   `POST /api/archive/chats/{id}/restore`, `DELETE /api/archive/deleted` and
-  `DELETE /api/archive/deleted/{entry}`, and `recoverable_until` in `session_delete_result`
-  (wire contract `2014e609c531`). Existing interfaces keep working.
+  `DELETE /api/archive/deleted/{entry}`, and `recoverable_until`, and `error` with `code` when a chat
+  cannot go now, in `session_delete_result`. For administrators `GET` and
+  `DELETE /api/archive/unreadable`, the number of deleted chats nobody can read and their removal
+  (wire contract `235bf1bdab2a`).
 - **Backup codes for 2FA.** You get ten when you set it up, or at your next sign-in if you already
   have it, and each one replaces the code from the app once. Settings, Account shows how many are
   left, makes new ones and sets up a new authenticator app. After restoring a backup, make new codes.
@@ -164,9 +172,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
-- **`delete_session` and `DELETE /api/archive/chats/{id}` keep the chat for that time.** An interface of
-  your own that promises deletion for good sends `for_good`. An answer that is still being written when its
-  chat is deleted no longer brings the chat back.
 - **Prices and models are up to date (31 December 2026).** Google has switched off
   `gemini-2.5-flash` and `gemini-2.5-pro`. VAF now uses `gemini-3.5-flash-lite` instead of the first
   (same price) and `gemini-3.8-flash` instead of the second (input costs more, output less). If you

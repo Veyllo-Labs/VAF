@@ -7789,6 +7789,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         continue
                     user_scope_id = manager.get_connection_user(websocket)
                     allowed, loaded = _ws_session_owner_ok(websocket, sid)
+                    from vaf.core.session import ChatNotRemoved, turns_under_way
+                    asked = turns_under_way(sid)
+                    if not allowed and asked and not _session_record_exists(sid):
+                        # A chat whose first turn still runs has no file that names its owner; its
+                        # turns do.
+                        allowed = {str((t.metadata or {}).get("user_scope_id") or "")
+                                   for t in asked} == {str(user_scope_id or "") or None}
                     if not allowed:
                         log("API", f"Access denied: delete_session {sid} not owned by {user_scope_id}")
                         await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
@@ -7810,9 +7817,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # being unable to prove a chat is empty must never read as
                     # "it is empty". No title is logged here - a chat name is user
                     # text, and this branch has no encoding-safe printer.
+                    #
+                    # A turn under way counts as something in it: the person's message is stored
+                    # with the answer, so the record of a new chat is empty until then.
                     if (not bool(cmd.get("confirmed"))
-                            and _session_record_exists(sid)
-                            and not (loaded is not None and loaded.is_untouched())):
+                            and (asked or (_session_record_exists(sid)
+                                           and not (loaded is not None and loaded.is_untouched())))):
                         await websocket.send_json({
                             "type": "session_delete_result",
                             "id": sid, "deleted": False, "needsConfirm": True,
@@ -7833,14 +7843,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     from vaf.core.deleted_chats import recoverable_until
                     gone = False
                     afterwards = []
-                    if bool(cmd.get("archive")):
-                        if not session_mgr.archive(sid, user_scope_id=user_scope_id):
-                            gone = session_mgr.delete(sid, later=afterwards.append)
+                    refused = {}
+                    try:
+                        if bool(cmd.get("archive")):
+                            if not session_mgr.archive(sid, user_scope_id=user_scope_id):
+                                gone = session_mgr.delete(sid, later=afterwards.append)
+                            else:
+                                gone = True          # the move IS the removal
                         else:
-                            gone = True          # the move IS the removal
-                    else:
-                        gone = session_mgr.delete(sid, later=afterwards.append,
-                                                  for_good=cmd.get("for_good") is True)
+                            gone = session_mgr.delete(sid, later=afterwards.append,
+                                                      for_good=cmd.get("for_good") is True)
+                    except ChatNotRemoved as e:
+                        refused = {"error": str(e), "code": "busy"}
                     until = recoverable_until(sid) if gone else None
                     if gone:
                         # What still runs in it would store the chat again, or work for nobody.
@@ -7857,7 +7871,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     await websocket.send_json({
                         "type": "session_delete_result",
                         "id": sid, "deleted": bool(gone), "needsConfirm": False,
-                        "recoverable_until": until,
+                        "recoverable_until": until, **refused,
                     })
                     # Broadcast update ONLY to this user's connections
                     web_sessions = await _sidebar_sessions(user_scope_id)

@@ -513,20 +513,33 @@ the archive window of the web page, with `vaf session restore`, or over the rout
   keeps its name and its files, and a messenger's chat becomes an ordinary one. Its attachment index
   does not follow the new id. Its waiting drafts stay discarded and its working memory can have aged out.
 - **For good** first renames the entry (`.gone`), which takes it off every list, and then removes the
-  attachments, their index, the working memory and last the chat, so a stop is only repeated. Files the
-  agent made stay. The attachments stay too, with a line in the log, when another stored chat uses the
-  folder or one that cannot be read may use it, when VAF cannot say which folder is the account's, when
-  the folder is a link, and in a folder several accounts have used.
+  attachments, their index, the working memory, the copies the context kept from before the chat was
+  shortened (`~/.vaf/context_archive`, those that name this chat and no other account) and last the chat.
+  So a stop is only repeated, and so is a step the disk refused. Files the agent made stay, and so do
+  what it memorised from the chat and existing backups; the dialogs say so. The attachments stay too,
+  with a line in the log, when another stored chat uses the folder or one that cannot be read may use it,
+  when VAF cannot say which folder is the account's, when the folder is a link, and in a folder several
+  accounts have used.
 - **A turn that runs while its chat is deleted or archived** stores nothing (`deleted_after`, asked by the
-  runner before its save). A message sent afterwards starts a new chat under the id.
+  runner before its save). What the person wrote, running or waiting, is stored first and goes with the
+  chat, also when the chat has no file yet, and such a chat is never an empty one. A message sent
+  afterwards starts a new chat under the id. A copy deleted from the archive stops nothing: a chat of
+  that id in the list is another one.
+- **One at a time.** A chat leaves the list only while none of its turns is being saved, and whatever moves
+  a deleted chat holds the lock `trash/.lock`, in every process. Who cannot have both within two
+  seconds (ten for what already is among the deleted ones) changes nothing and says so: `ChatNotRemoved`
+  or `DeletedChatError` in the code, `code: "busy"` over the message, 409 over the routes, exit code 1 in
+  the terminal. The same request can work in a moment.
 
 **Nothing goes for good because something could not be read.**
 
 | What | What happens |
 |---|---|
 | The settings cannot be read, or the value is no whole number from 0 up | chats are kept and the clean-up removes nothing |
-| A chat cannot be read when it is deleted | it is kept under `trash/_unreadable` and moves to its owner's deleted chats once it can be read |
+| A chat cannot be read when it is deleted | it is kept under `trash/_unreadable`, no day is promised, and it moves to its owner's deleted chats once it can be read. Until then it is on nobody's list: an administrator sees their number beside the setting and can remove them (`vaf session purge --unreadable`), and deleting an account names them under what is left |
 | An expired chat cannot be read | it stays until it can be, or until its owner removes it; only 0 days empties everything |
+| The disk refuses one entry | it is left out, with a line in the log, and the others go; the next clean-up tries it again |
+| The settings say a shorter time than an administrator saved last (a broken file is written anew with the defaults) | the clean-up goes by the longer time until an administrator saves one. A shorter number written into the file by hand counts only then as well |
 | The clock jumped by more than a week ahead or an hour back, or nothing says what it was | the clean-up waits until the clock has run on for a day |
 | The clock was in the past when the chat was deleted | the entry gets the time of the last clean-up, not the past one |
 | The database does not answer | the chat goes, and the index of its attachments expires by itself |
@@ -538,8 +551,11 @@ chat is there and cannot come back now; ask for `get_sessions` afterwards), `DEL
 /api/archive/deleted/{entry}` and `DELETE /api/archive/deleted` (`removed`), and `DELETE
 /api/archive/chats/{id}` with `for_good=true` for no way back (`recoverable_until` in the answer). For
 administrators `GET /api/archive/deleted/preview?days=N` says how many deleted chats of the whole
-installation would go (`count`).
+installation would go (`count`), and `GET` and `DELETE /api/archive/unreadable` give the number of those
+nobody can read and remove them (`count`, `removed`), without names, ids or owners.
 
 Named boundaries: what one process deleted for good or archived is known to that process only, so a turn in
-another one can store its chat again. Backups are not changed. The facade cannot delete a chat, so it
+another one can store its chat again. What had to stay is named in the log alone, because the removal ends
+after the answer. An unreadable chat that goes leaves its attachments, which nobody can tell apart. Backups
+are not changed. The facade cannot delete a chat, so it
 cannot bring one back either.

@@ -1228,10 +1228,8 @@ class VafApp(App):
             if yes:
                 self._bridge.delete_session(sid)
 
-        self.push_screen(
-            ConfirmScreen(f"Delete session {label}? It can be brought back for as long as "
-                          "this installation keeps deleted sessions."),
-            _answered)
+        from vaf.core.deleted_chats import question
+        self.push_screen(ConfirmScreen(question(label)), _answered)
 
     def chrome_changed(self) -> None:
         """What the main chat runs on may have changed: the top bar, and an open Settings."""

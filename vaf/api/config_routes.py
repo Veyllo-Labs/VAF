@@ -221,19 +221,26 @@ async def delete_archived_chat(chat_id: str, request: Request,
     if chat_id not in {c["id"] for c in mgr.list_archived(user_scope_id=scope)}:
         raise HTTPException(status_code=404, detail="Not found")
     # In a thread: it opens the message and the mail store, to discard the chat's waiting drafts.
-    if not await asyncio.to_thread(mgr.delete_archived, chat_id, user_scope_id=scope,
-                                   for_good=for_good):
+    if not await _now_or_409(mgr.delete_archived, chat_id, user_scope_id=scope, for_good=for_good):
         raise HTTPException(status_code=404, detail="Not found")
     from vaf.core.deleted_chats import recoverable_until
     return {"deleted": chat_id, "recoverable_until": recoverable_until(chat_id)}
 
 
-async def _brought_back(restore, name: str, scope) -> Dict[str, Any]:
+async def _now_or_409(step, *args, **named):
+    """A step on the chat store in a thread. 409 with the reason when it cannot be done now: nothing
+    was changed, and the same request can work in a moment."""
     from vaf.core.deleted_chats import DeletedChatError
+    from vaf.core.session import ChatNotRemoved
     try:
-        session_id = await asyncio.to_thread(restore, name, scope)
-    except DeletedChatError as e:
+        return await asyncio.to_thread(step, *args, **named)
+    except (ChatNotRemoved, DeletedChatError) as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
+
+
+async def _brought_back(restore, name: str, scope) -> Dict[str, Any]:
+    try:
+        session_id = await _now_or_409(restore, name, scope)
     except OSError as e:
         from vaf import describe_error
         raise HTTPException(status_code=500, detail=f"The chat could not be brought back: {describe_error(e)}") from None
@@ -271,10 +278,28 @@ async def preview_deleted_chats(
     _admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, int]:
     """How many deleted chats of the whole installation would be removed for good if they were kept
-    for `days`. One number and no names, for the question before an administrator saves it."""
+    for `days`. One number and no names, for the question before an administrator saves it. Chats
+    nobody can read count with 0 alone, because nothing else removes them."""
     from vaf.core.deleted_chats import count_over
     from vaf.core.session import SessionManager
     return {"count": await asyncio.to_thread(count_over, SessionManager(), days)}
+
+
+@router.get("/archive/unreadable")
+async def count_unreadable_chats(_admin: Dict[str, Any] = Depends(require_admin)) -> Dict[str, int]:
+    """How many deleted chats of the installation cannot be read and are on nobody's list, because
+    they do not say whose they are. A number and nothing else, for administrators."""
+    from vaf.core.deleted_chats import unreadable
+    from vaf.core.session import SessionManager
+    return {"count": len(await asyncio.to_thread(unreadable, SessionManager()))}
+
+
+@router.delete("/archive/unreadable")
+async def remove_unreadable_chats(_admin: Dict[str, Any] = Depends(require_admin)) -> Dict[str, int]:
+    """Remove them for good. Their attachments stay, because nobody knows which are theirs."""
+    from vaf.core.deleted_chats import delete_unreadable
+    from vaf.core.session import SessionManager
+    return {"removed": await _now_or_409(delete_unreadable, SessionManager())}
 
 
 @router.post("/archive/deleted/{entry}/restore")
@@ -290,8 +315,8 @@ async def restore_deleted_chat(entry: str, request: Request) -> Dict[str, Any]:
 async def remove_deleted_chat(entry: str, request: Request) -> Dict[str, int]:
     """Remove one of the caller's deleted chats for good, with its attachments."""
     from vaf.core.session import SessionManager
-    gone = await asyncio.to_thread(SessionManager().delete_deleted, entry,
-                                   request_account(request)["user_scope_id"])
+    gone = await _now_or_409(SessionManager().delete_deleted, entry,
+                             request_account(request)["user_scope_id"])
     if not gone:
         raise HTTPException(status_code=404, detail="Not found")
     return {"removed": gone}
@@ -301,8 +326,8 @@ async def remove_deleted_chat(entry: str, request: Request) -> Dict[str, int]:
 async def remove_deleted_chats(request: Request) -> Dict[str, int]:
     """Remove every one of the caller's own deleted chats for good."""
     from vaf.core.session import SessionManager
-    return {"removed": await asyncio.to_thread(SessionManager().delete_deleted, None,
-                                               request_account(request)["user_scope_id"])}
+    return {"removed": await _now_or_409(SessionManager().delete_deleted, None,
+                                         request_account(request)["user_scope_id"])}
 
 
 @router.get("/archive/search")

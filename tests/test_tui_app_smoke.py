@@ -655,6 +655,23 @@ def test_a_destructive_command_asks_before_it_runs(smoke_app):
     bridge.shutdown()
 
 
+def test_deleting_a_chat_says_how_long_it_can_come_back(smoke_app, monkeypatch):
+    """By the installation's setting. MUTATION: ask the same whatever it says."""
+    from vaf.cli.tui_app.screens import ConfirmScreen
+    from vaf.core import deleted_chats
+
+    app, bridge = smoke_app.app, smoke_app.bridge
+    asked = []
+    monkeypatch.setattr(app, "push_screen", lambda screen, *_a: asked.append(screen))
+    event = SimpleNamespace(session_id="web_other", name="Trip")
+    for days in (7, 0):
+        monkeypatch.setattr(deleted_chats, "keep_days", lambda: days)
+        app._session_delete_requested(event)
+    assert all(isinstance(screen, ConfirmScreen) for screen in asked)
+    assert "for 7 days" in asked[0]._question and "cannot be brought back" in asked[1]._question
+    bridge.shutdown()
+
+
 def test_clear_empties_the_transcript_immediately(smoke_app):
     app, bridge = smoke_app.app, smoke_app.bridge
     bridge.clear_conversation = lambda: None

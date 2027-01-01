@@ -479,13 +479,18 @@ def remove_temp_intermediates(project_path: str, *, keep_files=(), final_output=
         return 0
     try:
         from vaf.core.account_names import account_key
+        from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
         from vaf.tools.filesystem import account_reaches
-        root = _projects_root()
+        names = [""]
         if user_scope_id:
-            root = os.path.join(root, account_key(user_scope_id))
-        if not (account_reaches(root, user_scope_id=user_scope_id, user_role=user_role,
-                                mode="write")
-                and _strictly_inside(root, project_path)):
+            names = [account_key(user_scope_id)]
+            if str(user_scope_id) == get_local_admin_scope_id():
+                # A chat from an earlier owner scope keeps its folder there
+                # (`session.former_account_folder`), and its runs are in it.
+                names += [account_key(scope, claim=False) for scope in former_owner_scopes()]
+        if not any(account_reaches(root, user_scope_id=user_scope_id, user_role=user_role,
+                                   mode="write") and _strictly_inside(root, project_path)
+                   for root in (os.path.join(_projects_root(), name) for name in names)):
             return 0
         base = os.path.realpath(project_path)
         entries = _scratch_entries(base)

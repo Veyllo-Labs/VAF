@@ -242,7 +242,9 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
             args.pop(key, None)
     available = {
         "user_scope_id": user_scope_id,
-        "username": resolve_caller_username(username, user_scope_id),
+        # Asked for only by a tool that wants it: while it cannot be said, that tool alone is
+        # refused (`account_names.AccountFolderUndecided`).
+        "username": resolve_caller_username(username, user_scope_id) if "username" in declared else None,
         "user_role": user_role,
         "session_id": session_id,
         "request_origin": request_origin,
@@ -1424,7 +1426,7 @@ def _read_account_directory(strict: bool = False) -> list:
     if fn is None:
         return []
     try:
-        rows = fn() or []
+        rows = fn()
         if strict and isinstance(rows, UnreadAccounts):
             raise AccountDirectoryUnread("the account store cannot be read")
     except Exception as e:                                        # noqa: BLE001
@@ -1432,7 +1434,7 @@ def _read_account_directory(strict: bool = False) -> list:
             raise AccountDirectoryUnread("the account directory cannot be read") from e
         return []
     out = []
-    for row in rows:
+    for row in rows or []:
         try:
             name = str(row.get("username") or "").strip()
             scope = str(row.get("user_scope_id") or "").strip()
@@ -2244,11 +2246,15 @@ class ToolCaller:
         # tool gets is held to the same limit as what the model sent.
         if nesting_depth(tool_args, MAX_ARGUMENT_DEPTH) > MAX_ARGUMENT_DEPTH:
             return too_deep_refusal(name)
-        assign_declared_identity(
-            tool, tool_args, user_scope_id=self.user_scope_id,
-            username=self.username, user_role=self.user_role, session_id=self.session_id,
-            request_origin=self.request_origin,
-        )
+        from vaf.core.account_names import AccountFolderUndecided
+        try:
+            assign_declared_identity(
+                tool, tool_args, user_scope_id=self.user_scope_id,
+                username=self.username, user_role=self.user_role, session_id=self.session_id,
+                request_origin=self.request_origin,
+            )
+        except AccountFolderUndecided as e:
+            return f"Tool Error: '{name}' was not run: {e}"
         if getattr(tool, "accepts_call_confirmation", False):
             # ASSIGNED like an identity key, never defaulted: the model's own
             # `_call_confirmed: true` must not be what a tool trusts.

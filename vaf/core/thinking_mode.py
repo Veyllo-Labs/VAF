@@ -63,8 +63,8 @@ def _resolve_username_for_scope(user_scope_id: Any) -> Optional[str]:
     injects the ADMIN's personal identity/profile (name, preferences, dos/donts, timezone)
     into that user's thinking context (system_prompt.py <user_context> block + RAG query seed)
     - a cross-user data leak. Returns the real username when the scope maps to an account, a
-    synthetic per-scope username (`scope_` + `account_names.account_key`) when it does not, and None for an empty scope
-    so callers can decide a safe fallback.
+    synthetic per-scope username (`account_names.scope_folder`) when it does not, and None for an empty scope
+    (or while that name is undecided) so callers can decide a safe fallback.
 
     Which directory name counts is `config.account_name_for_scope`'s rule: the directory the
     application registered (`tool_dispatch.set_account_directory_resolver`; VAF registers its
@@ -87,8 +87,8 @@ def _resolve_username_for_scope(user_scope_id: Any) -> Optional[str]:
     # Unknown scope: never fall back to "admin". Use a synthetic, non-privileged, scope-derived
     # username so UserWorkspace resolves to an isolated (empty) workspace, not the admin's.
     try:
-        from vaf.core.account_names import account_key_or_whole
-        return "scope_" + account_key_or_whole(user_scope_id)
+        from vaf.core.account_names import scope_folder
+        return scope_folder(user_scope_id)
     except Exception:
         return None
 

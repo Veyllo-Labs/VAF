@@ -1734,7 +1734,7 @@ Guarded by `tests/test_user_detail_web.py`.
 
 ### Central Data Explorer (all workspaces)
 
-The workspace window's index view lists ALL of the requesting user's workspaces (`GET /api/workspaces`, security model in `docs/security/USER_ISOLATION.md`). Its visual language, implemented in the index grid in `web/app/page.tsx` (its words are the `workspaceWindow` catalogue):
+The workspace window's index view lists ALL of the requesting user's workspaces (`GET /api/workspaces`, security model in `docs/security/USER_ISOLATION.md`). Its visual language, implemented in the index grid in `web/app/page.tsx` (its words are the `workspaceWindow` catalogue; an answer of 503 shows the server's reason instead of an empty list):
 
 - **Amber folder icon** = workspace of a live chat. **Gray folder icon + "chat deleted" badge** = an orphaned workspace: the chat was deleted, its files were kept (deleting a chat never deletes files). A **green dot** marks the currently open chat's workspace.
 - **Display name precedence** (`resolve_workspace_display_name`): user-set label (Rename) > live chat title > raw folder name (the session id, or for a messenger or mail chat its beginning and a hash). Because delete-time title preservation (above) writes the title into the label, orphans normally keep their chat's name; a raw session-id name only appears for orphans created before that behavior existed.

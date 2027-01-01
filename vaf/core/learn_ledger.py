@@ -91,19 +91,27 @@ class LearnLedger:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    @staticmethod
-    def _key(doc_tag: str, user_scope_id: Optional[str]) -> str:
-        # The account's part is the one its project folder has; "admin" for the
-        # unscoped local admin. The tag is already a filesystem-safe slug.
-        from vaf.core.account_names import account_key_or_whole
+    @classmethod
+    def _key(cls, doc_tag: str, user_scope_id: Optional[str]) -> str:
+        # The account's part is the one its project folder has, or the one its record of this
+        # document has already; "admin" for the unscoped local admin. The tag is already a
+        # filesystem-safe slug.
+        from vaf.core.account_names import own_part
         scope = str(user_scope_id or "").strip(" -")
-        return f"{doc_tag}__{account_key_or_whole(scope) if scope else 'admin'}.json"
+        if not scope:
+            return f"{doc_tag}__admin.json"
+
+        def file(part: str) -> Path:
+            return cls._dir() / f"{doc_tag}__{part}.json"
+        part = own_part(scope, lambda part: file(part).exists(), lambda part: _is_of(file(part), scope))
+        return f"{doc_tag}__{part}.json"
 
     @classmethod
     def tags_of(cls, user_scope_id: Optional[str], prefix: str = "") -> List[str]:
         """The documents this account has a record of, by their tag."""
-        end = cls._key("", user_scope_id)
-        return [path.name[:-len(end)] for path in cls._dir().glob(f"{prefix}*{end}")]
+        names = [path.name for path in cls._dir().glob(f"{prefix}*__*.json")]
+        tags = {name.removesuffix(".json").rpartition("__")[0]: name for name in names}
+        return [tag for tag in tags if cls._key(tag, user_scope_id) in names]
 
     @classmethod
     def path_for(cls, doc_tag: str, user_scope_id: Optional[str]) -> Path:
@@ -193,6 +201,16 @@ class LearnLedger:
         self.save()
 
 
+def _is_of(path: Path, user_scope_id: str) -> bool:
+    """Whether the ledger in this file names this account."""
+    from vaf.core.secure_store import read_past_a_writer
+    try:
+        stored = json.loads(read_past_a_writer(path)).get("user_scope_id")
+    except Exception:                                                     # noqa: BLE001
+        return False
+    return bool(stored) and _names(stored, user_scope_id)
+
+
 def _names(stored, user_scope_id: Optional[str]) -> bool:
     """Whether a ledger's scope is the caller's; one without a scope is as its file is named."""
     mine, theirs = (str(s or "").strip().casefold() for s in (user_scope_id, stored))
@@ -203,10 +221,11 @@ def forget_account(is_theirs: Callable[[Any], bool], user_scope_id: str) -> None
     """Remove the ledgers of an account that is deleted for good. ``is_theirs`` answers for the
     scope a ledger names, not the account's part of a file's name. One that has the account's
     part and cannot be read raises, after the others are gone."""
+    from vaf.core.account_names import account_parts
     from vaf.core.platform import Platform
     from vaf.core.secure_store import read_past_a_writer
     folder = Path(Platform.vaf_dir()) / "subagent_queue" / "learn_ledgers"
-    digits = LearnLedger._key("", user_scope_id)
+    ends = tuple(f"__{part}.json" for part in account_parts(user_scope_id)) or ("__admin.json",)
     unreadable = 0
     try:
         names = sorted(os.listdir(folder))
@@ -220,7 +239,7 @@ def forget_account(is_theirs: Callable[[Any], bool], user_scope_id: str) -> None
         except FileNotFoundError:
             continue
         except Exception:                                                 # noqa: BLE001
-            unreadable += name.removesuffix(".tmp").endswith(digits)
+            unreadable += name.removesuffix(".tmp").endswith(ends)
             continue
         if is_theirs(scope):
             (folder / name).unlink(missing_ok=True)

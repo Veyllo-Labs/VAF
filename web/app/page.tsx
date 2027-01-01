@@ -4010,11 +4010,15 @@ function VAFDashboardContent() {
     const refreshAllWorkspaces = useCallback(async () => {
         try {
             const res = await fetch(`${getApiBase()}/api/workspaces`, { credentials: 'include' });
+            if (res.status === 503) {           // the files are there, and cannot be listed now
+                const reason = apiRefusalText(false, await res.json().catch(() => null), '');
+                if (reason) showWorkspaceRefusals([reason]);
+            }
             if (!res.ok) return;
             const data = await res.json();
             setAllWorkspaces(Array.isArray(data?.workspaces) ? data.workspaces : []);
         } catch { /* backend unreachable - keep current */ }
-    }, []);
+    }, [showWorkspaceRefusals]);
     // Debounced server search over file names + text-file contents. A sequence counter
     // drops stale responses so a slow earlier query can never overwrite a newer one.
     useEffect(() => {

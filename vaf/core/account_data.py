@@ -174,7 +174,7 @@ def project_digits(scope: Any) -> str:
 def _may_be_named(scope: str, name: str) -> bool:
     from vaf.core.account_names import AccountFolderUndecided
     try:
-        return project_digits(scope) == name
+        return project_digits(scope).casefold() == name.casefold()
     except AccountFolderUndecided:
         return scope.replace("-", "").lower().startswith(name)
 

@@ -33,7 +33,7 @@ from vaf.api.user_routes import GrantRevokeRequest, require_admin
 from vaf.auth.caller import request_account, signed_in_identity
 from vaf.auth.crypto import KeyStoreUnavailable
 from vaf.auth.keys_answer import KeysRoute
-from vaf.core.account_names import ACCOUNT_FOLDER, account_key
+from vaf.core.account_names import ACCOUNT_FOLDER, account_key, account_parts
 from vaf.core.channels import CHAT_CHANNELS
 from vaf.core.security_events import read_security_events
 from vaf.core.service_health import inspect_containers
@@ -771,12 +771,14 @@ def _folder_owner(root_kind: str, dirname: str, names_by_key: Dict[str, str]) ->
 
 def _names_by_key(names: Dict[str, str]) -> Dict[str, str]:
     """scope -> username as the name of the account's own folder -> username. An account whose
-    folder nobody can tell now is left out: its folder is counted under its own name."""
+    folder nobody can tell now is left out: its folder is counted under its own name. The whole id
+    is always its account's (a ``scope_`` folder can have it beside a short project folder)."""
     out: Dict[str, str] = {}
     for scope, username in names.items():
         try:
+            out[account_parts(scope)[-1]] = username
             out[account_key(scope, claim=False)] = username
-        except ValueError:
+        except (ValueError, IndexError):
             continue
     return out
 

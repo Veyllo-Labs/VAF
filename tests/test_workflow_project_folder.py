@@ -372,6 +372,20 @@ def test_the_cleanup_stays_in_the_callers_folder(home):
     assert remove_temp_intermediates(str(own), user_scope_id=OWN_SCOPE) == 3
 
 
+def test_the_cleanup_reaches_the_owners_former_folder(home, monkeypatch):
+    """The owner's chats from an earlier scope keep their folder, and a run in one of them cleans
+    up. Only for the owner. MUTATIONS: the current scope's folder only; every caller's - red each."""
+    from vaf.core import config
+    former = "ffeeddcc-0000-4000-8000-000000000002"
+    monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: OWN_SCOPE)
+    monkeypatch.setattr(config, "former_owner_scopes", lambda: (former,))
+    run = home / "Documents" / "VAF_Projects" / former[:8] / "green123456" / "Probe"
+    _seed(run)
+    other = "ab12cd35-0000-4000-8000-000000000003"
+    assert remove_temp_intermediates(str(run), user_scope_id=other, user_role="admin") == 0
+    assert remove_temp_intermediates(str(run), user_scope_id=OWN_SCOPE) == 3
+
+
 def test_the_reported_attack_leaves_the_other_account_alone(home):
     """The finding as it was reproduced: a non-admin plan that reads another account's folder
     name into the engine's output key. Every layer is in place here."""

@@ -2432,6 +2432,20 @@ What it does, and the trust model:
   apart. An account's folder below `VAF_Projects` is named by the first 8
   characters of its id, or by the whole id when another account holds those.
   Nothing has to be started for that, and VAF never renames a folder.
+  Who holds which characters is written to `account_folders.json` when VAF
+  first needs it, from the stored chats and the accounts it can see. Register
+  your account directory (`set_account_directory_resolver`, below) before that:
+  an account without a chat is only known from there, and without a directory a
+  folder that lies there already goes to the first account that asks for it.
+- While VAF cannot read whose folder it is (the directory does not answer, a
+  chat file cannot be read), opening the account's project folder raises
+  `vaf.core.account_names.AccountFolderUndecided`, a `PathEscape` whose text is
+  written for the person. An account without a user name can get it from a tool
+  that takes one, and that tool is then not run. What the account stores
+  meanwhile is found again afterwards.
+- Give ids in lower case. The folder is named by the id in lower case without
+  `-`, whatever spelling you pass. Only the machine owner's own folder and
+  default chat are also looked for in the spelling in which the id is stored.
 - Scope and username travel together: VAF resolves the account username for
   the scope from the account directory you register
   (`set_account_directory_resolver`, below), a synthetic per-scope name when

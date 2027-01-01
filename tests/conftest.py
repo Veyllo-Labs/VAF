@@ -590,10 +590,11 @@ def _own_account_folder_names(tmp_path_factory, monkeypatch):
     path.parent.mkdir(parents=True)
     path.write_text('{"format": "%s", "holders": {}}' % account_names.FOLDERS_FORMAT,
                     encoding="utf-8")
-    in_use = account_names._in_use
+    questions = {name: getattr(account_names, name) for name in ("_in_use", "_told_apart")}
     monkeypatch.setattr(account_names, "_folders_path", lambda: path)
-    monkeypatch.setattr(account_names, "_in_use", lambda name: False)
-    return in_use
+    for name in questions:
+        monkeypatch.setattr(account_names, name, lambda part: False)
+    return questions
 
 
 @pytest.fixture
@@ -604,7 +605,8 @@ def real_account_folders(_own_account_folder_names, monkeypatch):
     from vaf.core import account_names
     path = account_names._folders_path()
     path.unlink()
-    monkeypatch.setattr(account_names, "_in_use", _own_account_folder_names)
+    for name, question in _own_account_folder_names.items():
+        monkeypatch.setattr(account_names, name, question)
     return path
 
 

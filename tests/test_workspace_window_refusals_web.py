@@ -44,7 +44,7 @@ const env = {
   window: {prompt: () => 'New name'},
   setTimeout,
   fetch: async (url, init) => {
-    calls.push({url, body: JSON.parse(init.body)});
+    calls.push({url, body: init.body ? JSON.parse(init.body) : null});
     const a = input.answers[calls.length - 1] || {status: 200, body: {ok: true}};
     if (input.leaves) { env.closeWorkspaceModal(); state.target = input.leaves; state.busy = true; }
     if (a.down) throw new Error('unreachable');
@@ -58,7 +58,7 @@ const env = {
   ...Object.fromEntries(["setIsWorkspaceModalOpen", "setWorkspaceView", "setWorkspaceSearch",
     "setWorkspaceSearchHits", "setWorkspaceSearching", "setShowWorkspaceLegend", "setWorkspaceNavHist",
     "setWorkspaceMenu", "setWorkspaceNewFolder", "setWorkspaceDragOver"].map(n => [n, () => {}])),
-  setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
+  setAllWorkspaces: set('list'), setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
   setDownloadToast: set('toast'), setWorkspaceUploading: set('busy'), setWorkspaceDeleting: set('busy'),
   refreshWorkspace: async () => { refreshes.push('folder'); },
   refreshAllWorkspaces: async () => { refreshes.push('index'); },
@@ -155,6 +155,16 @@ def test_a_refused_rename_shows_its_reason(answer, reason):
 def test_a_rename_that_worked_refreshes_the_index():
     out = _run("renameWorkspace", ["green123456", "Notes"], [_OK])
     assert out["notice"] == [] and out["refreshes"] == ["index"]
+
+
+@pytest.mark.parametrize("answer, added, listed", [
+    (_refused("It cannot be opened now.", 503), ["It cannot be opened now."], None),
+    ({"status": 503}, [], None), ({"status": 500, "body": {"detail": "x"}}, [], None),
+    ({"status": 200, "body": {"workspaces": [{"sessionId": "a"}]}}, [], [{"sessionId": "a"}])])
+def test_a_list_that_cannot_be_made_now_says_why(answer, added, listed):
+    """And the one shown stays. MUTATION: only look at `res.ok` - red."""
+    out = _run("refreshAllWorkspaces", [], [answer])
+    assert out["notice"] == ["old", *added] and out.get("list") == listed
 
 
 _ENTRY = {"name": "old.txt", "isDir": False, "error": "an earlier reason"}

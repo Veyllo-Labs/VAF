@@ -436,6 +436,33 @@ def test_the_window_names_every_chat_and_reaches_its_folder(window):
         (folders["Ben"].name, folders["Cem"].name))
 
 
+def test_a_folder_that_cannot_be_opened_now_is_not_an_empty_one(window, monkeypatch):
+    """The reason, and a status no page takes for "it is gone". MUTATION: answer without a folder
+    - red."""
+    import vaf.harness.web_server as ws
+    from fastapi import HTTPException
+    from vaf.core import session
+    from vaf.core.account_names import AccountFolderUndecided
+    window.chat("green123456", "Mine")
+
+    def undecided(_scope):
+        raise AccountFolderUndecided("Try again later")
+    monkeypatch.setattr(session, "get_user_projects_root", undecided)
+    for route, args in (("list_my_workspaces", ()),
+                        ("rename_my_workspace", (ws.WorkspaceLabelRequest(sessionId="green123456", label="x"),)),
+                        ("delete_my_workspace", (ws.WorkspaceFolderDeleteRequest(sessionId="green123456"),))):
+        assert window(route, *args) == 503
+    with pytest.raises(HTTPException, match="Try again later"):
+        ws._own_workspace_path(_request_of(ALICE))
+
+
+def _request_of(scope):
+    from starlette.requests import Request
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+    request.state.user = {"user_id": "1", "username": "u", "role": "user", "user_scope_id": scope}
+    return request
+
+
 def test_chats_that_share_an_old_folder_are_listed_once(window):
     """Neither is an orphan: the folder is the older chats', and the newest names it."""
     first, second = (window.chat(LONG + tail, title, before=True)

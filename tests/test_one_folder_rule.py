@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 
 from vaf.core import account_end, account_names, session as session_mod, tool_dispatch
-from vaf.core.account_names import (FOLDERS_FORMAT, AccountFolderUndecided, account_key,
-                                    account_key_or_whole)
+from vaf.core.account_names import (ACCOUNT_MARK, FOLDERS_FORMAT, AccountFolderUndecided, account_key,
+                                    scope_folder)
 from vaf.core.platform import Platform
 from vaf.core.session import Session, SessionManager, chat_folder_name, get_user_projects_root
 from vaf.tools.filesystem import jail_allows
@@ -43,22 +43,42 @@ def _long(scope):
 class World:
     """An installation: its chats, its accounts, its folders and the file of the names."""
 
-    def __init__(self, tmp_path, file):
-        self.file, self.projects = file, tmp_path / "docs" / "VAF_Projects"
-        self.sessions = tmp_path / "sessions"
+    def __init__(self, file):
+        self.file = file
         self.accounts, self.down = [], False
 
+    def place(self, monkeypatch, base):
+        """The stores of one installation below ``base``."""
+        from vaf.core.config import Config
+        self.projects, self.sessions = base / "docs" / "VAF_Projects", base / "sessions"
+        self.data, self.vaf = base / "data", base / "vaf"
+        monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: base / "docs"))
+        monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: self.data))
+        monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: self.vaf))
+        monkeypatch.setattr(Config, "APP_DIR", self.vaf)
+        monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: self.sessions)
+        monkeypatch.setattr(session_mod, "_manager", None)
+
     def resolve(self):
+        if self.down == "says nothing":         # how VAF's own resolver answers then
+            return tool_dispatch.UnreadAccounts()
         if self.down:
             raise ConnectionRefusedError("the store does not answer")
         return [{"username": f"u{i}", "user_scope_id": s, "active": True}
                 for i, s in enumerate(self.accounts)]
 
-    def chat(self, scope, sid=None):
+    def start_chat(self, scope, sid=None):
+        """As the product starts one now."""
         sid = sid or f"green{uuid.uuid4().int % 10 ** 6:06d}"
         meta = {"user_scope_id": scope} if scope else {}
         SessionManager(str(self.sessions)).save(Session(id=sid, name=sid, metadata=meta))
         return self.sessions / f"{sid}.json"
+
+    def chat(self, scope, sid=None):
+        """A chat that is there already, from before anybody asked for a name."""
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(session_mod, "mark_for_a_new_chat", lambda _scope: "")
+            return self.start_chat(scope, sid)
 
     def folder(self, name, text="work"):
         path = self.projects / name / "green123456" / "work.txt"
@@ -79,14 +99,8 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch, real_account_folders):
     from vaf.core import config
-    from vaf.core.config import Config
-    w = World(tmp_path, real_account_folders)
-    monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: tmp_path / "docs"))
-    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
-    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
-    monkeypatch.setattr(Config, "APP_DIR", tmp_path / "vaf")
-    monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: w.sessions)
-    monkeypatch.setattr(session_mod, "_manager", None)
+    w = World(real_account_folders)
+    w.place(monkeypatch, tmp_path)
     monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: OWNER)
     monkeypatch.setattr(account_end, "ended_scopes", lambda: set())
     monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", w.resolve)
@@ -143,6 +157,22 @@ def _as_before(path):
     record = json.loads(data_files.read_bytes(path))
     record["metadata"].pop("folder_rule", None)
     data_files.write_json_atomic(path, record)
+
+
+def test_a_save_that_cannot_read_the_stored_record_marks_nothing(world, monkeypatch):
+    """One failed look must not give a chat from before another folder for good, nor another
+    account's word. MUTATION: take the chat for a new one - red."""
+    sid, scope = "whatsapp_christopher.mueller_491701234567", TIMED[1]
+    _as_before(world.chat(scope, sid))
+    world.folder(account_key(TIMED[0]))             # so this account goes by its whole id
+    manager = SessionManager(str(world.sessions))
+    session = manager.load(sid)
+    with monkeypatch.context() as m:
+        m.setattr(SessionManager, "_read_session_file",
+                  lambda *_a: (_ for _ in ()).throw(PermissionError("in use")))
+        manager.save(session)
+    assert set(json.loads(_text(world.sessions / f"{sid}.json"))["metadata"]) == {"user_scope_id"}
+    assert chat_folder_name(sid) == CHATS_BEFORE[sid]
 
 
 @pytest.mark.parametrize("sid", CHATS_BEFORE)
@@ -310,11 +340,11 @@ def test_a_damaged_file_is_kept_aside_and_built_again(world, damage, used):
 
 def test_a_lost_file_leaves_everybody_their_name(world):
     first, second = TIMED
-    world.chat(first), world.chat(second)
-    assert account_key(first) == _long(first)           # two with chats and nothing recorded
+    for scope in (first, second):
+        world.folder(account_key(scope))
+        world.start_chat(scope)
     world.restart()
     world.file.unlink()
-    world.folder(_long(second))
     assert account_key(second) == _long(second)
     assert account_key(first) == first[:8]
 
@@ -365,18 +395,18 @@ def _unreadable_chat(world):
     return path
 
 
-@pytest.mark.parametrize("what", ["the directory", "a chat"])
+@pytest.mark.parametrize("what", ["the directory", "says nothing", "a chat"])
 def test_undecided_while_it_cannot_be_read(world, what, caplog):
-    """MUTATION: read "cannot be read" as "there is none" - red."""
+    """MUTATIONS: read "cannot be read" as "there is none"; look at the resolver's answer after it
+    was made an empty list - red each."""
     timed, rand = TIMED[0], RANDOM[0]
     shared, own = world.folder(timed[:8]), world.folder(rand[:8])
-    world.down = what == "the directory"
+    world.down = {"a chat": False, "the directory": True}.get(what, what)
     torn = None if world.down else _unreadable_chat(world)
     with pytest.raises(AccountFolderUndecided):
         account_key(timed)
     with pytest.raises(AccountFolderUndecided):
         get_user_projects_root(timed)
-    assert account_key_or_whole(timed) == _long(timed)
     for mode in ("read", "write"):
         assert not jail_allows(shared, user_scope_id=timed, mode=mode)
     assert account_key(rand) == rand[:8] and jail_allows(own, user_scope_id=rand)
@@ -415,7 +445,7 @@ def test_nobody_falls_back_to_another_folder_meanwhile(world, ask, monkeypatch):
     scope = TIMED[0]
     world.folder(scope[:8])
     world.chat(scope, "green123456")
-    world.down = True
+    _unreadable_chat(world)
     if ask == "workspace":
         assert session_mod.get_session_workspace_dir("green123456") is None
         assert session_mod.get_session_workspace_dir("green123456", create=True) is None
@@ -452,7 +482,8 @@ def test_nobody_falls_back_to_another_folder_meanwhile(world, ask, monkeypatch):
 # ── several processes ─────────────────────────────────────────────────────────
 
 _ASK = ("import sys, pathlib; from vaf.core import account_names as an;"
-        "an._folders_path = lambda: pathlib.Path(sys.argv[1]); an._in_use = lambda name: False;"
+        "an._folders_path = lambda: pathlib.Path(sys.argv[1]);"
+        "an._in_use = an._told_apart = lambda name: False;"
         "print('ready', flush=True); sys.stdin.readline();"
         "print(an.account_key(sys.argv[2]), flush=True)")
 
@@ -462,7 +493,10 @@ def test_two_processes_asking_at_once(tmp_path):
     entry lost)."""
     file = tmp_path / "account_folders.json"
     ids = [*TIMED, *SMALL, str(uuid.UUID(int=9)), "0197f3a2-0000-7000-8000-000000000001"]
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    # A home of their own: what other tests stored is evidence too.
+    home = dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME",
+                          "XDG_CONFIG_HOME"), str(tmp_path / "home"))
+    env = {**os.environ, **home, "PYTHONPATH": str(ROOT)}
     asked = [subprocess.Popen([sys.executable, "-c", _ASK, str(file), scope], env=env, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) for scope in ids]
     try:
@@ -542,6 +576,436 @@ def test_the_server_looks_before_it_serves_and_again_later(monkeypatch, services
     assert "await _look_up_the_account_folders(" in serving[:serving.index("\n    yield")]
 
 
+# ── what is stored while it is undecided ─────────────────────────────────────
+
+def _everything_of(world, scope):
+    """Where this account's default chat, its ``scope_`` name and one learning record are."""
+    from vaf.core.config import resolve_caller_username
+    from vaf.core.learn_ledger import LearnLedger
+    from vaf.core.session import default_session_id
+    return (default_session_id(scope), resolve_caller_username(None, scope),
+            LearnLedger.path_for("handbook", scope).name)
+
+
+def _store_everything(world, scope):
+    """What an account without a user name stores in an ordinary hour. Its names, in the order of
+    `_everything_of`; a name that is refused is None, and nothing is stored under it."""
+    from vaf.core.config import resolve_caller_username
+    from vaf.core.learn_ledger import LearnLedger
+    from vaf.core.session import default_session_id
+    sid = default_session_id(scope)
+    world.start_chat(scope, sid)
+    world.start_chat(scope)
+    try:
+        name = resolve_caller_username(None, scope)
+        place = world.data / "users" / name
+        place.mkdir(parents=True, exist_ok=True)
+        (place / "contacts.json").write_text(scope, encoding="utf-8")
+    except AccountFolderUndecided:
+        name = None
+    LearnLedger(doc_tag="handbook", source_path="", content_sha256="", user_scope_id=scope, session_id=sid,
+                total_pages=1, batch_pages=1, total_batches=1).save()
+    return sid, name, LearnLedger.path_for("handbook", scope).name
+
+
+def _remove_account(world, scope, others):
+    """`account_data`'s removal of the project folder; what it says stays."""
+    from vaf.core import account_data
+    work = account_data._Work({"id": "x", "scope": scope, "name": "x"},
+                              [account_end.Standing("", s) for s in others], [])
+    account_data._projects(work, set())
+    return work.left
+
+
+@pytest.mark.parametrize("why", ["a chat", "both"])
+@pytest.mark.parametrize("alone", [True, False])
+@pytest.mark.parametrize("restart", [True, False])
+@pytest.mark.parametrize("old_scope_folder", [True, False])
+def test_what_is_stored_meanwhile_takes_no_folder_away(world, why, alone, restart, old_scope_folder):
+    """Afterwards the account has its old folder, nobody else gets it, and what it stored meanwhile
+    is found. MUTATIONS: count every chat alike; count a default chat or a ``scope_`` folder under
+    the whole id as told apart; forget those names once it is decided - red each."""
+    a, b = TIMED
+    world.accounts = [a] if alone else [b, a]
+    file = world.folder(a[:8])
+    world.chat(a)
+    if old_scope_folder:
+        (world.data / "users" / f"scope_{a[:8]}").mkdir(parents=True)
+    torn = _unreadable_chat(world)
+    world.down = why == "both"
+    with pytest.raises(AccountFolderUndecided):
+        account_key(a)
+    stored = {scope: _store_everything(world, scope) for scope in world.accounts}
+    assert stored[a][1] == (None if old_scope_folder else f"scope_{_long(a)}")
+    torn.unlink()
+    world.down = False
+    world.restart() if restart else account_names._for_now.clear()
+    for _ in range(2):
+        for scope in world.accounts:
+            assert account_key(scope) == (a[:8] if scope == a else _long(scope))
+            for mode in ("read", "write"):
+                assert jail_allows(file, user_scope_id=scope, mode=mode) is (scope == a)
+            now = _everything_of(world, scope)
+            assert all(was is None or was == is_ for was, is_ in zip(stored[scope], now)), (stored, now)
+        world.restart()
+    assert old_scope_folder is (_everything_of(world, a)[1] == f"scope_{a[:8]}")
+    if not alone:
+        assert _remove_account(world, b, [a]) == [] and file.exists()
+        assert _remove_account(world, a, []) == [] and not file.exists()
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_a_directory_that_is_down_takes_no_folder_away(world, restart):
+    """The chats alone say whose it is then. MUTATION: do not read the chats while the directory
+    is down - red."""
+    a, b = TIMED
+    world.accounts = [b, a]
+    file = world.folder(a[:8])
+    world.chat(a)
+    world.down = True
+    stored = {scope: _store_everything(world, scope) for scope in (b, a)}
+    assert jail_allows(file, user_scope_id=a) and not jail_allows(file, user_scope_id=b)
+    world.down = False
+    world.restart() if restart else account_names._for_now.clear()
+    assert account_key(b) == _long(b) and account_key(a) == a[:8]
+    assert {scope: _everything_of(world, scope) for scope in (b, a)} == stored
+    assert _remove_account(world, b, [a]) == [] and file.exists()
+
+
+def test_random_ids_that_begin_alike_are_told_apart_by_a_chat_alone(world):
+    """An application's own ids in the form of random ones. MUTATION: as above - red."""
+    a, b = RANDOM
+    file = world.folder(a[:8])
+    world.chat(a)
+    world.down = True
+    assert account_key(b) == _long(b) and account_key(a) == a[:8]
+    assert not jail_allows(file, user_scope_id=b)
+
+
+def test_nobody_with_a_chat_and_no_directory_is_undecided(world):
+    """The first that stores a chat then does not get the folder by it. MUTATION: no mark in the
+    chat - red."""
+    a, b = TIMED
+    world.accounts, world.down = [a, b], True
+    file = world.folder(a[:8])
+    _store_everything(world, b)
+    account_names._for_now.clear()
+    with pytest.raises(AccountFolderUndecided):
+        account_key(b)
+    world.down = False
+    world.restart()
+    for scope in (b, a):                    # two are known and neither had a chat: nobody's
+        assert account_key(scope) == _long(scope) and not jail_allows(file, user_scope_id=scope)
+
+
+def test_an_account_by_its_whole_id_stays_so_when_the_file_is_lost(world):
+    """Its chats say it, without a project folder. MUTATION: no mark for it - red."""
+    a, b = TIMED
+    world.folder(account_key(a))
+    world.chat(a)
+    assert account_key(b) == _long(b)
+    marked = json.loads(_text(world.start_chat(b)))
+    assert marked["metadata"][ACCOUNT_MARK] == account_names.WHOLE_ID
+    assert ACCOUNT_MARK not in json.loads(_text(world.start_chat(a)))["metadata"]
+    world.restart()
+    world.file.unlink()
+    assert account_key(b) == _long(b) and account_key(a) == a[:8]
+
+
+def test_an_empty_archive_is_no_chat(world):
+    """The folder stays when its last chat was deleted. MUTATION: count the folder - red."""
+    a, b = TIMED
+    file = world.folder(a[:8])
+    world.chat(a)
+    archive = world.sessions / "archive" / b
+    archive.mkdir(parents=True)
+    assert account_key(a) == a[:8] and jail_allows(file, user_scope_id=a)
+    world.restart()
+    world.file.unlink()
+    shutil.move(world.chat(b), archive)
+    assert account_key(a) == _long(a)       # now both have one
+
+
+def test_the_archive_says_what_its_chats_say(world):
+    """A chat from an undecided hour is none in the archive either. MUTATION: count it - red."""
+    a, b = TIMED
+    world.accounts = [a, b]
+    world.folder(a[:8])
+    world.chat(a)
+    torn = _unreadable_chat(world)
+    (world.sessions / "archive" / b).mkdir(parents=True)
+    shutil.move(world.start_chat(b), world.sessions / "archive" / b)
+    torn.unlink()
+    world.restart()
+    assert account_key(b) == _long(b) and account_key(a) == a[:8]
+
+
+def test_vafs_own_directory_says_when_it_cannot_be_read(monkeypatch):
+    """Empty for who reads it loosely, no answer for who asks strictly. MUTATIONS: `fn() or []`
+    before the question; a plain [] from `list_accounts` - red each."""
+    from vaf.auth import permissions
+    monkeypatch.setattr(permissions, "_ask_store", lambda _q: (_ for _ in ()).throw(OSError("down")))
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", permissions.list_accounts)
+    assert tool_dispatch._read_account_directory() == []
+    with pytest.raises(tool_dispatch.AccountDirectoryUnread):
+        tool_dispatch._read_account_directory(strict=True)
+    monkeypatch.setattr(permissions, "_ask_store", lambda _q: [])
+    assert tool_dispatch._read_account_directory(strict=True) == []
+
+
+def test_a_folder_of_several_goes_to_no_third(world):
+    """Also when nothing but their chats is left to say so. MUTATION: look only at the accounts
+    that could have it - red."""
+    a, b = TIMED
+    third = "0197f3a2-9999-7999-8999-999999999999"
+    world.accounts = [a, b, third]
+    file = world.folder(a[:8])
+    world.chat(a), world.chat(b)
+    for scope in (a, b):
+        world.folder(account_key(scope))
+        world.start_chat(scope)
+    world.restart()
+    world.file.unlink()
+    assert account_key(third) == _long(third) and not jail_allows(file, user_scope_id=third)
+
+
+def test_a_scope_folder_that_cannot_be_made_is_refused(world, monkeypatch):
+    """Else what is stored there later would be found by nobody. MUTATION: answer the name - red."""
+    from vaf.core.config import resolve_caller_username
+    world.folder(TIMED[0][:8])
+    _unreadable_chat(world)
+    (world.data / "users").parent.mkdir(parents=True, exist_ok=True)
+    (world.data / "users").write_text("no folder", encoding="utf-8")
+    (world.vaf / "users").parent.mkdir(parents=True, exist_ok=True)
+    (world.vaf / "users").write_text("no folder", encoding="utf-8")
+    with pytest.raises(AccountFolderUndecided):
+        resolve_caller_username(None, TIMED[0])
+
+
+def test_only_a_tool_that_wants_the_name_is_refused(world):
+    """And the person is told. MUTATION: ask for the name of every caller - red."""
+    from vaf.core.tool_dispatch import ToolCaller
+    from vaf.tools.base import BaseTool
+
+    class Plain(BaseTool):
+        name, description, parameters = "plain", "x", {"type": "object", "properties": {}}
+
+        def run(self, **_kw):
+            return "done"
+
+    class Named(Plain):
+        name, identity_kwargs = "named", ("username",)
+    scope = TIMED[0]
+    world.folder(scope[:8])
+    (world.data / "users" / f"scope_{scope[:8]}").mkdir(parents=True)
+    _unreadable_chat(world)
+    ctx = ToolCaller(tools={"plain": Plain(), "named": Named()}, user_scope_id=scope)
+    assert "done" in ctx.execute("plain", {})
+    said = ctx.execute("named", {})
+    assert "was not run" in said and "Try again later" in said and "done" not in said
+
+
+@pytest.mark.parametrize("file", ["newer", "unreadable"])
+def test_the_file_wins_over_what_could_not_be_written(world, monkeypatch, file):
+    """Two processes, and the first one's disk was full. MUTATION: ask `_unsaved` first - red."""
+    from vaf.core import secure_store
+    x, y = RANDOM
+    with monkeypatch.context() as m:
+        m.setattr(secure_store, "atomic_write_bytes",
+                  lambda *_a, **_k: (_ for _ in ()).throw(OSError(28, "full")))
+        assert account_key(x) == x[:8]
+    if file == "unreadable":                # then what this process knows still holds
+        world.file.write_text("{}", encoding="utf-8")
+        m = monkeypatch
+        m.setattr(secure_store, "read_past_a_writer",
+                  lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("in use")))
+        assert account_key(x) == x[:8]
+        return
+    world.file.write_text(json.dumps({"format": FOLDERS_FORMAT, "holders": {y[:8]: y}}), encoding="utf-8")
+    assert account_key(y) == y[:8] and account_key(x) == _long(x)
+
+
+def test_an_answer_for_now_is_asked_again(world, monkeypatch):
+    """Without a restart. MUTATION: keep it - red."""
+    clock = [1000.0]
+    monkeypatch.setattr(account_names.time, "monotonic", lambda: clock[0])
+    world.folder(TIMED[0][:8])
+    torn = _unreadable_chat(world)
+    for _ in range(2):
+        with pytest.raises(AccountFolderUndecided):
+            account_key(TIMED[0])
+        torn.unlink(missing_ok=True)
+    clock[0] += account_names._ASK_AGAIN_SECONDS + 1
+    assert account_key(TIMED[0]) == TIMED[0][:8]
+
+
+def test_nothing_is_written_without_the_lock(world, monkeypatch):
+    """MUTATION: write all the same - red."""
+    import contextlib
+
+    from vaf.core import secure_store
+
+    @contextlib.contextmanager
+    def busy(*_a, **_k):
+        yield False
+    monkeypatch.setattr(secure_store, "machine_lock", busy)
+    assert account_key(RANDOM[0]) == RANDOM[0][:8] and not world.file.exists()
+
+
+def test_a_used_folder_nobody_is_known_for_is_named_in_the_log(world, caplog):
+    """MUTATION: no line - red."""
+    world.folder(TIMED[0][:8])
+    assert account_key(TIMED[0]) == TIMED[0][:8]
+    assert len([r for r in caplog.records if "says whose" in r.getMessage()]) == 1
+    assert account_key(SMALL[0]) == SMALL[0][:8]
+    assert len([r for r in caplog.records if "says whose" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("stored, folder", [("ABCDEF12-9D4E-4F6A-8B7C-5E1D2A3F4B6C", "ABCDEF12"),
+                                            ("alice-00001", "alice-00"), ("BobTheUser42", "BobTheUs")])
+@pytest.mark.parametrize("former", [True, False])
+def test_the_machine_owners_folder_is_found_as_it_was_stored(world, monkeypatch, stored, folder, former):
+    """The folder and the default chat of an older version. MUTATION: no `_owners_spelling` - red."""
+    from vaf.core import config
+    from vaf.core.session import default_session_id, former_account_folder
+    monkeypatch.setattr(config, "former_owner_scopes" if former else "get_local_admin_scope_id",
+                        lambda: (stored,) if former else stored)
+    other = "abcdef12-1111-7222-8333-444455556666"
+    world.chat(stored, f"web-default-{folder}")
+    assert get_user_projects_root(stored).name != folder        # nothing lies there
+    world.folder(folder)
+    world.restart()
+    assert get_user_projects_root(stored) == world.projects / folder
+    assert default_session_id(stored) == f"web-default-{folder}"
+    if former:
+        assert former_account_folder(OWNER, "green123456") == folder
+    if os.path.normcase("A") == "A" and sys.platform != "darwin":
+        assert account_key(other) != folder
+
+
+@pytest.mark.parametrize("what", ["undecided", "nobody's"])
+def test_a_chat_with_only_files_is_not_swept(world, what):
+    """A folder that cannot be opened now is no missing one. MUTATIONS: take it for one; leave the
+    folder of several accounts out - red each."""
+    a, b = TIMED
+    world.accounts = [a, b]
+    world.folder(a[:8])                         # green123456 holds work.txt
+    world.chat(a, "green123456")
+    empty = world.chat(a, "another-chat")
+    torn = _unreadable_chat(world)
+    if what == "nobody's":
+        torn.unlink()
+        world.chat(b)
+        assert account_key(a) == _long(a)
+        torn = None
+    manager = SessionManager(str(world.sessions))
+    manager.cleanup_empty()
+    assert (world.sessions / "green123456.json").exists()
+    if what == "nobody's":
+        assert not empty.exists()
+
+
+def test_a_learning_record_from_before_is_found_under_the_whole_id_too(world):
+    """And one of the other account is not taken. MUTATIONS: look under `account_key` alone; take
+    the record without asking whose it is - red each."""
+    from vaf.core.learn_ledger import LearnLedger
+    a, b = TIMED
+    world.chat(a), world.chat(b)
+    world.folder(a[:8])
+    for scope, tag in ((a, "guide"), (b, "other")):
+        LearnLedger(doc_tag=tag, source_path="", content_sha256="", user_scope_id=scope, session_id="s",
+                    total_pages=1, batch_pages=1, total_batches=1).save()
+    folder = LearnLedger._dir()
+    for path in list(folder.iterdir()):
+        path.rename(folder / f"{path.name.split('__')[0]}__{a[:8]}.json")
+    assert account_key(a) == _long(a) and account_key(b) == _long(b)
+    assert LearnLedger.load("guide", a).user_scope_id == a and LearnLedger.load("guide", b) is None
+    assert LearnLedger.tags_of(a) == ["guide"] and LearnLedger.tags_of(b) == ["other"]
+
+
+def test_a_look_alikes_learning_record_is_not_taken_over(world):
+    """Under the short name that is mine now. MUTATION: accept it - red."""
+    from vaf.core.learn_ledger import LearnLedger
+    a, b = TIMED
+    assert account_key(a) == a[:8]
+    LearnLedger(doc_tag="guide", source_path="", content_sha256="", user_scope_id=a, session_id="s",
+                total_pages=1, batch_pages=1, total_batches=1).save()
+    path = LearnLedger.path_for("guide", a)
+    path.write_text(path.read_text(encoding="utf-8").replace(a, b), encoding="utf-8")
+    assert LearnLedger.load("guide", a) is None
+
+
+def test_an_undecided_other_account_keeps_the_folder(world):
+    """MUTATION: read "cannot be said" as "another name" - red."""
+    a, b = TIMED
+    assert account_key(a) == a[:8]
+    world.folder(a[:8])
+    with pytest.MonkeyPatch.context() as m:
+        real = account_names.account_key
+        m.setattr(account_names, "account_key", lambda scope, **k: real(scope, **k) if scope != b
+                  else (_ for _ in ()).throw(AccountFolderUndecided("x")))
+        assert "another account uses" in _remove_account(world, a, [b])[0]["why"]
+    assert (world.projects / a[:8]).exists()
+
+
+def _with_outages(world, rng):
+    """Accounts with and without chats, an outage in which they store things, then the end of it,
+    with restarts anywhere. Who has what afterwards is what it would be without the outage."""
+    half = rng.choice(["00000000", "0197f3a2", "3f2b8c1a"])
+    ids = list({f"{half}-{rng.getrandbits(16):04x}-{rng.choice('47')}{rng.getrandbits(12):03x}"
+                f"-8{rng.getrandbits(12):03x}-{rng.getrandbits(48):012x}" for _ in range(rng.randint(1, 3))})
+    world.accounts = ids
+    file = world.folder(half) if rng.random() < .8 else None
+    with_chats = [s for s in ids if rng.random() < .5]
+    for s in with_chats:
+        world.chat(s)
+    expected = with_chats[0] if len(with_chats) == 1 else ids[0] if len(ids) == 1 else None
+    torn = _unreadable_chat(world) if rng.random() < .6 else None
+    world.down = (not torn or rng.random() < .3) and rng.choice([True, "says nothing"])
+    stored = {}
+    for _ in range(rng.randint(1, 6)):
+        s = rng.choice(ids)
+        if rng.random() < .3:
+            world.restart() if rng.random() < .5 else account_names._for_now.clear()
+        names = _store_everything(world, s)
+        before = stored.get(s, names)
+        # A name can be refused once more is known, and never be another one.
+        assert all(None in pair or pair[0] == pair[1] for pair in zip(before, names)), (before, names)
+        stored[s] = tuple(was or now for was, now in zip(before, names))
+        others = [jail_allows(file, user_scope_id=s, mode="read")] if file else [False]
+        assert not (others[0] and expected and s != expected), "somebody else reads the folder"
+    if torn:
+        torn.unlink()
+    world.down = False
+    world.restart() if rng.random() < .5 else account_names._for_now.clear()
+    order = rng.sample(ids, len(ids))
+    names = {s: account_key(s) for s in order}
+    assert len(set(names.values())) == len(ids)
+    for s in order:
+        if file and not any(c == "4" for c in (s[14] for s in ids)):
+            assert jail_allows(file, user_scope_id=s) is (s == expected), (s, expected, with_chats)
+        if expected and file:
+            assert (names[s] == half) is (s == expected)
+        if s in stored:
+            now = _everything_of(world, s)
+            assert all(was in (None, is_) for was, is_ in zip(stored[s], now)), (s, stored[s], now, with_chats)
+    if file and expected and len(ids) > 1:
+        gone = next(s for s in ids if s != expected)
+        _remove_account(world, gone, [s for s in ids if s != gone])
+        assert file.exists()
+
+
+def test_random_outages(world, monkeypatch, tmp_path):
+    """VAF_FUZZ_DRAWS draws more."""
+    rng = random.Random(1202)
+    for i in range(int(os.environ.get("VAF_FUZZ_DRAWS", "200"))):
+        world.restart()
+        world.file.unlink(missing_ok=True)
+        world.place(monkeypatch, tmp_path / f"o{i}")
+        _with_outages(world, rng)
+        shutil.rmtree(tmp_path / f"o{i}", ignore_errors=True)
+
+
 # ── the account's name over many random lives ─────────────────────────────────
 
 def _life(world, rng):
@@ -562,7 +1026,7 @@ def _life(world, rng):
             if rng.random() < .6:
                 (world.projects / name).mkdir(parents=True, exist_ok=True)
                 recorded.add(scope)
-                world.chat(scope, "chat-" + scope)
+                world.start_chat(scope, "chat-" + scope)
         elif step < .7 and scope in given:
             ended.add(scope)
         elif step < .85:
@@ -682,7 +1146,7 @@ def test_random_chat_ids():
 
 _MAKERS = {"vaf/core/account_names.py", "vaf/core/session.py"}
 _MAY_HOLD_ONE = re.compile(r"\[:\s*(?:8|32)\s*\]|['\"](?:web-default-|scope_)")
-_ID_NAMES = re.compile(r"scope|uid|user_id|(?<![a-z])full(?![a-z])", re.IGNORECASE)
+_ID_NAMES = re.compile(r"scope|uid|user_id|account_id|(?<![a-z])owner(?![a-z])|(?<![a-z])full(?![a-z])", re.IGNORECASE)
 # (file, the function it stands in): shown to a person or written to a log, never a file's name.
 _SHORTENED = {
     ("vaf/api/calendar_routes.py", "calendar_status"),
@@ -706,7 +1170,8 @@ def _by_hand(source):
 
     def is_cut(node, upper):
         return (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)
-                and node.slice.lower is None and isinstance(node.slice.upper, ast.Constant)
+                and (node.slice.lower is None or ast.unparse(node.slice.lower) == "0")
+                and isinstance(node.slice.upper, ast.Constant)
                 and node.slice.upper.value == upper)
 
     for node in ast.walk(tree):
@@ -723,6 +1188,14 @@ def _by_hand(source):
         elif isinstance(node, ast.BinOp) and isinstance(node.left, ast.Constant) \
                 and str(node.left.value).startswith(("web-default-", "scope_")) \
                 and "account_key" not in ast.unparse(node.right):
+            what = "a name put together"
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) \
+                and ast.unparse(node.left).endswith("DEFAULT_CHAT") \
+                and not isinstance(node.right, ast.Constant) and "own_part(" not in ast.unparse(node.right):
+            what = "a name put together"
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format" \
+                and isinstance(node.func.value, ast.Constant) \
+                and str(node.func.value.value).startswith(("web-default-{", "scope_{")):
             what = "a name put together"
         if what:
             found.append((inside.get(node, ""), node.lineno, what))
@@ -748,13 +1221,16 @@ def test_no_name_is_made_by_hand():
 @pytest.mark.parametrize("line", [
     "x = user_scope_id[:8]", "x = str(uid).replace('-', '').lower()[:8]",
     "x = self.user_scope_id[:8]", "x = re.sub(r'[^a-zA-Z0-9_-]', '', sid)[:32]",
-    "x = f'web-default-{short}'", "x = 'scope_' + short", "x = f'scope_{short}'"])
+    "x = f'web-default-{short}'", "x = 'scope_' + short",
+    "x = user_scope_id[0:8]", "x = owner[:8]", "x = account_id.replace('-', '')[:8]",
+    "x = 'web-default-{}'.format(short)", "x = DEFAULT_CHAT + short", "x = session.DEFAULT_CHAT + f(short)", "x = f'scope_{short}'"])
 def test_the_guard_sees_each_of_them(line):
     assert len(_by_hand(line)) == 1
 
 
 @pytest.mark.parametrize("line", [
     "x = str(uuid.uuid4())[:8]", "x = text[:8]", "x = name[:32]", "x = 'scope_unknown'",
-    "x = 'scope_' + account_key_or_whole(scope)", "x = scope[:80]"])
+    "x = 'scope_' + account_key(scope)", "x = scope[:80]", "x = scope[1:8]",
+    "x = DEFAULT_CHAT + own_part(scope, a, b)", "x = DEFAULT_CHAT + 'default'", "x = owners[:8]"])
 def test_the_guard_leaves_the_rest_alone(line):
     assert _by_hand(line) == []

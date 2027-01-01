@@ -4717,9 +4717,10 @@ async def speaker_recognition_feedback(request: Request):
 def _own_workspace_path(request: Request, name: str = "", *, write: bool = False) -> tuple:
     """``(scope, path)``: the caller's own workspace root, or the folder ``name`` in it, as the
     real path that was judged (carried on like `_resolve_session_workspace`'s answer). The path
-    is None without a scope, while nobody can say which folder is the account's, and where the caller's own file tools may not go
-    (`account_reaches`), so the root counts only where it really lies; with ``write`` for an
-    administrator as well (`_written_where_it_lies`)."""
+    is None without a scope and where the caller's own file tools may not go (`account_reaches`),
+    so the root counts only where it really lies; with ``write`` for an administrator as well
+    (`_written_where_it_lies`). While nobody can say which folder is the account's the answer is
+    503 with the reason: an empty list would say that the files are gone."""
     from vaf.tools.filesystem import account_reaches
     from vaf.core.account_names import AccountFolderUndecided
     from vaf.core.session import get_user_projects_root
@@ -4727,8 +4728,8 @@ def _own_workspace_path(request: Request, name: str = "", *, write: bool = False
     scope = account["user_scope_id"]
     try:
         root = get_user_projects_root(scope)
-    except AccountFolderUndecided:
-        return scope, None
+    except AccountFolderUndecided as e:
+        raise HTTPException(status_code=503, detail=describe_error(e)) from e
     path = Path(os.path.realpath(root / name)) if root else None
     if path is not None and not account_reaches(path, user_scope_id=scope,
                                                 user_role=account["role"], mode="write"):

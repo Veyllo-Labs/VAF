@@ -19,8 +19,9 @@ from functools import partial
 from typing import Callable, Dict, Any, Iterator, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict, fields
 
-from vaf.core.account_names import (ACCOUNT_FOLDER, AccountFolderUndecided, account_key,
-                                    account_key_or_whole)
+from vaf.core.account_names import (ACCOUNT_FOLDER, ACCOUNT_MARK, AccountFolderUndecided,
+                                    account_key, chat_is_of, folder_shared_before,
+                                    mark_for_a_new_chat, own_part)
 from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS, CHAT_SESSION_PREFIXES
 from vaf.core.path_jail import (PathEscape, contained_path, folder_below, is_rooted,
                                 real_folder, remove_below, replace_below, safe_entry_name)
@@ -646,8 +647,16 @@ def _session_workspace_has_content(session) -> bool:
         if not sid:
             return False
         scope = (getattr(session, "metadata", None) or {}).get("user_scope_id")
-        path = get_session_workspace_dir(sid, create=False, user_scope_id=scope)
-        return bool(path) and _workspace_has_real_content(path)
+        # `planned`: a folder nobody can name now raises, and is no missing one.
+        path = get_session_workspace_dir(sid, planned=True, user_scope_id=scope)
+        places = [path] if path else []
+        shared = folder_shared_before(scope) if scope else ""
+        if shared:                              # the files are there, and only an administrator
+            from vaf.core.platform import Platform
+            places.append(Platform.documents_dir() / "VAF_Projects" / shared
+                          / chat_folder_name(sid, metadata=session.metadata))
+        import os
+        return any(os.path.lexists(p) and _workspace_has_real_content(p) for p in places)
     except Exception:
         return True
 
@@ -913,9 +922,18 @@ DEFAULT_CHAT = "web-default-"
 
 def default_session_id(user_scope_id: Optional[str]) -> str:
     """The chat a web connection falls back to when it names none: one per account,
-    ``web-default-`` plus the name made from its id (`account_names.account_key`)."""
+    ``web-default-`` plus the name made from its id (`account_names.own_part`: a default chat the
+    account has already stays the one)."""
     scope = str(user_scope_id or "").strip()
-    return DEFAULT_CHAT + (account_key_or_whole(scope) if scope else "default")
+    if not scope:
+        return DEFAULT_CHAT + "default"
+    import os
+    base = default_sessions_dir()
+
+    def file(part: str) -> Path:
+        return base / f"{DEFAULT_CHAT}{part}.json"
+    return DEFAULT_CHAT + own_part(scope, lambda part: os.path.lexists(file(part)),
+                                   lambda part: chat_is_of(file(part), scope))
 
 
 def _may_name_new(session_id: str, user_scope_id: Optional[str]) -> bool:
@@ -1279,7 +1297,8 @@ class SessionManager:
         # file (and the gz branch's temp file) outside the store.
         json_path, gz_path = session_file_paths(self.storage_dir, session.id)
         self._record_folder_rule(session)
-        
+        self._record_account_folder(session)
+
         # Capture state from registry if available
         if sync_state and self.state_registry and self.state_registry.is_enabled():
             try:
@@ -1371,6 +1390,26 @@ class SessionManager:
             return
         if new:
             session.metadata = {**(session.metadata or {}), _FOLDER_RULE: 2}
+
+    def _record_account_folder(self, session: Session) -> None:
+        """Note in the FIRST file that names a chat's account when that account did not have the
+        short folder name then (`account_names.mark_for_a_new_chat`), so the chat is no evidence
+        later of whose that folder is."""
+        scope = str((session.metadata or {}).get("user_scope_id") or "").strip()
+        mark = mark_for_a_new_chat(scope) if scope else ""
+        if not mark:
+            return
+        try:
+            stored = existing_session_files(self.storage_dir, session.id, first=True)
+            before = (self._read_session_file(stored[0]).get("metadata") or {}) if stored else {}
+        except FileNotFoundError:
+            before = {}                         # removed since it was listed
+        except Exception:                                                 # noqa: BLE001
+            return
+        if before.get("user_scope_id"):
+            mark = before.get(ACCOUNT_MARK)
+        if mark:
+            session.metadata = {**session.metadata, ACCOUNT_MARK: mark}
 
     def _read_session_file(self, filepath: Path) -> Dict[str, Any]:
         """Parse one session file, encrypted or not, gz or not.

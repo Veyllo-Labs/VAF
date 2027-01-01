@@ -2724,7 +2724,12 @@ def resolve_caller_username(
     per-dispatch path. Without it a tenant addresses a stable, isolated bucket of their own
     rather than their real account name - safe, and still better than the shared literal,
     which pooled every nameless tenant into ONE bucket.
+
+    Raises `account_names.AccountFolderUndecided` (a `PathEscape`) while nobody can say whether
+    the bucket that lies there is this tenant's: another name would hide what is stored in the
+    meantime, and that one could be somebody else's.
     """
+    from vaf.core.path_jail import PathEscape
     given = str(username or "").strip()
     if given:
         return given
@@ -2740,8 +2745,10 @@ def resolve_caller_username(
                     return str(resolved).strip()
             except Exception:
                 pass
-        from vaf.core.account_names import account_key_or_whole
-        return "scope_" + account_key_or_whole(scope)
+        from vaf.core.account_names import scope_folder
+        return scope_folder(scope)
+    except PathEscape:
+        raise
     except Exception:
         # Cannot tell whose scope this is -> must not answer with the owner's name.
         return get_local_admin_username() if not user_scope_id else "scope_unknown"

@@ -80,6 +80,14 @@ def _empty() -> Dict[str, Any]:
             "spool": {}, "room_acks": {}, "room_seen": {}}
 
 
+class AlreadyPaired(ValueError):
+    """The device's key is in the list already, with this account or another one."""
+
+
+class UnknownFormat(ValueError):
+    """The list carries the tag of another version of VAF; nothing is written over it."""
+
+
 def _load(*, to_write: bool = False) -> Dict[str, Any]:
     """The device list. `to_write`: whoever writes it, or deletes files by it, gets the error of
     a list that is there but cannot be read (in use by another program, its key not here now,
@@ -98,7 +106,7 @@ def _load(*, to_write: bool = False) -> Dict[str, Any]:
     # A file without the tag is read as legacy; a foreign tag vouches for no device.
     if state.get("format") not in (None, DEVICES_FORMAT):
         if to_write:
-            raise ValueError("the Veyllo App device list has a format this version of VAF does not know")
+            raise UnknownFormat("the Veyllo App device list has a format this version of VAF does not know")
         logger.warning("The Veyllo App device list has an unknown format; no device is trusted.")
         return _empty()
     out = _empty()
@@ -285,7 +293,7 @@ def add_device(*, user_scope_id: Any, username: str, spki_sha256: str, cert_seri
     with _locked():
         state = _load(to_write=True)
         if any(d.get("spki_sha256") == row["spki_sha256"] for d in state["devices"]):
-            raise ValueError("this device key is already paired")
+            raise AlreadyPaired("this device key is already paired")
         if not state["chats"].get(scope):
             state["chats"][scope] = secrets.token_hex(6)
         state["devices"].append(row)

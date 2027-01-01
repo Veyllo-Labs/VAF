@@ -302,3 +302,24 @@ def test_a_failure_after_add_device_leaves_no_row(app_link_home, monkeypatch):
     assert client.of("pair_error") == [{"t": "pair_error", "code": "expired"}]
     removed = [f for k, f in app_link_home.events if k == "channel_unpaired"]
     assert removed and removed[-1]["detail"].endswith("pairing failed before it finished")
+
+
+def test_a_list_of_another_version_is_not_a_device_that_is_paired_already(app_link_home):
+    """Each says its own reason, to the person and in the event. MUTATION: one answer for both - red."""
+    import json
+    path = devices._path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"devices": [], "format": "somebody-else-1"}), encoding="utf-8")
+    before = path.read_bytes()
+    client, _pipe, key = _scan(_issue())
+    assert pairing.confirm(SCOPE_A, True) == "failed"
+    assert pairing.current(SCOPE_A)["reason"] == "list_format" and path.read_bytes() == before
+    client.pump()
+    assert client.of("pair_error") == [{"t": "pair_error", "code": "denied"}]
+    path.unlink()
+    _scan(_issue(), key=key)
+    assert pairing.confirm(SCOPE_A, True) == "paired"
+    _scan(_issue(), key=key)
+    assert pairing.confirm(SCOPE_A, True) == "denied" and "reason" not in pairing.current(SCOPE_A)
+    said = [f["detail"] for k, f in app_link_home.events if k == "app_pairing_refused"]
+    assert sorted(said) == ["device list from another version of VAF, direct", "key already paired, direct"]

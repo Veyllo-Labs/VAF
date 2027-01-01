@@ -146,6 +146,8 @@ interface Pairing {
     device?: { model: string; platform: string; app_version: string; fingerprint: string };
     relay_error?: string;
     device_id?: string;
+    /** Why it "failed": "list_format" is a device list from another version of VAF. */
+    reason?: string;
 }
 
 interface VeylloAppSetupWizardProps {
@@ -418,7 +420,7 @@ export default function VeylloAppSetupWizard({ isOpen, onClose, onComplete, isAd
             const current = state === 'paired'
                 ? await fetch(api('/pairings/current'), { credentials: 'include', cache: 'no-store' })
                     .then(r => r.json()).catch(() => ({ state }))
-                : { state };
+                : { state, reason: data.reason };
             applyPairing({ ...current, state }, seq);
         } catch {
             applyPairing({ state: 'failed' }, seq);
@@ -697,7 +699,8 @@ export default function VeylloAppSetupWizard({ isOpen, onClose, onComplete, isAd
 
     const endText = pairing.state === 'denied' || pairing.state === 'expired'
         || pairing.state === 'used_elsewhere' || pairing.state === 'failed'
-        ? t(`pairingStates.${pairing.state}`) : t('pairingStates.failed');
+        ? t(pairing.reason === 'list_format' ? 'failedListFormat' : `pairingStates.${pairing.state}`)
+        : t('pairingStates.failed');
 
     const ended = (
         <div className={card}>

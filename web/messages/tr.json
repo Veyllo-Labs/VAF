@@ -1198,6 +1198,7 @@
       "openAccount": "Hesabı aç",
       "errNoAccount": "Veyllo App eşleştirilecek etkin bir hesap yok. Kendi hesabınla oturum aç.",
       "failedGeneric": "Bu işe yaramadı. Tekrar dene.",
+      "failedListFormat": "Cihaz listesi başka bir VAF sürümünden geliyor ve burada okunamıyor, bu yüzden cihaz eklenmedi. VAF'ı güncelle, sonra yeniden eşleştir.",
       "wayLabel": "Veyllo App nasıl bağlanır",
       "wayRelay": "Veyllo Relay",
       "wayLocal": "Yerel",

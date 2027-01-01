@@ -65,7 +65,9 @@ Pairing happens in the web UI, in **Settings, Connections, Veyllo App**
 The window asks the server every two seconds while it is open, visible and the pairing is still
 running. Closing it (the X, Escape, a click beside it) withdraws a QR code that is still live
 and refuses a device that is waiting for the confirmation, so no pairing nobody watches stays
-open. Refused, expired and failed pairings each say what happened and offer a new code.
+open. Refused, expired and failed pairings each say what happened and offer a new code. Where the
+device list was written by another version of VAF, nothing is added to it: the confirmation answers
+`{"state": "failed", "reason": "list_format"}`, and the window says that VAF has to be updated first.
 
 Every refused pairing is a security event (`app_pairing_refused`), every paired and removed
 device too (`channel_paired`, `channel_unpaired`).

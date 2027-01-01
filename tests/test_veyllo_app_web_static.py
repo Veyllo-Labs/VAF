@@ -314,6 +314,14 @@ def test_the_confirm_shows_the_fingerprint_as_sent():
     assert "api('/pairings/current/confirm')" in answer and "JSON.stringify({ accept })" in answer
 
 
+def test_a_device_list_of_another_version_is_named():
+    """Trying again does not help there. MUTATION: drop the reason on the way, or the generic sentence - red."""
+    src = _src(WIZARD)
+    assert ": { state, reason: data.reason };" in _between(src, "const answer = async (accept: boolean)", "\n    };\n")
+    end = _between(src, "const endText", "const ended")
+    assert "pairing.reason === 'list_format' ? 'failedListFormat'" in end
+
+
 # ── the poll and the close ──────────────────────────────────────────────────────
 
 def test_the_poll_and_the_close():

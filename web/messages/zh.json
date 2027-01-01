@@ -1198,6 +1198,7 @@
       "openAccount": "打开账号",
       "errNoAccount": "没有可以配对 Veyllo App 的有效账号。请用你的账号登录。",
       "failedGeneric": "没有成功，请重试。",
+      "failedListFormat": "设备列表来自另一个版本的 VAF，在这里无法读取，因此没有添加这台设备。请更新 VAF，然后重新配对。",
       "wayLabel": "Veyllo App 的连接方式",
       "wayRelay": "Veyllo Relay",
       "wayLocal": "本地",

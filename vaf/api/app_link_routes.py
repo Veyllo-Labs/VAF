@@ -205,7 +205,8 @@ async def confirm_pairing(body: ConfirmBody, request: Request):
     from vaf.core.app_link import pairing
     scope, _username = _own(request)
     state = await asyncio.to_thread(pairing.confirm, scope, bool(body.accept))
-    return _no_store({"state": state})
+    reason = pairing.current(scope).get("reason") if state == "failed" else None
+    return _no_store({"state": state, **({"reason": reason} if reason else {})})
 
 
 @router.delete("/api/app-link/pairings/current")

@@ -109,6 +109,16 @@ def test_no_store(app_link_home, monkeypatch):
         assert response.headers.get("cache-control") == "no-store", response.request.url
 
 
+def test_the_confirmation_says_why_a_pairing_failed(app_link_home, monkeypatch):
+    """A reason where there is one, and no such field otherwise. MUTATION: the state alone - red."""
+    client = _app(monkeypatch)
+    for state, current, said in (("failed", {"reason": "list_format"}, {"state": "failed", "reason": "list_format"}),
+                                 ("failed", {}, {"state": "failed"}), ("paired", {"reason": "x"}, {"state": "paired"})):
+        monkeypatch.setattr(pairing, "confirm", lambda *a, state=state: state)
+        monkeypatch.setattr(pairing, "current", lambda *a, current=current: current)
+        assert client.post("/api/app-link/pairings/current/confirm", json={"accept": True}).json() == said
+
+
 def test_no_foreign_account(app_link_home, monkeypatch):
     pairing.open_window(SCOPE_B, "bob")
     client = _app(monkeypatch, as_scope=SCOPE_A)

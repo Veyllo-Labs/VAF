@@ -1198,6 +1198,7 @@
       "openAccount": "アカウントを開く",
       "errNoAccount": "Veyllo Appをペアリングできる有効なアカウントがありません。自分のアカウントでログインしてください。",
       "failedGeneric": "うまくいきませんでした。もう一度お試しください。",
+      "failedListFormat": "デバイス一覧が別のバージョンのVAFで作成されていて、ここでは読み取れないため、デバイスは追加されませんでした。VAFを更新してから、もう一度ペアリングしてください。",
       "wayLabel": "Veyllo Appの接続方法",
       "wayRelay": "Veyllo Relay",
       "wayLocal": "ローカル",

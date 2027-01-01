@@ -64,6 +64,7 @@ class Pairing:
     session: Any = None
     awaiting_since: float = 0.0
     device_id: str = ""
+    reason: str = ""            # why it "failed", where the person can do something about it
 
 
 _lock = threading.RLock()
@@ -380,11 +381,17 @@ def _accept(pairing: Pairing, scope: str) -> str:
                            app_version=pairing.device.get("app_version", ""), device_id=device_id,
                            transport=session.transport, relay_member=pairing.member,
                            relay_cid=pairing.cid)
-    except ValueError:
-        # This device key is paired already (with this account or another one).
+    except devices.AlreadyPaired:
         _finish(pairing, "denied")
         _pair_error(session, "denied", "key already paired", pairing.username)
         return "denied"
+    except devices.UnknownFormat:
+        # Another try ends the same way, so whoever asks is told why. The app knows no code for
+        # it; "denied" says what holds there: the device was not added.
+        pairing.reason = "list_format"
+        _finish(pairing, "failed")
+        _pair_error(session, "denied", "device list from another version of VAF", pairing.username)
+        return "failed"
     try:
         _switch_lane_on(scope)
     except Exception:
@@ -444,6 +451,8 @@ def current(user_scope_id: str) -> Dict[str, Any]:
         out["relay_error"] = pairing.relay_error
     if pairing.state == "paired":
         out["device_id"] = pairing.device_id
+    if pairing.reason:
+        out["reason"] = pairing.reason
     return out
 
 

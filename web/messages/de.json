@@ -1198,6 +1198,7 @@
       "openAccount": "Konto öffnen",
       "errNoAccount": "Es gibt kein aktives Konto, für das eine Veyllo App gekoppelt werden kann. Melde dich mit deinem Konto an.",
       "failedGeneric": "Das hat nicht geklappt. Versuch es noch einmal.",
+      "failedListFormat": "Die Geräteliste stammt aus einer anderen Version von VAF und lässt sich hier nicht lesen, deshalb wurde das Gerät nicht hinzugefügt. Aktualisiere VAF und kopple dann neu.",
       "wayLabel": "Wie sich die Veyllo App verbindet",
       "wayRelay": "Veyllo Relay",
       "wayLocal": "Lokal",

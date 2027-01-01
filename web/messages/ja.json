@@ -3228,6 +3228,7 @@
       "authorizedTools": "許可されたツール",
       "activeWorkflows": "許可されたワークフロー",
       "adminUnlimited": "管理者はすべてのツールとワークフローを使えます。",
+      "notInEffect": "このアカウントの記録はVAFの外部で変更されました。管理者がアカウントをリセットするまで、ここに表示されている内容は適用されません。",
       "editUser": "ユーザーを編集"
     },
     "networkMap": {

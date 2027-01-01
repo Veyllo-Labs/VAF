@@ -3228,6 +3228,7 @@
       "authorizedTools": "허용된 도구",
       "activeWorkflows": "허용된 워크플로",
       "adminUnlimited": "관리자는 모든 도구와 워크플로를 쓸 수 있어요.",
+      "notInEffect": "이 계정의 기록이 VAF 밖에서 변경되었어요. 관리자가 계정을 재설정할 때까지 여기 표시된 내용은 적용되지 않아요.",
       "editUser": "사용자 편집"
     },
     "networkMap": {

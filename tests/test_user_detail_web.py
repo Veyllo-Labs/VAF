@@ -36,7 +36,7 @@ const src = "import React from 'react';\nimport { useTranslations } from 'next-i
   "import { Cpu, Workflow } from 'lucide-react';\n" +
   "import { emptyListMeaning, ticked } from '@/lib/accessPresets';\nexport " + input.component;
 const {renderToStaticMarkup} = req('react-dom/server');
-return input.cases.map(([locale, role, tools, workflows]) => {
+return input.cases.map(([locale, role, tools, workflows, sealed]) => {
   const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
   const t = (ns) => (key) => {
     const value = key.split('.').reduce((o, k) => (o || {})[k], messages[ns]);
@@ -46,7 +46,7 @@ return input.cases.map(([locale, role, tools, workflows]) => {
   const section = load(src, {'next-intl': {useTranslations: t}, '@/lib/accessPresets': lib,
     'lucide-react': {Cpu: () => null, Workflow: () => null}});
   return renderToStaticMarkup(h(section.StoredAccess,
-    {role, storedTools: tools, storedWorkflows: workflows, workflows: input.workflows}));
+    {role, sealed: sealed !== false, storedTools: tools, storedWorkflows: workflows, workflows: input.workflows}));
 });
 """
 
@@ -65,7 +65,8 @@ def _shown(*cases):
 @pytest.mark.parametrize("locale", LOCALES)
 def test_the_window_says_what_is_stored(locale):
     """MUTATIONS: show the stored list without `ticked`; a workflow by its id; the sentence for no
-    limit in place of the one for nothing; the lists for an administrator - red each."""
+    limit in place of the one for nothing; the lists for an administrator; a record changed outside
+    VAF shown like any other - red each."""
     said, own = _messages(locale)["addUser"], _messages(locale)["userDetail"]
     heads = [own["authorizedTools"], own["activeWorkflows"]]
     names, free, nothing, blank, admin, shouting = _shown(
@@ -75,6 +76,8 @@ def test_the_window_says_what_is_stored(locale):
         (locale, "Guest", ["web", " ", "!none"], [""]),
         (locale, "admin", ["web_search"], []),
         (locale, "Admin", ["!none"], ["!none"]))
+    [broken] = _shown((locale, "User", ["web_search"], [], False))
+    assert broken == [heads, ["web_search"], [own["notInEffect"], said["noWorkflowLimit"]]]
     assert names == [heads, ["web_search", "mcp_notes_read", "Morning <brief>", "wf_gone"], []]
     assert free == [heads, [], [said["noToolLimit"], said["noWorkflowLimit"]]]
     assert nothing == [heads, [], [said["noToolsChosen"], said["noWorkflowsChosen"]]]
@@ -90,7 +93,8 @@ def test_the_window_invents_nothing():
     assert window.count("<StoredAccess") == 1
     call = window.split("<StoredAccess")[1].split("/>")[0]
     for given in ("role={selectedUser.role}", "storedTools={selectedUser.tools}",
-                  "storedWorkflows={selectedUser.workflows}", "workflows={workflows}"):
+                  "storedWorkflows={selectedUser.workflows}", "workflows={workflows}",
+                  "sealed={selectedUser.sealed !== false}"):
         assert given in call
     assert "<Switch" not in window and "selectedUser.access}" not in window
     assert not re.search(r"\d MB|\['", window), "a figure or a list written into the window"
@@ -101,7 +105,7 @@ def test_no_language_keeps_a_word_of_what_is_gone():
     for locale in LOCALES:
         own = _messages(locale)["userDetail"]
         assert set(own) == {"lastActive", "activeAccount", "authorizedTools", "activeWorkflows",
-                            "adminUnlimited", "editUser"}, locale
+                            "adminUnlimited", "notInEffect", "editUser"}, locale
         assert all(own.values())
         if locale != "en":
             english = _messages("en")["userDetail"]

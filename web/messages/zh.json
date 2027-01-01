@@ -3228,6 +3228,7 @@
       "authorizedTools": "允许的工具",
       "activeWorkflows": "允许的工作流",
       "adminUnlimited": "管理员可以使用所有工具和工作流。",
+      "notInEffect": "此账户的记录已在 VAF 之外被修改。在管理员重置该账户之前，这里列出的内容不生效。",
       "editUser": "编辑用户"
     },
     "networkMap": {

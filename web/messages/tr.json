@@ -3228,6 +3228,7 @@
       "authorizedTools": "İzin verilen araçlar",
       "activeWorkflows": "İzin verilen iş akışları",
       "adminUnlimited": "Yöneticiler tüm araçları ve iş akışlarını kullanabilir.",
+      "notInEffect": "Bu hesabın kaydı VAF dışında değiştirildi. Burada yazanlar, bir yönetici hesabı sıfırlayana kadar geçerli değildir.",
       "editUser": "Kullanıcıyı düzenle"
     },
     "networkMap": {

@@ -362,15 +362,17 @@ const DATE_TIME_TIME_FORMATS: { value: string; label: string }[] = [
 
 /** What an account may use, read from its two stored lists: the names, or the sentence for a list
  *  that names nothing. Nothing can be changed here; that is what "Edit user" is for. */
-function StoredAccess({ role, storedTools, storedWorkflows, workflows }: {
+function StoredAccess({ role, sealed, storedTools, storedWorkflows, workflows }: {
     role: string;
+    /** False for a record that was changed outside VAF: then the account may use nothing. */
+    sealed: boolean;
     storedTools: string[];
     storedWorkflows: string[];
     /** The saved workflows, for their titles: an account's list holds ids. */
     workflows: { id: string; name: string }[];
 }) {
     const tModals = useTranslations('modals');
-    if (role.trim().toLowerCase() === 'admin') {
+    if (sealed && role.trim().toLowerCase() === 'admin') {
         return <p className="text-sm text-gray-700">{tModals('userDetail.adminUnlimited')}</p>;
     }
     const toolsMeaning = emptyListMeaning(storedTools);
@@ -378,12 +380,13 @@ function StoredAccess({ role, storedTools, storedWorkflows, workflows }: {
     const chips = (names: string[]) => (
         <ul className="flex flex-wrap gap-2">
             {names.map((name, i) => (
-                <li key={i} className="px-2.5 py-1 text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded-lg break-all">{name}</li>
+                <li key={i} className="px-2.5 py-1 text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded-lg [overflow-wrap:anywhere]">{name}</li>
             ))}
         </ul>
     );
     return (
         <div className="space-y-6">
+            {!sealed && <p className="text-sm text-gray-700">{tModals('userDetail.notInEffect')}</p>}
             <div>
                 <h4 className="text-sm font-bold text-gray-900 mb-3 flex items-center gap-2">
                     <Cpu size={16} /> {tModals('userDetail.authorizedTools')}
@@ -1853,7 +1856,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     /** `status` is PRESENCE (a live WebSocket), `accountActive` is the is_active ACCOUNT flag.
      *  They are separate fields because they were once one, and the edit dialog then wrote
      *  presence back as the account state - saving an offline user deactivated them. */
-    const [users, setUsers] = useState<Array<{ id: number; username: string; email?: string; role: string; lastActive: string; status: string; accountActive: boolean; tools: string[]; workflows: string[]; confirmation_bypass?: boolean; must_change_password?: boolean }>>([]);
+    const [users, setUsers] = useState<Array<{ id: number; username: string; email?: string; role: string; lastActive: string; status: string; accountActive: boolean; tools: string[]; workflows: string[]; confirmation_bypass?: boolean; must_change_password?: boolean; sealed?: boolean }>>([]);
     // Starts true: the user table is only drawn on the tab whose first render starts the load,
     // and a first frame reading "no users yet" before that would flash a false empty state.
     const [usersLoading, setUsersLoading] = useState(true);
@@ -8776,6 +8779,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
 
                             <StoredAccess
                                 role={selectedUser.role}
+                                sealed={selectedUser.sealed !== false}
                                 storedTools={selectedUser.tools}
                                 storedWorkflows={selectedUser.workflows}
                                 workflows={workflows}

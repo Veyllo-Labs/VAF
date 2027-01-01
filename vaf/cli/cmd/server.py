@@ -1128,6 +1128,8 @@ def ui_try(folder: str = typer.Argument(..., help="The folder of the web interfa
 
 def _print_try(server_side, server) -> None:
     from rich.table import Table
+
+    from vaf.core.terminal_input import person_can_type
     words = Table.grid(padding=(0, 2))
     words.add_column(no_wrap=True)
     words.add_column()
@@ -1145,7 +1147,7 @@ def _print_try(server_side, server) -> None:
     page.add_row("", "Any other message is answered at once.")
     _line("\n[bold]Your page, on a VAF without a model[/bold]")
     UI.console.print(page)
-    drop = "Type drop and Enter to break every connection. " if server_side.has_a_terminal() else ""
+    drop = "Type drop and Enter to break every connection. " if person_can_type() else ""
     _line(f"\n{drop}Ctrl+C ends it; nothing is kept.")
 
 

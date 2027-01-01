@@ -824,19 +824,12 @@ def about_a_refused_origin(origin: str, base: str) -> str:
     return f"A page at {origin} was refused. Open your page at {base}."
 
 
-def has_a_terminal() -> bool:
-    """Whether a person can type into this process."""
-    try:
-        return sys.stdin is not None and sys.stdin.isatty()
-    except ValueError:          # closed
-        return False
-
-
 def wait_for_the_end(server: TryServer, say=print) -> bool:
     """Until Ctrl+C or SIGTERM (True), or until the server ended by itself (False). When this
     process has a terminal, the word `drop` and Enter there breaks every connection, and ``say``
     answers what is typed; an input that is closed or empty ends nothing, so it can run in a job
     of a build server."""
+    from vaf.core.terminal_input import person_can_type
     # A list, no `threading.Event`: a handler runs inside whatever the main thread is doing, and
     # `Event.set` inside `Event.wait` waits for a lock its own thread holds, forever.
     pressed: list = []
@@ -859,7 +852,7 @@ def wait_for_the_end(server: TryServer, say=print) -> bool:
         except (OSError, ValueError):
             pass
 
-    if has_a_terminal():
+    if person_can_type():
         threading.Thread(target=_listen_to_the_person, daemon=True).start()
     while not pressed:
         if server.ended():

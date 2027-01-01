@@ -212,6 +212,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- On Windows, `vaf` started without any input no longer waits for a password.
 - The security log names the owner of the machine by their own name, also when they work without
   signing in. It used to say admin.
 - **"Nothing" means nothing in the user manager.** A selection with nothing ticked now allows

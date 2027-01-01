@@ -55,6 +55,8 @@ vaf run
   that is already running, or runs an agent of its own in the terminal when none runs or it cannot
   be reached. `vaf run --local` always runs the agent in the terminal, which is what you want for
   debugging.
+- **Without a person**: a start without input (a scheduled task, a service, `vaf < NUL`) is never asked
+  for the admin password, and commands that need a person refuse.
 - **Web UI**: `vaf run --web` starts VAF when it does not run yet, shows the address of the web
   interface and chats with that VAF, which keeps running until `vaf stop`.
 

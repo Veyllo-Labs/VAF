@@ -75,10 +75,8 @@ def _interactive() -> bool:
     """A human who can answer. Same rule as the terminal door: stdin decides."""
     if os.environ.get("VAF_NONINTERACTIVE") == "1":
         return False
-    try:
-        return bool(sys.stdin and sys.stdin.isatty())
-    except Exception:
-        return False
+    from vaf.core.terminal_input import person_can_type
+    return person_can_type()
 
 
 async def _wait_for_auth_db(seconds: float) -> bool:

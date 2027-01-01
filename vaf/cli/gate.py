@@ -67,10 +67,8 @@ def is_interactive() -> bool:
     tty there and is still treated as a script, which is the case this test is
     actually for.
     """
-    try:
-        return bool(sys.stdin and sys.stdin.isatty())
-    except Exception:
-        return False
+    from vaf.core.terminal_input import person_can_type
+    return person_can_type()
 
 
 def gate_enabled() -> bool:

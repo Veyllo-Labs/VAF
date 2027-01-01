@@ -48,8 +48,9 @@ def list_names():
 @app.command("set")
 def set_value(name: str = typer.Argument(..., help="e.g. GPORTAL_FTP_PASSWORD")):
     """Store a value under NAME (asked for without echo; piped input works too)."""
+    from vaf.core.terminal_input import person_can_type
     from vaf.core.user_secrets import ENV_PREFIX, set_secret
-    if sys.stdin.isatty():
+    if person_can_type():
         value = getpass.getpass(f"Value for {name}: ")
     else:
         value = sys.stdin.readline().rstrip("\r\n")

@@ -177,11 +177,8 @@ def bootstrap():
     # Non-interactive environments (CI, piped stdin, cron, systemd) cannot answer the prompt.
     # Do not block or crash on input(); skip the auto-install and continue so meta-commands like
     # `vaf --version` / `vaf --help` still work. Users in a real terminal get the prompt as before.
-    try:
-        _interactive = sys.stdin.isatty()
-    except Exception:
-        _interactive = False
-    if not _interactive:
+    from vaf.core.terminal_input import person_can_type
+    if not person_can_type():
         print("  Non-interactive environment - skipping auto-install.")
         _print_by_hand("  To install manually:", install_cmd)
         return

@@ -177,9 +177,9 @@ class SmartAutoSuggest(AutoSuggest):
         except Exception:
             if not self._said_closed:
                 self._said_closed = True
-                logger.warning("The learned words in %s cannot be opened with the key that is here. The "
-                               "file stays as it is, and new words are not stored until it opens.",
-                               self.history_file.name)
+                logger.warning("The learned words in %s cannot be opened with the key that is here, so "
+                               "new words are not stored. If the key does not come back, move this "
+                               "file to another folder: VAF then starts a new list.", self.history_file)
             return False
         try:
             self._parsed(raw)

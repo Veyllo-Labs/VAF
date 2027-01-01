@@ -481,16 +481,17 @@ def remove_temp_intermediates(project_path: str, *, keep_files=(), final_output=
         from vaf.core.account_names import account_key
         from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
         from vaf.tools.filesystem import account_reaches
-        names = [""]
-        if user_scope_id:
-            names = [account_key(user_scope_id)]
-            if str(user_scope_id) == get_local_admin_scope_id():
+
+        def _account_folders():
+            """One after the other, so an earlier one nobody can name now stops no other."""
+            yield account_key(user_scope_id) if user_scope_id else ""
+            if user_scope_id and str(user_scope_id) == get_local_admin_scope_id():
                 # A chat from an earlier owner scope keeps its folder there
                 # (`session.former_account_folder`), and its runs are in it.
-                names += [account_key(scope, claim=False) for scope in former_owner_scopes()]
+                yield from (account_key(scope, claim=False) for scope in former_owner_scopes())
         if not any(account_reaches(root, user_scope_id=user_scope_id, user_role=user_role,
                                    mode="write") and _strictly_inside(root, project_path)
-                   for root in (os.path.join(_projects_root(), name) for name in names)):
+                   for root in (os.path.join(_projects_root(), name) for name in _account_folders())):
             return 0
         base = os.path.realpath(project_path)
         entries = _scratch_entries(base)
@@ -884,8 +885,14 @@ class WorkflowEngine:
         # would also pre-empt the shared rule in assign_declared_identity, arriving truthy so
         # the one place that knows it never gets asked. A workflow started by a tenant whose
         # name is not in the metadata must not run as the owner.
+        from vaf.core.account_names import AccountFolderUndecided
         from vaf.core.config import resolve_caller_username
-        self.username = resolve_caller_username(username, user_scope_id)
+        try:
+            self.username = resolve_caller_username(username, user_scope_id)
+        except AccountFolderUndecided:
+            # No name can be said now. The steps run; one whose tool takes the name asks again
+            # (`assign_declared_identity`) and is refused with the reason.
+            self.username = None
         # Never injected by the old name list - it has no branch that sets user_role at all,
         # so a workflow step could not be role-aware. None keeps the previous answer: the
         # jail resolves admin-ness from the scope half alone, exactly as before.

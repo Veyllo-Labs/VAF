@@ -2437,8 +2437,11 @@ What it does, and the trust model:
   your account directory (`set_account_directory_resolver`, below) before that:
   an account without a chat is only known from there, and without a directory a
   folder that lies there already goes to the first account that asks for it.
+- Use random ids (UUID version 4, unchanged) where you can. Ids built in that
+  form that begin alike are told apart too, but not while the directory or a
+  chat cannot be read and nothing else names the other account.
 - While VAF cannot read whose folder it is (the directory does not answer, a
-  chat file cannot be read), opening the account's project folder raises
+  chat file cannot be read) and the id is not random, opening the account's project folder raises
   `vaf.core.account_names.AccountFolderUndecided`, a `PathEscape` whose text is
   written for the person. An account without a user name can get it from a tool
   that takes one, and that tool is then not run. What the account stores

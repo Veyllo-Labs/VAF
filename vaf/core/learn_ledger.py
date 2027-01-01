@@ -111,7 +111,13 @@ class LearnLedger:
         """The documents this account has a record of, by their tag."""
         names = [path.name for path in cls._dir().glob(f"{prefix}*__*.json")]
         tags = {name.removesuffix(".json").rpartition("__")[0]: name for name in names}
-        return [tag for tag in tags if cls._key(tag, user_scope_id) in names]
+
+        def has(tag: str) -> bool:
+            try:
+                return cls._key(tag, user_scope_id) in names
+            except OSError:
+                return False                    # as `load` answers for it
+        return [tag for tag in tags if has(tag)]
 
     @classmethod
     def path_for(cls, doc_tag: str, user_scope_id: Optional[str]) -> Path:
@@ -141,9 +147,8 @@ class LearnLedger:
         error of a file that is there but cannot be read now, because None would start the
         document over and write the finished batches away."""
         from vaf.core.secure_store import read_past_a_writer
-        p = cls.path_for(doc_tag, user_scope_id)
         try:
-            raw = json.loads(read_past_a_writer(p))
+            raw = json.loads(read_past_a_writer(cls.path_for(doc_tag, user_scope_id)))
         except FileNotFoundError:
             return None
         except OSError:
@@ -202,10 +207,15 @@ class LearnLedger:
 
 
 def _is_of(path: Path, user_scope_id: str) -> bool:
-    """Whether the ledger in this file names this account."""
+    """Whether the ledger in this file names this account. Raises while the file cannot be read:
+    another name would take it for a document that was never begun."""
     from vaf.core.secure_store import read_past_a_writer
     try:
         stored = json.loads(read_past_a_writer(path)).get("user_scope_id")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise
     except Exception:                                                     # noqa: BLE001
         return False
     return bool(stored) and _names(stored, user_scope_id)

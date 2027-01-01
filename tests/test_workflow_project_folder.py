@@ -374,13 +374,22 @@ def test_the_cleanup_stays_in_the_callers_folder(home):
 
 def test_the_cleanup_reaches_the_owners_former_folder(home, monkeypatch):
     """The owner's chats from an earlier scope keep their folder, and a run in one of them cleans
-    up. Only for the owner. MUTATIONS: the current scope's folder only; every caller's - red each."""
+    up. Only for the owner. MUTATIONS: the current scope's folder only; every caller's;
+    name all of them before the first is asked - red each."""
     from vaf.core import config
     former = "ffeeddcc-0000-4000-8000-000000000002"
     monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: OWN_SCOPE)
     monkeypatch.setattr(config, "former_owner_scopes", lambda: (former,))
     run = home / "Documents" / "VAF_Projects" / former[:8] / "green123456" / "Probe"
     _seed(run)
+    from vaf.core import account_names
+    own = _own_root(home) / "Probe"
+    _seed(own)
+    real = account_names.account_key
+    with monkeypatch.context() as m:            # the earlier one cannot be named now
+        m.setattr(account_names, "account_key", lambda scope, **k: real(scope, **k) if scope != former
+                  else (_ for _ in ()).throw(account_names.AccountFolderUndecided("x")))
+        assert remove_temp_intermediates(str(own), user_scope_id=OWN_SCOPE) == 3
     other = "ab12cd35-0000-4000-8000-000000000003"
     assert remove_temp_intermediates(str(run), user_scope_id=other, user_role="admin") == 0
     assert remove_temp_intermediates(str(run), user_scope_id=OWN_SCOPE) == 3

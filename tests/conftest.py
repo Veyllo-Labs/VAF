@@ -590,7 +590,7 @@ def _own_account_folder_names(tmp_path_factory, monkeypatch):
     path.parent.mkdir(parents=True)
     path.write_text('{"format": "%s", "holders": {}}' % account_names.FOLDERS_FORMAT,
                     encoding="utf-8")
-    questions = {name: getattr(account_names, name) for name in ("_in_use", "_told_apart")}
+    questions = {name: getattr(account_names, name) for name in ("_in_use", "_is_project_folder")}
     monkeypatch.setattr(account_names, "_folders_path", lambda: path)
     for name in questions:
         monkeypatch.setattr(account_names, name, lambda part: False)

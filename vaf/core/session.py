@@ -927,13 +927,12 @@ def default_session_id(user_scope_id: Optional[str]) -> str:
     scope = str(user_scope_id or "").strip()
     if not scope:
         return DEFAULT_CHAT + "default"
-    import os
     base = default_sessions_dir()
 
-    def file(part: str) -> Path:
-        return base / f"{DEFAULT_CHAT}{part}.json"
-    return DEFAULT_CHAT + own_part(scope, lambda part: os.path.lexists(file(part)),
-                                   lambda part: chat_is_of(file(part), scope))
+    def files(part: str) -> List[Path]:
+        return existing_session_files(base, DEFAULT_CHAT + part, first=True)
+    return DEFAULT_CHAT + own_part(scope, lambda part: bool(files(part)),
+                                   lambda part: chat_is_of(files(part)[0], scope))
 
 
 def _may_name_new(session_id: str, user_scope_id: Optional[str]) -> bool:
@@ -1394,10 +1393,12 @@ class SessionManager:
     def _record_account_folder(self, session: Session) -> None:
         """Note in the FIRST file that names a chat's account when that account did not have the
         short folder name then (`account_names.mark_for_a_new_chat`), so the chat is no evidence
-        later of whose that folder is."""
-        scope = str((session.metadata or {}).get("user_scope_id") or "").strip()
+        later of whose that folder is. Only the stored record and this function say so, never
+        what a caller put into the metadata."""
+        metadata = session.metadata or {}
+        scope = str(metadata.get("user_scope_id") or "").strip()
         mark = mark_for_a_new_chat(scope) if scope else ""
-        if not mark:
+        if not mark and ACCOUNT_MARK not in metadata:
             return
         try:
             stored = existing_session_files(self.storage_dir, session.id, first=True)
@@ -1408,8 +1409,8 @@ class SessionManager:
             return
         if before.get("user_scope_id"):
             mark = before.get(ACCOUNT_MARK)
-        if mark:
-            session.metadata = {**session.metadata, ACCOUNT_MARK: mark}
+        session.metadata = {**{k: v for k, v in metadata.items() if k != ACCOUNT_MARK},
+                            **({ACCOUNT_MARK: mark} if mark else {})}
 
     def _read_session_file(self, filepath: Path) -> Dict[str, Any]:
         """Parse one session file, encrypted or not, gz or not.
@@ -3268,13 +3269,13 @@ def get_session_attachments_dir(
         return None
     try:
         base = get_user_projects_root(user_scope_id)
+        if base is not None:
+            base = base.parent / (former_account_folder(user_scope_id, folder) or base.name)
     except AccountFolderUndecided:
         return None
     if base is None:
         from vaf.core.platform import Platform
         base = Platform.documents_dir() / "VAF_Projects"
-    else:
-        base = base.parent / (former_account_folder(user_scope_id, folder) or base.name)
     target = base / folder / "attachments"
     if create:
         try:
@@ -3424,14 +3425,16 @@ def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
     from vaf.core.platform import Platform
     try:
         projects = Platform.documents_dir() / "VAF_Projects"
+        roots = [(projects, (1, 2))]
         try:
             own = get_user_projects_root(user_scope_id)
+            if own is not None:
+                former = (former_owner_scopes() if str(user_scope_id) == get_local_admin_scope_id()
+                          else ())
+                roots = [(own, (1,)), (projects, (1,)),
+                         *((projects / account_key(s, claim=False), (1,)) for s in former)]
         except AccountFolderUndecided:
-            own = None                          # any account's then: the wider answer
-        roots = [(own, (1,)), (projects, (1,))] if own is not None else [(projects, (1, 2))]
-        if own is not None and str(user_scope_id) == get_local_admin_scope_id():
-            roots += [(projects / account_key(s, claim=False), (1,))
-                      for s in former_owner_scopes()]
+            pass                                # any account's then: the wider answer
         real = Path(os.path.realpath(path))
         for root, depths in roots:
             parts = _relative_in(real, Path(os.path.realpath(root)))

@@ -85,8 +85,8 @@ def test_no_scope_session_allowed_for_admin(monkeypatch):
 
 def test_missing_allowed_for_new_chat(monkeypatch):
     # First message into a brand-new session id must pass.
-    _setup(monkeypatch, "userA", "user", {})
-    assert ws._ws_session_owner_ok(None, "web-default-userA", allow_missing=True)[0] is True
+    _setup(monkeypatch, "ab12cd34-0000-4000-8000-000000000001", "user", {})
+    assert ws._ws_session_owner_ok(None, "web-default-ab12cd34", allow_missing=True)[0] is True
 
 
 def test_missing_mutate_denied_for_nonadmin(monkeypatch):

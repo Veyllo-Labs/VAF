@@ -70,8 +70,17 @@ NAMED BOUNDARIES of that name:
   another spelling before. Those of the machine owner are found under it. Of any other account they
   stay where they are and only an administrator opens them; the file jail never let the account in.
 - A UUID of version 4 is taken for a random one. An application that builds such ids itself so that
-  they begin alike has them told apart by chats, by the directory and by the file like any other,
-  but not in the time in which neither the directory nor a chat can say that the other one exists.
+  they begin alike has them told apart by chats, by the directory and by the file like any other.
+  While the directory or a chat cannot be read and nothing readable names the other account, the
+  first of them that asks can open the folder; that is not recorded and ends with the next look
+  after everything can be read. What an account without a user name stored in ``scope_`` with the
+  short name in that time goes to whoever has the short name then.
+- The attachments of a machine owner whose id is stored in another spelling than `_Id`'s were kept
+  under the lower-case name, apart from the chat's other files. They stay there; the chat's entries
+  hold their full paths, and only learning such a document again asks for it to be attached anew.
+- The default chat of an account that goes by its whole id, and had the short name for it before,
+  cannot be recognised while its file is in use. The account gets another default chat for that
+  time; both stay in its list.
 - One chat that cannot be read keeps ids that are not random from a folder that exists already,
   until it can be read or is taken out of the store: it could be another account's.
 """
@@ -558,14 +567,18 @@ def scope_folder(scope: Any) -> str:
 
 def mark_for_a_new_chat(scope: Any) -> str:
     """What a chat started now says in `ACCOUNT_MARK` about its account; "" when the account has
-    the short name, or could not have it."""
+    the short name, or could not have it. A short name it has only for now is undecided too."""
     me = _id_of(scope)
     if not me.short:
         return ""
     try:
-        return WHOLE_ID if _key_of(me, claim=False) == me.long else ""
+        if _key_of(me, claim=False) == me.long:
+            return WHOLE_ID
     except AccountFolderUndecided:
         return UNDECIDED
+    path = _folders_path()
+    for_now = (str(path), me.id, False) in _for_now and me.short not in (_holders_now(path) or {})
+    return UNDECIDED if for_now else ""
 
 
 def _stamp(path: Path) -> Any:
@@ -619,8 +632,8 @@ def _read_holders(path: Path) -> Optional[Dict[str, str]]:
     return holders
 
 
-_UNDECIDED = ("this account's own folder cannot be opened now, because VAF cannot check whose it "
-              "is. Try again later. The log says what could not be read")
+_UNDECIDED = ("This account's own folder cannot be opened now, because VAF cannot check whose it "
+              "is. Try again later. The log says what could not be read.")
 
 
 def _decide(path: Path, me: _Id, claim: bool) -> str:
@@ -632,6 +645,7 @@ def _decide(path: Path, me: _Id, claim: bool) -> str:
         if until <= time.monotonic() or said_beside != beside:
             with machine_lock(path.with_name(path.name + ".lock"), timeout=_LOCK_SECONDS) as held:
                 name, recorded = _look(path, me, claim, held)
+            _for_now.pop((str(path), me.id, claim), None)
             if not recorded:
                 _for_now[(str(path), me.id, claim)] = (
                     time.monotonic() + _ASK_AGAIN_SECONDS, _stamp_or_none(path), name)
@@ -668,27 +682,33 @@ def _look(path: Path, me: _Id, claim: bool, held: bool) -> Tuple[Optional[str], 
     out_of_reach = evidence is not None and bool(evidence.out_of_reach)
     may_write = held and readable and not out_of_reach
     by_order = ""
+    sure = evidence is None or not (evidence.out_of_reach or used and evidence.unreadable)
     if me.short not in {**holders, **found}:
-        if _told_apart(me.long) or evidence is not None and me.id in evidence.apart:
+        if _is_project_folder(me.long) or evidence is not None and me.id in evidence.apart:
             return me.long, _save(path, holders, found, may_write, there is None)
-        sure = evidence is None or not (evidence.out_of_reach or used and evidence.unreadable)
-        if not sure and (not _vouched_for(me) or _others(me, evidence)):
+        if not sure and (not _vouched_for(me) or _others(me, evidence) or _given_to_another(path, me)):
             _save(path, holders, found, may_write, there is None)
             return _undecided(me, evidence.why())
         if not claim:
-            return me.short, _save(path, holders, found, may_write, there is None)
+            return me.short, _save(path, holders, found, may_write, there is None) and sure
         found[me.short], by_order = me.id, me.short
         if used and not (evidence and evidence.people.get(me.short)):
             logger.warning("VAF_Projects/%s was there already, and no chat and no account says whose "
                            "it is. The first account that asked for it has it now.", me.short)
     name = me.short if {**holders, **found}[me.short] == me.id else me.long
-    sure_here = not by_order or not out_of_reach and _vouched_for(me)
-    if _save(path, holders, found, may_write, there is None, "" if sure_here else by_order):
+    sure_here = not by_order or sure and _vouched_for(me)
+    if _save(path, holders, found, may_write and (sure or not by_order), there is None, "" if sure_here else by_order):
         return name, True
     if by_order and not _vouched_for(me):
         # Another process cannot see who asked first here. The whole id is nobody else's.
         return _undecided(me, f"{path.name} cannot be written") if used else (me.long, False)
     return name, False
+
+
+def _given_to_another(path: Path, me: _Id) -> bool:
+    """Whether this process gave the short name to another account without recording it."""
+    return any(file == str(path) and who != me.id and taken and name == me.short
+               for (file, who, taken), (_until, _beside, name) in list(_for_now.items()))
 
 
 def _undecided(me: _Id, why: str) -> Tuple[None, bool]:
@@ -759,24 +779,20 @@ def _lies_there(path: Path) -> bool:
 
 
 def _is_project_folder(name: str) -> bool:
+    """Under a whole id it says that the account was told apart before: it is only ever made once
+    that was decided. A default chat or a ``scope_`` folder can be from a time when it was not."""
     from vaf.core.data_stores import projects_dir
     return _lies_there(projects_dir() / name)
-
-
-def _told_apart(whole_id: str) -> bool:
-    """Whether a project folder has this whole id for a name. It is only ever made once it was
-    decided that the account has not the short one; a default chat or a ``scope_`` folder can be
-    from a time when that could not be said."""
-    return _is_project_folder(whole_id)
 
 
 def _in_use(name: str) -> bool:
     """Whether something lies under this short name made from an id."""
     from vaf.core.account_end import _user_roots
-    from vaf.core.session import DEFAULT_CHAT, default_sessions_dir
+    from vaf.core.session import DEFAULT_CHAT, default_sessions_dir, session_file_paths
+    chats = session_file_paths(default_sessions_dir(), DEFAULT_CHAT + name)
     return (_is_project_folder(name)
             or any(_lies_there(root / f"scope_{name}") for root, _file in _user_roots())
-            or _lies_there(default_sessions_dir() / f"{DEFAULT_CHAT}{name}.json"))
+            or any(map(_lies_there, chats)))
 
 
 class _Evidence:
@@ -849,9 +865,8 @@ _UUID_NAME = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?
 
 
 def _look_at_the_chats(evidence: _Evidence) -> None:
-    """Every stored chat's owner; an archived one's by the folder it lies in, where the first chat
-    without a mark is enough. Only the accounts that say in a chat who they are count: one without
-    an owner lies beside the accounts' folders."""
+    """Every stored chat's owner; an archived one's by the folder it lies in. Only the accounts that
+    say in a chat who they are count: one without an owner lies beside the accounts' folders."""
     from vaf.core.session import default_sessions_dir
     base = default_sessions_dir()
     try:
@@ -896,10 +911,10 @@ def _look_at_the_archive(evidence: _Evidence, scope: str, folder: Path) -> None:
         except FileNotFoundError:
             continue
         except Exception:                                                 # noqa: BLE001
-            mark = ""                       # whose it is, the folder says
+            evidence.add(scope, _KNOWN)     # the folder says whose it is, and nothing its mark
+            evidence.unreadable.append(f"archive/{scope}/{entry.name}")
+            continue
         evidence.add_chat(scope, mark)
-        if not mark:
-            return
 
 
 def _chat_owner(path: str) -> Tuple[str, str]:
@@ -939,7 +954,7 @@ def _holder(short: str, evidence: _Evidence) -> Optional[str]:
     so what the directory would say changes nothing beside them."""
     used = _in_use(short)
     known = evidence.people[short]
-    apart = {who for who in known if who in evidence.apart or _told_apart(_id_of(who).long)}
+    apart = {who for who in known if who in evidence.apart or _is_project_folder(_id_of(who).long)}
     if any(known[who] == _CHATS for who in apart):
         return ""                # it has chats from before that, so several had chats then
     people = {who: weight for who, weight in known.items() if who not in apart}
@@ -954,6 +969,5 @@ def _holder(short: str, evidence: _Evidence) -> Optional[str]:
     if len(first) > 1:
         # A chat that cannot be read could say which of them it is.
         return None if evidence.unreadable and most < _CHATS else ""
-    if used and evidence.unreadable and not _vouched_for(_id_of(first[0])):
-        return None
-    return first[0]
+    # A chat that cannot be read could say that somebody else has used it too.
+    return None if evidence.unreadable else first[0]

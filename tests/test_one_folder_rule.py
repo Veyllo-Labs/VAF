@@ -86,6 +86,17 @@ class World:
         path.write_text(text, encoding="utf-8")
         return path
 
+    def archive(self, scope, path):
+        folder = self.sessions / "archive" / scope
+        folder.mkdir(parents=True, exist_ok=True)
+        return Path(shutil.move(path, folder))
+
+    @staticmethod
+    def later():
+        """The answers that count only for a while are over; this process still has given them."""
+        for key, (_until, beside, name) in list(account_names._for_now.items()):
+            account_names._for_now[key] = (0.0, beside, name)
+
     @staticmethod
     def restart():
         for state in (account_names._read, account_names._unsaved, account_names._for_now,
@@ -161,13 +172,13 @@ def _as_before(path):
 
 def test_a_save_that_cannot_read_the_stored_record_marks_nothing(world, monkeypatch):
     """One failed look must not give a chat from before another folder for good, nor another
-    account's word. MUTATION: take the chat for a new one - red."""
+    account's word. MUTATION: take the chat for a new one, in either note - red."""
     sid, scope = "whatsapp_christopher.mueller_491701234567", TIMED[1]
     _as_before(world.chat(scope, sid))
-    world.folder(account_key(TIMED[0]))             # so this account goes by its whole id
     manager = SessionManager(str(world.sessions))
     session = manager.load(sid)
     with monkeypatch.context() as m:
+        m.setattr(session_mod, "mark_for_a_new_chat", lambda _scope: account_names.WHOLE_ID)
         m.setattr(SessionManager, "_read_session_file",
                   lambda *_a: (_ for _ in ()).throw(PermissionError("in use")))
         manager.save(session)
@@ -483,7 +494,7 @@ def test_nobody_falls_back_to_another_folder_meanwhile(world, ask, monkeypatch):
 
 _ASK = ("import sys, pathlib; from vaf.core import account_names as an;"
         "an._folders_path = lambda: pathlib.Path(sys.argv[1]);"
-        "an._in_use = an._told_apart = lambda name: False;"
+        "an._in_use = an._is_project_folder = lambda name: False;"
         "print('ready', flush=True); sys.stdin.readline();"
         "print(an.account_key(sys.argv[2]), flush=True)")
 
@@ -825,6 +836,141 @@ def test_the_file_wins_over_what_could_not_be_written(world, monkeypatch, file):
     assert account_key(y) == y[:8] and account_key(x) == _long(x)
 
 
+@pytest.mark.parametrize("why", ["a chat", "a chat, and the other is listed", "the directory"])
+def test_a_random_ids_claim_beside_something_unread_is_not_recorded(world, why):
+    """Two ids built in that form, and nothing readable names the one whose folder it is: the other
+    one loses the folder again and its chats prove nothing. MUTATIONS: record it; no mark for a
+    short name that holds for now; forget in this process who was given it - red each."""
+    a, b = RANDOM
+    file = world.folder(a[:8])
+    path = world.chat(a)
+    good = path.read_bytes()
+    path.write_bytes(b"{torn")
+    world.accounts, world.down = [b] if "listed" in why else [], why == "the directory"
+    assert account_key(b) == b[:8]
+    assert not world.file.exists() or a[:8] not in world.holders()
+    world.later()
+    with pytest.raises(AccountFolderUndecided):
+        account_key(a)
+    world.start_chat(b)
+    path.write_bytes(good)
+    world.down = False
+    world.restart()
+    assert account_key(b) == _long(b) and account_key(a) == a[:8]
+    assert jail_allows(file, user_scope_id=a) and not jail_allows(file, user_scope_id=b)
+
+
+def test_an_unread_mark_in_the_archive_proves_nothing(world):
+    """MUTATION: take it for a chat without a mark - red."""
+    a, b = TIMED
+    world.accounts = [a, b]
+    world.folder(a[:8])
+    torn = world.archive(b, world.chat(b))
+    torn.write_bytes(b"{torn")
+    with pytest.raises(AccountFolderUndecided):
+        account_key(b)
+    assert not world.file.exists() or a[:8] not in world.holders()
+
+
+@pytest.mark.parametrize("first", ["old", "new"])
+def test_every_mark_in_the_archive_counts(world, monkeypatch, first):
+    """An old chat and one that says "by the whole id", in either order: the folder had several
+    users. MUTATION: stop at the first chat without a mark - red."""
+    a, b = TIMED
+    world.accounts = [a, b]
+    world.folder(a[:8])
+    world.archive(b, world.chat(b, "old"))
+    with monkeypatch.context() as m:
+        m.setattr(session_mod, "mark_for_a_new_chat", lambda _s: account_names.WHOLE_ID)
+        world.archive(b, world.start_chat(b, "new"))
+    real = os.scandir
+
+    class Sorted(list):
+        __enter__, __exit__ = list.__iter__, lambda *_a: None
+    monkeypatch.setattr(account_names.os, "scandir", lambda p: Sorted(
+        sorted(real(p), key=lambda e: e.name, reverse=first == "old")))
+    assert account_key(b) == _long(b) and account_key(a) == _long(a)
+
+
+def test_the_mark_comes_from_the_stored_record_alone(world):
+    """Not from what a caller puts into the metadata. MUTATION: keep what is there - red."""
+    manager, scope = SessionManager(str(world.sessions)), TIMED[0]
+    for before in (None, account_names.WHOLE_ID):
+        meta = {"user_scope_id": scope, ACCOUNT_MARK: account_names.WHOLE_ID}
+        sid = f"chat-{before}"[:10]
+        if before:
+            with pytest.MonkeyPatch.context() as m:
+                m.setattr(session_mod, "mark_for_a_new_chat", lambda _s: before)
+                manager.save(Session(id=sid, name=sid, metadata={"user_scope_id": scope}))
+            meta[ACCOUNT_MARK] = "something else"
+        manager.save(Session(id=sid, name=sid, metadata=meta))
+        stored = json.loads(_text(world.sessions / f"{sid}.json"))["metadata"]
+        assert stored.get(ACCOUNT_MARK) == before
+
+
+def test_a_default_chat_in_the_older_file_form_is_found(world):
+    """MUTATION: look for `.json` alone - red."""
+    import gzip
+    a, b = TIMED
+    path = world.chat(a, f"web-default-{a[:8]}")
+    gzip.open(f"{path}.gz", "wb").write(_text(path).encode("utf-8"))
+    path.unlink()
+    world.chat(b)
+    world.folder(a[:8])
+    assert account_key(a) == _long(a)
+    assert session_mod.default_session_id(a) == f"web-default-{a[:8]}"
+    assert session_mod.default_session_id(b) == f"web-default-{_long(b)}"
+
+
+def test_a_learning_record_in_use_is_not_taken_for_none(world, monkeypatch):
+    """Else the job starts over and writes its finished parts away. MUTATION: answer "not mine" for
+    it - red."""
+    from vaf.core import secure_store
+    from vaf.core.learn_ledger import LearnLedger
+    a, b = TIMED
+    LearnLedger(doc_tag="guide", source_path="", content_sha256="", user_scope_id=a, session_id="s",
+                total_pages=1, batch_pages=1, total_batches=1).save()
+    world.chat(a), world.chat(b)
+    world.folder(a[:8])
+    world.restart()
+    world.file.unlink()
+    assert account_key(a) == _long(a) and LearnLedger.load("guide", a, to_write=True)
+
+    def in_use(path, *_a, **_k):
+        raise (PermissionError if path.exists() else FileNotFoundError)("x")
+    monkeypatch.setattr(secure_store, "read_past_a_writer", in_use)
+    with pytest.raises(PermissionError):
+        LearnLedger.load("guide", a, to_write=True)
+    assert LearnLedger.load("guide", a) is None and LearnLedger.tags_of(a) == []
+
+
+def test_a_workflow_runs_while_the_name_cannot_be_said(world):
+    """Only the step whose tool takes the name is refused. MUTATION: resolve it for the whole run
+    - red."""
+    from vaf.tools.base import BaseTool
+    from vaf.workflows.engine import WorkflowEngine, WorkflowStep
+
+    class Plain(BaseTool):
+        name, description, parameters = "plain", "x", {"type": "object", "properties": {}}
+
+        def run(self, **_kw):
+            return "done"
+
+    class Named(Plain):
+        name, identity_kwargs = "named", ("username",)
+    scope = TIMED[0]
+    world.folder(scope[:8])
+    (world.data / "users" / f"scope_{scope[:8]}").mkdir(parents=True)
+    _unreadable_chat(world)
+    engine = WorkflowEngine(tools={"plain": Plain(), "named": Named()}, callback=lambda *a, **k: None,
+                            user_scope_id=scope, user_role="user")
+    steps = [WorkflowStep(tool=name, input_template="", args_template={}, output_name=name, optional=True)
+             for name in ("plain", "named")]
+    result = engine.execute(steps)
+    assert result.outputs["plain"] == "done" and "done" not in str(result.outputs.get("named"))
+    assert "Try again later" in str([s.error or s.result for s in result.steps])
+
+
 def test_an_answer_for_now_is_asked_again(world, monkeypatch):
     """Without a restart. MUTATION: keep it - red."""
     clock = [1000.0]
@@ -954,39 +1100,55 @@ def _with_outages(world, rng):
     half = rng.choice(["00000000", "0197f3a2", "3f2b8c1a"])
     ids = list({f"{half}-{rng.getrandbits(16):04x}-{rng.choice('47')}{rng.getrandbits(12):03x}"
                 f"-8{rng.getrandbits(12):03x}-{rng.getrandbits(48):012x}" for _ in range(rng.randint(1, 3))})
-    world.accounts = ids
+    world.accounts = list(ids)
     file = world.folder(half) if rng.random() < .8 else None
     with_chats = [s for s in ids if rng.random() < .5]
+    chats = {s: world.chat(s) for s in with_chats}
     for s in with_chats:
-        world.chat(s)
+        if rng.random() < .3:
+            chats[s] = world.archive(s, chats[s])
     expected = with_chats[0] if len(with_chats) == 1 else ids[0] if len(ids) == 1 else None
     torn = _unreadable_chat(world) if rng.random() < .6 else None
-    world.down = (not torn or rng.random() < .3) and rng.choice([True, "says nothing"])
+    hidden, good = None, b""
+    if with_chats and rng.random() < .4:        # an account's only chat is the one that is torn
+        torn = torn and torn.unlink()
+        hidden = rng.choice(with_chats)
+        good = chats[hidden].read_bytes()
+        chats[hidden].write_bytes(b"{torn")
+        if rng.random() < .5:
+            world.accounts.remove(hidden)       # and nothing else knows of it
+    world.down = (not (torn or hidden) or rng.random() < .3) and rng.choice([True, "says nothing"])
+    # Ids built in the form of random ones are told apart once everything can be read again.
+    built = len(ids) > 1 and any(s[14] == "4" for s in ids)
     stored = {}
     for _ in range(rng.randint(1, 6)):
         s = rng.choice(ids)
         if rng.random() < .3:
-            world.restart() if rng.random() < .5 else account_names._for_now.clear()
+            world.restart() if rng.random() < .5 else world.later()
         names = _store_everything(world, s)
+        if rng.random() < .4:
+            world.archive(s, world.start_chat(s))
         before = stored.get(s, names)
         # A name can be refused once more is known, and never be another one.
-        assert all(None in pair or pair[0] == pair[1] for pair in zip(before, names)), (before, names)
+        assert built or all(None in pair or pair[0] == pair[1] for pair in zip(before, names)), (before, names)
         stored[s] = tuple(was or now for was, now in zip(before, names))
         others = [jail_allows(file, user_scope_id=s, mode="read")] if file else [False]
-        assert not (others[0] and expected and s != expected), "somebody else reads the folder"
+        assert not (others[0] and expected and s != expected) or built and hidden, "somebody else reads it"
     if torn:
         torn.unlink()
+    if hidden:
+        chats[hidden].write_bytes(good)
     world.down = False
-    world.restart() if rng.random() < .5 else account_names._for_now.clear()
+    world.restart() if rng.random() < .5 else world.later()
     order = rng.sample(ids, len(ids))
     names = {s: account_key(s) for s in order}
     assert len(set(names.values())) == len(ids)
     for s in order:
-        if file and not any(c == "4" for c in (s[14] for s in ids)):
+        if file:
             assert jail_allows(file, user_scope_id=s) is (s == expected), (s, expected, with_chats)
         if expected and file:
             assert (names[s] == half) is (s == expected)
-        if s in stored:
+        if s in stored and not built:
             now = _everything_of(world, s)
             assert all(was in (None, is_) for was, is_ in zip(stored[s], now)), (s, stored[s], now, with_chats)
     if file and expected and len(ids) > 1:
@@ -1145,7 +1307,7 @@ def test_random_chat_ids():
 # ── no name of this kind is put together by hand ──────────────────────────────
 
 _MAKERS = {"vaf/core/account_names.py", "vaf/core/session.py"}
-_MAY_HOLD_ONE = re.compile(r"\[:\s*(?:8|32)\s*\]|['\"](?:web-default-|scope_)")
+_MAY_HOLD_ONE = re.compile(r"\[\s*0?\s*:\s*(?:8|32)\s*\]|['\"](?:web-default-|scope_)|DEFAULT_CHAT")
 _ID_NAMES = re.compile(r"scope|uid|user_id|account_id|(?<![a-z])owner(?![a-z])|(?<![a-z])full(?![a-z])", re.IGNORECASE)
 # (file, the function it stands in): shown to a person or written to a log, never a file's name.
 _SHORTENED = {
@@ -1202,6 +1364,11 @@ def _by_hand(source):
     return found
 
 
+def _scan(source):
+    """`_by_hand` for a whole source, which most sources need not be parsed for."""
+    return _by_hand(source) if _MAY_HOLD_ONE.search(source) else []
+
+
 def test_no_name_is_made_by_hand():
     offences, used = [], set()
     for path in sorted((ROOT / "vaf").rglob("*.py")):
@@ -1209,7 +1376,7 @@ def test_no_name_is_made_by_hand():
         if rel in _MAKERS:
             continue
         source = path.read_text(encoding="utf-8")
-        for fn, line, what in _by_hand(source) if _MAY_HOLD_ONE.search(source) else ():
+        for fn, line, what in _scan(source):
             if (rel, fn) in _SHORTENED:
                 used.add((rel, fn))
             else:
@@ -1225,7 +1392,8 @@ def test_no_name_is_made_by_hand():
     "x = user_scope_id[0:8]", "x = owner[:8]", "x = account_id.replace('-', '')[:8]",
     "x = 'web-default-{}'.format(short)", "x = DEFAULT_CHAT + short", "x = session.DEFAULT_CHAT + f(short)", "x = f'scope_{short}'"])
 def test_the_guard_sees_each_of_them(line):
-    assert len(_by_hand(line)) == 1
+    """MUTATION: a first look that knows `[:8]` and the quoted names alone - red."""
+    assert len(_scan(line)) == 1
 
 
 @pytest.mark.parametrize("line", [

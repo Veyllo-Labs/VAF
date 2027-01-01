@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from vaf.api import supervisor_routes
+from vaf.api import security_routes, supervisor_routes
 from vaf.core import config, data_files, revocation, session as session_mod, subagent_ipc
 from vaf.core.platform import Platform
 from vaf.core.session import Session, SessionManager
@@ -31,6 +31,10 @@ def ipc(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(subagent_ipc, "_ipc_instance", None)
     monkeypatch.setattr(Platform, "stop_webui_subagent_process_by_task", staticmethod(lambda t: 1))
+
+    async def no_names():                       # the admin's list asks the account store for them
+        return {}
+    monkeypatch.setattr(security_routes, "_scope_username_map", no_names)
     queue = subagent_ipc.get_ipc()
     assert str(queue.active_file).startswith(str(tmp_path))
     return queue
@@ -173,7 +177,6 @@ def test_the_cards_of_a_room(ipc):
 def test_no_client_hears_the_account(ipc, monkeypatch):
     """The administrator's view names the person, never the id. MUTATION: put the field into the
     answer - red."""
-    from vaf.api import security_routes
     from vaf.harness.web_server import _viewer_agent_workers
 
     async def names():

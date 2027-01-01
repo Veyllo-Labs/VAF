@@ -110,3 +110,41 @@ def test_no_language_keeps_a_word_of_what_is_gone():
         if locale != "en":
             english = _messages("en")["userDetail"]
             assert all(own[key] != english[key] for key in own), locale
+
+
+def _between(code, start, end):
+    window = code[code.index(start):]
+    return window[:window.index(end)]
+
+
+def test_a_long_name_keeps_the_close_button_inside():
+    """Up to 50 characters without a break: the name wraps, the header grows, the avatar and the
+    close button keep their size, the badges move to a second line. Measured in a browser at 320,
+    390 and 1280 px; without these classes the close button was outside the window at each.
+    MUTATIONS: one of the classes gone, or the fixed height back - red each."""
+    code = strip_js_comments(_source(SETTINGS))
+    for opener, name, badges in (("{selectedUser && (", "{selectedUser.username}</h2>", True),
+                                 ("{editingUser && (", "{editingUser.username}</p>", False)):
+        window = _between(code, opener, "\n            )}\n")
+        header = window[:window.index("<X size")]
+        before = header[:header.index(name)]
+        assert "[overflow-wrap:anywhere]" in re.findall(r'className="([^"]*)"', before)[-1].split()
+        assert before.count('<div className="min-w-0">') == 1, "the text block may shrink"
+        assert re.search(r'gap-\d min-w-0">', before), "the row around it may shrink"
+        assert re.search(r'"w-1\d h-1\d shrink-0 rounded-full', before)
+        assert "shrink-0" in re.findall(r'<button [^\n]*className="([^"]*)"', header)[-1].split()
+        assert not re.search(r'[" ]h-20 ', header), "the header grows with the name"
+        if badges:
+            assert "flex-wrap" in re.search(r'</h2>\s*<div className="([^"]*)"', header)[1].split()
+
+
+def test_the_buttons_at_the_bottom_wrap_on_a_phone():
+    """MUTATIONS: `flex-wrap` gone from one of the two rows, the fixed height back, `mr-auto` gone - red each."""
+    code = strip_js_comments(_source(SETTINGS))
+    account = _between(code, "{selectedUser && (", "\n            )}\n")
+    editor = _between(code, "{editingUser && (", "\n            )}\n")
+    for window in (account, editor):
+        footer = re.findall(r'<div className="([^"]*border-t [^"]*)"', window)[-1].split()
+        assert "flex-wrap" in footer and "h-20" not in footer
+    delete = re.search(r'setDeletingUser\(editingUser\)[^\n]*className="([^"]*)"', editor)[1].split()
+    assert "mr-auto" in delete, "delete stands apart from cancel and save"

@@ -1730,7 +1730,9 @@ workflows it may use, read from the stored lists by the rules of the picker (`St
 `web/components/SettingsModal.tsx`, `ticked` and `emptyListMeaning` in `web/lib/accessPresets.ts`): the
 names, workflows by their title, or one sentence for a list without a limit or with nothing in it. An
 administrator has one sentence and no lists. Nothing is changed here; that is what "Edit user" is for.
-Guarded by `tests/test_user_detail_web.py`.
+A long name wraps in the header of this window and of the user editor, which grows with it, and the
+badges move to a second line, so the close button stays inside. On a phone the buttons at the bottom
+of both windows wrap too. Guarded by `tests/test_user_detail_web.py`.
 
 ### Central Data Explorer (all workspaces)
 

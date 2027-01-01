@@ -8504,17 +8504,17 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         className="relative bg-white w-full max-w-3xl max-h-[90vh] rounded-2xl shadow-2xl border border-gray-200 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-md:max-w-none max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0"
                         onClick={(e) => e.stopPropagation()}
                     >
-                        <div className="flex items-center justify-between p-6 border-b border-gray-100 bg-gray-50/50 rounded-t-2xl shrink-0">
-                            <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 font-bold border border-blue-200">
+                        <div className="flex items-center justify-between gap-3 p-6 max-md:px-4 border-b border-gray-100 bg-gray-50/50 rounded-t-2xl shrink-0">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-10 h-10 shrink-0 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 font-bold border border-blue-200">
                                     {editingUser.username[0].toUpperCase()}
                                 </div>
-                                <div>
+                                <div className="min-w-0">
                                     <h2 className="text-xl font-bold text-gray-900">{tModals('editUser.title')}</h2>
-                                    <p className="text-sm text-gray-500">{editingUser.username}</p>
+                                    <p className="text-sm text-gray-500 [overflow-wrap:anywhere]">{editingUser.username}</p>
                                 </div>
                             </div>
-                            <button onClick={() => setEditingUser(null)} className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors">
+                            <button onClick={() => setEditingUser(null)} className="shrink-0 p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors">
                                 <X size={20} />
                             </button>
                         </div>
@@ -8664,18 +8664,16 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             </Section>
                         </div>
 
-                        <div className="flex items-center justify-between p-6 border-t border-gray-100 bg-gray-50/50 rounded-b-2xl shrink-0">
-                            <button onClick={() => setDeletingUser(editingUser)} disabled={editingUser.id === currentUser?.id} title={editingUser.id === currentUser?.id ? tAccountEnd('errOwn') : undefined} className="px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
+                        <div className="flex flex-wrap items-center justify-end gap-3 p-6 max-md:p-4 border-t border-gray-100 bg-gray-50/50 rounded-b-2xl shrink-0">
+                            <button onClick={() => setDeletingUser(editingUser)} disabled={editingUser.id === currentUser?.id} title={editingUser.id === currentUser?.id ? tAccountEnd('errOwn') : undefined} className="mr-auto px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
                                 <Trash2 size={16} /> {tModals('editUser.deleteUser')}
                             </button>
-                            <div className="flex gap-3">
-                                <button onClick={() => setEditingUser(null)} className="px-4 py-2 text-gray-600 hover:bg-gray-200 font-medium rounded-lg transition-colors">
-                                    {tCommon('cancel')}
-                                </button>
-                                <button onClick={handleUpdateUser} disabled={presetSaveBlocked(editAccessPreset, toolUniverse.state)} className="px-6 py-2 rounded-lg font-medium bg-gray-900 dark:bg-[#e6e6e6] text-white dark:text-[#181818] hover:bg-black dark:hover:bg-[#f5f5f5] shadow-sm hover:shadow dark:shadow-none transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
-                                    <Save size={16} /> {tCommon('saveChanges')}
-                                </button>
-                            </div>
+                            <button onClick={() => setEditingUser(null)} className="px-4 py-2 text-gray-600 hover:bg-gray-200 font-medium rounded-lg transition-colors">
+                                {tCommon('cancel')}
+                            </button>
+                            <button onClick={handleUpdateUser} disabled={presetSaveBlocked(editAccessPreset, toolUniverse.state)} className="px-6 py-2 rounded-lg font-medium bg-gray-900 dark:bg-[#e6e6e6] text-white dark:text-[#181818] hover:bg-black dark:hover:bg-[#f5f5f5] shadow-sm hover:shadow dark:shadow-none transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
+                                <Save size={16} /> {tCommon('saveChanges')}
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -8736,14 +8734,14 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         onClick={(e) => e.stopPropagation()}
                     >
                         {/* Header */}
-                        <div className="h-20 border-b border-gray-100 flex items-center justify-between px-8 shrink-0 bg-gray-50/50">
-                            <div className="flex items-center gap-4">
-                                <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center text-xl font-bold">
+                        <div className="min-h-20 py-3 border-b border-gray-100 flex items-center justify-between gap-3 px-8 max-md:px-4 shrink-0 bg-gray-50/50">
+                            <div className="flex items-center gap-4 min-w-0">
+                                <div className="w-12 h-12 shrink-0 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center text-xl font-bold">
                                     {selectedUser.username[0].toUpperCase()}
                                 </div>
-                                <div>
-                                    <h2 className="text-xl font-bold text-gray-900">{selectedUser.username}</h2>
-                                    <div className="flex items-center gap-2 mt-0.5">
+                                <div className="min-w-0">
+                                    <h2 className="text-xl font-bold text-gray-900 [overflow-wrap:anywhere]">{selectedUser.username}</h2>
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
                                         <span className="px-2 py-0.5 bg-gray-200 text-gray-700 text-[10px] font-bold uppercase tracking-wider rounded">
                                             {selectedUser.role}
                                         </span>
@@ -8764,7 +8762,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                     </div>
                                 </div>
                             </div>
-                            <button onClick={() => setSelectedUser(null)} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-200 transition-colors">
+                            <button onClick={() => setSelectedUser(null)} className="shrink-0 p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-200 transition-colors">
                                 <X size={24} />
                             </button>
                         </div>
@@ -8787,7 +8785,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         </div>
 
                         {/* Footer */}
-                        <div className="h-20 border-t border-gray-100 flex items-center justify-end px-8 gap-4 bg-gray-50/50 shrink-0">
+                        <div className="min-h-20 py-3 border-t border-gray-100 flex flex-wrap items-center justify-end px-8 max-md:px-4 gap-x-4 gap-y-2 bg-gray-50/50 shrink-0">
                             <button
                                 onClick={() => setSelectedUser(null)}
                                 className="px-6 py-2.5 rounded-xl font-medium text-gray-600 hover:bg-gray-200 transition-colors"

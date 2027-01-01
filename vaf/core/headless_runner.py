@@ -1390,6 +1390,19 @@ def new_session_for_task(task) -> Session:
     return session
 
 
+class ChatDeletedMeanwhile(RuntimeError):
+    """The chat of a turn was deleted or archived after the turn was asked for."""
+
+
+def _refuse_a_deleted_chat(session_mgr, task) -> None:
+    """Before a turn is stored: a chat deleted while it ran stays deleted. Without this the missing
+    file read as a chat's first message, and the chat was in the list again with the last exchange.
+    A message asked for after the deletion starts a new chat, as always."""
+    gone = getattr(session_mgr, "deleted_after", None)
+    if gone is not None and gone(str(task.session_id), getattr(task, "created_at", None)) is True:
+        raise ChatDeletedMeanwhile("the chat was deleted while the turn ran; nothing is stored")
+
+
 def turn_refusal_reason(agent, task) -> str:
     """Why this turn cannot run at all, or "" - decided before chat_step, which would only
     log the reason and leave the chat with "[Error] No response was produced". Two cases:
@@ -1496,6 +1509,7 @@ def refuse_turn_without_backend(task, why: str, session_mgr, text: "str | None" 
         pass
     try:
         with _chat_lock(task.session_id):
+            _refuse_a_deleted_chat(session_mgr, task)
             try:
                 session = session_mgr.load(task.session_id)
             except FileNotFoundError:
@@ -3672,6 +3686,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     _chat_save_lock = _chat_lock(task.session_id)
                     _chat_save_lock.acquire()
                     try:
+                        _refuse_a_deleted_chat(session_mgr, task)
                         try:
                             session = session_mgr.load(task.session_id)
                         except FileNotFoundError:

@@ -899,6 +899,11 @@ def _look_at_the_chats(evidence: _Evidence) -> None:
     for name in archived:
         if _UUID_NAME.fullmatch(name):
             _look_at_the_archive(evidence, name, base / "archive" / name)
+    # A deleted chat can come back, and its files still lie in its account's folder.
+    from vaf.core.deleted_chats import entry_folders
+    for name, folder in entry_folders(base):
+        if _UUID_NAME.fullmatch(name):
+            _look_at_the_archive(evidence, name, folder, "trash")
     for entry in files:
         try:
             evidence.add_chat(*_chat_owner(entry.path))
@@ -910,7 +915,7 @@ def _look_at_the_chats(evidence: _Evidence) -> None:
         _chat_owners.clear()            # kept only for the next look at a store that is not whole
 
 
-def _look_at_the_archive(evidence: _Evidence, scope: str, folder: Path) -> None:
+def _look_at_the_archive(evidence: _Evidence, scope: str, folder: Path, kind: str = "archive") -> None:
     """A folder alone says nothing: it stays when its last chat was deleted."""
     try:
         with os.scandir(folder) as entries:
@@ -918,7 +923,7 @@ def _look_at_the_archive(evidence: _Evidence, scope: str, folder: Path) -> None:
     except (FileNotFoundError, NotADirectoryError):
         return
     except OSError:
-        evidence.unreadable.append(f"archive/{scope}")
+        evidence.unreadable.append(f"{kind}/{scope}")
         return
     for entry in files:
         try:
@@ -927,7 +932,7 @@ def _look_at_the_archive(evidence: _Evidence, scope: str, folder: Path) -> None:
             continue
         except Exception:                                                 # noqa: BLE001
             evidence.add(scope, _KNOWN)     # the folder says whose it is, and nothing its mark
-            evidence.unreadable.append(f"archive/{scope}/{entry.name}")
+            evidence.unreadable.append(f"{kind}/{scope}/{entry.name}")
             continue
         evidence.add_chat(scope, mark)
 

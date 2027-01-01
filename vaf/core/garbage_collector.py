@@ -19,6 +19,9 @@ Runs as a daemon thread every gc_interval_hours (default 12).
   NAMED BOUNDARY: ~/.vaf/main/folders/ is never collected. It holds one small store per account
   and folder an agent without a chat was started in, and an age limit would empty the memory of an
   application's agent that is asked once a week.
+- Deleted chats: removed for good once `deleted_chats_keep_days` are over (vaf/core/deleted_chats.py).
+  The one step that runs with gc_enabled off too: the person was told when the chat goes, and that
+  does not depend on a switch for log files.
 Controlled via config: gc_enabled, gc_interval_hours, gc_max_age_hours, thinking_gc_hours,
 security_log_retention_days.
 """
@@ -97,8 +100,8 @@ class GarbageCollector:
     def start(self):
         """Start the periodic GC timer. Safe to call multiple times."""
         if not self._is_enabled():
-            logger.info("[GC] Garbage collector disabled in config")
-            return
+            logger.info("[GC] Garbage collector disabled in config; only deleted chats are removed "
+                        "when their time is over")
         if self._running:
             return
         self._running = True
@@ -127,7 +130,7 @@ class GarbageCollector:
 
     def _initial_run(self):
         try:
-            stats = self._collect()
+            stats = self._scheduled()
             logger.info("[GC] Initial collection: %s", stats)
         except Exception as exc:
             logger.error("[GC] Initial collection failed: %s", exc)
@@ -143,7 +146,7 @@ class GarbageCollector:
 
     def _tick(self):
         try:
-            stats = self._collect()
+            stats = self._scheduled()
             logger.info("[GC] Collection complete: %s", stats)
             
             # Audit log notification
@@ -174,10 +177,19 @@ class GarbageCollector:
     #  Collection logic                                                   #
     # ------------------------------------------------------------------ #
 
+    def _scheduled(self) -> Dict[str, int]:
+        """One round of the timer: everything, or with gc_enabled off the deleted chats alone."""
+        if self._is_enabled():
+            return self._collect()
+        stats: Dict[str, int] = {"errors": 0}
+        self._clean_deleted_chats(stats)
+        return stats
+
     def _collect(self) -> Dict[str, int]:
         cutoff = datetime.now() - timedelta(hours=self._max_age_hours())
         stats: Dict[str, int] = {"deleted": 0, "freed_bytes": 0, "errors": 0, "thinking_sessions_deleted": 0}
 
+        self._clean_deleted_chats(stats)
         self._clean_log_files(cutoff, stats)
         self._clean_temp_files(cutoff, stats)
         self._clean_cache_dir(cutoff, stats)
@@ -187,6 +199,17 @@ class GarbageCollector:
         self._clean_old_session_persistence(cutoff, stats)
 
         return stats
+
+    # -- Deleted chats whose time is over ---------------------------------
+
+    def _clean_deleted_chats(self, stats: Dict[str, int]) -> None:
+        try:
+            from vaf.core import deleted_chats
+            from vaf.core.session import SessionManager
+            stats["deleted_chats_removed"] = deleted_chats.purge(SessionManager())
+        except Exception as exc:
+            logger.warning("[GC] Deleted chats were not cleaned up: %s", type(exc).__name__)
+            stats["errors"] += 1
 
     # -- Old thinking-mode sessions (by age) -----------------------------
 
@@ -223,7 +246,7 @@ class GarbageCollector:
                     continue
                 # A chat with a message that waits for the person stays until they decided.
                 if updated_dt < cutoff and not sm.has_waiting_drafts(sid):
-                    sm.delete(sid)
+                    sm.delete(sid, for_good=True)
                     stats["thinking_sessions_deleted"] = stats.get("thinking_sessions_deleted", 0) + 1
                     logger.debug("[GC] Deleted old thinking session %s", sid)
             except Exception as exc:

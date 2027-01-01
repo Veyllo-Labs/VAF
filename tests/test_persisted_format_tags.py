@@ -140,6 +140,8 @@ def test_format_identities_are_pinned_literals():
     assert DEVICES_FORMAT == "applink-devices-1-06c31c"
     from vaf.core.whatsapp_auth import CONNECTED_FORMAT
     assert CONNECTED_FORMAT == "waconnected-1-5b33ae"
+    from vaf.core.deleted_chats import CLOCK_FORMAT
+    assert CLOCK_FORMAT == "deleted-chats-clock-1-5c21f7"
 
 
 def test_chain_with_versioned_seed_verifies():

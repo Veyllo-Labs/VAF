@@ -190,6 +190,15 @@ def _chats(w, name, scope, root):
             "metadata": {} if "no-owner" in str(place) else {"user_scope_id": scope}})
 
 
+def _deleted_chats(w, name, scope, root):
+    for entry, sid in (("20270101T120000000000Z-3fa9c1", "birch"), ("20270102T120000000000Z-3fa9c2.gone", "elm")):
+        place = root / "sessions" / "trash" / scope / entry / f"{sid}-{name}.json"
+        place.parent.mkdir(parents=True, exist_ok=True)
+        data_files.write_json_atomic(place, {
+            "id": f"{sid}-{name}", "messages": [{"role": "user", "content": _mark(name)}],
+            "metadata": {"user_scope_id": scope}})
+
+
 def _queue(w, name, scope, root):
     ipc = subagent_ipc.get_ipc()
     task = ipc.create_task("librarian_agent", _mark(name), session_id=f"cedar-{name}")
@@ -237,6 +246,7 @@ FILL = {
     ("app", "tag_links.json"): _tags,
     ("app", "compaction_state.json"): _compaction,
     ("vaf", "sessions"): _chats,
+    ("vaf", "sessions/trash"): _deleted_chats,
     ("vaf", "context_archive"): _copies,
     ("vaf", "handoff_bundles"): _file("handoff_bundles/{scope}/b.json"),
     ("vaf", "subagent_queue"): _queue,

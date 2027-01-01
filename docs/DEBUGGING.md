@@ -45,7 +45,8 @@ in the account's own home also gets a temporary HOME of its own, so `~/.vaf/logs
 is never the real one either (tests/README.md).
 
 Dated files are named `<family>_YYYY-MM-DD.<ext>` and garbage-collected after
-`gc_max_age_hours` (default 48h; `gc_enabled`, `gc_interval_hours` in config).
+`gc_max_age_hours` (default 48h; `gc_enabled`, `gc_interval_hours` in config). With `gc_enabled` off the collector still removes the deleted
+chats whose time is over (`deleted_chats_keep_days`).
 
 ## The switch: `debug_logs_enabled`
 

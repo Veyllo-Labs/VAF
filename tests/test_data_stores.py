@@ -251,6 +251,7 @@ def test_the_sealed_globs_stay_inside_their_store():
 
 @pytest.mark.parametrize("rel", [
     "sessions/archive/ab12cd34/web_chat-1.json",
+    "sessions/trash/ab12cd34/20270101T120000000000Z-3fa9c1/web_chat-1.json",
     "a2a/rooms/r1/log/peer-a/000001.json",
     "autosuggest/ab12cd34.json",
     "autosuggest.json",

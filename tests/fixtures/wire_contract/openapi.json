@@ -4009,6 +4009,16 @@
        "title": "Chat Id",
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "for_good",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "For Good",
+       "type": "boolean"
+      }
      }
     ],
     "responses": {
@@ -4074,6 +4084,224 @@
      }
     },
     "summary": "Read Archived Chat",
+    "tags": [
+     "config"
+    ]
+   }
+  },
+  "/api/archive/chats/{chat_id}/restore": {
+   "post": {
+    "operationId": "restore_archived_chat_api_archive_chats__chat_id__restore_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "chat_id",
+      "required": true,
+      "schema": {
+       "title": "Chat Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Restore Archived Chat Api Archive Chats  Chat Id  Restore Post",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Restore Archived Chat",
+    "tags": [
+     "config"
+    ]
+   }
+  },
+  "/api/archive/deleted": {
+   "delete": {
+    "operationId": "remove_deleted_chats_api_archive_deleted_delete",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "integer"
+         },
+         "title": "Response Remove Deleted Chats Api Archive Deleted Delete",
+         "type": "object"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Remove Deleted Chats",
+    "tags": [
+     "config"
+    ]
+   },
+   "get": {
+    "operationId": "list_deleted_chats_api_archive_deleted_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response List Deleted Chats Api Archive Deleted Get",
+         "type": "object"
+        }
+       }
+      }
+     }
+    },
+    "summary": "List Deleted Chats",
+    "tags": [
+     "config"
+    ]
+   }
+  },
+  "/api/archive/deleted/preview": {
+   "get": {
+    "operationId": "preview_deleted_chats_api_archive_deleted_preview_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "days",
+      "required": true,
+      "schema": {
+       "maximum": 365,
+       "minimum": 0,
+       "title": "Days",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "integer"
+         },
+         "title": "Response Preview Deleted Chats Api Archive Deleted Preview Get",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Preview Deleted Chats",
+    "tags": [
+     "config"
+    ]
+   }
+  },
+  "/api/archive/deleted/{entry}": {
+   "delete": {
+    "operationId": "remove_deleted_chat_api_archive_deleted__entry__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "entry",
+      "required": true,
+      "schema": {
+       "title": "Entry",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "integer"
+         },
+         "title": "Response Remove Deleted Chat Api Archive Deleted  Entry  Delete",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Remove Deleted Chat",
+    "tags": [
+     "config"
+    ]
+   }
+  },
+  "/api/archive/deleted/{entry}/restore": {
+   "post": {
+    "operationId": "restore_deleted_chat_api_archive_deleted__entry__restore_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "entry",
+      "required": true,
+      "schema": {
+       "title": "Entry",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Restore Deleted Chat Api Archive Deleted  Entry  Restore Post",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Restore Deleted Chat",
     "tags": [
      "config"
     ]

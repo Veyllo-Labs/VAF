@@ -26,6 +26,8 @@ The sinks, in the order a value reaches them:
   persistence (the stored intent, working memory);
 - every later save of the chat (`SessionManager.save` asks `session_env`), which is what
   catches the person's message: the runner writes it when the turn ends;
+- every deleted copy of the chat that can still be brought back (vaf/core/deleted_chats.py), and a
+  chat as it is moved there;
 - the last-interaction preview and the channel store;
 - the debug logs of the last two days (`scrub_recent_logs`);
 - whatever a lane registered with `add_listener`: the terminal's input history file, the
@@ -548,6 +550,8 @@ def forget(env: Dict[str, str], *, session_id: Optional[str], user_scope_id: Opt
     except Exception as e:
         logger.warning("channel store scrub failed: %s", e)
     scrub_recent_logs(env)
+    from vaf.core import deleted_chats
+    deleted_chats.forget(session_id, env)
     _listeners.tell(env=env, session_id=session_id, user_scope_id=user_scope_id,
                     username=username, transcript_scrubbed=False)
 

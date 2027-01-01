@@ -1404,6 +1404,8 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None)
     except Exception as e:
         # Don't block startup if cleanup fails
         tui.event("Warning", f"Cleanup warning: {e}", style="warning")
+    from vaf.core import deleted_chats
+    deleted_chats.purge_at_start()
 
     
     # Initialize agent

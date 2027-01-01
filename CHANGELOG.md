@@ -103,6 +103,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The security log shows when an administrator changes which tools or workflows an account may use, or
   whether its agent runs tools without asking: who did it, for whom, and the names added and removed.
   Restart a running VAF.
+- **A deleted chat can be brought back for 30 days.** You find it under Settings > Persona & Memory >
+  Archive > Deleted, or with `vaf session deleted` and `vaf session restore`. Archived chats can go back
+  into the list as well. Only you see your deleted chats. An administrator sets the days or switches it
+  off under Settings > Advanced. To delete a chat at once, tick "Delete for good now"; its attachments go
+  with it, the files the agent made stay.
+- For interfaces of your own: `GET /api/archive/deleted`, `POST /api/archive/deleted/{entry}/restore`,
+  `POST /api/archive/chats/{id}/restore`, `DELETE /api/archive/deleted` and
+  `DELETE /api/archive/deleted/{entry}`, and `recoverable_until` in `session_delete_result`
+  (wire contract `2014e609c531`). Existing interfaces keep working.
 - **Backup codes for 2FA.** You get ten when you set it up, or at your next sign-in if you already
   have it, and each one replaces the code from the app once. Settings, Account shows how many are
   left, makes new ones and sets up a new authenticator app. After restoring a backup, make new codes.
@@ -155,6 +164,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- **`delete_session` and `DELETE /api/archive/chats/{id}` keep the chat for that time.** An interface of
+  your own that promises deletion for good sends `for_good`. An answer that is still being written when its
+  chat is deleted no longer brings the chat back.
 - **Prices and models are up to date (31 December 2026).** Google has switched off
   `gemini-2.5-flash` and `gemini-2.5-pro`. VAF now uses `gemini-3.5-flash-lite` instead of the first
   (same price) and `gemini-3.8-flash` instead of the second (input costs more, output less). If you

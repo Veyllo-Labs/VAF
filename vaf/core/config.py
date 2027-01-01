@@ -644,6 +644,7 @@ class Config:
         # single security_events_*.jsonl survived on this machine. A trail that erases
         # itself after two days cannot answer "what happened last week".
         "security_log_retention_days": 14,     # Security logs are kept this long (audit trail)
+        "deleted_chats_keep_days": 30,         # How long a deleted chat can be brought back (0 = not at all, at most 365). vaf/core/deleted_chats.py
 
         # Cloud Storage Sync Settings
         "cloud_sync_enabled": False,                               # Enable cloud storage sync feature
@@ -2371,6 +2372,11 @@ class Config:
         with cls._observers_lock:
             observers_copy = list(cls._observers)
         
+        if key == "deleted_chats_keep_days":
+            # Not one of the observers a surface registers: a terminal registers none.
+            from vaf.core.deleted_chats import setting_changed
+            observers_copy.append(setting_changed)
+
         for callback in observers_copy:
             try:
                 callback(key, value, old_value)
@@ -2442,6 +2448,8 @@ class Config:
             "api_key_deepseek",
             "api_key_google",
             "api_key_openrouter",
+            # A shorter time empties what is then too old.
+            "deleted_chats_keep_days",
         ]
         
         for key in critical_keys:

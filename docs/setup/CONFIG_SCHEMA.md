@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (401 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (402 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`): there is one `config.json`, so every key on this page holds for the whole
@@ -479,9 +479,10 @@ See [docs/setup/SERVER_MODE.md](SERVER_MODE.md) and
 | `debug_logs_enabled` | `True` | Write the domain/debug log families (queue metrics, backend, rag, timeline, ...). No UI toggle; opt out by setting it to `false` in `config.json` (the Logs page's audit timeline depends on it, and its empty states name this key). Location resolves via `VAF_LOG_DIR`, then the platform data dir, then `~/.vaf/logs/`; the checkout's own `logs/` is a candidate only when `VAF_DEV_LOGS` is set, so logs stay under the same home as the other stores - see [DEBUGGING.md](../DEBUGGING.md). |
 | `redis_enabled` | `True` | Use Redis (cache/queues). |
 | `redis_url` | `redis://localhost:6379/0` | Redis DSN. |
-| `gc_enabled` | `True` | Background garbage collection of stale data. Admin-only. |
+| `gc_enabled` | `True` | Background garbage collection of stale data. Deleted chats past `deleted_chats_keep_days` are removed with it off too. Admin-only. |
 | `gc_interval_hours` | `12` | GC interval. Admin-only. |
 | `gc_max_age_hours` | `48` | Max age before GC. Admin-only: it is how long every account's session context and the dated logs are kept. |
+| `deleted_chats_keep_days` | `30` | For how many days a deleted chat can be brought back ([Deleted chats](../memory/SESSION_MANAGEMENT.md#deleted-chats)); `0` deletes at once, at most `365`. A shorter time removes what is then too old as soon as it is saved, also from a terminal, where nothing asks first. A value that is no whole number from 0 up counts as unreadable: chats are kept and none is removed. Applies with `gc_enabled` off too. Admin-only: it is one promise for everybody's chats. |
 | `security_log_retention_days` | `14` | How long security logs are kept. They share the log directory and the dated-name convention with ordinary logs, so without this they were swept up by `gc_max_age_hours` after two days - an audit trail that erased itself. Admin-only: it is how long the audit trail survives. |
 | `queue_policy` | `"legacy"` | Request queue policy (admin-only): `legacy` (one lane, by priority) or `weighted_fair` (lane fairness across interactive/automation/background). Both are fair per person inside every priority band (round robin: the next turn goes to the person served least recently). Recommended `weighted_fair` when `parallel_main_workers > 1`. |
 | `queue_weight_interactive/automation/background` | `5` / `3` / `1` | Queue priorities. |

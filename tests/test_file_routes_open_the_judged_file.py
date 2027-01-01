@@ -324,7 +324,7 @@ def test_a_report_without_its_chat_is_not_shown(accounts, monkeypatch, tmp_path,
     if gone == "another account's":
         assert not (chats.load(CHAT).runtime_state or {}).get("sidebar_documents")
     else:
-        assert not list((tmp_path / "chats").rglob(f"*{CHAT}*"))
+        assert not list((tmp_path / "chats").glob(f"*{CHAT}*"))
 
 
 # -- /api/file answers as Starlette does -------------------------------------------------------

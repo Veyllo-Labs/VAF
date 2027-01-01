@@ -5,6 +5,7 @@
 VAF Session Management - Save and restore conversations
 Provides persistent storage for chat sessions
 """
+import contextlib
 import errno
 import functools
 import json
@@ -48,6 +49,20 @@ _APPEND_LOCKS_GUARD = threading.Lock()
 def _append_lock(session_id: str) -> threading.Lock:
     with _APPEND_LOCKS_GUARD:
         return _APPEND_LOCKS.setdefault(session_id, threading.Lock())
+
+
+
+@contextlib.contextmanager
+def _not_while_saving(session_id: str) -> Iterator[None]:
+    """Hold off a turn that is between its load and its save of this chat, so it does not write the
+    chat back where it was just removed. Two seconds at most: a removal waits for nobody."""
+    lock = _append_lock(session_id)
+    held = lock.acquire(timeout=2)
+    try:
+        yield
+    finally:
+        if held:
+            lock.release()
 
 
 #: Held by the start-up passes that rewrite chat files wholesale: the claim of unscoped
@@ -1649,17 +1664,49 @@ class SessionManager:
         target_dir = (None if owner is None else self._owner_archive_dir(owner)) \
             or self.archive_dir(user_scope_id)
         moved = False
-        for src in paths:
-            try:
-                _make_private_dir(target_dir)
-                src.replace(target_dir / src.name)
-                moved = True
-            except Exception:
-                import logging
-                logging.getLogger(__name__).warning(
-                    "Could not archive session %s", session_id, exc_info=True)
-                return False
+        with _not_while_saving(session_id):
+            for src in paths:
+                try:
+                    _make_private_dir(target_dir)
+                    src.replace(target_dir / src.name)
+                    moved = True
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "Could not archive session %s", session_id, exc_info=True)
+                    return False
+            if moved:
+                from vaf.core import deleted_chats
+                deleted_chats.note(session_id)      # a turn still writing does not store it again
         return moved
+
+    def restore_archived(self, session_id: str, user_scope_id: str = None) -> Optional[str]:
+        """One of this account's archived chats back into the list: its id there, a new one when
+        another chat has it, or None without such a chat (`deleted_chats.restore_archived`)."""
+        from vaf.core import deleted_chats
+        return deleted_chats.restore_archived(self, session_id, user_scope_id)
+
+    def list_deleted(self, user_scope_id: str = None) -> List[Dict]:
+        """This account's deleted chats that can still be brought back, newest first. Never
+        another's, whoever asks (`vaf/core/deleted_chats.py`)."""
+        from vaf.core import deleted_chats
+        return deleted_chats.list_deleted(self, user_scope_id)
+
+    def restore_deleted(self, entry: str, user_scope_id: str = None) -> Optional[str]:
+        """Bring back the deleted chat `list_deleted` calls `entry`; its id, or None without one."""
+        from vaf.core import deleted_chats
+        return deleted_chats.restore_deleted(self, entry, user_scope_id)
+
+    def delete_deleted(self, entry: Optional[str], user_scope_id: str = None) -> int:
+        """Remove one of this account's deleted chats for good, or with None all; how many."""
+        from vaf.core import deleted_chats
+        return deleted_chats.delete_deleted(self, entry, user_scope_id)
+
+    def deleted_after(self, session_id: str, when) -> bool:
+        """Whether the chat was deleted or archived after `when`: a turn that began before does
+        not store it again (`deleted_chats.deleted_after`)."""
+        from vaf.core import deleted_chats
+        return deleted_chats.deleted_after(self, session_id, when)
 
     def list_archived(self, user_scope_id: str = None, limit: int = 200) -> List[Dict]:
         """This account's archived chats, newest first. Never another's.
@@ -1766,16 +1813,16 @@ class SessionManager:
                     return hits
         return hits
 
-    def delete_archived(self, session_id: str, user_scope_id: str = None) -> bool:
-        """Remove an archived chat for good. Returns True when a file was removed.
+    def delete_archived(self, session_id: str, user_scope_id: str = None, *,
+                        for_good: bool = False) -> bool:
+        """Delete an archived chat. Returns True when there was one.
 
-        The end of the line for that conversation: it leaves the archive view,
-        and with it the memory lane, because `iter_owned_sessions` reads the
-        archive - so the agent stops being able to recall it. Nothing else in
-        the product removes an archived chat, which is why the confirmation in
-        front of this one has to say that plainly.
+        It leaves the archive view, and with it the memory lane, because
+        `iter_owned_sessions` reads the archive - so the agent stops being able
+        to recall it. Like a chat deleted from the list it can be brought back
+        for a while (`delete`), and with `for_good` it cannot.
 
-        The owner is re-read from INSIDE the file before unlinking, not trusted
+        The owner is re-read from INSIDE the file before moving it, not trusted
         from the path: `list_archived` refuses to show a stray file that carries
         another account's scope, and a deleter that skipped the same check would
         let a caller remove what it is not allowed to see.
@@ -1787,23 +1834,37 @@ class SessionManager:
         except InvalidSessionId:
             return False
         want = _scope_key(user_scope_id)
-        removed = False
-        owner = None
-        for path in paths:
-            try:
+        mine, owner = [], None
+        try:
+            for path in paths:
                 data = self._read_session_file(path)
-                if _scope_key((data.get("metadata") or {}).get("user_scope_id")) != want:
-                    continue
-                path.unlink()
-                removed, owner = True, _owner_in(data)
-            except Exception:
-                import logging
-                logging.getLogger(__name__).warning(
-                    "Could not delete archived session %s", session_id, exc_info=True)
+                if _scope_key((data.get("metadata") or {}).get("user_scope_id")) == want:
+                    mine.append(path)
+                    owner = _owner_in(data)
+            if not mine:
                 return False
-        if removed:
-            _discard_waiting_drafts(session_id, owner, time.time())
-        return removed
+            finish = self._put_away(session_id, mine, owner, for_good)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Could not delete archived session %s", session_id, exc_info=True)
+            return False
+        _discard_waiting_drafts(session_id, owner, time.time())
+        if finish:
+            finish()
+        return True
+
+    def _put_away(self, session_id: str, paths: List[Path], owner: Optional[str],
+                  for_good: bool) -> Optional[Callable[[], None]]:
+        """Move a chat's files to its owner's deleted chats. With `for_good`, or when the
+        installation keeps none, the answer is the function that removes what belongs to the chat
+        and then the chat; it opens the memory database, and the clean-up calls it when nobody
+        does. A setting that cannot be read keeps the chat."""
+        from vaf.core import deleted_chats
+        gone = for_good or deleted_chats.keep_days() == 0
+        entry = deleted_chats.put_away(self, paths, owner, for_good=gone)
+        deleted_chats.note(session_id, None if gone else entry.at)
+        return partial(deleted_chats.finish, self, [entry]) if gone else None
 
     def has_waiting_drafts(self, session_id: str) -> bool:
         """Whether a message this chat wrote still waits for the person or is on its way. A
@@ -1824,8 +1885,13 @@ class SessionManager:
             return True
 
     def delete(self, session_id: str,
-               later: Optional[Callable[[Callable[[], None]], Any]] = None) -> bool:
-        """Delete a session.
+               later: Optional[Callable[[Callable[[], None]], Any]] = None, *,
+               for_good: bool = False) -> bool:
+        """Delete a session: it leaves the list, and its person can bring it back for as long as
+        the installation keeps deleted chats (`vaf/core/deleted_chats.py`; how long is
+        `deleted_chats.recoverable_until`). Gone at once with `for_good`, when the installation
+        keeps none, and for a chat nobody put anything into (`is_untouched`). So a clean-up of
+        empty chats passes nothing: one that was filled in the meantime can be brought back.
 
         Also removes the session's workspace folder (VAF_Projects/<uid8>/<sid>/)
         if it exists but is EMPTY (no visible files/folders - e.g. the WebUI
@@ -1839,7 +1905,8 @@ class SessionManager:
 
         What the chat wrote and still waits for the person's word is discarded with it
         (`outbound_hold.discard_chat_drafts`). `archive` keeps those drafts. That step opens the
-        message and the mail store; ``later`` receives it as a function to call instead, for a
+        message and the mail store, and the end of a chat that goes for good opens the memory
+        database; ``later`` receives each as a function to call instead, for a
         caller on an event loop, which then removes the record without giving up the loop.
         """
         try:
@@ -1853,20 +1920,39 @@ class SessionManager:
 
         deleted = False
 
-        paths = existing_session_files(self.storage_dir, session_id)
-        owner = _record_owner(self, paths)
-        for filepath in paths:
-            filepath.unlink()
-            deleted = True
-        if deleted:
-            discard = partial(_discard_waiting_drafts, session_id, owner, time.time())
-            later(discard) if later else discard()
+        with _not_while_saving(session_id):
+            paths = existing_session_files(self.storage_dir, session_id)
+            owner, untouched = self._owner_and_untouched(paths)
+            steps = [partial(_discard_waiting_drafts, session_id, owner, time.time())]
+            if untouched:
+                from vaf.core import deleted_chats
+                for filepath in paths:
+                    filepath.unlink()
+                deleted_chats.note(session_id)
+                deleted = True
+            elif paths:
+                steps.append(self._put_away(session_id, paths, owner, for_good))
+                deleted = True
+        for step in steps if deleted else ():
+            if step is not None:
+                later(step) if later else step()
 
         if self._current and self._current.id == session_id:
             self._current = None
 
         return deleted
     
+    def _owner_and_untouched(self, paths: List[Path]) -> Tuple[Optional[str], bool]:
+        """Whose the chat is and whether nobody put anything into it; (None, False) for a record
+        that cannot be read, which is never an empty one."""
+        if not paths:
+            return None, False
+        try:
+            data = self._read_session_file(paths[0])
+            return _owner_in(data), is_untouched(Session.from_dict(data))
+        except Exception:
+            return None, False
+
     def rename(self, session_id: str, new_name: str) -> bool:
         """Rename a session ON DISK, and nothing else.
 
@@ -1966,8 +2052,8 @@ class SessionManager:
         placeholder from before the first admin account, which an account created
         later did not have, and a scope the owner had before the accounts were
         lost. Such chats were gone from the owner's list, never deleted. The
-        archived ones come along, and an archived chat that lies in another folder
-        than its owner's moves to its owner's.
+        archived and the deleted ones come along, and one of them that lies in
+        another folder than its owner's moves to its owner's.
 
         Idempotent, cheap when there is nothing to claim. Reads and writes
         without touching `_current` or the state registry, changes nothing but the
@@ -2008,7 +2094,9 @@ class SessionManager:
             if self._claim_file(path, scope, former, ownerless=False):
                 claimed.add(path.name.split(".json")[0])
             self._archive_with_its_owner(path)
-        return len(claimed)
+        from vaf.core import deleted_chats
+        return len(claimed) + deleted_chats.claim(self, partial(
+            self._claim_file, scope=scope, former=former, ownerless=False))
 
     def _claim_file(self, path: Path, scope: str, former, *, ownerless: bool) -> bool:
         """Whether `path` got `scope` as its owner: only the owner field changes, in one atomic
@@ -3666,24 +3754,120 @@ def load_session(
 @session_app.command("delete")
 def delete_session(
     session_id: str = typer.Argument(..., help="Session ID to delete"),
-    force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation")
+    force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
+    for_good: bool = typer.Option(False, "--for-good", help="Delete it with its attachments; it "
+                                                            "cannot be brought back")
 ):
-    """Delete a saved session."""
+    """Delete a saved session. It can be brought back for a while (`vaf session deleted`)."""
+    from vaf.core import deleted_chats
     from vaf.core.terminal_text import TerminalConsole
     
     console = TerminalConsole()
     manager = get_manager()
     
     if not force:
-        confirm = typer.confirm(f"Delete session {session_id}?")
+        confirm = typer.confirm(f"Delete session {session_id}"
+                                f"{' for good, with its attachments' if for_good else ''}?")
         if not confirm:
             console.print("[yellow]Cancelled.[/yellow]")
             return
     
-    if manager.delete(session_id):
+    if manager.delete(session_id, for_good=for_good):
         console.print(f"[green]✓ Deleted session: {session_id}[/green]")
+        until = deleted_chats.recoverable_until(session_id)
+        console.print(f"It can be brought back until {_local_day(until)}: vaf session deleted"
+                      if until else "It is gone for good.")
     else:
         console.print(f"[red]✗ Session not found: {session_id}[/red]")
+
+
+def _local_day(iso: Optional[str]) -> str:
+    try:
+        return datetime.fromisoformat(str(iso)).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OverflowError, OSError):
+        return "?"
+
+
+def _machine_owner() -> str:
+    # The terminal has no sign-in: whoever is at it is the machine owner, and no command shows
+    # the deleted chats of another account.
+    from vaf.core.identity_binding import resolve_owner_identity
+    return resolve_owner_identity().scope
+
+
+@session_app.command("deleted")
+def deleted_sessions_command():
+    """List your deleted sessions that can still be brought back."""
+    from rich.table import Table
+    from rich.text import Text
+    from vaf.core import deleted_chats
+    from vaf.core.terminal_text import TerminalConsole
+
+    console = TerminalConsole()
+    if deleted_chats.keep_days() == 0:
+        console.print("Deleted sessions are not kept on this installation.")
+        return
+    rows = get_manager().list_deleted(_machine_owner())
+    if not rows:
+        console.print("No deleted sessions.")
+        return
+    table = Table(title="Deleted Sessions", show_header=True)
+    table.add_column("Entry", style="cyan", no_wrap=True)
+    table.add_column("Name")
+    table.add_column("Messages", justify="right")
+    table.add_column("Deleted")
+    table.add_column("Stays until")
+    for row in rows:
+        table.add_row(row["entry"], Text(row["name"][:40]),
+                      str(row["message_count"]) if row["readable"] else "cannot be read",
+                      _local_day(row["deleted_at"]), _local_day(row["until"]))
+    console.print(table)
+    console.print("Bring one back: vaf session restore <entry>")
+
+
+@session_app.command("restore")
+def restore_session_command(
+    entry: str = typer.Argument(..., help="The entry from `vaf session deleted`")
+):
+    """Bring one of your deleted sessions back into the list."""
+    from vaf.core.deleted_chats import DeletedChatError
+    from vaf.core.terminal_text import TerminalConsole, escape_markup
+
+    console = TerminalConsole()
+    try:
+        session_id = get_manager().restore_deleted(entry, _machine_owner())
+    except (DeletedChatError, OSError) as e:
+        console.print(f"[red]✗ {escape_markup(str(e))}[/red]")
+        raise typer.Exit(1)
+    if session_id is None:
+        console.print(f"[red]✗ No deleted session of that name: {escape_markup(entry)}[/red]")
+        raise typer.Exit(1)
+    console.print(f"[green]✓ The session is back: {session_id}[/green]")
+
+
+@session_app.command("purge")
+def purge_sessions_command(
+    entry: str = typer.Argument(None, help="The entry from `vaf session deleted`"),
+    everything: bool = typer.Option(False, "--all", help="All of your deleted sessions"),
+    force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation")
+):
+    """Delete your deleted sessions for good, with their attachments."""
+    from vaf.core.terminal_text import TerminalConsole, escape_markup
+
+    console = TerminalConsole()
+    if bool(entry) == everything:
+        console.print("[red]✗ Name one entry, or --all.[/red]")
+        raise typer.Exit(2)
+    if not force and not typer.confirm(
+            "Delete all your deleted sessions for good?" if everything
+            else f"Delete {entry} for good?"):
+        console.print("[yellow]Cancelled.[/yellow]")
+        return
+    gone = get_manager().delete_deleted(None if everything else entry, _machine_owner())
+    if not gone and not everything:
+        console.print(f"[red]✗ No deleted session of that name: {escape_markup(entry)}[/red]")
+        raise typer.Exit(1)
+    console.print(f"[green]✓ Deleted for good: {gone}[/green]")
 
 
 @session_app.command("export")

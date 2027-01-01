@@ -342,7 +342,7 @@ vaf providers [--json] # Which provider and model does each job (chat, images, s
 vaf update           # Update to the latest release
 vaf update check     # Check if a newer release is available
 
-vaf session list|load|delete|export|search
+vaf session list|load|delete|export|search|deleted|restore|purge
 vaf snapshot create|list|restore|undo
 vaf automation list|create|run|enable|disable|delete|trash|restore
 vaf a2a create|invite|join|say|report|vote|wait   # Agent rooms (A2A), also for non-VAF agents

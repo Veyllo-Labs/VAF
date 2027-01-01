@@ -7827,6 +7827,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # could fill the chat in between. Only what follows the removal waits in a
                     # thread, discarding the chat's drafts, which opens the message and the
                     # mail store.
+                    #
+                    # A failed archive keeps the chat among the deleted ones, whatever else the
+                    # frame says: the person asked for a copy.
+                    from vaf.core.deleted_chats import recoverable_until
                     gone = False
                     afterwards = []
                     if bool(cmd.get("archive")):
@@ -7835,7 +7839,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         else:
                             gone = True          # the move IS the removal
                     else:
-                        gone = session_mgr.delete(sid, later=afterwards.append)
+                        gone = session_mgr.delete(sid, later=afterwards.append,
+                                                  for_good=cmd.get("for_good") is True)
+                    until = recoverable_until(sid) if gone else None
+                    if gone:
+                        # What still runs in it would store the chat again, or work for nobody.
+                        from vaf import stop_session
+                        afterwards.insert(0, lambda: stop_session(sid))
                     for step in afterwards:
                         await asyncio.to_thread(step)
                     if gone:
@@ -7847,6 +7857,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     await websocket.send_json({
                         "type": "session_delete_result",
                         "id": sid, "deleted": bool(gone), "needsConfirm": False,
+                        "recoverable_until": until,
                     })
                     # Broadcast update ONLY to this user's connections
                     web_sessions = await _sidebar_sessions(user_scope_id)

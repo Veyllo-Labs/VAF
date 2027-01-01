@@ -434,6 +434,7 @@ CLAIMS: Dict[Tuple[str, str], Union[Claim, str]] = {
     ("app", "tag_links.json"): _OWN_KEY,
     ("app", "compaction_state.json"): "by chat, and a chat keeps its id",
     ("vaf", "sessions"): "SessionManager.claim_unscoped",
+    ("vaf", "sessions/trash"): "SessionManager.claim_unscoped, with deleted_chats.claim",
     ("vaf", "context_archive"): "by chat, and a chat keeps its id",
     ("vaf", "handoff_bundles"): _folder("vaf", "handoff_bundles"),
     ("vaf", "subagent_queue"): _ledgers,

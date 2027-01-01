@@ -1543,13 +1543,19 @@ def index_session_attachments_sync(
         return {"indexed": 0, "deleted_old": 0, "enabled": False, "error": str(e)}
 
 
+def clear_session_attachments_or_raise(session_id: str, user_scope_id: Optional[str | UUID]) -> int:
+    """`clear_session_attachments_sync` for who must know whether the database answered."""
+    scope_uuid = _to_uuid(user_scope_id)
+    return int(_run_async(lambda: _clear_session_async(session_id=str(session_id), user_scope_id=scope_uuid)) or 0)
+
+
 def clear_session_attachments_sync(
     session_id: str,
     user_scope_id: Optional[str | UUID],
 ) -> int:
     scope_uuid = _to_uuid(user_scope_id)
     try:
-        return int(_run_async(lambda: _clear_session_async(session_id=str(session_id), user_scope_id=scope_uuid)) or 0)
+        return clear_session_attachments_or_raise(session_id, user_scope_id)
     except Exception as e:
         append_domain_log("rag", f"ATTACH_CLEAR_FAIL session={session_id} scope={scope_uuid} error={str(e)[:160]}")
         return 0

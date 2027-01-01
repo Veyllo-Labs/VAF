@@ -37,7 +37,7 @@ from vaf.cli.tui_app.local_commands import (
     SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands, check_microphone, install_log)
 from vaf.cli.tui_app.service_bridge import (
     ALREADY_STOPPING_NOTE, LOCAL_SWITCH_NOTE, NOTHING_RUNNING_NOTE, REPLY_NOTE, REPLY_PLAIN_NOTE,
-    STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE, STOPPED_NOTE, SWITCH_RUNNING_NOTE)
+    STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE, STOPPED_NOTE, SWITCH_RUNNING_NOTE, deleted_note)
 from vaf.core.at_files import inline_at_files, read_at_files
 
 
@@ -927,7 +927,8 @@ class AgentBridge(LocalCommands):
                                        "error")
                 return
             if ok:
-                self.events.system_note(f"session {str(session_id)[:12]} deleted")
+                from vaf.core.deleted_chats import recoverable_until
+                self.events.system_note(deleted_note(session_id, recoverable_until(str(session_id))))
             else:
                 self.events.event_note("Session",
                                        f"{str(session_id)[:12]} not found",
@@ -1653,6 +1654,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     # The queue is shared with a running service, whose chats' tasks this must not end.
     _cleanup_stale_subagent_tasks()
     session_mgr.cleanup_empty(exclude_session_id=session.id)
+    from vaf.core import deleted_chats
+    deleted_chats.purge_at_start()
 
     agent = _make_cli_agent(verbose=verbose)
 

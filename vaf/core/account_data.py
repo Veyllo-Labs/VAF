@@ -289,6 +289,9 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
         else:
             others.add(sid)
 
+    from vaf.core.deleted_chats import entry_folders
+    deleted = entry_folders(base)
+
     def folders_of(place: Path) -> List[Path]:
         """An archive and the folders in it. No link: it leads to somebody else's place."""
         if _is_link(place):
@@ -304,6 +307,9 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
             for folder in folders_of(place):
                 for path in chats(folder):
                     look(path, own_place=True, by_name=False)
+        for name, folder in deleted:
+            for path in chats(folder) if name.casefold() in work.mine - work.foreign else ():
+                look(path, own_place=True, by_name=False)
     else:
         # Its chats were put with nobody's, or under the owner they name, whom nobody knows now.
         for name in _names(archive):
@@ -319,7 +325,8 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
     # The same id in any other place, archived there or not to be read, is somebody else's chat too.
     known = {path for _sid, path in mine}
     others |= {path.name.split(".json")[0] for place in [base] + [
-        folder for name in _names(archive) for folder in folders_of(archive / name)]
+        folder for name in _names(archive) for folder in folders_of(archive / name)] + [
+        folder for _name, folder in deleted]
         for path in chats(place) if path not in known}
     if unreadable:
         work.stays("the chats", f"{unreadable} chat file(s) in {base.name} cannot be read, so it "
@@ -328,7 +335,8 @@ def _chat_files(work: _Work) -> Tuple[List[Tuple[str, Path]], Set[str]]:
 
 
 def _own_archives(work: _Work, archive: Path) -> List[Path]:
-    """The archive folders that are this account's by their whole name."""
+    """The folders in the archive, or among the deleted chats, that are this account's by their
+    whole name."""
     return [archive / name for name in _names(archive)
             if name.casefold() in work.mine and name.casefold() not in work.foreign]
 
@@ -376,6 +384,8 @@ def _chats(work: _Work, rooms: Set[str]) -> None:
                        shared=True)
         else:
             work.remove("the archive of its chats", place)
+    for place in _own_archives(work, default_sessions_dir() / "trash") if work.scope else []:
+        work.remove("its deleted chats", place)
 
 
 def _context_archives(work: _Work, ids: Set[str], twice: Set[str]) -> None:

@@ -1229,7 +1229,8 @@ class VafApp(App):
                 self._bridge.delete_session(sid)
 
         self.push_screen(
-            ConfirmScreen(f"Delete session {label}? The file is removed."),
+            ConfirmScreen(f"Delete session {label}? It can be brought back for as long as "
+                          "this installation keeps deleted sessions."),
             _answered)
 
     def chrome_changed(self) -> None:

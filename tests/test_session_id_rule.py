@@ -599,7 +599,8 @@ def test_a_stored_chat_at_the_length_limit_archives_and_deletes(channel_store, d
     sm.save(chat)
     assert sm.delete(sid) is True
     assert existing_session_files(sm.storage_dir, sid) == []
-    assert sorted(p.name for p in sm.storage_dir.iterdir()) == ["archive"]
+    assert sorted(p.name for p in sm.storage_dir.iterdir()) == ["archive", "trash"]
+    assert [row["id"] for row in sm.list_deleted(OWNER)] == [sid, sid]
 
 
 def test_delete_archive_and_delete_archived_act_on_both_files_of_a_chat(channel_store,

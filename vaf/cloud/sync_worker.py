@@ -109,20 +109,21 @@ def _update_last_synced(username: str, account_id: str) -> None:
         admin_user = Config.get("local_admin_username", "admin")
         now = time.time()
 
-        if username == admin_user:
-            cloud_config = Config.get("cloud_config") or {"accounts": []}
-            for acct in cloud_config.get("accounts", []):
-                if acct.get("account_id") == account_id:
-                    acct["last_synced_at"] = now
-            Config.set("cloud_config", cloud_config)
-        else:
-            by_user = Config.get("cloud_config_by_user") or {}
-            user_cfg = by_user.get(username, {"accounts": []})
-            for acct in user_cfg.get("accounts", []):
-                if acct.get("account_id") == account_id:
-                    acct["last_synced_at"] = now
-            by_user[username] = user_cfg
-            Config.set("cloud_config_by_user", by_user)
+        with Config._locked():  # from load to save, so no other write in between is lost
+            if username == admin_user:
+                cloud_config = Config.get("cloud_config") or {"accounts": []}
+                for acct in cloud_config.get("accounts", []):
+                    if acct.get("account_id") == account_id:
+                        acct["last_synced_at"] = now
+                Config.set("cloud_config", cloud_config)
+            else:
+                by_user = Config.get("cloud_config_by_user") or {}
+                user_cfg = by_user.get(username, {"accounts": []})
+                for acct in user_cfg.get("accounts", []):
+                    if acct.get("account_id") == account_id:
+                        acct["last_synced_at"] = now
+                by_user[username] = user_cfg
+                Config.set("cloud_config_by_user", by_user)
     except Exception as e:
         logger.debug("[CloudSync] Failed to update last_synced_at: %s", e)
 

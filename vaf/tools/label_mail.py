@@ -17,7 +17,7 @@ from vaf.core.email_sync_store import (
     update_message_category as store_update_message_category,
 )
 from vaf.core.config import get_local_admin_scope_id
-from vaf.core.email_accounts import apply_sender_rules_to_category, get_account
+from vaf.core.email_accounts import apply_sender_rules_to_category, get_account, upsert_sender_rule
 from vaf.tools.base import BaseTool
 from vaf.tools.mail_utils import (
     cred_scope_from_kwargs,
@@ -41,21 +41,6 @@ def _pattern_from_from_addr(from_addr: str) -> str:
     if "@" in s:
         return s.lower()
     return s
-
-
-def _add_sender_rule(user_scope_id, pattern: str, category: str) -> None:
-    """Add a sender rule to the user's email config (by scope). Same behaviour as Mail dashboard."""
-    from vaf.core.email_accounts import (
-        get_email_config as _get_email_config,
-        save_email_config as _save_email_config,
-    )
-
-    ec = _get_email_config(None, user_scope_id=user_scope_id)
-    rules = list(ec.get("sender_category_rules") or [])
-    rules = [r for r in rules if isinstance(r, dict) and (r.get("pattern") or "").strip().lower() != pattern]
-    rules.append({"pattern": pattern, "category": category})
-    ec["sender_category_rules"] = rules
-    _save_email_config(ec, None, user_scope_id=user_scope_id)
 
 
 class LabelMailTool(BaseTool):
@@ -150,7 +135,7 @@ class LabelMailTool(BaseTool):
         if from_addr:
             pattern = _pattern_from_from_addr(from_addr)
             if pattern:
-                _add_sender_rule(updated_scope_id, pattern, category)
+                upsert_sender_rule(pattern, category, user_scope_id=updated_scope_id)
             if v2:
                 # The rule labels FUTURE mail from this sender on sync (the engine
                 # applies sender rules at ingest). Bulk-relabelling EXISTING mail is

@@ -79,17 +79,18 @@ def _get_github_config(username: Optional[str] = None) -> Dict[str, Any]:
 
 def _save_github_config(gc: Dict[str, Any], username: Optional[str] = None) -> None:
     """Save GitHub config for the given user."""
-    config = Config.load()
-    local_admin = get_local_admin_username().lower()
-    if not username or username.strip().lower() == local_admin:
-        config["github_config"] = gc
-    else:
-        by_user = config.get("github_config_by_user") or {}
-        if not isinstance(by_user, dict):
-            by_user = {}
-        by_user[username.strip()] = gc
-        config["github_config_by_user"] = by_user
-    Config.save(config)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        local_admin = get_local_admin_username().lower()
+        if not username or username.strip().lower() == local_admin:
+            config["github_config"] = gc
+        else:
+            by_user = config.get("github_config_by_user") or {}
+            if not isinstance(by_user, dict):
+                by_user = {}
+            by_user[username.strip()] = gc
+            config["github_config_by_user"] = by_user
+        Config.save(config)
 
 
 def _redirect_success(account_id: str, redirect_base: Optional[str] = None) -> RedirectResponse:
@@ -191,27 +192,28 @@ async def poll_device(
         res = poll_github_device_token(body.device_code, username=cred_username, user_scope_id=cred_scope)
         if res.get("status") == "success":
             account_id = res.get("account_id")
-            gc = _get_github_config(username)
-            accounts = list(gc.get("accounts") or [])
-            found = False
-            for acc in accounts:
-                if acc.get("account_id") == account_id:
-                    acc["login"] = account_id
-                    acc["scopes"] = res.get("scope", "")
-                    acc["allow_write"] = res.get("allow_write", False)
-                    acc["enabled"] = True
-                    found = True
-                    break
-            if not found:
-                accounts.append({
-                    "account_id": account_id,
-                    "login": account_id,
-                    "scopes": res.get("scope", ""),
-                    "allow_write": res.get("allow_write", False),
-                    "enabled": True,
-                })
-            gc["accounts"] = accounts
-            _save_github_config(gc, username)
+            with Config._locked():  # from load to save, so no other write in between is lost
+                gc = _get_github_config(username)
+                accounts = list(gc.get("accounts") or [])
+                found = False
+                for acc in accounts:
+                    if acc.get("account_id") == account_id:
+                        acc["login"] = account_id
+                        acc["scopes"] = res.get("scope", "")
+                        acc["allow_write"] = res.get("allow_write", False)
+                        acc["enabled"] = True
+                        found = True
+                        break
+                if not found:
+                    accounts.append({
+                        "account_id": account_id,
+                        "login": account_id,
+                        "scopes": res.get("scope", ""),
+                        "allow_write": res.get("allow_write", False),
+                        "enabled": True,
+                    })
+                gc["accounts"] = accounts
+                _save_github_config(gc, username)
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -252,32 +254,33 @@ async def oauth_callback(
         allow_write = data.get("allow_write", False)
         scope_str = data.get("scope", "")
 
-        gc = _get_github_config(username)
-        accounts = list(gc.get("accounts") or [])
-        before = next((dict(a) for a in accounts if a.get("account_id") == account_id), None)
-        found = False
-        for acc in accounts:
-            if acc.get("account_id") == account_id:
-                acc["login"] = account_id
-                acc["scopes"] = scope_str
-                acc["allow_write"] = allow_write
-                acc["enabled"] = True
-                acc["user_scope_id"] = state_scope
-                found = True
-                break
-        if not found:
-            accounts.append({
-                "account_id": account_id,
-                "login": account_id,
-                "scopes": scope_str,
-                "allow_write": allow_write,
-                "enabled": True,
-                # Whose sign-in it is: the list is kept by name, and a name can be given again.
-                "user_scope_id": state_scope,
-            })
-        wrote = next(dict(a) for a in accounts if a.get("account_id") == account_id)
-        gc["accounts"] = accounts
-        _save_github_config(gc, username)
+        with Config._locked():  # from load to save, so no other write in between is lost
+            gc = _get_github_config(username)
+            accounts = list(gc.get("accounts") or [])
+            before = next((dict(a) for a in accounts if a.get("account_id") == account_id), None)
+            found = False
+            for acc in accounts:
+                if acc.get("account_id") == account_id:
+                    acc["login"] = account_id
+                    acc["scopes"] = scope_str
+                    acc["allow_write"] = allow_write
+                    acc["enabled"] = True
+                    acc["user_scope_id"] = state_scope
+                    found = True
+                    break
+            if not found:
+                accounts.append({
+                    "account_id": account_id,
+                    "login": account_id,
+                    "scopes": scope_str,
+                    "allow_write": allow_write,
+                    "enabled": True,
+                    # Whose sign-in it is: the list is kept by name, and a name can be given again.
+                    "user_scope_id": state_scope,
+                })
+            wrote = next(dict(a) for a in accounts if a.get("account_id") == account_id)
+            gc["accounts"] = accounts
+            _save_github_config(gc, username)
 
         def forget() -> None:
             without_account(_get_github_config(username), account_id,
@@ -358,27 +361,28 @@ async def connect_with_token(
         user_scope_id=cred_scope,
     )
 
-    gc = _get_github_config(username)
-    accounts = list(gc.get("accounts") or [])
-    found = False
-    for acc in accounts:
-        if acc.get("account_id") == account_id:
-            acc["login"] = account_id
-            acc["scopes"] = ""  # PAT scopes not returned by /user
-            acc["allow_write"] = True  # PAT typically has repo access
-            acc["enabled"] = True
-            found = True
-            break
-    if not found:
-        accounts.append({
-            "account_id": account_id,
-            "login": account_id,
-            "scopes": "",
-            "allow_write": True,
-            "enabled": True,
-        })
-    gc["accounts"] = accounts
-    _save_github_config(gc, username)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        gc = _get_github_config(username)
+        accounts = list(gc.get("accounts") or [])
+        found = False
+        for acc in accounts:
+            if acc.get("account_id") == account_id:
+                acc["login"] = account_id
+                acc["scopes"] = ""  # PAT scopes not returned by /user
+                acc["allow_write"] = True  # PAT typically has repo access
+                acc["enabled"] = True
+                found = True
+                break
+        if not found:
+            accounts.append({
+                "account_id": account_id,
+                "login": account_id,
+                "scopes": "",
+                "allow_write": True,
+                "enabled": True,
+            })
+        gc["accounts"] = accounts
+        _save_github_config(gc, username)
     logger.info("GitHub account connected via PAT: %s for user %s", account_id, username)
     return {"account_id": account_id, "login": account_id}
 
@@ -392,10 +396,8 @@ async def disconnect_account(
     """Disconnect a GitHub account: remove from config and delete stored credentials."""
     username = _user["username"]
     user_scope_id = _user["user_scope_id"]
-    gc = _get_github_config(username)
-    accounts = gc.get("accounts") or []
-    remaining = [a for a in accounts if a.get("account_id") != account_id]
-    if len(remaining) == len(accounts):
+    accounts = _get_github_config(username).get("accounts") or []
+    if all(a.get("account_id") != account_id for a in accounts):
         raise HTTPException(status_code=404, detail="Account not found")
 
     cred_username = username if username.strip().lower() != get_local_admin_username().lower() else None
@@ -405,8 +407,10 @@ async def disconnect_account(
     except Exception as exc:
         logger.warning("Failed to delete GitHub credentials for %s: %s", account_id, exc)
 
-    gc["accounts"] = remaining
-    _save_github_config(gc, username)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        gc = _get_github_config(username)
+        gc["accounts"] = [a for a in gc.get("accounts") or [] if a.get("account_id") != account_id]
+        _save_github_config(gc, username)
     logger.info("GitHub account disconnected: %s for user %s", account_id, username)
     return {"ok": True}
 
@@ -419,21 +423,22 @@ async def update_permissions(
 ):
     """Toggle allow_write for a GitHub account."""
     username = _user["username"]
-    gc = _get_github_config(username)
-    accounts = list(gc.get("accounts") or [])
+    with Config._locked():  # from load to save, so no other write in between is lost
+        gc = _get_github_config(username)
+        accounts = list(gc.get("accounts") or [])
     
-    found = False
-    for acc in accounts:
-        if acc.get("account_id") == account_id:
-            acc["allow_write"] = body.allow_write
-            found = True
-            break
+        found = False
+        for acc in accounts:
+            if acc.get("account_id") == account_id:
+                acc["allow_write"] = body.allow_write
+                found = True
+                break
             
-    if not found:
-        raise HTTPException(status_code=404, detail="Account not found")
+        if not found:
+            raise HTTPException(status_code=404, detail="Account not found")
         
-    gc["accounts"] = accounts
-    _save_github_config(gc, username)
+        gc["accounts"] = accounts
+        _save_github_config(gc, username)
     return {"ok": True, "allow_write": body.allow_write}
 
 

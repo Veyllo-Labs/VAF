@@ -1306,7 +1306,9 @@ def main_menu(agent=None):
         elif action == 'persist':
             new_state = not persist
             agent.config["persist_server"] = new_state
-            Config.save(agent.config)  # Config already imported at top of file
+            # This key alone: agent.config is as old as the agent, and saving all of it would take
+            # back what was changed elsewhere since.
+            Config.set("persist_server", new_state)
             UI.event("Settings", f"Server Persistence set to {new_state}. (Takes effect on exit)", style="success")
             time.sleep(1.5)
             

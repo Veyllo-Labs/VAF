@@ -25,6 +25,7 @@ from vaf.core.config import Config
 from vaf.core.email_accounts import (
     IMAP_SMTP_DEFAULTS,
     get_email_config,
+    patch_account as _patch_account,
     save_email_config,
     test_imap_login,
 )
@@ -116,26 +117,27 @@ def _add_account(
     user_scope_id: Optional[str] = None,
     imap_ready: Optional[bool] = None,
 ) -> None:
-    ec = _get_email_config(username, user_scope_id=user_scope_id)
-    accounts: List[Dict[str, Any]] = list(ec.get("accounts") or [])
-    for a in accounts:
-        if (a.get("account_id") or a.get("email")) == account_id or a.get("email") == email:
-            a["provider"] = provider
-            a["enabled"] = enabled
-            if imap_ready is not None:
-                a["imap_ready"] = bool(imap_ready)
-            _save_email_config(ec, username, user_scope_id=user_scope_id)
-            return
-    accounts.append({
-        "account_id": account_id,
-        "provider": provider,
-        "email": email or account_id,
-        "enabled": enabled,
-        "label": "",
-        **({"imap_ready": bool(imap_ready)} if imap_ready is not None else {}),
-    })
-    ec["accounts"] = accounts
-    _save_email_config(ec, username, user_scope_id=user_scope_id)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = _get_email_config(username, user_scope_id=user_scope_id)
+        accounts: List[Dict[str, Any]] = list(ec.get("accounts") or [])
+        for a in accounts:
+            if (a.get("account_id") or a.get("email")) == account_id or a.get("email") == email:
+                a["provider"] = provider
+                a["enabled"] = enabled
+                if imap_ready is not None:
+                    a["imap_ready"] = bool(imap_ready)
+                _save_email_config(ec, username, user_scope_id=user_scope_id)
+                return
+        accounts.append({
+            "account_id": account_id,
+            "provider": provider,
+            "email": email or account_id,
+            "enabled": enabled,
+            "label": "",
+            **({"imap_ready": bool(imap_ready)} if imap_ready is not None else {}),
+        })
+        ec["accounts"] = accounts
+        _save_email_config(ec, username, user_scope_id=user_scope_id)
 
 
 def _effective_https_suffix() -> str:
@@ -350,43 +352,25 @@ async def add_account(request: Request, body: AddImapAccountRequest, _user: Dict
     smtp_port = body.smtp_port if body.smtp_port is not None else defaults.get("smtp_port", 587)
     _, cred_username = _store_and_cred_from_user(_user)
     set_email_imap_password(email, password, cred_username, user_scope_id=_user_scope_id)
-    ec = _get_email_config(_username, user_scope_id=_user_scope_id)
-    accounts = list(ec.get("accounts") or [])
-    now_iso = datetime.now(timezone.utc).isoformat()
-    for a in accounts:
-        if (a.get("email") or "").lower() == email:
-            a["provider"] = "imap"
-            a["enabled"] = True
-            a["imap_host"] = imap_host
-            a["imap_port"] = imap_port
-            a["smtp_host"] = smtp_host
-            a["smtp_port"] = smtp_port
-            ok, _, _ = await asyncio.to_thread(_test_imap_login, email, password, imap_host, imap_port)
-            a["last_verified_at"] = now_iso if ok else None
-            _save_email_config(ec, _username, user_scope_id=_user_scope_id)
-            return {"account_id": email, "email": email, "provider": "imap", "last_verified_at": a.get("last_verified_at")}
-    accounts.append({
-        "account_id": email,
-        "provider": "imap",
-        "email": email,
-        "enabled": True,
-        "imap_host": imap_host,
-        "imap_port": imap_port,
-        "smtp_host": smtp_host,
-        "smtp_port": smtp_port,
-        "last_verified_at": None,
-        "label": "",
-    })
-    ec["accounts"] = accounts
-    _save_email_config(ec, _username, user_scope_id=_user_scope_id)
-    ok, _, _ = await asyncio.to_thread(_test_imap_login, email, password, imap_host, imap_port)
-    if ok:
-        for a in ec.get("accounts") or []:
-            if (a.get("email") or "").lower() == email:
-                a["last_verified_at"] = now_iso
-                break
+    server = {"provider": "imap", "enabled": True, "imap_host": imap_host, "imap_port": imap_port,
+              "smtp_host": smtp_host, "smtp_port": smtp_port}
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = _get_email_config(_username, user_scope_id=_user_scope_id)
+        accounts = list(ec.get("accounts") or [])
+        known = next((a for a in accounts if (a.get("email") or "").lower() == email), None)
+        if known:
+            known.update(server)
+        else:
+            accounts.append({"account_id": email, "email": email, **server,
+                             "last_verified_at": None, "label": ""})
+        ec["accounts"] = accounts
         _save_email_config(ec, _username, user_scope_id=_user_scope_id)
-    return {"account_id": email, "email": email, "provider": "imap", "last_verified_at": now_iso if ok else None}
+        account_id = (known or {}).get("account_id") or email
+    # The connection test can take a while, so its answer goes into the list as it is then.
+    ok, _, _ = await asyncio.to_thread(_test_imap_login, email, password, imap_host, imap_port)
+    verified_at = datetime.now(timezone.utc).isoformat() if ok else None
+    _patch_account(account_id, {"last_verified_at": verified_at}, _username, user_scope_id=_user_scope_id)
+    return {"account_id": email, "email": email, "provider": "imap", "last_verified_at": verified_at}
 
 
 def _verify_oauth_gmail(account_id: str, username: Optional[str] = None, user_scope_id: Optional[str] = None) -> bool:
@@ -453,8 +437,8 @@ async def verify_account(request: Request, account_id: str, _user: Dict[str, str
             acc.get("imap_port"),
         )
         if ok:
-            acc["last_verified_at"] = datetime.now(timezone.utc).isoformat()
-            _save_email_config(ec, _username, user_scope_id=_user_scope_id)
+            _patch_account(account_id, {"last_verified_at": datetime.now(timezone.utc).isoformat()},
+                           _username, user_scope_id=_user_scope_id)
         return {"ok": ok, "error": err if not ok else None, "hint": hint if not ok else None}
     if provider == "gmail":
         # to_thread: the helper does a BLOCKING requests.get; calling it directly from this
@@ -462,16 +446,16 @@ async def verify_account(request: Request, account_id: str, _user: Dict[str, str
         ok = await asyncio.to_thread(
             _verify_oauth_gmail, account_id, cred_username, user_scope_id=_user_scope_id)
         if ok:
-            acc["last_verified_at"] = datetime.now(timezone.utc).isoformat()
-            _save_email_config(ec, _username, user_scope_id=_user_scope_id)
+            _patch_account(account_id, {"last_verified_at": datetime.now(timezone.utc).isoformat()},
+                           _username, user_scope_id=_user_scope_id)
         return {"ok": ok, "error": None if ok else "Gmail token invalid or expired", "hint": None}
     if provider == "microsoft":
         # to_thread: blocking requests.get inside, see the gmail branch above.
         ok = await asyncio.to_thread(
             _verify_oauth_microsoft, account_id, cred_username, user_scope_id=_user_scope_id)
         if ok:
-            acc["last_verified_at"] = datetime.now(timezone.utc).isoformat()
-            _save_email_config(ec, _username, user_scope_id=_user_scope_id)
+            _patch_account(account_id, {"last_verified_at": datetime.now(timezone.utc).isoformat()},
+                           _username, user_scope_id=_user_scope_id)
         return {"ok": ok, "error": None if ok else "Microsoft token invalid or expired", "hint": None}
     raise HTTPException(status_code=400, detail="Verify not supported for this provider")
 
@@ -488,18 +472,19 @@ async def patch_account(request: Request, account_id: str, body: PatchAccountBod
     """Update account settings (e.g. auto_sync_enabled, label). Scoped to current user."""
     _username = _user["username"]
     _user_scope_id = _user["user_scope_id"]
-    ec = _get_email_config(_username, user_scope_id=_user_scope_id)
-    accounts = ec.get("accounts") or []
-    aid_lower = (account_id or "").strip().lower()
-    for a in accounts:
-        cand = (a.get("account_id") or a.get("email") or "").strip().lower()
-        if cand == aid_lower:
-            if body.auto_sync_enabled is not None:
-                a["auto_sync_enabled"] = bool(body.auto_sync_enabled)
-            if body.label is not None:
-                a["label"] = (body.label or "").strip()[:64]
-            _save_email_config(ec, _username, user_scope_id=_user_scope_id)
-            return {"ok": True, "account_id": a.get("account_id") or a.get("email")}
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = _get_email_config(_username, user_scope_id=_user_scope_id)
+        accounts = ec.get("accounts") or []
+        aid_lower = (account_id or "").strip().lower()
+        for a in accounts:
+            cand = (a.get("account_id") or a.get("email") or "").strip().lower()
+            if cand == aid_lower:
+                if body.auto_sync_enabled is not None:
+                    a["auto_sync_enabled"] = bool(body.auto_sync_enabled)
+                if body.label is not None:
+                    a["label"] = (body.label or "").strip()[:64]
+                _save_email_config(ec, _username, user_scope_id=_user_scope_id)
+                return {"ok": True, "account_id": a.get("account_id") or a.get("email")}
     raise HTTPException(status_code=404, detail="Account not found")
 
 

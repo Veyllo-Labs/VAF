@@ -66,26 +66,27 @@ def save_email_config(
     """Persist the email config for the given user. When username is None or the
     local admin, write the legacy email_config. If user_scope_id is set, write to
     email_config_by_scope; otherwise a username-based write."""
-    config = Config.load()
-    local_admin_scope = get_local_admin_scope_id()
-    if user_scope_id and str(user_scope_id).strip() != str(local_admin_scope).strip():
-        by_scope = config.get("email_config_by_scope") or {}
-        if not isinstance(by_scope, dict):
-            by_scope = {}
-        by_scope[str(user_scope_id).strip()] = ec
-        config["email_config_by_scope"] = by_scope
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        local_admin_scope = get_local_admin_scope_id()
+        if user_scope_id and str(user_scope_id).strip() != str(local_admin_scope).strip():
+            by_scope = config.get("email_config_by_scope") or {}
+            if not isinstance(by_scope, dict):
+                by_scope = {}
+            by_scope[str(user_scope_id).strip()] = ec
+            config["email_config_by_scope"] = by_scope
+            Config.save(config)
+            return
+        local_admin = get_local_admin_username().lower()
+        if not username or username.strip().lower() == local_admin:
+            config["email_config"] = ec
+        else:
+            by_user = config.get("email_config_by_user") or {}
+            if not isinstance(by_user, dict):
+                by_user = {}
+            by_user[username.strip()] = ec
+            config["email_config_by_user"] = by_user
         Config.save(config)
-        return
-    local_admin = get_local_admin_username().lower()
-    if not username or username.strip().lower() == local_admin:
-        config["email_config"] = ec
-    else:
-        by_user = config.get("email_config_by_user") or {}
-        if not isinstance(by_user, dict):
-            by_user = {}
-        by_user[username.strip()] = ec
-        config["email_config_by_user"] = by_user
-    Config.save(config)
 
 
 # ── account lookup + sender-category rules (relocated from email_transport, P3.1) ──
@@ -195,12 +196,13 @@ def upsert_sender_rule(
     if not pat:
         return False
     cat = re.sub(r"\s+", "_", str(category or "").strip().lower())[:64] or "primary"
-    ec = get_email_config(username, user_scope_id=user_scope_id)
-    rules = [r for r in (ec.get("sender_category_rules") or [])
-             if isinstance(r, dict) and (r.get("pattern") or "").strip().lower() != pat]
-    rules.append({"pattern": pat, "category": cat})
-    ec["sender_category_rules"] = rules
-    save_email_config(ec, username, user_scope_id=user_scope_id)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = get_email_config(username, user_scope_id=user_scope_id)
+        rules = [r for r in (ec.get("sender_category_rules") or [])
+                 if isinstance(r, dict) and (r.get("pattern") or "").strip().lower() != pat]
+        rules.append({"pattern": pat, "category": cat})
+        ec["sender_category_rules"] = rules
+        save_email_config(ec, username, user_scope_id=user_scope_id)
     return True
 
 
@@ -521,12 +523,13 @@ def _acct_key(a: Dict[str, Any]) -> str:
 def add_account(entry: Dict[str, Any], username: Optional[str] = None,
                 user_scope_id: Optional[str] = None) -> None:
     """Insert or replace an account entry (matched by account_id/email)."""
-    ec = dict(get_email_config(username, user_scope_id=user_scope_id) or {})
-    k = (entry.get("account_id") or entry.get("email") or "").strip().lower()
-    accounts = [a for a in (ec.get("accounts") or []) if _acct_key(a) != k]
-    accounts.append(entry)
-    ec["accounts"] = accounts
-    save_email_config(ec, username, user_scope_id=user_scope_id)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = dict(get_email_config(username, user_scope_id=user_scope_id) or {})
+        k = (entry.get("account_id") or entry.get("email") or "").strip().lower()
+        accounts = [a for a in (ec.get("accounts") or []) if _acct_key(a) != k]
+        accounts.append(entry)
+        ec["accounts"] = accounts
+        save_email_config(ec, username, user_scope_id=user_scope_id)
 
 
 def oauth_provider_for(account_id: str, username: Optional[str] = None,
@@ -547,30 +550,32 @@ def oauth_provider_for(account_id: str, username: Optional[str] = None,
 
 def patch_account(account_id: str, fields: Dict[str, Any], username: Optional[str] = None,
                   user_scope_id: Optional[str] = None) -> bool:
-    ec = dict(get_email_config(username, user_scope_id=user_scope_id) or {})
-    accounts = list(ec.get("accounts") or [])
-    k = (account_id or "").strip().lower()
-    hit = False
-    for a in accounts:
-        if _acct_key(a) == k:
-            a.update(fields)
-            hit = True
-    if hit:
-        ec["accounts"] = accounts
-        save_email_config(ec, username, user_scope_id=user_scope_id)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = dict(get_email_config(username, user_scope_id=user_scope_id) or {})
+        accounts = list(ec.get("accounts") or [])
+        k = (account_id or "").strip().lower()
+        hit = False
+        for a in accounts:
+            if _acct_key(a) == k:
+                a.update(fields)
+                hit = True
+        if hit:
+            ec["accounts"] = accounts
+            save_email_config(ec, username, user_scope_id=user_scope_id)
     return hit
 
 
 def remove_account(account_id: str, username: Optional[str] = None,
                    user_scope_id: Optional[str] = None) -> bool:
-    ec = dict(get_email_config(username, user_scope_id=user_scope_id) or {})
-    k = (account_id or "").strip().lower()
-    accounts = list(ec.get("accounts") or [])
-    kept = [a for a in accounts if _acct_key(a) != k]
-    if len(kept) == len(accounts):
-        return False
-    ec["accounts"] = kept
-    save_email_config(ec, username, user_scope_id=user_scope_id)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        ec = dict(get_email_config(username, user_scope_id=user_scope_id) or {})
+        k = (account_id or "").strip().lower()
+        accounts = list(ec.get("accounts") or [])
+        kept = [a for a in accounts if _acct_key(a) != k]
+        if len(kept) == len(accounts):
+            return False
+        ec["accounts"] = kept
+        save_email_config(ec, username, user_scope_id=user_scope_id)
     return True
 
 

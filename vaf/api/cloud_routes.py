@@ -85,17 +85,18 @@ def _get_cloud_config(username: Optional[str] = None) -> Dict[str, Any]:
 
 def _save_cloud_config(cc: Dict[str, Any], username: Optional[str] = None) -> None:
     """Save cloud config for the given user."""
-    config = Config.load()
-    local_admin = get_local_admin_username().lower()
-    if not username or username.strip().lower() == local_admin:
-        config["cloud_config"] = cc
-    else:
-        by_user = config.get("cloud_config_by_user") or {}
-        if not isinstance(by_user, dict):
-            by_user = {}
-        by_user[username.strip()] = cc
-        config["cloud_config_by_user"] = by_user
-    Config.save(config)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        local_admin = get_local_admin_username().lower()
+        if not username or username.strip().lower() == local_admin:
+            config["cloud_config"] = cc
+        else:
+            by_user = config.get("cloud_config_by_user") or {}
+            if not isinstance(by_user, dict):
+                by_user = {}
+            by_user[username.strip()] = cc
+            config["cloud_config_by_user"] = by_user
+        Config.save(config)
 
 
 def _find_account(cc: Dict[str, Any], account_id: str) -> Optional[Dict[str, Any]]:
@@ -231,40 +232,41 @@ async def oauth_callback(
                                         user_scope_id=state_scope)
         account_id = data.get("account_id") or str(uuid.uuid4())
 
-        # Add account to config
-        cc = _get_cloud_config(username)
-        accounts: List[Dict[str, Any]] = list(cc.get("accounts") or [])
-        before = next((dict(a) for a in accounts if a.get("account_id") == account_id), None)
+        with Config._locked():  # from load to save, so no other write in between is lost
+            # Add account to config
+            cc = _get_cloud_config(username)
+            accounts: List[Dict[str, Any]] = list(cc.get("accounts") or [])
+            before = next((dict(a) for a in accounts if a.get("account_id") == account_id), None)
 
-        # Update existing or add new
-        found = False
-        for acc in accounts:
-            if acc.get("account_id") == account_id:
-                acc["provider"] = provider
-                acc["sync_enabled"] = True
-                acc["display_name"] = data.get("display_name", provider)
-                acc["user_scope_id"] = state_scope
-                found = True
-                break
+            # Update existing or add new
+            found = False
+            for acc in accounts:
+                if acc.get("account_id") == account_id:
+                    acc["provider"] = provider
+                    acc["sync_enabled"] = True
+                    acc["display_name"] = data.get("display_name", provider)
+                    acc["user_scope_id"] = state_scope
+                    found = True
+                    break
 
-        if not found:
-            accounts.append({
-                "account_id": account_id,
-                "provider": provider,
-                "display_name": data.get("display_name") or data.get("account_id") or provider,
-                "sync_enabled": True,
-                "last_synced_at": None,
-                # Recorded so the BACKGROUND sync worker can address this account's
-                # credentials. It runs without a request and has only a name; no
-                # name-to-scope resolution exists in the repository, so the scope is
-                # written down here by the one place that already holds it rather than
-                # looked up later by a lane that cannot.
-                "user_scope_id": state_scope,
-            })
+            if not found:
+                accounts.append({
+                    "account_id": account_id,
+                    "provider": provider,
+                    "display_name": data.get("display_name") or data.get("account_id") or provider,
+                    "sync_enabled": True,
+                    "last_synced_at": None,
+                    # Recorded so the BACKGROUND sync worker can address this account's
+                    # credentials. It runs without a request and has only a name; no
+                    # name-to-scope resolution exists in the repository, so the scope is
+                    # written down here by the one place that already holds it rather than
+                    # looked up later by a lane that cannot.
+                    "user_scope_id": state_scope,
+                })
 
-        wrote = next(dict(a) for a in accounts if a.get("account_id") == account_id)
-        cc["accounts"] = accounts
-        _save_cloud_config(cc, username)
+            wrote = next(dict(a) for a in accounts if a.get("account_id") == account_id)
+            cc["accounts"] = accounts
+            _save_cloud_config(cc, username)
 
         def forget() -> None:
             without_account(_get_cloud_config(username), account_id,
@@ -322,19 +324,20 @@ async def connect_webdav(
         user_scope_id=_user["user_scope_id"],
     )
 
-    # Add to config
-    cc = _get_cloud_config(_user["username"])
-    accounts: List[Dict[str, Any]] = list(cc.get("accounts") or [])
-    accounts.append({
-        "account_id": account_id,
-        "provider": "nextcloud",
-        "display_name": f"Nextcloud ({webdav_user}@{url.split('//')[1].split('/')[0] if '//' in url else url})",
-        "sync_enabled": True,
-        "last_synced_at": None,
-        "user_scope_id": _user["user_scope_id"],          # see the OAuth branch: the sync worker has no scope of its own
-    })
-    cc["accounts"] = accounts
-    _save_cloud_config(cc, _user["username"])
+    with Config._locked():  # from load to save, so no other write in between is lost
+        # Add to config
+        cc = _get_cloud_config(_user["username"])
+        accounts: List[Dict[str, Any]] = list(cc.get("accounts") or [])
+        accounts.append({
+            "account_id": account_id,
+            "provider": "nextcloud",
+            "display_name": f"Nextcloud ({webdav_user}@{url.split('//')[1].split('/')[0] if '//' in url else url})",
+            "sync_enabled": True,
+            "last_synced_at": None,
+            "user_scope_id": _user["user_scope_id"],          # see the OAuth branch: the sync worker has no scope of its own
+        })
+        cc["accounts"] = accounts
+        _save_cloud_config(cc, _user["username"])
 
     logger.info("Nextcloud account connected: %s for user %s", account_id, _user["username"])
     return {
@@ -357,15 +360,16 @@ async def patch_account(
     _user: Dict[str, str] = Depends(request_account),
 ):
     """Update account metadata (e.g. label for private/work distinction)."""
-    cc = _get_cloud_config(_user["username"])
-    acc = _find_account(cc, account_id)
-    if not acc:
-        raise HTTPException(status_code=404, detail="Account not found")
+    with Config._locked():  # from load to save, so no other write in between is lost
+        cc = _get_cloud_config(_user["username"])
+        acc = _find_account(cc, account_id)
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
 
-    if body.label is not None:
-        acc["label"] = body.label.strip() if body.label else None
+        if body.label is not None:
+            acc["label"] = body.label.strip() if body.label else None
 
-    _save_cloud_config(cc, _user["username"])
+        _save_cloud_config(cc, _user["username"])
     return {"ok": True, "account_id": account_id, "label": acc.get("label")}
 
 
@@ -376,16 +380,7 @@ async def disconnect_account(
     _user: Dict[str, str] = Depends(request_account),
 ):
     """Disconnect a cloud account: remove config entry and delete stored credentials."""
-    cc = _get_cloud_config(_user["username"])
-    accounts = cc.get("accounts") or []
-    target = None
-    remaining = []
-    for acc in accounts:
-        if acc.get("account_id") == account_id:
-            target = acc
-        else:
-            remaining.append(acc)
-
+    target = _find_account(_get_cloud_config(_user["username"]), account_id)
     if not target:
         raise HTTPException(status_code=404, detail="Account not found")
 
@@ -398,8 +393,10 @@ async def disconnect_account(
     except Exception as exc:
         logger.warning("Failed to delete credentials for %s: %s", account_id, exc)
 
-    cc["accounts"] = remaining
-    _save_cloud_config(cc, _user["username"])
+    with Config._locked():  # from load to save, so no other write in between is lost
+        cc = _get_cloud_config(_user["username"])
+        cc["accounts"] = [a for a in cc.get("accounts") or [] if a.get("account_id") != account_id]
+        _save_cloud_config(cc, _user["username"])
 
     logger.info("Cloud account disconnected: %s (%s) for user %s", account_id, provider, _user["username"])
     return {"ok": True}
@@ -481,9 +478,14 @@ async def trigger_sync(
             "errors": 1,
         }
 
-    # Update last_synced_at
-    acc["last_synced_at"] = time.time()
-    _save_cloud_config(cc, _user["username"])
+    # Update last_synced_at, in the list as it is now: a sync takes minutes, and the one read before
+    # it would bring back an account disconnected meanwhile.
+    with Config._locked():
+        cc = _get_cloud_config(_user["username"])
+        acc = _find_account(cc, account_id)
+        if acc:
+            acc["last_synced_at"] = time.time()
+            _save_cloud_config(cc, _user["username"])
 
     return {
         "ok": result.errors == 0,

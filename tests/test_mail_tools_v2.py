@@ -74,7 +74,7 @@ def test_mark_answered_v2_uses_mailservice(monkeypatch):
 def test_label_mail_v2_sets_category_and_rule(monkeypatch):
     monkeypatch.setattr(lm, "get_account", lambda *a, **k: {"provider": "imap"})
     monkeypatch.setattr(lm, "store_candidates_for_mail", lambda u, s: [(None, "scope-x")])
-    monkeypatch.setattr(lm, "_add_sender_rule", lambda scope, pattern, category: None)
+    monkeypatch.setattr(lm, "upsert_sender_rule", lambda pattern, category, user_scope_id=None: True)
 
     class FakeSvc:
         def __init__(self, scope):

@@ -595,10 +595,11 @@ async def delete_config_secret(
             detail="Not a UI-managed secret. Provider API keys use "
                    "DELETE /api/config/api-keys/{provider}.",
         )
-    cfg = Config.load()
-    if cfg.get(key):
-        cfg[key] = ""
-        Config.save(cfg)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        cfg = Config.load()
+        if cfg.get(key):
+            cfg[key] = ""
+            Config.save(cfg)
     if Config.load().get(key):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -358,10 +358,11 @@ def clear_estate_entry(provider: str) -> None:
     if not name:
         return
     key = f"api_key_{name}"
-    config = Config.load()
-    if config.get(key):
-        config[key] = ""
-        Config.save(config)
+    with Config._locked():  # from load to save, so no other write in between is lost
+        config = Config.load()
+        if config.get(key):
+            config[key] = ""
+            Config.save(config)
 
 
 def configured_providers() -> dict:

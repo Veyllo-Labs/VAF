@@ -1056,11 +1056,12 @@ async def create_first_admin(
 
     try:
         from vaf.core.config import Config
-        config = Config.load()
-        config["local_admin_scope_id"] = str(user.user_scope_id)
-        config["local_admin_username"] = user.username
-        config["local_admin_former"] = former
-        Config.save(config)
+        with Config._locked():  # from load to save, so no other write in between is lost
+            config = Config.load()
+            config["local_admin_scope_id"] = str(user.user_scope_id)
+            config["local_admin_username"] = user.username
+            config["local_admin_former"] = former
+            Config.save(config)
     except Exception as e:
         try:
             await db.delete(user)

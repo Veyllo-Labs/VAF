@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Callable, Iterable, Optional, Tuple
+from typing import Callable, Iterable, List, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -143,18 +143,21 @@ def new_address(user, ip: str, user_agent: str) -> None:
                             username=username, address=ip))
 
 
-def _account_of(name: str) -> Optional[Tuple[str, str]]:
-    """(scope, username) of an active account by its name, or None. Runs in the job."""
+def _accounts_of(name: str) -> List[Tuple[str, str]]:
+    """(scope, username) of every active account the window of this name holds up. Accounts from
+    before the rules on names can differ in capitals alone and share one window, so this asks for
+    all of them and not for the one a typed name means. Runs in the job."""
     import asyncio
 
     async def _lookup():
+        from sqlalchemy import func, select
         from vaf.auth.database import get_auth_db
-        from vaf.auth.models import LocalUser, account_named
+        from vaf.auth.models import LocalUser, name_keys
         async with get_auth_db() as db:
-            user = await account_named(db, name, where=(LocalUser.is_active == True,))  # noqa: E712
-            if user is None:
-                return None
-            return str(user.user_scope_id or ""), str(user.username or "")
+            users = (await db.execute(select(LocalUser).where(
+                func.lower(LocalUser.username).in_(name_keys(name)),
+                LocalUser.is_active == True).order_by(LocalUser.username))).scalars().all()  # noqa: E712
+            return [(str(u.user_scope_id), str(u.username)) for u in users if u.user_scope_id]
 
     return asyncio.run(_lookup())
 
@@ -164,14 +167,13 @@ def password_guessing(username: str, minutes: int) -> None:
     account that exists."""
     def _job():
         try:
-            found = _account_of(username)
+            found = _accounts_of(username)
         except Exception as e:
             logger.warning("Sign-in alert: the account could not be looked up: %s", e)
             return
-        if not found or not found[0]:
-            return
-        for scope, name in _with_admin(*found):
-            _deliver(scope, name, PASSWORD_GUESSING, "error", username=found[1], minutes=minutes)
+        for account in found:
+            for scope, name in _with_admin(*account):
+                _deliver(scope, name, PASSWORD_GUESSING, "error", username=account[1], minutes=minutes)
 
     _spawn(_job)
 

@@ -249,8 +249,15 @@ def test_a_name_that_means_two_accounts_signs_in_like_an_unknown_one(twins, monk
             answers.append((name, said.status_code, said.text))
     assert [a[1:] for a in answers[:12]] == [a[1:] for a in answers[12:]]
     assert {a[1] for a in answers} == {401, 429} and set(checked) == {None}
-    assert sign_in_alerts._account_of("ALICE") is None
-    assert sign_in_alerts._account_of("alice")[1] == "alice"
+    # They share the window of the sign-in limit, so both are warned, whatever was typed.
+    # MUTATION: warn the one account a typed name means - red.
+    for typed in ("ALICE", "alice"):
+        assert [name for _scope, name in sign_in_alerts._accounts_of(typed)] == ["Alice", "alice"]
+    told = []
+    monkeypatch.setattr(sign_in_alerts, "_deliver", lambda _s, name, *a, **k: told.append(name))
+    monkeypatch.setattr(sign_in_alerts, "_spawn", lambda job: job())
+    sign_in_alerts.password_guessing("ALICE", 15)
+    assert {"Alice", "alice"} <= set(told)
 
 
 def test_the_machines_own_person_is_the_account_the_settings_name(twins, monkeypatch):

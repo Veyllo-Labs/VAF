@@ -129,8 +129,8 @@ def test_unknown_names_are_not_looked_up_on_the_request(h, sent, monkeypatch):
     runs in the job. MUTATION: look the name up before spawning - red."""
     from vaf.auth import sign_in_alerts
     looked_up = []
-    real = sign_in_alerts._account_of
-    monkeypatch.setattr(sign_in_alerts, "_account_of", lambda name: looked_up.append(name) or real(name))
+    real = sign_in_alerts._accounts_of
+    monkeypatch.setattr(sign_in_alerts, "_accounts_of", lambda name: looked_up.append(name) or real(name))
     h.add_user("alice", "alice-password-1", no_second_factor=True)
     _hold_the_account(h, "nobody", h.app())
     assert looked_up == [] and len(h.alert_jobs) == 1

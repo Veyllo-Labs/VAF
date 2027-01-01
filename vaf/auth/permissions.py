@@ -42,6 +42,7 @@ a running event loop, the lookup goes to a side thread and the caller waits for 
 (`_ask_store`), so a caller on the loop should be on a thread of its own.
 """
 import asyncio
+import errno
 import threading
 import time
 import uuid
@@ -104,6 +105,7 @@ def _ask_store(make_coro):
     url = _store_url()
     if _store_down.is_down(url):
         raise ConnectionError("auth store unreachable (asked again after a pause)")
+    asked = _store_down.mark()
     try:
         asyncio.get_running_loop()
         running = True
@@ -126,7 +128,7 @@ def _ask_store(make_coro):
     else:
         _run()
     if "answer" not in outcome:
-        _store_down.failed(url)
+        _store_down.failed(url, asked)
         raise outcome.get("error") or RuntimeError("the auth store lookup ended without an answer")
     _store_down.reached(url)
     return outcome["answer"]
@@ -334,11 +336,24 @@ def standing_store_is_down() -> bool:
     return _standing_down.is_down(_store_url())
 
 
-def note_standing_failure(exc: BaseException) -> None:
-    """Only a store that could not be reached. One that was slow, or that answered with an error,
-    is asked again at the next question."""
-    if isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
-        _standing_down.failed(_store_url())
+# A process that has none of these left cannot dial, which says nothing about the store.
+# Windows sockets have a number of their own for the first.
+_LOCAL_SHORTAGE = {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM,
+                   getattr(errno, "WSAEMFILE", errno.EMFILE)}
+
+
+def standing_mark() -> int:
+    """Taken before the store is asked, for `note_standing_failure`."""
+    return _standing_down.mark()
+
+
+def note_standing_failure(exc: BaseException, asked: int) -> None:
+    """Remember a store that could not be reached. One that was slow or answered with an error,
+    and a shortage in this process, are no outage: the next question asks again. An OSError
+    without a number counts, because that is how two refused addresses of "localhost" arrive."""
+    if (isinstance(exc, OSError) and not isinstance(exc, TimeoutError)
+            and exc.errno not in _LOCAL_SHORTAGE):
+        _standing_down.failed(_store_url(), asked)
 
 
 async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
@@ -360,6 +375,7 @@ async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
             return hit[1]
     if standing_store_is_down():
         return ("unknown", "")
+    asked = standing_mark()
     try:
         from sqlalchemy import select
 
@@ -377,7 +393,7 @@ async def account_standing_async(user_scope_id: Optional[str]) -> tuple:
         else:
             answer = ("active" if user.is_active else "inactive", str(user.role or "").strip().lower())
     except Exception as exc:
-        note_standing_failure(exc)
+        note_standing_failure(exc, asked)
         return ("unknown", "")
     with _cache_lock:
         _standing_cache[scope] = (now, answer)
@@ -404,7 +420,8 @@ def invalidate_permissions_cache(user_scope_id: Optional[str] = None) -> None:
     """Called by the admin update route so a revocation beats the TTL. Clears BOTH
     allowlists: the route writes tools and workflows in one save. It also forgets a
     remembered store outage: whoever just saved reached the store, so the next lookup asks
-    it at once instead of answering from the outage."""
+    it at once instead of answering from the outage. A lookup that is still waiting and fails
+    afterwards does not bring the outage back (`OutageMemory.mark`)."""
     _store_down.forget()
     _standing_down.forget()
     with _cache_lock:

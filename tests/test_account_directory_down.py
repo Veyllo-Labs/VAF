@@ -10,6 +10,7 @@ app-link test files take 20 to 150 minutes on the Windows CI. These tests fake t
 and the clock; they need no database and run the same on every platform."""
 import asyncio
 import contextlib
+import errno
 
 import pytest
 
@@ -23,12 +24,15 @@ class _Store:
     def __init__(self):
         self.calls = 0
         self.down = True
+        self.fault = ConnectionRefusedError("store down")
+        self.while_dialing = lambda: None
 
     @contextlib.asynccontextmanager
     async def session(self):
         self.calls += 1
         if self.down:
-            raise ConnectionRefusedError("store down")
+            self.while_dialing()
+            raise self.fault
         yield _Session()
 
 
@@ -54,6 +58,8 @@ def store(monkeypatch):
     monkeypatch.setattr(permissions.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(permissions, "_store_url", lambda: _URL)
     monkeypatch.setattr(permissions, "_store_down", OutageMemory(permissions._STORE_DOWN_S))
+    # With the pause the code really uses.
+    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._standing_down.pause_s))
     monkeypatch.setattr(permissions, "_standing_cache", {})
     fake.clock = clock
     return fake
@@ -121,7 +127,6 @@ def test_the_two_questions_about_a_token_ask_a_store_that_is_away_once(store, mo
     """Every request of a device and every socket asks both, and on Windows each refused connect
     takes seconds. The answer stays "unknown", and no longer than a cached "active" is kept.
     MUTATION: drop the pause in either question; keep it for `_STORE_DOWN_S`."""
-    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._standing_down.pause_s))
     for _ in range(3):
         assert _standings() == ("unknown", "unknown")
     assert store.calls == 1
@@ -134,7 +139,6 @@ def test_the_two_questions_about_a_token_ask_a_store_that_is_away_once(store, mo
 @pytest.mark.parametrize("fault", [TimeoutError("slow"), RuntimeError("a broken row")])
 def test_a_store_that_was_reached_is_asked_about_every_token(store, monkeypatch, fault):
     """MUTATION: remember every error as an outage."""
-    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._TTL_SECONDS))
     store.down = False
 
     async def _fault(self, _query):
@@ -145,14 +149,81 @@ def test_a_store_that_was_reached_is_asked_about_every_token(store, monkeypatch,
     assert store.calls == 4
 
 
-def test_a_saved_change_of_an_account_ends_the_pause(store, monkeypatch):
+def test_a_saved_change_of_an_account_ends_the_pause(store):
     """The next request must not wait for it. MUTATION: do not forget it in
     `invalidate_permissions_cache`."""
-    monkeypatch.setattr(permissions, "_standing_down", OutageMemory(permissions._TTL_SECONDS))
     _standings()
     permissions.invalidate_permissions_cache()
     _standings()
     assert store.calls == 2
+
+
+def _account():
+    return asyncio.run(permissions.account_standing_async("ab12cd34-0000-4000-8000-000000000001"))[0]
+
+
+def _session(token="t"):
+    from vaf.auth import sessions
+    return asyncio.run(sessions.session_standing_async(token))
+
+
+@pytest.fixture
+def no_sessions(monkeypatch):
+    from vaf.auth import sessions
+    monkeypatch.setattr(sessions, "_cache", {})
+    monkeypatch.setattr(sessions, "_ended", type(sessions._ended)())
+
+
+@pytest.mark.parametrize("ask", [_account, _session], ids=["account", "session"])
+@pytest.mark.parametrize("fault,paused", [
+    (ConnectionRefusedError(errno.ECONNREFUSED, "refused"), True),
+    (OSError("Multiple exceptions: [Errno 111] ::1, [Errno 111] 127.0.0.1"), True),
+    (OSError(errno.EMFILE, "Too many open files"), False),
+    (OSError(errno.ENFILE, "Too many open files in system"), False),
+    (OSError(errno.ENOBUFS, "No buffer space available"), False),
+    (OSError(errno.ENOMEM, "Cannot allocate memory"), False),
+], ids=["refused", "localhost", "emfile", "enfile", "enobufs", "enomem"])
+def test_each_question_alone_starts_the_pause_for_a_store_out_of_reach(store, no_sessions, ask,
+                                                                       fault, paused):
+    """A process that has run out of something could not even dial. MUTATIONS: drop
+    `note_standing_failure` from either question; drop one errno from `_LOCAL_SHORTAGE`; count
+    only errors with a number - red."""
+    store.fault = fault
+    assert ask() == "unknown" and ask() == "unknown"
+    assert store.calls == (1 if paused else 2)
+    assert permissions.standing_store_is_down() is paused
+
+
+def test_an_ended_session_stays_ended_during_the_pause(store, no_sessions, monkeypatch):
+    """What this process knows to be ended needs no store: an ended sign-in must not stand again
+    because the database went away. MUTATION: ask for the pause before `_ended` or before the
+    cache in `session_standing_async` - red."""
+    from vaf.auth import sessions
+    from vaf.auth.crypto import token_hash_for_db
+    store.down = False
+    monkeypatch.setattr(_Session, "execute", lambda self, q: _async(_Row()))
+    assert _session("cached") == "ended"            # no row: the store said so
+    sessions._remember_ended([token_hash_for_db("signed-out")])
+    store.down = True
+    assert _account() == "unknown" and permissions.standing_store_is_down()
+    assert _session("signed-out") == "ended"
+    assert _session("cached") == "ended"
+    assert _session("other") == "unknown" and store.calls == 2
+
+
+@pytest.mark.parametrize("ask,down", [
+    (_account, "_standing_down"), (_session, "_standing_down"),
+    (permissions.list_accounts, "_store_down")], ids=["account", "session", "directory"])
+def test_a_dial_from_before_a_change_does_not_bring_the_pause_back(store, no_sessions, ask, down):
+    """The admin's save ended the pause while a question was still waiting for the store; its late
+    failure says nothing about the store now. MUTATION: call `failed` without the mark, in
+    `_ask_store` or in `note_standing_failure` - red."""
+    store.while_dialing = permissions.invalidate_permissions_cache
+    ask()
+    assert not getattr(permissions, down).is_down(_URL)
+    store.while_dialing = lambda: None
+    ask()
+    assert getattr(permissions, down).is_down(_URL), "a dial from after the change counts"
 
 
 async def _async(value):

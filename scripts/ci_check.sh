@@ -87,6 +87,8 @@ else
     # its scripts (pytest, pip) carry the absolute path of its interpreter. A build that
     # died half way has no marker and is rebuilt from scratch. The owner is written first,
     # so a build in progress is never mistaken for an abandoned venv by the pruning below.
+    # The marker holds the process of the gate that uses the venv, and its time is the last
+    # use: the pruning below, in another checkout's gate, reads both.
     if [ ! -f "$LOCK_VENV/.complete" ]; then
         echo "    building $LOCK_VENV"
         echo "    (once per lock and checkout: a few minutes, about 0.5 GB from the network)"
@@ -107,14 +109,18 @@ else
             exit 1
         fi
         rm -f "$BUILD_LOG"
-        touch "$LOCK_VENV/.complete"
+        echo $$ > "$LOCK_VENV/.complete"
     else
+        echo $$ > "$LOCK_VENV/.complete"
         echo "    reusing $LOCK_VENV"
     fi
-    # Pruning never takes a venv another gate may be running in: another checkout's venv
-    # goes only once that checkout is gone, this checkout's venvs of other locks go (one
-    # gate per checkout at a time), and a venv with no owner (a build that has not written
-    # one yet) only when it is a day old.
+    # Pruning never takes a venv something may be running in. This checkout's venvs of other
+    # locks go (one gate per checkout at a time), and another checkout's once that checkout is
+    # gone. While it stands, its venv (1.7 GB) goes only when all three hold: no gate has used
+    # or built it for three days, the process of the last gate is gone, and no process was
+    # started from it (a test run by hand names its path). When the processes cannot be listed
+    # it stays; that checkout's next gate builds a removed one again. A venv with no owner (a
+    # build that has not written one yet) goes when it is a day old.
     for OLD in "$CI_CACHE"/lock-*; do
         if [ ! -d "$OLD" ] || [ "$OLD" = "$LOCK_VENV" ]; then
             continue
@@ -122,12 +128,26 @@ else
         OWNER="$(cat "$OLD/.checkout" 2>/dev/null || true)"
         if [ -n "$OWNER" ]; then
             if [ "$OWNER" != "$ROOT" ] && [ -d "$OWNER" ]; then
-                continue
+                STAMP="$OLD/.complete"
+                if [ ! -f "$STAMP" ]; then
+                    STAMP="$OLD/.checkout"              # a build that is running, or died
+                fi
+                if [ -z "$(find "$STAMP" -mmin +4320 2>/dev/null)" ]; then
+                    continue
+                fi
+                LAST_GATE="$(cat "$OLD/.complete" 2>/dev/null || true)"
+                if [ -n "$LAST_GATE" ] && kill -0 "$LAST_GATE" 2>/dev/null; then
+                    continue
+                fi
+                PROCESSES="$(ps -axww -o args= 2>/dev/null)" || continue
+                case "$PROCESSES" in
+                    *"$OLD/"*) continue ;;
+                esac
             fi
         elif [ -z "$(find "$OLD" -maxdepth 0 -mmin +1440 2>/dev/null)" ]; then
             continue
         fi
-        echo "    removing $OLD (its checkout is gone, or it holds an older lock of this one)"
+        echo "    removing $OLD (its checkout is gone or has not used it for three days, or it holds an older lock of this one)"
         rm -rf "$OLD"
     done
     # A killed build leaves its log behind; one a day old belongs to no build still running.

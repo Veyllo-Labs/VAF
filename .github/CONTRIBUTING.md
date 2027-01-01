@@ -123,7 +123,8 @@ installers, every push, the nightly full matrix, the release gate and `scripts/c
 install a lock with `pip install --require-hashes`, so a new upstream release cannot turn a push
 red that your local checks passed. `scripts/ci_check.sh` builds a venv of its own from the lock, one per
 checkout (cached under `~/.cache/vaf-ci/`, about 1.6 GB and a minute or two the first time;
-the venv of a removed checkout or an older lock is cleaned up by the next run) and never
+the venv of a removed checkout, of an older lock, or of a checkout that has not run it for
+three days is cleaned up by the next run of any checkout) and never
 installs into your `venv/`. Each new checkout or worktree downloads the whole lock again,
 about 0.5 GB on Linux: the lock is installed without pip's cache (see below). Its small pip
 cache in `~/.cache/vaf-ci/pip` (the wheels of pip, setuptools and uv) is not pruned.

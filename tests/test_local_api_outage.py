@@ -62,6 +62,17 @@ def _push(n=1):
             None, {"type": "agent_message_update", "sessionId": "s1"})
 
 
+def test_a_failure_from_before_a_forget_is_not_remembered():
+    """MUTATION: do not count in `forget` - red; compare nothing in `failed` - red."""
+    memory = OutageMemory(10.0, clock=lambda: 0.0)
+    before = memory.mark()
+    memory.forget()
+    memory.failed("k", before)
+    assert not memory.is_down("k")
+    memory.failed("k", memory.mark())
+    assert memory.is_down("k")
+
+
 def test_the_memory_pauses_after_a_failure_and_forgets_on_success():
     """MUTATION: is_down ignoring the clock - red; reached() keeping the entry - red."""
     clock = {"t": 0.0}

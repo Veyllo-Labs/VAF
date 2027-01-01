@@ -413,7 +413,8 @@ def test_no_second_coder_starts_after_a_workflows_last_line_raised(agent, monkey
     template = {"name": "Mini", "description": "", "variables": {}, "defaults": {},
                 "steps": [{"tool": "coding_agent", "description": "build", "args": {"task": "x"}}]}
     # The lane shows a finished project in the machine's file manager: never from a test.
-    monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
+    # The agent read VAF_NONINTERACTIVE when it was built, before this test could set it.
+    monkeypatch.setattr(agent, "_noninteractive", True)
     monkeypatch.setattr("vaf.core.platform.Platform.open_path",
                         staticmethod(lambda path: shown.append(path)))
     monkeypatch.setattr("vaf.tools.coder.CodingAgentTool", Coder)

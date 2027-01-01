@@ -269,9 +269,10 @@ async def session_standing_async(token: str, *, from_this_machine: Optional[bool
         hit = _cache.get(key)
         if hit and now - hit[0] < _ttl():
             return _for_client(hit[1], hit[2], from_this_machine)
-    from vaf.auth.permissions import note_standing_failure, standing_store_is_down
+    from vaf.auth.permissions import note_standing_failure, standing_mark, standing_store_is_down
     if standing_store_is_down():
         return UNKNOWN
+    asked = standing_mark()
     try:
         from sqlalchemy import select
 
@@ -289,7 +290,7 @@ async def session_standing_async(token: str, *, from_this_machine: Optional[bool
             if live and not (machine_bound and from_this_machine is False):
                 await _touch(db, key, row[2], current)
     except Exception as exc:
-        note_standing_failure(exc)
+        note_standing_failure(exc, asked)
         return UNKNOWN
     with _cache_lock:
         _cache[key] = (now, answer, machine_bound)

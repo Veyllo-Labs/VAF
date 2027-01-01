@@ -39,6 +39,7 @@ class OutageMemory:
         self.pause_s = float(pause_s)
         self._clock = clock
         self._until: Dict[Hashable, float] = {}
+        self._forgotten = 0
         self._lock = threading.Lock()
 
     def _now(self) -> float:
@@ -49,9 +50,17 @@ class OutageMemory:
         with self._lock:
             return self._now() < self._until.get(key, 0.0)
 
-    def failed(self, key: Hashable) -> None:
-        """A connect to `key` failed: do not dial it again for the pause."""
+    def mark(self) -> int:
+        """Taken before a dial and handed to `failed` as `since`."""
         with self._lock:
+            return self._forgotten
+
+    def failed(self, key: Hashable, since: Optional[int] = None) -> None:
+        """A connect to `key` failed: do not dial it again for the pause. With `since`, a dial
+        that began before the last `forget()` is not remembered: it says nothing about now."""
+        with self._lock:
+            if since is not None and since != self._forgotten:
+                return
             self._until[key] = self._now() + self.pause_s
 
     def reached(self, key: Hashable) -> None:
@@ -62,3 +71,4 @@ class OutageMemory:
     def forget(self) -> None:
         with self._lock:
             self._until.clear()
+            self._forgotten += 1

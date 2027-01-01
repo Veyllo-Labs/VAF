@@ -725,7 +725,10 @@ def test_the_local_gate_runs_on_the_lock():
     assert "sha256(sys.argv[1].encode())" in block and '"$ROOT")"' in block
     assert 'if [ ! -f "$LOCK_VENV/.complete" ]; then' in block
     assert block.index('> "$LOCK_VENV/.checkout"') < block.index("-I scripts/install_lock.py")
-    assert block.index("-I scripts/install_lock.py") < block.index('touch "$LOCK_VENV/.complete"')
+    assert block.index("-I scripts/install_lock.py") < block.index('echo $$ > "$LOCK_VENV/.complete"')
+    # A reuse counts as a use too, or a venv in daily use would be three days old.
+    assert block[block.index("    else\n        echo $$"):].split("\n")[1:3] == [
+        '        echo $$ > "$LOCK_VENV/.complete"', '        echo "    reusing $LOCK_VENV"']
     assert "check_requirements_lock.py --drift" in block
     assert 'source "$LOCK_VENV/bin/activate"' in block
     assert "--no-deps --no-build-isolation -e \"$ROOT\"" in block
@@ -759,7 +762,7 @@ def _prune_loop() -> str:
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="runs the gate's bash")
 def test_the_gate_prunes_only_venvs_no_gate_can_be_using(tmp_path):
     """The gate's own pruning loop, run: another checkout's venv stays while that checkout
-    exists (its gate may be running right now), and goes once the checkout is gone; this
+    exists and used it in the last three days, and goes once the checkout is gone; this
     checkout's venv of an older lock goes; a venv with no owner stays for a day (a build that
     has not written its owner yet). A build log a day old goes (its build was killed), a
     fresh one stays (its build may be running). MUTATION: prune every other venv, as before;
@@ -802,6 +805,65 @@ def test_the_gate_prunes_only_venvs_no_gate_can_be_using(tmp_path):
     left = {p.name for p in cache.iterdir()}
     assert left == {current.name, keep_other.name, ownerless_new.name, "build-log.Ab12Cd"}, (left, out.stdout)
     assert not gone.exists() and not older_lock.exists() and not ownerless_old.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("bash") or not shutil.which("ps"),
+                    reason="runs the gate's bash and ps")
+def test_another_checkouts_venv_goes_after_three_days_without_use(tmp_path):
+    """A checkout that stands keeps 1.7 GB for a gate nobody runs. Its venv goes only when its last
+    use is over three days old, that gate's process is gone and no process was started from it.
+    MUTATIONS: drop the age, the `kill -0` or the process list; go on when ps fails; take a venv
+    without a marker at once; 300 minutes for the three days - red."""
+    cache, root, other = tmp_path / "vaf-ci", tmp_path / "checkout-a", tmp_path / "checkout b"
+    root.mkdir()
+    other.mkdir()
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait(30)
+
+    def venv(name, days, gate=ended.pid, complete=True):
+        d = cache / f"lock-3.13-{name}"
+        (d / "bin").mkdir(parents=True)
+        (d / ".checkout").write_text(f"{other}\n", encoding="utf-8")
+        if complete:
+            (d / ".complete").write_text(f"{gate}\n" if gate else "", encoding="utf-8")
+        past = time.time() - days * 86400
+        for file in d.glob(".c*"):
+            os.utime(file, (past, past))
+        return d
+
+    def prune(path=None):
+        env = {**os.environ, "CI_CACHE": str(cache), "LOCK_VENV": str(cache / "lock-none"),
+               "ROOT": str(root), **({"PATH": path} if path else {})}
+        out = subprocess.run([shutil.which("bash"), str(script)], env=env, capture_output=True,
+                             text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        return {p.name.removeprefix("lock-3.13-") for p in cache.iterdir()}
+
+    script = tmp_path / "prune.sh"
+    script.write_text("set -e\n" + _prune_loop(), encoding="utf-8")
+    for name, days in (("used", 2.9), ("unused", 3.1)):
+        venv(name, days)
+    venv("unused-older-script", 3.1, gate=None)
+    venv("its-gate-runs", 9, gate=os.getpid())
+    venv("building", 0.1, complete=False)
+    venv("build-died", 3.1, complete=False)
+    runs = venv("a-test-runs", 9)
+    (runs / "bin" / "python").symlink_to(sys.executable)
+    everything = {p.name.removeprefix("lock-3.13-") for p in cache.iterdir()}
+
+    no_ps = tmp_path / "no ps"
+    no_ps.mkdir()
+    for tool in ("find", "cat", "rm"):
+        (no_ps / tool).symlink_to(shutil.which(tool))
+    assert prune(str(no_ps)) == everything, "the processes cannot be listed: nothing goes"
+
+    kept = {"used", "its-gate-runs", "building", "a-test-runs"}
+    child = subprocess.Popen([str(runs / "bin" / "python"), "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        assert prune() == kept
+    finally:
+        child.communicate(b"\n", timeout=30)
+    assert prune() == kept - {"a-test-runs"}
 
 
 # ---------------------------------------------------------------------------------------------

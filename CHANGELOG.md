@@ -236,8 +236,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   is sent late. One-time automations whose time has passed, and automations you have created again
   since, come back switched off; overdue reminders are shown as missed.
 - Emails from before you created the first account that were still waiting to be sent are not sent.
-  They appear as failed with their text, so you can send them again, and drafts go on waiting for
-  you. If their email account is no longer set up in VAF, a notification says how many stayed behind.
+  They appear on the Mail page as not sent, where you can send them again or discard them; drafts go
+  on waiting for you. Those of an email account VAF has no emails of now stay behind, and a
+  notification lists them with recipient and subject.
+- A calendar change from before you created the first account that was still waiting for Google or
+  Microsoft is not sent by itself. Save the event again to send it.
 - A WhatsApp or mail contact's chat with the agent continues when the name of this machine's owner
   changes. Before, the contact's next message opened a new chat.
 - After signing out yourself, the sign-in page no longer says that your session ended.

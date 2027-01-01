@@ -187,26 +187,28 @@ class CalendarStore:
                 if (event["sync_state"] == "pending_delete" or event["legacy_id"] in legacy
                         or (event["id"], event["created_at"]) in made):
                     continue
-                minutes = event["reminder_minutes"]
+                there = mirrored.get((event["account_id"], event["external_id"]))
+                own_reminder = there is not None and there["reminder_minutes"] is not None
+                minutes = there["reminder_minutes"] if own_reminder else event["reminder_minutes"]
                 if (minutes is not None and not event["reminder_fired_at"] and not event["reminder_missed_at"]
                         and event["start_ts"] - minutes * 60 <= now):
                     event["reminder_missed_at"] = now
                 waited = event["sync_state"] == "pending_push"
-                if waited and event["external_id"]:
+                if waited:
                     event.update(sync_state="push_failed", last_error=NOT_PUSHED_BEFORE)
-                elif waited:
-                    event.update(sync_state="local_only", account_id=None)
-                there = mirrored.get((event["account_id"], event["external_id"]))
                 if there:
                     # The provider's event, in both. What only VAF knows of it comes along.
                     keys = ()
-                    if there["reminder_minutes"] is None and minutes is not None:
+                    if not own_reminder and minutes is not None:
                         keys += ("reminder_minutes", "reminder_fired_at", "reminder_missed_at")
                     if there["contact_ids"] in (None, "", "[]"):
                         keys += ("contact_ids",)
                     if waited and there["sync_state"] == "synced" \
                             and event["updated_at"] > (there["external_updated"] or 0):
                         keys += _CHANGED_BY_AN_EDIT
+                        if own_reminder and abs(event["start_ts"] - there["start_ts"]) > 1e-6:
+                            # Moved, so its reminder is due anew, as after any edit of the time.
+                            keys += ("reminder_fired_at", "reminder_missed_at")
                     if keys:
                         conn.execute(f"UPDATE events SET {', '.join(f'{k}=?' for k in keys)} WHERE id=?",
                                      [*(event[k] for k in keys), there["id"]])

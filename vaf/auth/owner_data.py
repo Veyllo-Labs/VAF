@@ -371,7 +371,15 @@ def _scopes(old: str, new: str) -> None:
     finally:                                            # the calendar must not cost the mail
         left = MailStore.take_over(old, new)
         if left:
-            _notices.append(("mail_left_behind", False, lambda forms: forms[0].format(count=left)))
+            _notices.append(("mail_left_behind", False, lambda forms: _named(forms, left)))
+
+
+def _named(forms: List[str], mails: List[Tuple[str, str]], most: int = 10) -> str:
+    """Recipient and subject of each, a line for each, and how many more there are after `most`."""
+    lines = [" ".join(": ".join(part for part in mail if part).split())[:200] for mail in mails[:most]]
+    more = len(mails) - most
+    return "\n".join([forms[0], *(f"- {line}" for line in lines),
+                      *([forms[1].format(count=more)] if more > 0 else [])])
 
 
 def _automations(old: str, new: str) -> None:
@@ -383,9 +391,10 @@ def _automations(old: str, new: str) -> None:
     finally:
         if running or off:
             refresh_scheduler_from_disk(origin="owner claim")
+            # Those that ask for a decision come first: the list can be long.
             _notices.append(("automations_back", bool(running), lambda forms: "\n".join(
-                line for form, names in zip(forms, (running, off)) if names
-                for line in (form, *(f"- {name}" for name in names)))))
+                line for form, names in ((forms[1], off), (forms[0], running)) if names
+                for line in (form, *(f"- {name}" for name in sorted(names, key=str.casefold))))))
 
 
 def _tell(scope: str, say: Callable[[str], None]) -> None:
@@ -393,8 +402,11 @@ def _tell(scope: str, say: Callable[[str], None]) -> None:
     from vaf.core.config import get_local_admin_username
     from vaf.core.user_notifications import append_notification
     from vaf.core.vocab import phrasings, resolve_user_language
-    while _notices:
-        catalogue, good, write = _notices.popleft()
+    while True:
+        try:
+            catalogue, good, write = _notices.popleft()
+        except IndexError:                              # also when another start told the last one
+            return
         try:
             title, *forms = phrasings(catalogue, resolve_user_language(scope, get_local_admin_username()))
             text = write(forms)

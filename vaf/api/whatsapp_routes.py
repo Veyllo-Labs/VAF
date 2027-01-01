@@ -281,12 +281,14 @@ async def get_whatsapp_dashboard(request: Request):
         activity = [a for a in activity_raw if (a.get("chat_id") or "").strip() in my_phones or ("+" + (a.get("chat_id") or "").replace(" ", "")) in my_phones]
 
     whitelist_by_phone: Dict[str, Dict[str, Any]] = {}
+    whose_number: Dict[str, str] = {}
     for e in whitelist:
         phone = (e.get("phone_number") or "").strip()
         if not phone:
             continue
         chat_id = phone if phone.startswith("+") else f"+{phone}"
         whitelist_by_phone[chat_id] = e
+        whose_number[chat_id] = _entry_username(e) or whose_number.get(chat_id, "")
 
     def _canonical_chat_key(cid: str) -> str:
         """Single key per logical chat: E.164 for numbers, raw id for @lid/groups."""
@@ -320,9 +322,7 @@ async def get_whatsapp_dashboard(request: Request):
         vaf_username = username
         wl_entry = whitelist_by_phone.get(key) or whitelist_by_phone.get(chat_id)
         if wl_entry:
-            vaf_username = _entry_username(wl_entry)
-            if not vaf_username:
-                continue
+            vaf_username = whose_number.get(key) or whose_number.get(chat_id) or ""
         stype = "owner" if key in whitelist_by_phone or chat_id in whitelist_by_phone else "contact"
         if key in sessions_by_chat:
             rec = sessions_by_chat[key]
@@ -367,9 +367,7 @@ async def get_whatsapp_dashboard(request: Request):
             continue
         chat_id = phone if phone.startswith("+") else f"+{phone}"
         if chat_id not in sessions_by_chat:
-            vaf_username = _entry_username(e)
-            if not vaf_username:
-                continue
+            vaf_username = whose_number[chat_id]
             sessions_by_chat[chat_id] = {
                 "chat_id": chat_id,
                 "phone_number": phone,
@@ -540,6 +538,11 @@ async def get_whatsapp_dashboard(request: Request):
             rec2["session_id"] = rec.get("session_id") or whatsapp_session_id(username, e164)
             sessions_by_chat[e164] = rec2
         del sessions_by_chat[key]
+    # A number nobody can place now gets no row: the lists above would show it as the caller's.
+    for chat_id, name in whose_number.items():
+        if not name:
+            for key in (chat_id, _canonical_chat_key(chat_id)):
+                sessions_by_chat.pop(key, None)
     now_ts = int(_time.time())
     # Clamp last_ts to now so UI never shows future dates (e.g. bad Baileys timestamp for a chat)
     for rec in sessions_by_chat.values():

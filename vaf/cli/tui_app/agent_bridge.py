@@ -1626,9 +1626,10 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     # (vaf/auth/owner_data.py). Before the chat is loaded: the bridge keeps that object and saves
     # it, and one from before the claim put the earlier owner back. Not the WhatsApp login: a
     # service may be running beside this terminal and write into it.
+    claim_notes: list = []
     try:
         from vaf.auth.owner_data import claim_owner_data
-        claimed = claim_owner_data(session_mgr, say=boot_tui.info)
+        claimed = claim_owner_data(session_mgr, say=claim_notes.append)
         if claimed:
             boot_tui.info(f"Claimed {claimed} legacy session(s) for the machine owner.")
     except Exception:
@@ -1709,8 +1710,7 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     agent.load_session_context(session.id, keep_identity=True)
 
     bridge = AgentBridge(agent, session, session_mgr, events)
-    if missing:
-        bridge.start_notes = (SESSION_MISSING_NOTE.format(id=missing),)
+    bridge.start_notes = [*([SESSION_MISSING_NOTE.format(id=missing)] if missing else []), *claim_notes]
     agent.set_event_sink(bridge.on_sink_event)
     # The tray's liveness signal, started once the bridge that ends it exists: a boot
     # that stops earlier leaves no thread behind, and bridge.shutdown() stops this one.

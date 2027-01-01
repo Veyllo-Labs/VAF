@@ -70,7 +70,8 @@ terminal is quit. An attached start says that it is attached and how to run the 
 terminal, `--local` beside a running service says what a second agent costs (and that `vaf run`
 uses the service, unless it belongs to another account or data folder), `-v` while attached
 says where the service's log is. The update line follows, and last what the bridge itself has to
-say (a folder the agent cannot work in, a service older than the terminal). A chat asked for with
+say (a folder the agent cannot work in, a service older than the terminal, what came along for the
+machine owner from before their account). A chat asked for with
 `--session` that the store does not hold opens a new one and is named there; with `--attach` the
 service is asked for it instead, which ends the start when it does not open.
 

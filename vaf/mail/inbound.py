@@ -198,8 +198,10 @@ def process_account(scope: str, account_id: str, *, now: Optional[datetime] = No
             return summary
         # `inbound_from_ts`: the store was taken over from an earlier scope then, and mail from
         # before can still come in with a later sync (`MailStore.take_over`).
-        oldest = max(int(mail_policy.get("opened_at") or 0), int(state.get("inbound_from_ts") or 0))
-        rows = svc.store.new_inbox_messages(apk, after_pk=int(cursor), min_date_ts=oldest, limit=INBOX_PAGE_LIMIT)
+        rows = svc.store.new_inbox_messages(apk, after_pk=int(cursor),
+                                            min_date_ts=int(mail_policy.get("opened_at") or 0),
+                                            min_received_ts=int(state.get("inbound_from_ts") or 0),
+                                            limit=INBOX_PAGE_LIMIT)
         # Rows below opened_at advance the cursor too: they are the past and stay judged never.
         # A full page may have left rows behind (the query is capped), so the cursor then stops
         # at the last row read: max_message_pk would put the unread remainder behind it for good.

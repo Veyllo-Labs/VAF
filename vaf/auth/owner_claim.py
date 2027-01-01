@@ -354,7 +354,8 @@ def _whatsapp(old: str, new: str) -> Optional[bool]:
 
 def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) -> None:
     """The present name in the owner's whitelist entries, and the finished names off the list, in
-    one config write. Nothing is written when nothing changed."""
+    one config write. Nothing is written when nothing changed. A name another account has by now
+    goes off the list and is not kept as one of the owner's: it ends with that account."""
     from vaf.core.config import Config, former_owner_scopes, get_local_admin_scope_id, local_admin_former
     from vaf.core.path_jail import portable_name_key
     with Config._locked():
@@ -381,7 +382,7 @@ def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) ->
         finished = [name for name in names if name not in left]
         after = {**former, "names": still,
                  "names_done": list(dict.fromkeys([*former["names_done"], *(
-                     name for name in finished if name not in (FIRST_NAME, EARLIEST_NAME))])),
+                     name for name in finished if name in renamed and name not in (FIRST_NAME, EARLIEST_NAME))])),
                  "earliest_done": former["earliest_done"] or EARLIEST_NAME in finished,
                  "admin_done": former["admin_done"] or FIRST_NAME in finished}
         if after != former:

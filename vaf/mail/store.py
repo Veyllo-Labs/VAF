@@ -243,21 +243,21 @@ class MailStore:
         self.ensure_schema()
 
     @classmethod
-    def take_over(cls, former: str, user_scope_id: str) -> int:
-        """The mail store of an earlier scope of the same person, as `user_scope_id`'s. Answers how
-        many unsent mails and drafts stayed behind.
+    def take_over(cls, former: str, user_scope_id: str) -> List[Tuple[str, str]]:
+        """The mail store of an earlier scope of the same person, as `user_scope_id`'s. Answers the
+        recipient and the subject of each unsent mail and draft that stayed behind.
 
         Where the present store has no account yet, everything is copied into it in one
         transaction and the earlier file goes. Where it has one, it stays, because the provider
         has the mails: the cases, the ids of the sent mails and the unsent mails and drafts of the
         accounts both have come along, and the earlier file is set aside in its folder. The unsent
-        mails of an account the present store does not have stay in there and are counted.
+        mails of an account the present store does not have stay in there and are named in the answer.
 
         No mail leaves through it. First, in the earlier file, a mail that waited to be sent
         becomes a failed one, which only the person can send again, and every other waiting
         change to the mailbox is cancelled and undone, so the next sync shows what the provider
-        has. A draft that waits for approval goes on waiting. And mail from before this moment is
-        never answered by the agent (`inbound_from_ts`), whatever the cases say about it.
+        has. A draft that waits for approval goes on waiting. And mail the server had before this
+        moment is never answered by the agent (`inbound_from_ts`), whatever the cases say about it.
 
         Named boundary: a program that still has the earlier file open and writes into it after
         the last look at it, a few milliseconds before the file goes, writes into a file nobody
@@ -265,9 +265,10 @@ class MailStore:
         from vaf.core.platform import Platform
         from vaf.core.secure_store import set_aside
         if not (Platform.data_dir() / "scopes" / str(former) / "mail.db").is_file():
-            return 0
+            return []
         # The present one first: while it cannot be opened, nothing changes in the earlier one.
-        store, earlier, left = cls(user_scope_id), None, 0
+        store, earlier = cls(user_scope_id), None
+        left: List[Tuple[str, str]] = []
         try:
             earlier = cls(former)
             old = earlier._conn()
@@ -310,11 +311,15 @@ class MailStore:
         for op in conn.execute("SELECT account_id, payload FROM ops WHERE kind='move' "
                                "AND state IN ('pending', 'sending', 'failed')").fetchall():
             move = json.loads(op["payload"])
+            try:
+                uid, source, dest = int(move["uid"]), str(move["folder"]), str(move["dest"])
+            except (KeyError, TypeError, ValueError):
+                continue                                # nothing says which mail it was
             conn.execute("UPDATE folders SET last_seen_uid=MIN(last_seen_uid, ?) WHERE account_id=? AND name=?",
-                         (int(move["uid"]) - 1, op["account_id"], move["folder"]))
+                         (uid - 1, op["account_id"], source))
             gone = [r["id"] for r in conn.execute(
                 "SELECT m.id FROM messages m JOIN folders f ON f.id=m.folder_id "
-                "WHERE m.uid IS NULL AND f.account_id=? AND f.name=?", (op["account_id"], move["dest"]))]
+                "WHERE m.uid IS NULL AND f.account_id=? AND f.name=?", (op["account_id"], dest))]
             conn.executemany("DELETE FROM messages_fts WHERE rowid=?", [(pk,) for pk in gone])
             conn.executemany("DELETE FROM messages WHERE id=?", [(pk,) for pk in gone])
         conn.execute("UPDATE threads SET message_count=(SELECT COUNT(*) FROM messages WHERE thread_id=threads.id)")
@@ -322,20 +327,21 @@ class MailStore:
         conn.execute("UPDATE ops SET state='cancelled', updated_at=?, payload=json_remove(payload, '$.raw_b64') "
                      "WHERE state IN ('pending', 'sending')", (_now(),))
         for account in self.list_accounts():
-            self._answer_from_now_on(account["id"], None)
+            self._answer_from_now_on(account["id"])
 
-    def _answer_from_now_on(self, account_pk: int, cursor: Optional[int]) -> None:
-        """Nothing that is in the store or dated before this moment is new to the answering lane
-        (`inbound.process_account`). Inside the caller's transaction."""
-        state = {**self.account_state(account_pk), "inbound_cursor": cursor,
+    def _answer_from_now_on(self, account_pk: int) -> None:
+        """Nothing that is in the store, or was at the mail server before this moment, is new to the
+        answering lane (`inbound.process_account`). Inside the caller's transaction."""
+        state = {**self.account_state(account_pk), "inbound_cursor": self.max_message_pk(account_pk),
                  "inbound_from_ts": int(datetime.now(timezone.utc).timestamp())}
         self._conn().execute("UPDATE accounts SET sync_state=? WHERE id=?", (json.dumps(state), account_pk))
 
-    def _add_from(self, earlier: sqlite3.Connection) -> int:
-        """The cases, sent ids and unsent mails of `earlier`, for the mail accounts both have; how
-        many unsent mails belong to an account only `earlier` has. A thread and a mail are rows of
-        the other file, so they are looked up by the mail's Message-ID."""
-        conn, left = self._conn(), 0
+    def _add_from(self, earlier: sqlite3.Connection) -> List[Tuple[str, str]]:
+        """The cases, sent ids and unsent mails of `earlier`, for the mail accounts both have; the
+        recipient and subject of each unsent mail of an account only `earlier` has. A thread and a
+        mail are rows of the other file, so they are looked up by the mail's Message-ID."""
+        conn = self._conn()
+        left: List[Tuple[str, str]] = []
         mine = {a["account_id"]: a["id"] for a in self.list_accounts()}
 
         def rows(table: str, where: str = "1") -> Iterable[Tuple[Optional[int], Dict[str, Any]]]:
@@ -358,10 +364,10 @@ class MailStore:
                     if account is not None and insert(table, {**row, other_file: None}).rowcount:
                         came.add(account)
             for account, row in rows("ops", "t.kind='send' AND t.state IN ('held', 'failed')"):
-                if account is None:
-                    left += 1
-                    continue
                 mail = json.loads(row["payload"])
+                if account is None:
+                    left.append((str(mail.get("to") or ""), str(mail.get("subject") or "")))
+                    continue
                 own_id = str(mail.get("message_id") or "")
                 if conn.execute("SELECT 1 FROM ops WHERE kind='send' AND account_id=? AND created_at=? "
                                 "AND COALESCE(json_extract(payload, '$.message_id'), '')=?",
@@ -377,9 +383,7 @@ class MailStore:
                 conn.execute("UPDATE sent_ids SET op_id=? WHERE account_id=? AND message_id=? AND op_id IS NULL",
                              (op, account, own_id))
             for account in came:
-                # Without a cursor the lane has yet to begin, and begins behind what it finds then.
-                begun = self.account_state(account).get("inbound_cursor") is not None
-                self._answer_from_now_on(account, self.max_message_pk(account) if begun else None)
+                self._answer_from_now_on(account)
         return left
 
     # ── connection / schema ─────────────────────────────────────────────────
@@ -1382,15 +1386,19 @@ class MailStore:
         return state
 
     def new_inbox_messages(self, account_pk: int, *, after_pk: int, min_date_ts: int = 0,
-                           limit: int = 200) -> List[Dict[str, Any]]:
+                           min_received_ts: int = 0, limit: int = 200) -> List[Dict[str, Any]]:
         """The account's inbox messages newer than a cursor (by pk, the ingest order), dated
-        at or after `min_date_ts`, oldest first: what the answering lane reads after a sync."""
+        at or after `min_date_ts`, oldest first: what the answering lane reads after a sync.
+        `min_received_ts` asks for the moment the mail server got the mail, which the sender's
+        clock does not decide, and for the mail's own date only where the server named none."""
         rows = self._conn().execute(
             "SELECT m.*, f.name AS folder_name, f.special_use AS folder_special_use FROM messages m "
             "JOIN folders f ON f.id=m.folder_id WHERE m.account_id=? AND m.id > ? "
             "AND (f.special_use='\\Inbox' OR upper(f.name)='INBOX') "
-            "AND COALESCE(m.date_ts, m.internaldate_ts, 0) >= ? ORDER BY m.id LIMIT ?",
-            (int(account_pk), int(after_pk), int(min_date_ts), max(1, int(limit)))).fetchall()
+            "AND COALESCE(m.date_ts, m.internaldate_ts, 0) >= ? "
+            "AND COALESCE(m.internaldate_ts, m.date_ts, 0) >= ? ORDER BY m.id LIMIT ?",
+            (int(account_pk), int(after_pk), int(min_date_ts), int(min_received_ts),
+             max(1, int(limit)))).fetchall()
         out = []
         for r in rows:
             d = dict(r)

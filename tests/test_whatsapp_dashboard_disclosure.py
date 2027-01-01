@@ -120,3 +120,30 @@ def test_linked_is_the_callers_own(world):
 def test_the_qr_log_path_route_is_gone(world):
     assert _client(ALICE).get("/api/whatsapp/qr/log-path").status_code == 404
     assert _client(ADMIN).get("/api/whatsapp/qr/log-path").status_code == 404
+
+
+def test_a_number_nobody_can_place_gets_no_row(world, monkeypatch):
+    """Not from the chat list, the activity, the message store or the allowed contacts either: the
+    row would say it is the caller's. MUTATION: leave it out of the list of paired numbers only."""
+    from vaf.core import account_names, channel_message_store, config
+    now = 1700000000
+    world["whatsapp_config"] = {"enabled": True, "whitelist": [
+        {"phone_number": "491700000042"}, {"phone_number": "+491700000043", "vaf_username": "alice"}],
+        "chat_activity": [{"chat_id": "+491700000042", "ts": now}, {"chat_id": "+491700000044", "ts": now}]}
+    monkeypatch.setattr(channel_message_store, "chat_overview",
+                        lambda *a, **k: [{"chat_id": "+491700000042", "message_count": 1, "last_ts": now}])
+
+    def undecided(name=None, *a, **k):
+        if name:
+            return name
+        raise account_names.AccountFolderUndecided("two folders")
+    real = routes._entry_username
+
+    def entry_username(entry):
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(config, "resolve_caller_username", undecided)
+            return real(entry)
+    monkeypatch.setattr(routes, "_entry_username", entry_username)
+    out = _client(ADMIN).get("/api/whatsapp/dashboard").json()
+    assert {s["chat_id"]: s["vaf_username"] for s in out["sessions"]} == {
+        "+491700000043": "alice", "+491700000044": "admin"}

@@ -336,8 +336,8 @@ Nothing runs late because of it:
 - A reminder whose time has passed is marked as missed, with a notification "Reminder missed". It
   is not sent to a messenger.
 
-One notification names the automations that run again and those that are switched off, in the owner's
-language; the terminal app prints it at the start. Run logs and
+One notification names the automations that are switched off and those that run again, in the owner's
+language; the terminal app shows it below the conversation at the start. Run logs and
 deleted automations in the trash come along.
 
 ## Related

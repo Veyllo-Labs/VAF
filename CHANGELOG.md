@@ -15,8 +15,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - **`status` in `GET /api/inbox` describes the asking account's own WhatsApp and Telegram.** Affected:
   an interface of your own that reads `running` or `configured` there as the state of the whole
-  installation. An ordinary account gets `false` for a channel it does not use itself; an
-  administrator still sees the shared Telegram bot. The fields and `protocolVersion` stay.
+  installation. WhatsApp `running` is the asking account's own connection, for an administrator too:
+  it was `true` as soon as anybody's ran. Telegram is `false` for an ordinary account that is not on
+  the bot itself; an administrator still sees the shared bot. The fields and `protocolVersion` stay.
 - **`vaf.open_for_write` saves below `Documents/VAF_Projects` only in ordinary folders.** Affected:
   an application built on VAF that calls it without `expect_folder` or `dir_fd` for a file in a
   project or chat folder that is a link, or behind a link that leads out of a chat's folder. It

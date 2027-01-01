@@ -39,6 +39,7 @@ def test_rows_chat_and_format(app_link_home):
 
 
 def test_a_legacy_file_is_read_and_a_foreign_one_trusts_nobody(app_link_home):
+    """MUTATION: read the unknown one as empty for whoever writes - red."""
     path = devices._path()
     path.parent.mkdir(parents=True, exist_ok=True)
     legacy = {"devices": [{"device_id": "d1", "user_scope_id": SCOPE_A, "spki_sha256": "bb"}],
@@ -47,6 +48,13 @@ def test_a_legacy_file_is_read_and_a_foreign_one_trusts_nobody(app_link_home):
     assert devices.get("d1") is not None
     path.write_text(json.dumps({**legacy, "format": "somebody-else-1"}), encoding="utf-8")
     assert devices.get("d1") is None
+    # Not "none": a version that knows the tag finds its device again. Nobody writes over it here.
+    before = path.read_bytes()
+    assert devices.count_by_account() is None
+    for write in (lambda: devices.remove_account_devices(SCOPE_A, by="", reason="x"), _add):
+        with pytest.raises(ValueError, match="does not know"):
+            write()
+    assert path.read_bytes() == before
     path.unlink()
     _add()
     from vaf.core import data_files

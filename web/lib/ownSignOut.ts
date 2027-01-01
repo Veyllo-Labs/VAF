@@ -32,3 +32,25 @@ export function signInAddress(): string {
     const age = Date.now() - marked;
     return age >= 0 && age <= COUNTS_FOR_MS ? '/login' : '/login?reason=ended';
 }
+
+// This tab shows something about the sign-out that is read first, and leaves when the person says so.
+let staying = false;
+let refused = false;
+
+/** Called before the request, like the mark: the tab can notice before the answer arrives. */
+export function stayHere(): void {
+    staying = true;
+    refused = false;
+}
+
+/** Whether this tab stays although its session ended. */
+export function staysHere(): boolean {
+    if (staying) refused = true;
+    return staying;
+}
+
+/** Nothing is left to read. Where the page wanted to leave meanwhile, it does now. */
+export function stayNoLonger(): void {
+    staying = false;
+    if (refused) window.location.replace(`${window.location.origin}${signInAddress()}`);
+}

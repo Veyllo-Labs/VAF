@@ -82,8 +82,9 @@ def _empty() -> Dict[str, Any]:
 
 def _load(*, to_write: bool = False) -> Dict[str, Any]:
     """The device list. `to_write`: whoever writes it, or deletes files by it, gets the error of
-    a list that is there but cannot be read (in use by another program, its key not here now),
-    because the empty one would be written over it and unpair every device."""
+    a list that is there but cannot be read (in use by another program, its key not here now,
+    written by another version of VAF), because the empty one would be written over it and unpair
+    every device."""
     from vaf.core import data_files
     try:
         state = data_files.read_json(_path(), None)
@@ -96,6 +97,8 @@ def _load(*, to_write: bool = False) -> Dict[str, Any]:
         return _empty()
     # A file without the tag is read as legacy; a foreign tag vouches for no device.
     if state.get("format") not in (None, DEVICES_FORMAT):
+        if to_write:
+            raise ValueError("the Veyllo App device list has a format this version of VAF does not know")
         logger.warning("The Veyllo App device list has an unknown format; no device is trusted.")
         return _empty()
     out = _empty()

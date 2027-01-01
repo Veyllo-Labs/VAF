@@ -3,13 +3,13 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { codedText } from '@/lib/apiRefusal';
 import { DialogShell, PLAIN_BUTTON } from '@/components/settings/AccountLeftovers';
-import { AppsChoice, MAIN_BUTTON, useAppsResult, type AppsAnswer } from '@/components/settings/AppsChoice';
+import { AppsChoice, MAIN_BUTTON, pairedAppsOf, useAppsResult, type AppsAnswer } from '@/components/settings/AppsChoice';
 
 /** What the reset answered: the temporary password of a password reset, and how many apps it
  *  disconnected (null: asked for, and it did not work). */
@@ -22,7 +22,7 @@ export interface ResetAnswer { temporary_password?: string; apps_disconnected?: 
  * reset, and "keep" is what stands there every time.
  */
 export default function ResetAccountDialog({ user, what, onClose, onDone }: {
-    user: { id: string; username: string; /** GET /api/users; null: the list could not be read. */ paired_apps?: number | null };
+    user: { id: string; username: string };
     what: 'password' | 'twofa';
     onClose: () => void;
     onDone: (answer: ResetAnswer) => void;
@@ -32,16 +32,28 @@ export default function ResetAccountDialog({ user, what, onClose, onDone }: {
     const tCommon = useTranslations('common');
     const appsResult = useAppsResult();
     const [apps, setApps] = useState<AppsAnswer>('keep');
+    // How many are paired now; undefined until the answer is here, and nothing is reset before it.
+    const [paired, setPaired] = useState<number | null | undefined>(undefined);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [done, setDone] = useState<number | null | undefined>(undefined);
     const dialogRef = useRef<HTMLDivElement>(null);
     const cancelRef = useRef<HTMLButtonElement>(null);
+    const closeRef = useRef<HTMLButtonElement>(null);
+    const text = useId();
     const title = `${t(what === 'password' ? 'resetPassword' : 'resetTwoFa')}${tCommon('labelSeparator')}${user.username}`;
     const failed = t(what === 'password' ? 'resetPasswordFailed' : 'resetTwoFaFailed');
 
     useDialogFocus(dialogRef, true, { initialFocus: cancelRef });
     useEscapeLayer({ active: true, level: 90, onEscape: busy ? null : onClose });
+
+    useEffect(() => {
+        let gone = false;
+        void pairedAppsOf(user.id).then(count => { if (!gone) setPaired(count); });
+        return () => { gone = true; };
+    }, [user.id]);
+    // The button that had the focus is gone with the question.
+    useEffect(() => { if (done !== undefined) closeRef.current?.focus(); }, [done]);
 
     const run = async () => {
         setBusy(true);
@@ -75,22 +87,22 @@ export default function ResetAccountDialog({ user, what, onClose, onDone }: {
                     {appsResult(done, false)}
                 </p>
                 <div className="flex justify-end">
-                    <button type="button" onClick={onClose} className={PLAIN_BUTTON}>{tCommon('close')}</button>
+                    <button ref={closeRef} type="button" onClick={onClose} className={PLAIN_BUTTON}>{tCommon('close')}</button>
                 </div>
             </DialogShell>
         );
     }
 
     return (
-        <DialogShell dialogRef={dialogRef} title={title}>
-            <p className="text-sm text-gray-600">{t(what === 'password' ? 'confirmResetPassword' : 'confirmResetTwoFa')}</p>
-            {user.paired_apps !== 0 && user.paired_apps !== undefined && (
-                <AppsChoice count={user.paired_apps} value={apps} onChange={setApps} disabled={busy} />
+        <DialogShell dialogRef={dialogRef} title={title} describedBy={`${text} ${text}-apps`}>
+            <p id={text} className="text-sm text-gray-600">{t(what === 'password' ? 'confirmResetPassword' : 'confirmResetTwoFa')}</p>
+            {paired !== 0 && paired !== undefined && (
+                <AppsChoice id={`${text}-apps`} count={paired} value={apps} onChange={setApps} disabled={busy} />
             )}
             {error && <p role="alert" className="text-sm text-red-600 break-words">{error}</p>}
             <div className="flex flex-wrap justify-end gap-2 pt-1">
                 <button ref={cancelRef} type="button" onClick={onClose} disabled={busy} className={PLAIN_BUTTON}>{tCommon('cancel')}</button>
-                <button type="button" onClick={() => void run()} disabled={busy} className={MAIN_BUTTON}>{tCommon('reset')}</button>
+                <button type="button" onClick={() => void run()} disabled={busy || paired === undefined} className={MAIN_BUTTON}>{tCommon('reset')}</button>
             </div>
         </DialogShell>
     );

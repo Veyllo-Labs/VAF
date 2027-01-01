@@ -47,6 +47,7 @@ import SessionsSection from './settings/SessionsSection';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { codedText } from '@/lib/apiRefusal';
 import ResetAccountDialog, { type ResetAnswer } from '@/components/settings/ResetAccountDialog';
+import { pairedAppsOf } from '@/components/settings/AppsChoice';
 import SandboxSection from './settings/SandboxSection';
 import RemoteAccessSection from './settings/RemoteAccessSection';
 import CertificateSection from './settings/CertificateSection';
@@ -2975,19 +2976,23 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const handleResetDone = (id: string, what: 'password' | 'twofa', answer: ResetAnswer) => {
         if (what === 'password') setPwResetTemp(answer.temporary_password || null);
         else setTwoFaResetDone(true);
-        setEditingUser((u: any) => (u && u.id === id ? { ...u,
-            ...(what === 'password' ? { must_change_password: true } : {}),
-            ...(answer.apps_disconnected ? { paired_apps: 0 } : {}) } : u));
+        if (what === 'password') setEditingUser((u: any) => (u && u.id === id ? { ...u, must_change_password: true } : u));
         loadUsers();
     };
 
     // Admin-only: every session of the account ends (devices, this computer, tokens for programs)
     // and its open chats disconnect (POST /api/users/<id>/sign-out).
+    const askingSignOut = useRef(false);
     const handleSignOutEverywhere = async () => {
-        if (!editingUser) return;
-        if (!confirm(tModals('editUser.confirmSignOutEverywhere'))) return;
+        if (!editingUser || askingSignOut.current) return;
         const target = editingUser.id;
+        askingSignOut.current = true;
         try {
+            // A paired Veyllo App signs in with its own key and stays: whoever signs a lost device out
+            // has to know that.
+            const apps = await pairedAppsOf(target);
+            if (!confirm([tModals('editUser.confirmSignOutEverywhere'),
+                ...(apps === 0 ? [] : [tModals('editUser.signOutKeepsApps')])].join('\n\n'))) return;
             const res = await fetch(`/api/users/${target}/sign-out`, { method: 'POST', credentials: 'include' });
             const data = await res.json().catch(() => ({}));
             if (res.ok) {
@@ -2997,6 +3002,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
             }
         } catch {
             alert(tModals('editUser.signOutFailed'));
+        } finally {
+            askingSignOut.current = false;
         }
     };
 

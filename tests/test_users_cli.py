@@ -1670,6 +1670,11 @@ def test_a_reset_disconnects_the_paired_apps_when_told_to(world, monkeypatch):
     world["gone"] = 2
     assert "2 Veyllo Apps disconnected" in reset(text="y\n")
     assert told == [(world["user"].id, scope, 1)]
+    world["gone"] = 0
+    monkeypatch.setattr(devices, "count_by_account", lambda: {})
+    assert "No Veyllo App is paired, so there is nothing to disconnect." in reset("--disconnect-apps")
+    assert told == [(world["user"].id, scope, 1)]           # asked all the same
+    assert "Veyllo App" not in reset()
     world["gone"] = None
     said = reset("--disconnect-apps")
     assert "still connected" in said and "vaf devices remove" in said and "New password set" in said

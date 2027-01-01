@@ -380,16 +380,21 @@ Rejections from the layers above are recorded in an always-on security event log
 - **Paired Veyllo Apps** are not sessions, and VAF cannot know whether somebody only wants another
   password or a device was stolen. So an administrator's password or 2FA reset, the account's own
   password change and `vaf users reset-password` ask, when the account has an app paired, whether the
-  apps stay connected (chosen beforehand) or are disconnected. The sessions end either way. An
+  apps stay connected (chosen beforehand) or are disconnected. Setting up a new authenticator app asks
+  too, with "Disconnect" chosen: that is mostly done because a device is lost or replaced. The sessions end either way. An
   interface of your own asks with `paired_apps` of `GET /api/users` and `GET /api/users/{id}` (a number,
   or `null` while the device list cannot be read) or, for the signed-in account, with
   `GET /api/app-link/devices` (`unreadable: true` for the same). It sends `disconnect_apps: true` in the
   body of `POST /api/users/{id}/reset-password`, `/reset-2fa`, `/sign-out` or
-  `POST /api/auth/change-password`. Without it nothing is disconnected. The answer's
+  `POST /api/auth/change-password`. Without it nothing is disconnected there, while
+  `POST /api/auth/second-factor/replace` disconnects them unless `disconnect_apps` is `false`. That one
+  ends the caller's session too, so say a failure before you show the sign-in. The answer's
   `apps_disconnected` is how many were; `null` means that it did not work: the change stands and the
   apps are still connected. Every removed app is a `channel_unpaired` in the security log. The terminal
   takes `--disconnect-apps` or `--keep-apps` in place of the question, and keeps them, saying so, when
-  nobody can answer. Choosing a password in place of a temporary one at the sign-in does not ask.
+  nobody can answer. `--disconnect-apps` also ends a pairing that is open when no app is paired yet. A new
+  authenticator app is set up in the web interface or over the route, not in the terminal: there
+  `vaf users reset-password` sets up the second factor anew. Choosing a password in place of a temporary one at the sign-in does not ask.
 - **What an account may use** is set in the user editor, or in a terminal on the machine with
   `vaf users tools NAME`. Without an option it shows the allowed tools and workflows. `--allow A,B`
   and `--remove A,B` change the list of tools, `--only A,B` replaces it, `--none` allows nothing and
@@ -1155,7 +1160,7 @@ Eight of these are promised to web interfaces of others: `me`, `logout`, `login`
 | POST | `/api/auth/choose-password` | No (the `temp_token` of `password_change_required` is in the body) | `{temp_token, new_password}`, optional `backup_codes: true`: the person's own password, then `{ok: true}` and the session's cookie like `/verify-2fa`. 401 `sign_in_expired`; 400 `password_too_short`, `password_common`, `same_password` |
 | GET | `/api/auth/second-factor` | Bearer/Cookie (tokenless: the local admin's) | `{set_up, backup_codes_left}` of the caller's account |
 | POST | `/api/auth/backup-codes` | Bearer/Cookie, and the app's code | `{code}`: ten new backup codes, `{backup_codes}`, shown in this answer only; the old ones end. Refusals as `/api/auth/tokens`; 503 `keys_unavailable` before the code is used |
-| POST | `/api/auth/second-factor/replace` | Bearer/Cookie, the password and a code | `{current_password, code}` (the app's or a backup code): the second factor and every session of the account end, its Veyllo App devices are removed and an open pairing ends, the next sign-in shows a new QR code |
+| POST | `/api/auth/second-factor/replace` | Bearer/Cookie, the password and a code | `{current_password, code, disconnect_apps}` (the app's or a backup code): the second factor and every session of the account end, the next sign-in shows a new QR code. Its Veyllo App devices are removed and an open pairing ends unless `disconnect_apps` is `false`; `apps_disconnected` in the answer is how many went, `null` when that failed |
 | POST | `/api/auth/logout` | Bearer/Cookie (tokenless from this machine) | End the session of each presented token, clear the auth cookie |
 | GET | `/api/auth/sessions` | Bearer/Cookie (tokenless: the local admin's) | `{sessions, idle_days}`: the caller's live sessions, each `{id, kind (browser, this_machine, program), name, device, ip, created_at, last_used_at, expires_at, idle_until, current}` |
 | DELETE | `/api/auth/sessions/{id}` | Bearer/Cookie | End one of the caller's sessions: `{ok}`, 404 unknown or another account's, 409 `{code: "current"}` for the presenting one |

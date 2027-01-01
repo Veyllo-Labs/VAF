@@ -79,4 +79,4 @@ def test_who_marks_and_who_clears():
     move = factor[factor.index("const replace = async"):]
     move = move[:move.index("window.location.replace")]
     assert move.index("markOwnSignOut();") < move.index("await post('/api/auth/second-factor/replace'")
-    assert "if (!data) { clearOwnSignOut(); return; }" in move
+    assert "if (!data) { clearOwnSignOut(); stayNoLonger(); return; }" in move

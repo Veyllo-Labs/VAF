@@ -3221,6 +3221,7 @@
       "selfRoleLocked": "自分自身のアカウント",
       "sessions": "セッション",
       "signOutEverywhere": "すべてのデバイスからログアウト",
+      "signOutKeepsApps": "ペアリング済みのVeyllo Appは接続されたままです。",
       "confirmSignOutEverywhere": "このユーザーをすべてのデバイスからログアウトさせ、プログラム用トークンも取り消しますか？開いているチャットは切断されます。",
       "signedOutEverywhere": "{count, plural, =0 {ログイン中のセッションはありません} other {#件のセッションを終了}}",
       "signOutFailed": "ログアウトできませんでした"
@@ -4129,7 +4130,8 @@
     "renew": "新しいコードを作成",
     "renewHint": "古いコードは使えなくなります。認証アプリのコードで確認してください。",
     "replace": "新しい認証アプリを設定",
-    "replaceHint": "すべてのデバイスからログアウトし、プログラム用トークンが無効になり、Veyllo Appのデバイスも削除されます。デバイスはあとで再度ペアリングしてください。次回のログイン時に新しいQRコードを読み取ります。パスワードと、アプリのコードまたはバックアップコードで確認してください。",
+    "replaceDone": "すべてのデバイスからログアウトしました。次回のログイン時に新しいQRコードを読み取ります。",
+    "replaceHint": "すべてのデバイスからログアウトし、プログラム用トークンが無効になります。次回のログイン時に新しいQRコードを読み取ります。パスワードと、アプリのコードまたはバックアップコードで確認してください。",
     "notSetUp": "2FAはまだ設定されていません。次回のログイン時に設定します。",
     "lostWithCodes": "スマートフォンをなくしましたか？残りのコードを1つ使って、今すぐ新しい認証アプリを設定してください。",
     "lostWithoutCodes": "アプリもありませんか？アプリがないと新しいコードは作成できません。管理者に2FAのリセットを依頼しないと、次からログインできなくなります。管理者が自分だけの場合は、VAFが動いているコンピューターのターミナルで実行してください: {command}",
@@ -4484,16 +4486,17 @@
     "nameMissing": "ユーザー名を入力してください。"
   },
   "appsAfterReset": {
-    "question": "Veyllo Appをどうしますか？",
+    "question": "{count, plural, other {Veyllo Appをどうしますか？}}",
     "paired": "このアカウントには{count, plural, other {#台のVeyllo App}}がペアリングされています。",
     "pairedOwn": "アカウントには{count, plural, other {#台のVeyllo App}}がペアリングされています：",
     "unknown": "Veyllo Appがペアリングされているかどうか、今は読み取れません。",
     "keep": "接続したままにする",
-    "keepDesc": "Veyllo Appはこれまでどおり使えます。",
+    "keepDesc": "{count, plural, =1 {Veyllo Appはこれまでどおり使えます。} other {すべてのVeyllo Appはこれまでどおり使えます。}}",
     "disconnect": "切断する",
-    "disconnectDesc": "デバイスの紛失や盗難があったとき、または他人がアクセスしたときに選んでください。その後、Veyllo Appをもう一度ペアリングする必要があります。",
+    "disconnectDesc": "デバイスの紛失や盗難があったとき、または他人がアクセスしたときに選んでください。{count, plural, =1 {その後、Veyllo Appをもう一度ペアリングする必要があります。} other {その後、すべてのVeyllo Appをもう一度ペアリングする必要があります。}}",
     "disconnected": "{count, plural, =0 {ペアリングされたVeyllo Appはもうありませんでした。} other {#台のVeyllo Appを切断しました。}}",
-    "failed": "このアカウントのVeyllo Appはまだ接続されています。設定の「連携」、「Veyllo App」で削除するか、このコンピューターのターミナルでvaf devices removeを使ってください。",
+    "failed": "このアカウントのVeyllo Appはまだ接続されています。設定の「連携」、「Veyllo App」で「次へ」を2回押し、「すべてのアカウントのデバイス」から削除してください。このコンピューターのターミナルでは、vaf devices listで一覧を表示し、vaf devices remove IDで削除できます。",
+    "failedSignedOut": "Veyllo Appはまだ接続されています。もう一度ログインしてから、設定の「アカウント」、「ログイン中のデバイス」で削除してください。",
     "failedOwn": "Veyllo Appはまだ接続されています。下の「ログイン中のデバイス」で削除してください。"
   }
 }

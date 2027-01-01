@@ -1679,8 +1679,8 @@ Where VAF reaches an account on Telegram (`messaging_endpoints.json`, `by_scope`
   `vaf devices remove`): its session closes at once and its queued turns are dropped while
   the account's other devices keep theirs; a turn already running answers no removed device.
   Deactivation and deletion remove all of the account's devices, so does signing out every
-  other device and 90 days without use. A new password or a reset second factor removes them only when
-  the person who does it says so (`disconnect_apps`; "Paired Veyllo Apps" in
+  other device and 90 days without use. A new password, a reset second factor or a new authenticator app removes
+  them when the person who does it says so (`disconnect_apps`, for a new authenticator app the default; "Paired Veyllo Apps" in
   [NETWORK_FEATURES.md](../setup/NETWORK_FEATURES.md#authentication-details)).
 - **`user_phone` addresses only the scope it runs for**: the connected devices of that
   account, and only the device a task went to may answer it.

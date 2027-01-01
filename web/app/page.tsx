@@ -88,7 +88,7 @@ import VAFWorkflowRuntime from '@/components/workflows/VAFWorkflowRuntime';
 import CopyOnRightClick from '@/components/CopyOnRightClick';
 import BrowserLiveTile from '@/components/BrowserLiveTile';
 import type { VAFWorkflow } from '@/components/workflows/stores/workflowStore';
-import { signInAddress } from '@/lib/ownSignOut';
+import { signInAddress, staysHere } from '@/lib/ownSignOut';
 import { useWorkflowStore, forgetWorkflowState } from '@/components/workflows/stores/workflowStore';
 import { WorkflowChatElement } from '@/components/workflows/WorkflowChatElement';
 
@@ -8806,6 +8806,8 @@ function VAFDashboardContent() {
                     .then((res) => {
                         if (cancelled) return;
                         if (res.status === 401 || res.status === 403) {
+                            // Settings still says something about the sign-out, and leaves by itself.
+                            if (staysHere()) return;
                             setIsAuthenticated(false);
                             // The socket was refused and the cookie no longer works: the
                             // session ended, and the login page says so unless this

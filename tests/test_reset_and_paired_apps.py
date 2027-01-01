@@ -142,6 +142,47 @@ def test_your_own_device_list_says_when_it_cannot_be_read(h, monkeypatch):
     assert c.get("/api/app-link/devices").json() == {"devices": [], "unreadable": True}
 
 
+def test_a_list_that_can_be_read_again_a_moment_later_is_not_none(h, monkeypatch):
+    """The first read failed, the second finds the apps. MUTATION: ask only whether it can be read - red."""
+    c = _signed_in(h, "alice")
+    monkeypatch.setattr(devices, "for_scope", lambda scope: [])
+    assert c.get("/api/app-link/devices").json() == {"devices": [], "unreadable": True}
+
+
+def _replace(c, **more):
+    return c.post("/api/auth/second-factor/replace", json={"current_password": PASSWORD, "code": "123456", **more})
+
+
+@pytest.fixture
+def new_app(h, monkeypatch):
+    """Alice, signed in, whose password and code are right."""
+    from vaf.auth import user_admin
+
+    async def replaced(*_a, **_k):
+        return None
+    monkeypatch.setattr(user_admin, "replace_second_factor", replaced)
+    return _signed_in(h, "alice")
+
+
+@pytest.mark.parametrize("sent, gone", [({}, 2), ({"disconnect_apps": True}, 2), ({"disconnect_apps": False}, 0)])
+def test_a_new_authenticator_app_disconnects_them_unless_told_otherwise(h, new_app, sent, gone):
+    """Here a request without the field does what it always did. MUTATIONS: default False; ignore the
+    field; no number in the answer - red."""
+    scope = str(h.user("alice").user_scope_id)
+    pairing.open_window(scope, "alice")
+    r = _replace(new_app, **sent)
+    assert (r.status_code, r.json()) == (200, {"ok": True, "apps_disconnected": gone}), r.text
+    assert (_apps(h, "alice"), _apps(h, "bob")) == (2 - gone, 1)
+    assert bool(pairing.window_until(scope)) is not bool(gone)
+
+
+def test_a_new_authenticator_app_says_when_they_are_still_connected(h, new_app, monkeypatch):
+    """MUTATION: answer 0 for a failure - red."""
+    monkeypatch.setattr(devices, "_load", _unreadable)
+    r = _replace(new_app)
+    assert r.status_code == 200 and r.json() == {"ok": True, "apps_disconnected": None}, r.text
+
+
 # ── the terminal ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -177,7 +218,6 @@ def terminal(monkeypatch, app_link_home):  # noqa: F811
 def test_the_terminal_asks_only_when_an_app_is_paired(terminal):
     """MUTATION: ask for an account without one - red."""
     assert terminal.cmd._apps_shall_go("scope-c", "carol", None) is False
-    assert terminal.cmd._apps_shall_go("scope-c", "carol", True) is False
     assert terminal.asked == terminal.said == []
     terminal.answers = [True, False]
     assert terminal.cmd._apps_shall_go("scope-a", "alice", None) is True
@@ -186,7 +226,9 @@ def test_the_terminal_asks_only_when_an_app_is_paired(terminal):
 
 
 def test_an_option_answers_instead(terminal):
-    """MUTATION: ask in spite of the option - red."""
+    """Also without a paired app: a pairing that is open ends with it, and one that came in between goes.
+    MUTATIONS: ask in spite of the option; drop it when none is paired - red."""
+    assert terminal.cmd._apps_shall_go("scope-c", "carol", True) is True
     assert terminal.cmd._apps_shall_go("scope-a", "alice", True) is True
     assert terminal.cmd._apps_shall_go("scope-a", "alice", False) is False
     assert terminal.asked == []

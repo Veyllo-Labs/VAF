@@ -259,6 +259,9 @@ class OwnCodeRequest(BaseModel):
 class ReplaceSecondFactorRequest(BaseModel):
     current_password: str = ""
     code: str = ""
+    # The paired Veyllo Apps go unless the person says otherwise. The other routes keep them: a new
+    # authenticator app is mostly set up because a device is lost, sold or broken.
+    disconnect_apps: bool = True
 
 
 class ProgramTokenRequest(BaseModel):
@@ -1460,7 +1463,8 @@ async def new_backup_codes(body: OwnCodeRequest, request: Request):
 async def replace_second_factor(body: ReplaceSecondFactorRequest, request: Request):
     """The caller moves to a new authenticator app: the current password and a code, from the app or
     a backup code (vaf/auth/user_admin.py replace_second_factor). Every session of the account ends,
-    this one too, its paired Veyllo Apps are removed, and the next sign-in shows the QR code."""
+    this one too, and the next sign-in shows the QR code. Its paired Veyllo Apps are disconnected unless
+    `disconnect_apps` is false; `apps_disconnected` is how many went, null when that failed."""
     async with get_auth_db() as db:
         user = await _caller_account(db, request)
         if user is None:
@@ -1473,8 +1477,10 @@ async def replace_second_factor(body: ReplaceSecondFactorRequest, request: Reque
         scope, username = str(user.user_scope_id or ""), str(user.username or "")
         _log_event("second_factor_changed", request, user, "replaced by the account")
     close_account_sockets(scope)
-    await disconnect_apps(scope, by=username, reason="set up a new authenticator app")
-    answer = JSONResponse(content={"ok": True})
+    apps = 0
+    if body.disconnect_apps:
+        apps = await disconnect_apps(scope, by=username, reason="set up a new authenticator app")
+    answer = JSONResponse(content={"ok": True, "apps_disconnected": apps})
     answer.delete_cookie(key=TOKEN_COOKIE, path="/")
     return answer
 

@@ -88,20 +88,21 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
-- **VAF asks whether paired Veyllo Apps stay connected when a password or 2FA is set anew:** when an
-  administrator resets either, when you change your own password, and in `vaf users reset-password`
-  (`--disconnect-apps` and `--keep-apps` answer beforehand). "Keep connected" is chosen; disconnect
-  when a device is lost or stolen or a stranger had access. Restart a running VAF and reload open tabs.
+- **VAF asks whether paired Veyllo Apps stay connected** when an administrator resets a password or
+  2FA, when you change your own password, in `vaf users reset-password` (`--disconnect-apps` and
+  `--keep-apps` answer beforehand) and when you set up a new authenticator app. "Keep connected" is
+  chosen, for a new authenticator app "Disconnect", because there a device is often lost or replaced.
+  Restart a running VAF and reload open tabs.
 - For interfaces built on VAF: `GET /api/users` has the field `paired_apps`, and the two resets, the
-  sign-out everywhere and `POST /api/auth/change-password` take `disconnect_apps` and answer
-  `apps_disconnected`. Without the field nothing is disconnected, as before (wire contract `b83f3d4d180b`).
+  sign-out everywhere, `POST /api/auth/change-password` and `POST /api/auth/second-factor/replace` take
+  `disconnect_apps` and answer `apps_disconnected`. Without the field everything stays as before: only
+  the last one disconnects the apps (wire contract `c436fed28c84`).
 - The security log shows when an administrator changes which tools or workflows an account may use, or
   whether its agent runs tools without asking: who did it, for whom, and the names added and removed.
   Restart a running VAF.
 - **Backup codes for 2FA.** You get ten when you set it up, or at your next sign-in if you already
   have it, and each one replaces the code from the app once. Settings, Account shows how many are
-  left, makes new ones and sets up a new authenticator app, which also removes your Veyllo App
-  devices. After restoring a backup, make new codes.
+  left, makes new ones and sets up a new authenticator app. After restoring a backup, make new codes.
 - For applications built on VAF: `vaf.document_text` gives the text of a Word or PowerPoint file
   (`docs/EMBEDDING.md`).
 - For applications built on VAF: `agent.last_turn.closed_by_tool` says that a tool ended the turn,

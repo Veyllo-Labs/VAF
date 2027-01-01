@@ -3210,7 +3210,7 @@
       "passwordChangeDue": "Chooses a new password at the next sign-in",
       "confirmResetTwoFa": "Clear this user's 2FA? They will set it up again on next login.",
       "resetTwoFaFailed": "Failed to reset 2FA",
-      "twoFaResetDone": "Reset — re-setup on next login",
+      "twoFaResetDone": "Reset, set up again at the next login",
       "accountActive": "Active",
       "accountDeactivated": "Deactivated",
       "accountActiveDesc": "This user can sign in and use VAF. Turn off to block the account.",
@@ -3221,6 +3221,7 @@
       "selfRoleLocked": "your own account",
       "sessions": "Sessions",
       "signOutEverywhere": "Sign out everywhere",
+      "signOutKeepsApps": "Paired Veyllo Apps stay connected.",
       "confirmSignOutEverywhere": "Sign this user out on every device and revoke their tokens for programs? Their open chats disconnect.",
       "signedOutEverywhere": "{count, plural, =0 {Nothing was signed in} one {# session ended} other {# sessions ended}}",
       "signOutFailed": "Signing out failed"
@@ -4129,7 +4130,8 @@
     "renew": "Make new codes",
     "renewHint": "Your old codes stop working. Confirm with the code from your authenticator app.",
     "replace": "Set up a new authenticator app",
-    "replaceHint": "This signs you out on every device, ends your tokens for programs and removes your Veyllo App devices, which then pair again. At the next sign-in you scan a new QR code. Confirm with your password and a code from the app or a backup code.",
+    "replaceDone": "You are signed out on every device. At the next sign-in you scan the new QR code.",
+    "replaceHint": "This signs you out on every device and ends your tokens for programs. At the next sign-in you scan a new QR code. Confirm with your password and a code from the app or a backup code.",
     "notSetUp": "2FA is not set up yet. You do that at your next sign-in.",
     "lostWithCodes": "Lost your phone? Set up a new authenticator app now, with another of your codes.",
     "lostWithoutCodes": "Is the app gone too? Without it you cannot make new codes. Ask an administrator to reset 2FA, or you cannot sign in again. The only administrator does it in a terminal on the computer VAF runs on: {command}",
@@ -4484,16 +4486,17 @@
     "nameMissing": "Enter a user name."
   },
   "appsAfterReset": {
-    "question": "What should happen to the Veyllo App?",
+    "question": "{count, plural, one {What should happen to the Veyllo App?} other {What should happen to the Veyllo Apps?}}",
     "paired": "This account has {count, plural, one {# paired Veyllo App} other {# paired Veyllo Apps}}.",
     "pairedOwn": "Your account has {count, plural, one {# paired Veyllo App} other {# paired Veyllo Apps}}:",
     "unknown": "Whether a Veyllo App is paired cannot be read right now.",
     "keep": "Keep connected",
-    "keepDesc": "The Veyllo App goes on working as before.",
+    "keepDesc": "{count, plural, one {The Veyllo App goes on working as before.} other {All Veyllo Apps go on working as before.}}",
     "disconnect": "Disconnect",
-    "disconnectDesc": "Choose this when a device is lost or stolen, or when a stranger had access. The Veyllo App has to be paired again afterwards.",
+    "disconnectDesc": "Choose this when a device is lost or stolen, or when a stranger had access. {count, plural, one {The Veyllo App has to be paired again afterwards.} other {All Veyllo Apps have to be paired again afterwards.}}",
     "disconnected": "{count, plural, =0 {No Veyllo App was paired any more.} one {# Veyllo App was disconnected.} other {# Veyllo Apps were disconnected.}}",
-    "failed": "The Veyllo Apps of this account are still connected. Remove them under Settings, Connections, Veyllo App, or in a terminal on this computer with vaf devices remove.",
+    "failed": "The Veyllo Apps of this account are still connected. Remove them under Settings, Connections, Veyllo App: press Next twice, then use the list \"Devices of every account\". In a terminal on this computer, vaf devices list shows them and vaf devices remove ID removes one.",
+    "failedSignedOut": "Your Veyllo Apps are still connected. After you have signed in again, remove them under Settings, Account, \"Signed-in devices\".",
     "failedOwn": "Your Veyllo Apps are still connected. Remove them below under Signed-in devices."
   }
 }

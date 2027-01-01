@@ -182,13 +182,14 @@ export const PLAIN_BUTTON = 'px-4 py-2 text-sm font-medium text-gray-700 bg-gray
     + 'rounded-lg transition-colors disabled:opacity-50';
 
 /** The card both account dialogs stand in: above the user editor (z 80), below its questions. */
-export function DialogShell({ dialogRef, title, children }: {
-    dialogRef: RefObject<HTMLDivElement>; title: string; children: ReactNode;
+export function DialogShell({ dialogRef, title, describedBy, children }: {
+    dialogRef: RefObject<HTMLDivElement>; title: string; /** The id of what is read with the title. */ describedBy?: string;
+    children: ReactNode;
 }) {
     return (
         <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
-            <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+            <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} aria-describedby={describedBy} tabIndex={-1}
                 className="relative bg-white w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl shadow-2xl border border-gray-200 p-6 space-y-4 break-words animate-in fade-in zoom-in-95 duration-200 focus:outline-none">
                 <h3 className="text-lg font-semibold text-gray-900 break-words">{title}</h3>
                 {children}

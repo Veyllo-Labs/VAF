@@ -3,20 +3,26 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslations } from 'next-intl';
 import BackupCodes from '@/components/BackupCodes';
 import Skeleton, { SkeletonBar } from '@/components/ui/Skeleton';
 import { useOwnChangeRefusal } from '@/lib/ownChangeRefusal';
-import { clearOwnSignOut, markOwnSignOut } from '@/lib/ownSignOut';
+import { clearOwnSignOut, markOwnSignOut, stayHere, stayNoLonger } from '@/lib/ownSignOut';
 import { resetCommand } from '@/lib/resetCommand';
+import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { DialogShell } from '@/components/settings/AccountLeftovers';
+import { KeepAppsDialog, MAIN_BUTTON, ownPairedApps, type PairedApps } from '@/components/settings/AppsChoice';
 
 /**
  * The account's own second factor: how many backup codes are left (GET /api/auth/second-factor),
  * new ones (POST /api/auth/backup-codes, the code from the app only) and the move to another
  * authenticator app (POST /api/auth/second-factor/replace, the password and a code). The move ends
- * every session, this one too, removes the paired Veyllo Apps, and the next sign-in shows the QR
- * code. `username` names the account in the saved file and in the command of the terminal.
+ * every session, this one too, and the next sign-in shows the QR code. With a paired Veyllo App it
+ * asks first whether that goes as well; "Disconnect" is chosen here, unlike after a new password,
+ * because a new authenticator app is mostly set up when a device is lost or replaced. `username` names the account in the saved file and in the command of the terminal.
  */
 export default function SecondFactorSection({ username }: { username?: string }) {
     const t = useTranslations('backupCodes');
@@ -34,6 +40,8 @@ export default function SecondFactorSection({ username }: { username?: string })
     const [current, setCurrent] = useState('');
     const [replaceCode, setReplaceCode] = useState('');
     const [replaceNote, setReplaceNote] = useState('');
+    const [asking, setAsking] = useState<PairedApps | null>(null);
+    const [stillConnected, setStillConnected] = useState(false);
     const refusal = useOwnChangeRefusal(tAccount('actionFailed'), {
         record_changed_meanwhile: tAccount('actionFailed'), twofa_not_set_up: t('notSetUp'),
     });
@@ -89,13 +97,26 @@ export default function SecondFactorSection({ username }: { username?: string })
         void load();
     };
 
-    const replace = async () => {
+    const askAboutApps = async () => {
+        setReplaceNote('');
+        setBusy(true);
+        const apps = await ownPairedApps(apiBase);
+        setBusy(false);
+        if (apps.count === 0) await replace(true, false);
+        else setAsking(apps);
+    };
+
+    const replace = async (disconnect: boolean, paired: boolean) => {
+        setAsking(null);
         // Before the request: the server closes the sockets, and a tab can notice before the answer
         // arrives here. A refusal or a failure takes the mark back.
         markOwnSignOut();
+        stayHere();
         const data = await post('/api/auth/second-factor/replace',
-            { current_password: current, code: replaceCode.trim() }, setReplaceNote);
-        if (!data) { clearOwnSignOut(); return; }
+            { current_password: current, code: replaceCode.trim(), disconnect_apps: disconnect }, setReplaceNote);
+        if (!data) { clearOwnSignOut(); stayNoLonger(); return; }
+        // Said here, because the sign-in page that comes next knows nothing about it.
+        if (paired && disconnect && typeof data.apps_disconnected !== 'number') { setStillConnected(true); return; }
         window.location.replace(`${window.location.origin}/login`);
     };
 
@@ -156,7 +177,7 @@ export default function SecondFactorSection({ username }: { username?: string })
                     {!replacing ? (
                         <button type="button" ref={replaceButton} onClick={() => { setCancelled(false); setReplacing(true); }} className={secondary}>{t('replace')}</button>
                     ) : (
-                        <form className="flex flex-col gap-3 max-w-md" onSubmit={e => { e.preventDefault(); void replace(); }}>
+                        <form className="flex flex-col gap-3 max-w-md" onSubmit={e => { e.preventDefault(); void askAboutApps(); }}>
                             <p className="text-xs text-gray-600">{t('replaceHint')}</p>
                             <div>
                                 <label className={label} htmlFor="factor-current">{tAccount('current')}</label>
@@ -187,6 +208,36 @@ export default function SecondFactorSection({ username }: { username?: string })
         <div className="bg-gray-50/50 p-6 rounded-xl border border-gray-100 mt-6 max-md:p-4">
             <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wide mb-3">{t('sectionTitle')}</h3>
             {content}
+            {/* Over the whole window: the settings content sits in boxes with a transform. */}
+            {asking && createPortal(
+                <KeepAppsDialog {...asking} title={t('replace')} submit={t('replace')} first="disconnect"
+                    onCancel={() => setAsking(null)} onAnswer={d => void replace(d, true)} />, document.body)}
+            {stillConnected && createPortal(<StillConnected />, document.body)}
         </div>
+    );
+}
+
+/** The new authenticator app is set up and the session ended, but the Veyllo Apps are still
+ *  connected. Nothing but the way to the sign-in leads out. */
+function StillConnected() {
+    const t = useTranslations('backupCodes');
+    const tApps = useTranslations('appsAfterReset');
+    const tAuth = useTranslations('auth');
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const buttonRef = useRef<HTMLButtonElement>(null);
+    const text = useId();
+    useDialogFocus(dialogRef, true, { initialFocus: buttonRef });
+    useEscapeLayer({ active: true, level: 90, onEscape: null });
+    return (
+        <DialogShell dialogRef={dialogRef} title={t('replace')} describedBy={text}>
+            <p id={text} className="text-sm text-gray-700 space-y-2">
+                <span className="block">{t('replaceDone')}</span>
+                <span role="alert" className="block text-red-600">{tApps('failedSignedOut')}</span>
+            </p>
+            <div className="flex justify-end">
+                <button ref={buttonRef} type="button" className={MAIN_BUTTON}
+                    onClick={() => window.location.replace(`${window.location.origin}/login`)}>{tAuth('signIn')}</button>
+            </div>
+        </DialogShell>
     );
 }

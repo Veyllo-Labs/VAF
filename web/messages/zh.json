@@ -3221,6 +3221,7 @@
       "selfRoleLocked": "你自己的账户",
       "sessions": "会话",
       "signOutEverywhere": "在所有设备上退出登录",
+      "signOutKeepsApps": "已配对的 Veyllo App 会保持连接。",
       "confirmSignOutEverywhere": "让这个用户在所有设备上退出登录，并撤销其程序令牌？打开的聊天会断开。",
       "signedOutEverywhere": "{count, plural, =0 {没有已登录的会话} other {已结束 # 个会话}}",
       "signOutFailed": "退出登录失败"
@@ -4129,7 +4130,8 @@
     "renew": "生成新代码",
     "renewHint": "旧代码将失效。请用验证器应用中的代码确认。",
     "replace": "设置新的验证器应用",
-    "replaceHint": "你将在所有设备上退出登录，程序令牌会失效，你的 Veyllo App 设备也会被移除，之后需要重新配对。下次登录时需扫描新的二维码。请用密码以及应用中的代码或备用代码确认。",
+    "replaceDone": "你已在所有设备上退出登录。下次登录时需扫描新的二维码。",
+    "replaceHint": "你将在所有设备上退出登录，程序令牌会失效。下次登录时需扫描新的二维码。请用密码以及应用中的代码或备用代码确认。",
     "notSetUp": "尚未设置 2FA，下次登录时进行设置。",
     "lostWithCodes": "手机丢了？请现在用另一个代码设置新的验证器应用。",
     "lostWithoutCodes": "应用也没有了？没有它就无法生成新代码。请让管理员重置 2FA，否则你将无法再次登录。如果你是唯一的管理员，请在运行 VAF 的电脑的终端中执行：{command}",
@@ -4484,16 +4486,17 @@
     "nameMissing": "请输入用户名。"
   },
   "appsAfterReset": {
-    "question": "如何处理 Veyllo App？",
+    "question": "{count, plural, other {如何处理 Veyllo App？}}",
     "paired": "此账户已配对 {count, plural, other {# 个 Veyllo App}}。",
     "pairedOwn": "你的账户已配对 {count, plural, other {# 个 Veyllo App}}：",
     "unknown": "目前无法读取是否有已配对的 Veyllo App。",
     "keep": "保持连接",
-    "keepDesc": "Veyllo App 照常使用。",
+    "keepDesc": "{count, plural, =1 {Veyllo App 照常使用。} other {所有 Veyllo App 照常使用。}}",
     "disconnect": "断开连接",
-    "disconnectDesc": "如果设备丢失或被盗，或者有陌生人获得过访问权限，请选择此项。之后需要重新配对 Veyllo App。",
+    "disconnectDesc": "如果设备丢失或被盗，或者有陌生人获得过访问权限，请选择此项。{count, plural, =1 {之后需要重新配对 Veyllo App。} other {之后需要重新配对所有 Veyllo App。}}",
     "disconnected": "{count, plural, =0 {已没有配对的 Veyllo App。} other {已断开 # 个 Veyllo App。}}",
-    "failed": "此账户的 Veyllo App 仍然连接着。请在“设置”、“连接”、“Veyllo App”中移除，或在这台电脑的终端中使用 vaf devices remove。",
+    "failed": "此账户的 Veyllo App 仍然连接着。请在“设置”、“连接”、“Veyllo App”中点两次“下一步”，然后在“所有账号的设备”中移除。也可以在这台电脑的终端中用 vaf devices list 查看设备，用 vaf devices remove ID 移除。",
+    "failedSignedOut": "你的 Veyllo App 仍然连接着。请重新登录后在“设置”、“账户”、“已登录的设备”中移除。",
     "failedOwn": "你的 Veyllo App 仍然连接着。请在下方“已登录的设备”中移除。"
   }
 }

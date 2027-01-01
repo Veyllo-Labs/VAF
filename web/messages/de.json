@@ -3210,7 +3210,7 @@
       "passwordChangeDue": "Wählt bei der nächsten Anmeldung ein neues Passwort",
       "confirmResetTwoFa": "2FA dieses Nutzers löschen? Er richtet es beim nächsten Login neu ein.",
       "resetTwoFaFailed": "2FA-Reset fehlgeschlagen",
-      "twoFaResetDone": "Zurückgesetzt — Neueinrichtung beim nächsten Login",
+      "twoFaResetDone": "Zurückgesetzt, Neueinrichtung beim nächsten Login",
       "accountActive": "Aktiv",
       "accountDeactivated": "Deaktiviert",
       "accountActiveDesc": "Dieser Nutzer kann sich anmelden und VAF verwenden. Zum Sperren ausschalten.",
@@ -3221,6 +3221,7 @@
       "selfRoleLocked": "dein eigenes Konto",
       "sessions": "Sitzungen",
       "signOutEverywhere": "Überall abmelden",
+      "signOutKeepsApps": "Gekoppelte Veyllo Apps bleiben verbunden.",
       "confirmSignOutEverywhere": "Diesen Nutzer auf allen Geräten abmelden und seine Tokens für Programme widerrufen? Offene Chats werden getrennt.",
       "signedOutEverywhere": "{count, plural, =0 {Nichts war angemeldet} one {# Sitzung beendet} other {# Sitzungen beendet}}",
       "signOutFailed": "Abmelden fehlgeschlagen"
@@ -4129,7 +4130,8 @@
     "renew": "Neue Codes erstellen",
     "renewHint": "Deine alten Codes gelten dann nicht mehr. Bestätige mit dem Code aus deiner Authenticator-App.",
     "replace": "Neue Authenticator-App einrichten",
-    "replaceHint": "Das meldet dich auf allen Geräten ab, beendet deine Tokens für Programme und entfernt deine Veyllo-App-Geräte, die du danach neu koppelst. Bei der nächsten Anmeldung scannst du einen neuen QR-Code. Bestätige mit deinem Passwort und einem Code aus der App oder einem Backup-Code.",
+    "replaceDone": "Du bist auf allen Geräten abgemeldet. Bei der nächsten Anmeldung scannst du den neuen QR-Code.",
+    "replaceHint": "Das meldet dich auf allen Geräten ab und beendet deine Tokens für Programme. Bei der nächsten Anmeldung scannst du einen neuen QR-Code. Bestätige mit deinem Passwort und einem Code aus der App oder einem Backup-Code.",
     "notSetUp": "2FA ist noch nicht eingerichtet. Das machst du bei deiner nächsten Anmeldung.",
     "lostWithCodes": "Smartphone weg? Richte jetzt mit einem weiteren deiner Codes eine neue Authenticator-App ein.",
     "lostWithoutCodes": "Ist auch die App weg? Ohne sie kannst du keine neuen Codes erstellen. Lass 2FA von einem Admin zurücksetzen, sonst kannst du dich nicht mehr anmelden. Der einzige Admin macht das in einem Terminal auf dem Rechner, auf dem VAF läuft: {command}",
@@ -4484,16 +4486,17 @@
     "nameMissing": "Gib einen Benutzernamen ein."
   },
   "appsAfterReset": {
-    "question": "Was soll mit der Veyllo App geschehen?",
+    "question": "{count, plural, one {Was soll mit der Veyllo App geschehen?} other {Was soll mit den Veyllo Apps geschehen?}}",
     "paired": "Mit diesem Konto {count, plural, one {ist # Veyllo App} other {sind # Veyllo Apps}} gekoppelt.",
     "pairedOwn": "Mit deinem Konto {count, plural, one {ist # Veyllo App} other {sind # Veyllo Apps}} gekoppelt:",
     "unknown": "Ob eine Veyllo App gekoppelt ist, lässt sich gerade nicht lesen.",
     "keep": "Verbunden lassen",
-    "keepDesc": "Die Veyllo App läuft weiter wie bisher.",
+    "keepDesc": "{count, plural, one {Die Veyllo App läuft weiter wie bisher.} other {Alle Veyllo Apps laufen weiter wie bisher.}}",
     "disconnect": "Trennen",
-    "disconnectDesc": "Wähle das, wenn ein Gerät verloren oder gestohlen ist oder jemand Fremdes Zugang hatte. Danach muss die Veyllo App neu gekoppelt werden.",
+    "disconnectDesc": "Wähle das, wenn ein Gerät verloren oder gestohlen ist oder jemand Fremdes Zugang hatte. {count, plural, one {Danach muss die Veyllo App neu gekoppelt werden.} other {Danach müssen alle Veyllo Apps neu gekoppelt werden.}}",
     "disconnected": "{count, plural, =0 {Es war keine Veyllo App mehr gekoppelt.} one {# Veyllo App wurde getrennt.} other {# Veyllo Apps wurden getrennt.}}",
-    "failed": "Die Veyllo Apps dieses Kontos sind noch verbunden. Entferne sie unter Einstellungen, Verbindungen, Veyllo App oder in einem Terminal auf diesem Rechner mit vaf devices remove.",
+    "failed": "Die Veyllo Apps dieses Kontos sind noch verbunden. Entferne sie unter Einstellungen, Verbindungen, Veyllo App: Klicke zweimal auf „Weiter“, dort stehen sie unter „Geräte aller Konten“. Im Terminal auf diesem Rechner zeigt vaf devices list die Geräte, und vaf devices remove ID entfernt eines.",
+    "failedSignedOut": "Deine Veyllo Apps sind noch verbunden. Entferne sie nach der nächsten Anmeldung unter Einstellungen, Konto, „Angemeldete Geräte“.",
     "failedOwn": "Deine Veyllo Apps sind noch verbunden. Entferne sie weiter unten unter Angemeldete Geräte."
   }
 }

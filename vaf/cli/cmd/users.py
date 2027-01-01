@@ -332,7 +332,7 @@ def reset_password(
             UI.warning(f"The Veyllo Apps of {_ascii(username)} are still connected. `vaf devices list` "
                        "shows them, `vaf devices remove` takes one away.")
         else:
-            UI.success("No Veyllo App is paired any more." if not gone else
+            UI.success("No Veyllo App is paired, so there is nothing to disconnect." if not gone else
                        f"{_apps_count(gone)} disconnected. To use VAF there again, pair anew.")
 
 
@@ -349,15 +349,17 @@ def _apps_shall_go(scope: str, username: str, wanted: Optional[bool]) -> bool:
     counts = devices.count_by_account()
     count = None if counts is None else counts.get(scope, 0)
     name = _ascii(username)
-    if wanted is not None or count == 0:
-        return bool(wanted) and count != 0
+    if wanted is not None:
+        return wanted           # also without an app: a pairing that is open ends with it
+    if count == 0:
+        return False
     have = (f"{name} has {_apps_count(count)} paired." if count else
             f"Whether {name} has a Veyllo App paired cannot be read right now.")
     if not is_interactive():
         UI.info(f"{have} Nothing is disconnected; --disconnect-apps does it.")
         return False
-    UI.info(f"{have} Disconnect when a device is lost or stolen, or a stranger had access. It has to "
-            "be paired again afterwards.")
+    UI.info(f"{have} Disconnect when a device is lost or stolen, or a stranger had access. A "
+            "disconnected Veyllo App has to be paired again.")
     return _confirmed("Disconnect?")
 
 

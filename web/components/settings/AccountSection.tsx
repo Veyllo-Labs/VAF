@@ -3,15 +3,12 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 'use client';
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { useOwnChangeRefusal } from '@/lib/ownChangeRefusal';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { createPortal } from 'react-dom';
-import { useEscapeLayer } from '@/hooks/useEscapeLayer';
-import { useDialogFocus } from '@/hooks/useDialogFocus';
-import { DialogShell, PLAIN_BUTTON } from '@/components/settings/AccountLeftovers';
-import { AppsChoice, MAIN_BUTTON, useAppsResult, type AppsAnswer } from '@/components/settings/AppsChoice';
+import { KeepAppsDialog, ownPairedApps, useAppsResult, type PairedApps } from '@/components/settings/AppsChoice';
 
 /**
  * The caller changes their OWN password (POST /api/auth/change-password, vaf/auth/user_admin.py
@@ -32,20 +29,8 @@ export default function AccountSection({ onAppsGone }: { /** Paired apps were re
     const [code, setCode] = useState('');
     const [busy, setBusy] = useState(false);
     const [note, setNote] = useState<{ ok: boolean; text: string; problem?: string } | null>(null);
-    const [asking, setAsking] = useState<{ names: string[]; count: number | null } | null>(null);
+    const [asking, setAsking] = useState<PairedApps | null>(null);
     const appsResult = useAppsResult();
-
-    // The account's own paired apps, by name; an answer that is none counts as "not known".
-    const pairedApps = async (): Promise<{ names: string[]; count: number | null }> => {
-        try {
-            const res = await fetch(`${apiBase}/api/app-link/devices`, { credentials: 'include', cache: 'no-store' });
-            const data = await res.json();
-            if (!res.ok || data.unreadable || !Array.isArray(data.devices)) return { names: [], count: null };
-            return { names: data.devices.map((d: { model?: string }) => d.model || '').filter(Boolean), count: data.devices.length };
-        } catch {
-            return { names: [], count: null };
-        }
-    };
 
     const check = async () => {
         setNote(null);
@@ -58,7 +43,7 @@ export default function AccountSection({ onAppsGone }: { /** Paired apps were re
             return;
         }
         setBusy(true);
-        const apps = await pairedApps();
+        const apps = await ownPairedApps(apiBase);
         setBusy(false);
         if (apps.count === 0) await change(false);
         else setAsking(apps);
@@ -135,29 +120,8 @@ export default function AccountSection({ onAppsGone }: { /** Paired apps were re
             {note?.problem && <p role="alert" className="text-xs mt-1 text-red-600">{note.problem}</p>}
             {/* Over the whole window: the settings content sits in boxes with a transform. */}
             {asking && createPortal(
-                <KeepAppsDialog {...asking} onCancel={() => setAsking(null)} onAnswer={d => void change(d)} />, document.body)}
+                <KeepAppsDialog {...asking} title={t('passwordTitle')} submit={t('submit')} first="keep" onCancel={() => setAsking(null)} onAnswer={d => void change(d)} />, document.body)}
             <p className="text-xs text-gray-500 mt-4">{t('forgotten')}</p>
         </div>
-    );
-}
-
-function KeepAppsDialog({ names, count, onCancel, onAnswer }: {
-    names: string[]; count: number | null; onCancel: () => void; onAnswer: (disconnect: boolean) => void;
-}) {
-    const t = useTranslations('account');
-    const tCommon = useTranslations('common');
-    const [apps, setApps] = useState<AppsAnswer>('keep');
-    const dialogRef = useRef<HTMLDivElement>(null);
-    const cancelRef = useRef<HTMLButtonElement>(null);
-    useDialogFocus(dialogRef, true, { initialFocus: cancelRef });
-    useEscapeLayer({ active: true, level: 90, onEscape: onCancel });
-    return (
-        <DialogShell dialogRef={dialogRef} title={t('passwordTitle')}>
-            <AppsChoice count={count} names={names} value={apps} onChange={setApps} />
-            <div className="flex flex-wrap justify-end gap-2 pt-1">
-                <button ref={cancelRef} type="button" onClick={onCancel} className={PLAIN_BUTTON}>{tCommon('cancel')}</button>
-                <button type="button" onClick={() => onAnswer(apps === 'disconnect')} className={MAIN_BUTTON}>{t('submit')}</button>
-            </div>
-        </DialogShell>
     );
 }

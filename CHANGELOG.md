@@ -132,6 +132,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - `vaf automation trash` and `vaf automation restore` bring back deleted automations. One deleted in
   the terminal is now in its owner's trash.
 - `vaf users tools NAME` shows and changes in a terminal which tools and workflows an account may use.
+  It also names the tools, like `ssh`, that an account has only when its list names them.
 
 ### Changed
 
@@ -222,7 +223,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   message: keep what you hold by `id`, or load them from their `path`.
 - For applications built on VAF: accounts whose ids begin with the same 8 characters now get separate
   folders. If such accounts already share a folder below `VAF_Projects`, it stays as it is, and the
-  log names it when only an administrator can open it.
+  log names it when only an administrator can open it. While VAF cannot tell whose folder it is,
+  opening it says so (`docs/EMBEDDING.md`).
+- For interfaces built on VAF: `PUT /api/users/{id}` takes `expected_tools` and `expected_workflows`,
+  the lists a change was made from. When another list is stored by now it answers 409 and changes
+  nothing. Existing interfaces keep working.
 
 ### Fixed
 
@@ -466,7 +471,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Every messenger and mail chat now has its own folder. Chats you already have keep theirs.
 - The account window in the settings shows the tools and workflows the person may really use, instead
   of sample entries.
-- Thinking runs without a messenger now read the chat you see in the browser.
+- Thinking runs without a messenger now read the browser's default chat.
 - A running helper agent can still be stopped by its owner after its chat was deleted.
 - Learned word suggestions are saved again after a failed write, and passwords in more forms of a
   command are hidden.

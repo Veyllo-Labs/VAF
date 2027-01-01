@@ -224,7 +224,7 @@ def test_the_browser_asks_instead_of_deciding():
         "the sidebar row decides again whether a chat may be deleted unasked")
     assert "archive: !!target.archive, confirmed: !!target.confirmed," in source, (
         "the delete request no longer says whether a person confirmed it")
-    assert "archive: archiveOnDelete, confirmed: true" in source, (
+    assert "...deleteChoice, confirmed: true" in source, (
         "the dialog's confirm button stopped confirming")
     assert "data.type === 'session_delete_result'" in source, (
         "nothing opens the dialog when the server refuses")

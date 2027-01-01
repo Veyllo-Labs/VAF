@@ -29,6 +29,8 @@ import { downloadText } from '@/lib/download';
 import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx } from '@/lib/docxNative';
 import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
+import { KEEP_DAYS_KEY, shownKeepDays } from '@/lib/deletedChats';
+import DeleteChatChoice, { goesForGood, type DeleteChoice } from '@/components/chat/DeleteChatChoice';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
@@ -4485,23 +4487,24 @@ function VAFDashboardContent() {
     }, [defaultEditorState]);
 
     // Document Viewer: one state entry per session so switching chats never overwrites or loses data.
-    // Deleting a chat is irreversible and takes its attachments with it, so it
-    // asks first - the same decision the room dialog already guards. The arming
+    // Deleting a chat takes it off the list, for good where the person or the
+    // installation says so, so it asks first - the same decision the room dialog already guards. The arming
     // delay is shared by both: a destructive button under the cursor is pressed
     // before it is read, and three seconds is long enough to read the sentence
     // above it.
+    const tDeletedChats = useTranslations('deletedChats');
     const [chatToDelete, setChatToDelete] = useState<{ id: string; title: string; isThinking: boolean } | null>(null);
     const [deleteArmedIn, setDeleteArmedIn] = useState(0);
     // Keeping a copy is the default: the common regret is a chat deleted for
     // tidiness that the agent later needed, not an archive that grew.
-    const [archiveOnDelete, setArchiveOnDelete] = useState(true);
+    const [deleteChoice, setDeleteChoice] = useState<DeleteChoice>({ archive: true, forGood: false });
     const [sessionViewerState, setSessionViewerState] = useState<Record<string, DocumentPanel>>({});
     const defaultViewerState = useMemo(() => ({ isOpen: false as const, documents: [] as DocumentViewerDoc[] }), []);
 
     // Keeping a copy is the default every time the dialog opens, not only the
     // first: unticking it once used to make every later delete - including one
     // the server forced this dialog for - quietly skip the archive.
-    useEffect(() => { if (chatToDelete) setArchiveOnDelete(true); }, [chatToDelete]);
+    useEffect(() => { if (chatToDelete) setDeleteChoice({ archive: true, forGood: false }); }, [chatToDelete]);
     // One timer for both destructive dialogs: opening either arms it, and it
     // counts down to zero once. Cleared on close so a reopened dialog waits again.
     useEffect(() => {
@@ -5840,10 +5843,11 @@ function VAFDashboardContent() {
     // decide emptiness any more: its row carries a message count that nothing
     // refreshes after a turn, and an attachment list it only has for chats this
     // browser has opened.
-    const performChatDelete = useCallback((target: { id: string; isThinking: boolean; archive?: boolean; confirmed?: boolean }) => {
+    const performChatDelete = useCallback((target: { id: string; isThinking: boolean; archive?: boolean; forGood?: boolean; confirmed?: boolean }) => {
         wsSocketRef.current?.send(JSON.stringify({
             type: target.isThinking ? 'hide_session' : 'delete_session', id: target.id,
             archive: !!target.archive, confirmed: !!target.confirmed,
+            ...(target.forGood ? { for_good: true } : {}),
         }));
         if (target.confirmed) switchAfterDelete(target.id);
     }, [switchAfterDelete]);
@@ -14445,6 +14449,7 @@ function VAFDashboardContent() {
                 onClose={handleSettingsClose}
                 config={config}
                 onSave={handleSaveConfig}
+                onChatsChanged={() => wsSocketRef.current?.send(JSON.stringify({ type: 'get_sessions' }))}
                 speakerProfile={speakerProfile}
                 onStartVoiceEnrollment={() => {
                     setIsSettingsOpen(false);
@@ -15050,10 +15055,9 @@ function VAFDashboardContent() {
                     </div>
                 </div>
             )}
-            {/* Deleting a chat. Same shape as the room dialog above, for the same
-                reason: it cannot be undone, and here it also takes the chat's
-                attachments with it - which the reader cannot be expected to
-                remember, so they are listed rather than summarized. */}
+            {/* Deleting a chat. Same shape as the room dialog above. For good it also
+                takes the chat's attachments with it - which the reader cannot be
+                expected to remember, so they are listed rather than summarized. */}
             {chatToDelete && (
                 <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
                     <div className="absolute inset-0 bg-black/60" onClick={() => setChatToDelete(null)} />
@@ -15066,15 +15070,14 @@ function VAFDashboardContent() {
                                 {tMain('chatDeleteTitle')}
                             </div>
                         </div>
-                        <p className="text-sm text-gray-600 dark:text-[#8a8a8a] mb-3">
-                            {tMain('chatDeleteBody', { title: chatToDelete.title })}
-                        </p>
+                        <DeleteChatChoice from={chatToDelete.isThinking ? 'hidden' : 'list'} title={chatToDelete.title}
+                            days={shownKeepDays(config?.[KEEP_DAYS_KEY])} choice={deleteChoice} onChange={setDeleteChoice}>
                         {(() => {
                             // Only chats OPENED in this browser session have their document
                             // list here (`sidebar_documents_restored` arrives on load), so an
                             // empty list means "not known", never "none". That is why the
-                            // sentence above already warns about attachments unconditionally
-                            // and this block is extra detail rather than the only mention.
+                            // sentence for a chat that goes for good names the documents
+                            // unconditionally and this block is extra detail.
                             const docs = (sessionViewerState[chatToDelete.id]?.documents || []);
                             if (!docs.length) return null;
                             return (
@@ -15092,17 +15095,7 @@ function VAFDashboardContent() {
                                 </div>
                             );
                         })()}
-                        <label className="flex items-start gap-2 mb-4 cursor-pointer">
-                            <input
-                                type="checkbox"
-                                checked={archiveOnDelete}
-                                onChange={(e) => setArchiveOnDelete(e.target.checked)}
-                                className="mt-0.5 accent-gray-900 dark:accent-[#d9d9d9]"
-                            />
-                            <span className="text-xs text-gray-600 dark:text-[#8a8a8a]">
-                                {tMain('chatDeleteArchive')}
-                            </span>
-                        </label>
+                        </DeleteChatChoice>
                         <div className="flex gap-2">
                             <button
                                 ref={chatDeleteCancelRef}
@@ -15113,13 +15106,13 @@ function VAFDashboardContent() {
                             </button>
                             <button
                                 disabled={deleteArmedIn > 0}
-                                onClick={() => { performChatDelete({ ...chatToDelete, archive: archiveOnDelete, confirmed: true }); setChatToDelete(null); }}
+                                onClick={() => { performChatDelete({ ...chatToDelete, ...deleteChoice, confirmed: true }); setChatToDelete(null); }}
                                 className="flex-1 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-red-600/40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors"
                             >
                                 <span className="inline-flex items-center justify-center gap-2">
                                     {deleteArmedIn > 0
                                         ? (<><Lock className="w-4 h-4" />{deleteArmedIn}</>)
-                                        : (<><Unlock className="w-4 h-4" />{tMain('chatDeleteConfirm')}</>)}
+                                        : (<><Unlock className="w-4 h-4 shrink-0" />{goesForGood(chatToDelete.isThinking ? 'hidden' : 'list', shownKeepDays(config?.[KEEP_DAYS_KEY]), deleteChoice) ? tDeletedChats('deleteForGood') : tMain('chatDeleteConfirm')}</>)}
                                 </span>
                             </button>
                         </div>

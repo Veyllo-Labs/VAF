@@ -4498,14 +4498,14 @@
     "failedOwn": "Veyllo App bağlantıların hâlâ açık. Aşağıda Oturum açık cihazlar altında kaldır."
   },
   "deletedChats": {
-    "keepCopy": "Arşivde bir kopya tut, böylece ajan bu konuşmayı hatırlamaya devam edebilir. Yalnızca sen görürsün.",
+    "keepCopy": "Arşive taşı, böylece ajan bu konuşmayı hatırlamaya devam edebilir. Yalnızca sen görürsün.",
     "bodyArchive": "\"{title}\" listeden arşive taşınır. Oradan istediğin zaman geri getirebilirsin: Ayarlar > Persona ve bellek > Arşiv.",
-    "bodyDays": "\"{title}\" listeden kaldırılır. {days} gün boyunca Ayarlar > Persona ve bellek > Arşiv altından geri getirebilirsin.",
+    "bodyDays": "\"{title}\" listeden kaldırılır. {days} gün boyunca Ayarlar > Persona ve bellek > Arşiv > Silinenler altından geri getirebilirsin.",
     "bodyGone": "\"{title}\" ve ona eklenmiş belgeler silinir. Bu geri alınamaz.",
     "bodyHidden": "\"{title}\" listeden kaldırılır. Bu bir arka plan çalışmasıydı ve VAF bunları bir süre sonra kendiliğinden siler.",
-    "archiveBodyDays": "\"{title}\" arşivden kaldırılır ve ajan artık ona başvuramaz. {days} gün boyunca \"Silinenler\" altından geri getirebilirsin.",
-    "archiveBodyGone": "\"{title}\" ve ona eklenmiş belgeler silinir, ajan da bu konuşmaya artık başvuramaz. Bu geri alınamaz.",
-    "filesStay": "Ajanın senin için oluşturduğu dosyalar proje klasöründe kalır.",
+    "archiveBodyDays": "\"{title}\" arşivden kaldırılır ve ajan artık onda arama yapmaz. {days} gün boyunca \"Silinenler\" altından geri getirebilirsin.",
+    "archiveBodyGone": "\"{title}\" ve ona eklenmiş belgeler silinir, ajan artık onda arama yapmaz. Bu geri alınamaz.",
+    "filesStay": "Ajanın senin için oluşturduğu dosyalar proje klasöründe kalır. Ajanın konuşmadan aklında tuttukları belleğinde kalır ve sildiklerin mevcut yedeklerde bulunmaya devam eder.",
     "forGoodBox": "Şimdi kalıcı olarak sil",
     "view": "Silinenler",
     "row": "Silinme: {date}, şu tarihe kadar kalır: {until}",
@@ -4516,7 +4516,7 @@
     "empty": "Silinmiş sohbet yok.",
     "off": "Bu kurulumda silinen sohbetler saklanmıyor.",
     "back": "\"{name}\" yeniden listede.",
-    "notThere": "\"{name}\" artık yok.",
+    "notThere": "\"{name}\" artık \"Silinenler\" altında değil. Süresi doldu ya da zaten geri getirildi veya kaldırıldı.",
     "failed": "\"{name}\" geri getirilemedi. Birazdan yeniden dene.",
     "removeFailed": "Silinemedi. Birazdan yeniden dene.",
     "loadFailed": "Silinen sohbetler yüklenemedi.",
@@ -4529,8 +4529,17 @@
     "settingLabel": "Silinen sohbetler kaç gün saklansın (0 = hemen sil)",
     "settingDesc": "Bu süre boyunca herkes kendi sildiği sohbetleri geri getirebilir. En fazla 365 gün.",
     "settingUnreadable": "Kayıtlı değer okunamıyor. Bir sayı girene kadar silinmiş hiçbir sohbet kaldırılmaz.",
-    "shorterTitle": "Silinen sohbetler daha kısa süre mi saklansın?",
+    "shorterTitle": "{days, plural, =0 {Silinen sohbetler artık saklanmasın mı?} other {Silinen sohbetler yalnızca # gün mü saklansın?}}",
     "shorterBody": "Silinmiş {count} sohbet bundan daha eski ve şimdi kalıcı olarak kaldırılacak. Mevcut yedeklerde bulunmaya devam ederler.",
-    "shorterUnknown": "Bundan daha eski olan silinmiş sohbetler şimdi kalıcı olarak kaldırılacak. Mevcut yedeklerde bulunmaya devam ederler."
+    "shorterUnknown": "Bundan daha eski olan silinmiş sohbetler şimdi kalıcı olarak kaldırılacak. Mevcut yedeklerde bulunmaya devam ederler.",
+    "settingInvalid": "0 ile 365 arasında bir tam sayı gir. O zamana kadar {days} gün olarak kalır.",
+    "unreadableName": "Adı okunamayan sohbet",
+    "gone": "Kalıcı olarak silindi.",
+    "putAway": "\"{name}\" artık \"Silinenler\" altında.",
+    "busy": "Sohbet hâlâ duruyor, çünkü şu anda kaydediliyor veya temizleniyor. Birazdan yeniden dene.",
+    "lost": "Silinmiş {count} sohbet okunamıyor. Kimsenin listesinde görünmezler ve kendiliğinden kaybolmazlar.",
+    "lostRemove": "Okunamayan sohbetleri sil",
+    "lostTitle": "Okunamayan {count} sohbet kalıcı olarak silinsin mi?",
+    "lostBody": "Bu sohbetlerin kime ait olduğu bilinmiyor. Eklenmiş belgeler kalır, çünkü hangi sohbete ait oldukları anlaşılamıyor. Bu geri alınamaz."
   }
 }

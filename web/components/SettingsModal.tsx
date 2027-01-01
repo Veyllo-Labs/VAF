@@ -24,8 +24,8 @@ import InferenceProfileSection from './settings/InferenceProfileSection';
 import ModelRolesOverview from './settings/ModelRolesOverview';
 import type { ModelRoleRow } from './settings/ModelRolesOverview';
 import BackupSection from './settings/BackupSection';
-import DeletedChats, { ArchiveViews, KeepDeletedChatsSetting, RestoreArchivedButton, useShorterTimeQuestion } from './settings/DeletedChats';
-import DeleteChatChoice, { goesForGood, type DeleteChoice } from './chat/DeleteChatChoice';
+import DeletedChats, { ArchiveViews, KeepDeletedChatsSetting, RestoreArchivedButton, ResultNote, useShorterTimeQuestion, type Note } from './settings/DeletedChats';
+import ArchivedChatDelete from './settings/ArchivedChatDelete';
 import { KEEP_DAYS_KEY, shownKeepDays } from '@/lib/deletedChats';
 import MemoryGraph from './memory/MemoryGraph';
 import { useMemoryStore } from './memory/stores/memoryStore';
@@ -85,7 +85,7 @@ import {
     Check, ChevronRight, Zap, Search, Download, RefreshCw, Workflow, GitBranch, Loader2,
     Brain, Database, Link2, MessageSquare, Network, Users, User, Lock, Server, Laptop, Smartphone,
     Edit, Trash2, Plus, Filter, MoreHorizontal, CheckCircle, XCircle, ShieldAlert, Copy, Wand2, LogOut, Calendar,
-    Eye, EyeOff, ExternalLink, Sparkles, ShieldCheck, BarChart3, Folder, ArrowLeft, Unlock,
+    Eye, EyeOff, ExternalLink, Sparkles, ShieldCheck, BarChart3, Folder, ArrowLeft,
     Mail, Phone, Cloud, Terminal, FileText, Clock, Send, List, Plug, Github
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -723,20 +723,12 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
     // Jump target inside the opened chat, so a hit lands on its message and the
     // phrase is highlighted there rather than left to be found again.
     const [archiveJump, setArchiveJump] = useState<{ index: number; words: string[]; span?: [number, number] } | null>(null);
-    // Deleting an archived chat: the memory lane reads the archive, so the agent
-    // stops being able to recall it. Same arming delay as the other destructive
-    // dialogs: a red button under the cursor gets pressed before the sentence
-    // above it is read.
     const [archiveToDelete, setArchiveToDelete] = useState<ArchivedChat | null>(null);
-    const [archiveChoice, setArchiveChoice] = useState<DeleteChoice>({ archive: false, forGood: false });
-    useEffect(() => { if (archiveToDelete) setArchiveChoice({ archive: false, forGood: false }); }, [archiveToDelete]);
-    const [archiveArmedIn, setArchiveArmedIn] = useState(0);
-    useEffect(() => {
-        if (!archiveToDelete) { setArchiveArmedIn(0); return; }
-        setArchiveArmedIn(3);
-        const t = setInterval(() => setArchiveArmedIn(n => (n <= 1 ? 0 : n - 1)), 1000);
-        return () => clearInterval(t);
-    }, [archiveToDelete]);
+    // What came of the last "bring back" or "delete" in the archive.
+    const [archiveNote, setArchiveNote] = useState<Note | null>(null);
+    useEffect(() => { setArchiveNote(null); }, [showArchive, archiveView]);
+    useEffect(() => { if (archiveOpenId) setArchiveNote(null); }, [archiveOpenId]);
+    const archiveNoteRef = useRef<HTMLParagraphElement>(null);
 
     // One highlighter for the hit list and the message body. It marks the words
     // the SERVER reported as matched, not what was typed: a search for
@@ -760,7 +752,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
     // on their way (an empty chat and a loading one look alike otherwise).
     const [archiveMsgsFor, setArchiveMsgsFor] = useState<string | null>(null);
     const archiveBase = apiBase || (typeof window !== 'undefined' ? document.location.origin : '');
-    const shorterTime = useShorterTimeQuestion(archiveBase);
+    const shorterTime = useShorterTimeQuestion(archiveBase, isOpen);
     const keepDays = shownKeepDays(config?.[KEEP_DAYS_KEY]);
     const dropArchived = (id: string) => {
         setArchiveChats(list => (list ?? []).filter(c => c.id !== id));
@@ -1444,7 +1436,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
             : [tVoice('stt'), tVoice('tts')]);
         addSecs('interface', [tInterface('language'), tInterface('dateTime'),
             ...(currentUser?.role === 'admin' ? [tInterface('automation')] : [])]);
-        addSecs('advanced', [tAdvanced('failover'), tAdvanced('attachments'), tAdvanced('system'), tAdvanced('updateRepair'), tAdvanced('backups'), tAdvanced('browserPool')]);
+        addSecs('advanced', [tAdvanced('failover'), tAdvanced('attachments'), tAdvanced('system'), tAdvanced('updateRepair'), tAdvanced('backups'), tDeletedChats('settingTitle'), tAdvanced('browserPool')]);
         addSecs('automations', [tAutomations('scheduled')]);
         addSecs('local_network', [tLocalNet('networkSettings'), tLocalNet('remoteAccess.title'), tLocalNet('certificate.title'), tLocalNet('userManagement'), tLocalNet('connectionDetails'), tLocalNet('networkTopology')]);
         addSecs('account', [tGrants('title')]);
@@ -6038,7 +6030,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
                                     <BackupSection config={localConfig} onChange={handleChange} />
                                 </Section>
                                 <Section title={tDeletedChats('settingTitle')}>
-                                    <KeepDeletedChatsSetting value={localConfig[KEEP_DAYS_KEY]} onChange={handleChange} />
+                                    <KeepDeletedChatsSetting apiBase={archiveBase} value={localConfig[KEEP_DAYS_KEY]}
+                                        saved={config?.[KEEP_DAYS_KEY]} onChange={handleChange} />
                                 </Section>
                                 <Section title={tAdvanced('browserPool')}>
                                     <p className="text-xs text-gray-500 mb-4">{tAdvanced('browserPoolIntro')}</p>
@@ -7674,6 +7667,9 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
                         </div>
 
                         <ArchiveViews view={archiveView} onChange={(view) => { setArchiveView(view); setArchiveOpenId(null); setArchiveJump(null); }} />
+                        {archiveView === 'archive' && (
+                            <ResultNote ref={archiveNoteRef} note={archiveNote} className="shrink-0 px-6 pt-4 max-md:px-4" />
+                        )}
                         {archiveView === 'deleted' ? (
                             <DeletedChats apiBase={archiveBase} onRestored={() => onChatsChanged?.()} />
                         ) : (
@@ -7757,7 +7753,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
                                         <RestoreArchivedButton
                                             apiBase={archiveBase}
                                             chat={archiveChats?.find(c => c.id === archiveOpenId) ?? null}
-                                            onDone={(id) => { dropArchived(id); onChatsChanged?.(); }}
+                                            onDone={({ id, name }) => {
+                                                dropArchived(id);
+                                                setArchiveNote({ ok: true, text: tDeletedChats('back', { name }) });
+                                                onChatsChanged?.();
+                                            }}
                                         />
                                         <button type="button"
                                                 onClick={() => setArchiveToDelete(
@@ -7851,51 +7851,17 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, onChats
                 </div>
             )}
 
-            {/* Deleting an archived chat. Same shape and same arming delay as the
-                other destructive dialogs - what differs is what it has to say:
-                the agent's memory loses it. */}
-            {archiveToDelete && (
-                <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-                     onClick={() => setArchiveToDelete(null)}>
-                    <div className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 dark:border-[#2a2a2a] p-6"
-                         onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center gap-3 mb-3">
-                            <div className="w-9 h-9 rounded-xl bg-red-500/10 flex items-center justify-center shrink-0">
-                                <Trash2 className="w-5 h-5 text-red-500" />
-                            </div>
-                            <div className="text-sm font-medium text-gray-900 dark:text-[#e6e6e6]">
-                                {tPersona('archiveDeleteTitle')}
-                            </div>
-                        </div>
-                        <DeleteChatChoice from="archive" title={archiveToDelete.name} days={keepDays}
-                            choice={archiveChoice} onChange={setArchiveChoice} />
-                        <div className="flex gap-2">
-                            <button type="button" onClick={() => setArchiveToDelete(null)}
-                                    className="flex-1 px-4 py-2 rounded-lg border border-gray-200 dark:border-[#2a2a2a] text-sm text-gray-700 dark:text-[#c8c8c8] hover:bg-gray-50 dark:hover:bg-[#242424] transition-colors">
-                                {tPersona('archiveDeleteCancel')}
-                            </button>
-                            <button type="button"
-                                    disabled={archiveArmedIn > 0}
-                                    onClick={() => {
-                                        const id = archiveToDelete.id;
-                                        const forGood = archiveChoice.forGood ? '?for_good=true' : '';
-                                        fetch(`${archiveBase}/api/archive/chats/${encodeURIComponent(id)}${forGood}`,
-                                              { method: 'DELETE', credentials: 'include' })
-                                            .then(r => { if (r.ok) dropArchived(id); })
-                                            .catch(() => {})
-                                            .finally(() => setArchiveToDelete(null));
-                                    }}
-                                    className="flex-1 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-red-600/40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors">
-                                <span className="inline-flex items-center justify-center gap-2">
-                                    {archiveArmedIn > 0
-                                        ? (<><Lock className="w-4 h-4" />{archiveArmedIn}</>)
-                                        : (<><Unlock className="w-4 h-4 shrink-0" />{goesForGood('archive', keepDays, archiveChoice) ? tDeletedChats('deleteForGood') : tPersona('archiveDelete')}</>)}
-                                </span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+            <ArchivedChatDelete
+                apiBase={archiveBase}
+                chat={archiveToDelete}
+                days={keepDays}
+                returnFocus={archiveNoteRef}
+                onDone={(note) => {
+                    if (note.ok && archiveToDelete) dropArchived(archiveToDelete.id);
+                    setArchiveNote(note);
+                }}
+                onClose={() => setArchiveToDelete(null)}
+            />
 
             {showMemoryModal && (
                 <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 max-md:p-0" onClick={() => setShowMemoryModal(false)}>

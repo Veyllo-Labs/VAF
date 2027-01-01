@@ -21,6 +21,11 @@ export function shownKeepDays(value: unknown): number {
     return readKeepDays(value) ?? DEFAULT_KEEP_DAYS;
 }
 
+/** What was typed into the setting, null while it is no whole number from 0 to 365. */
+export function typedKeepDays(text: string): number | null {
+    return /^\d{1,3}$/.test(text) && Number(text) <= MAX_KEEP_DAYS ? Number(text) : null;
+}
+
 /** Whether saving `next` over `saved` can remove chats that are kept now. From a value VAF cannot
  *  read, which removes nothing, every number is shorter. */
 export function isShorter(saved: unknown, next: unknown): boolean {

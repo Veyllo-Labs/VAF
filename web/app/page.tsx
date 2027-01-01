@@ -4504,7 +4504,12 @@ function VAFDashboardContent() {
     // Keeping a copy is the default every time the dialog opens, not only the
     // first: unticking it once used to make every later delete - including one
     // the server forced this dialog for - quietly skip the archive.
-    useEffect(() => { if (chatToDelete) setDeleteChoice({ archive: true, forGood: false }); }, [chatToDelete]);
+    // The days the dialog names are the installation's, which may have changed since this page loaded.
+    useEffect(() => {
+        if (!chatToDelete) return;
+        setDeleteChoice({ archive: true, forGood: false });
+        if (wsSocketRef.current?.readyState === WebSocket.OPEN) wsSocketRef.current.send(JSON.stringify({ type: 'get_config' }));
+    }, [chatToDelete]);
     // One timer for both destructive dialogs: opening either arms it, and it
     // counts down to zero once. Cleared on close so a reopened dialog waits again.
     useEffect(() => {
@@ -6887,6 +6892,7 @@ function VAFDashboardContent() {
                     } else if (data.deleted) {
                         switchAfterDeleteRef.current?.(id);
                     } else {
+                        if (data.code === 'busy') alert(tDeletedChats('busy'));
                         // Nothing was removed: another tab got there first, or the
                         // record was already gone. No session list follows a delete
                         // that deleted nothing, so ask for one rather than leaving a
@@ -14449,7 +14455,10 @@ function VAFDashboardContent() {
                 onClose={handleSettingsClose}
                 config={config}
                 onSave={handleSaveConfig}
-                onChatsChanged={() => wsSocketRef.current?.send(JSON.stringify({ type: 'get_sessions' }))}
+                onChatsChanged={() => {
+                    // A socket that is still connecting throws on send, and asks for the list itself.
+                    if (wsSocketRef.current?.readyState === WebSocket.OPEN) wsSocketRef.current.send(JSON.stringify({ type: 'get_sessions' }));
+                }}
                 speakerProfile={speakerProfile}
                 onStartVoiceEnrollment={() => {
                     setIsSettingsOpen(false);

@@ -4498,14 +4498,14 @@
     "failedOwn": "Your Veyllo Apps are still connected. Remove them below under Signed-in devices."
   },
   "deletedChats": {
-    "keepCopy": "Keep a copy in the archive, so the agent can still remember this conversation. Only you can see it.",
+    "keepCopy": "Move it to the archive, so the agent can still remember this conversation. Only you can see it.",
     "bodyArchive": "“{title}” moves from the list to the archive. You can bring it back from there at any time: Settings > Persona & Memory > Archive.",
-    "bodyDays": "“{title}” is removed from the list. You can bring it back for {days, plural, one {# day} other {# days}} under Settings > Persona & Memory > Archive.",
+    "bodyDays": "“{title}” is removed from the list. You can bring it back for {days, plural, one {# day} other {# days}} under Settings > Persona & Memory > Archive > Deleted.",
     "bodyGone": "“{title}” and its attached documents are deleted. This cannot be undone.",
     "bodyHidden": "“{title}” is removed from the list. It was a background run, and VAF deletes those by itself after a while.",
-    "archiveBodyDays": "“{title}” is removed from the archive, and the agent can no longer recall it. You can bring it back for {days, plural, one {# day} other {# days}} under “Deleted”.",
-    "archiveBodyGone": "“{title}” and its attached documents are deleted, and the agent can no longer recall this conversation. This cannot be undone.",
-    "filesStay": "Files the agent created for you stay in your project folder.",
+    "archiveBodyDays": "“{title}” is removed from the archive, and the agent no longer searches it. You can bring it back for {days, plural, one {# day} other {# days}} under “Deleted”.",
+    "archiveBodyGone": "“{title}” and its attached documents are deleted, and the agent no longer searches it. This cannot be undone.",
+    "filesStay": "Files the agent created for you stay in your project folder. What the agent remembered from the conversation stays in its memory, and existing backups still contain what you delete.",
     "forGoodBox": "Delete for good now",
     "view": "Deleted",
     "row": "Deleted on {date}, stays until {until}",
@@ -4516,7 +4516,7 @@
     "empty": "No deleted chats.",
     "off": "Deleted chats are not kept on this installation.",
     "back": "“{name}” is back in the list.",
-    "notThere": "“{name}” is no longer there.",
+    "notThere": "“{name}” is no longer among the deleted chats. Its time ran out, or it was already brought back or removed.",
     "failed": "“{name}” could not be brought back. Try again in a moment.",
     "removeFailed": "That could not be deleted. Try again in a moment.",
     "loadFailed": "The deleted chats could not be loaded.",
@@ -4529,8 +4529,17 @@
     "settingLabel": "Keep deleted chats for this many days (0 = delete at once)",
     "settingDesc": "During this time, everybody can bring back their own deleted chats. 365 days at most.",
     "settingUnreadable": "The saved value cannot be read. Until you enter a number, no deleted chat is removed.",
-    "shorterTitle": "Keep deleted chats for a shorter time?",
+    "shorterTitle": "{days, plural, =0 {Stop keeping deleted chats?} one {Keep deleted chats for only # day?} other {Keep deleted chats for only # days?}}",
     "shorterBody": "{count, plural, one {# deleted chat is older than that and will be removed for good now. Existing backups still contain it.} other {# deleted chats are older than that and will be removed for good now. Existing backups still contain them.}}",
-    "shorterUnknown": "Deleted chats that are older than that will be removed for good now. Existing backups still contain them."
+    "shorterUnknown": "Deleted chats that are older than that will be removed for good now. Existing backups still contain them.",
+    "settingInvalid": "Enter a whole number from 0 to 365. Until then it stays at {days, plural, one {# day} other {# days}}.",
+    "unreadableName": "Chat without a readable name",
+    "gone": "Deleted for good.",
+    "putAway": "“{name}” is now under “Deleted”.",
+    "busy": "The chat is still there, because it is being saved or cleaned up right now. Try again in a moment.",
+    "lost": "{count, plural, one {# deleted chat cannot be read. It is on nobody’s list and does not go away by itself.} other {# deleted chats cannot be read. They are on nobody’s list and do not go away by themselves.}}",
+    "lostRemove": "Delete unreadable chats",
+    "lostTitle": "Delete {count, plural, one {# unreadable chat} other {# unreadable chats}} for good?",
+    "lostBody": "Nobody can say whose chats these are. Attached documents stay, because nobody can tell which ones belong to them. This cannot be undone."
   }
 }

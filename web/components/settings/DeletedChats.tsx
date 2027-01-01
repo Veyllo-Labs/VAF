@@ -3,12 +3,13 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { RotateCcw, Trash2 } from 'lucide-react';
+import { Question } from './AccountLeftovers';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import Skeleton, { SkeletonRows } from '@/components/ui/Skeleton';
-import { DEFAULT_KEEP_DAYS, isShorter, KEEP_DAYS_KEY, MAX_KEEP_DAYS, readKeepDays } from '@/lib/deletedChats';
+import { DEFAULT_KEEP_DAYS, isShorter, KEEP_DAYS_KEY, MAX_KEEP_DAYS, readKeepDays, shownKeepDays, typedKeepDays } from '@/lib/deletedChats';
 
 interface DeletedChat {
     entry: string;
@@ -19,7 +20,30 @@ interface DeletedChat {
     readable: boolean;
 }
 
-type Note = { ok: boolean; text: string };
+export type Note = { ok: boolean; text: string };
+
+const button = 'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors disabled:opacity-50';
+const red = 'border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30';
+
+/**
+ * What an action came to. Mounted also while it is empty, because a screen reader announces a text
+ * that appears in a region it knows. It takes the focus when the button that was pressed is gone:
+ * the focus then lies on the page or on the dialog around this line, and on nothing in it.
+ */
+export const ResultNote = forwardRef<HTMLParagraphElement, { note: Note | null; className?: string }>(
+    function ResultNote({ note, className = '' }, ref) {
+        const own = useRef<HTMLParagraphElement>(null);
+        useImperativeHandle(ref, () => own.current as HTMLParagraphElement);
+        useEffect(() => {
+            if (note && document.activeElement?.contains(own.current)) own.current?.focus();
+        }, [note]);
+        return (
+            <p ref={own} role="status" tabIndex={-1}
+                className={`text-sm break-words focus:outline-none ${note ? className : 'sr-only'} ${note?.ok === false ? 'text-red-600 dark:text-red-400' : 'text-gray-700 dark:text-[#c8c8c8]'}`}>
+                {note?.text}
+            </p>
+        );
+    });
 
 /** Above the archive window (z-60), which closes on Escape through its own listener. */
 const QUESTION = { zIndexClass: 'z-[120]', escapeLevel: 120 };
@@ -50,7 +74,7 @@ export function ArchiveViews({ view, onChange }: {
 export function RestoreArchivedButton({ apiBase, chat, onDone }: {
     apiBase: string;
     chat: { id: string; name: string } | null;
-    onDone: (id: string) => void;
+    onDone: (chat: { id: string; name: string }) => void;
 }) {
     const t = useTranslations('deletedChats');
     const [busy, setBusy] = useState(false);
@@ -62,7 +86,7 @@ export function RestoreArchivedButton({ apiBase, chat, onDone }: {
         try {
             const res = await fetch(`${apiBase}/api/archive/chats/${encodeURIComponent(chat.id)}/restore`,
                 { method: 'POST', credentials: 'include' });
-            if (res.ok) onDone(chat.id);
+            if (res.ok) onDone(chat);
             else setError(t('failed', { name: chat.name }));
         } catch {
             setError(t('failed', { name: chat.name }));
@@ -113,49 +137,48 @@ export default function DeletedChats({ apiBase, onRestored }: {
     }, [url]);
     useEffect(() => { void load(); }, [load]);
 
+    const nameOf = (chat: DeletedChat) => (chat.readable ? chat.name : t('unreadableName'));
+    // The note comes last, when the list is the new one: it is read out then, and it can see
+    // whether the pressed button still exists.
+    const done = async (said: Note) => {
+        await load();
+        setBusy(false);
+        setNote(said);
+    };
+
     const bringBack = async (chat: DeletedChat) => {
         setBusy(true);
         setNote(null);
+        let said: Note = { ok: false, text: t('failed', { name: chat.name }) };
         try {
             const res = await fetch(`${url}/${encodeURIComponent(chat.entry)}/restore`, { method: 'POST', credentials: 'include' });
-            setNote(res.ok ? { ok: true, text: t('back', { name: chat.name }) }
-                : { ok: false, text: t(res.status === 404 ? 'notThere' : 'failed', { name: chat.name }) });
-            if (res.ok) onRestored();
-        } catch {
-            setNote({ ok: false, text: t('failed', { name: chat.name }) });
-        }
-        await load();
-        setBusy(false);
+            if (res.ok) {
+                said = { ok: true, text: t('back', { name: chat.name }) };
+                onRestored();
+            } else if (res.status === 404) said = { ok: false, text: t('notThere', { name: chat.name }) };
+        } catch { /* said already */ }
+        await done(said);
     };
 
     const removeForGood = async (what: DeletedChat | 'all') => {
         setAsked(null);
         setBusy(true);
         setNote(null);
+        let ok = false;
         try {
             const res = await fetch(what === 'all' ? url : `${url}/${encodeURIComponent(what.entry)}`,
                 { method: 'DELETE', credentials: 'include' });
-            if (!res.ok && res.status !== 404) setNote({ ok: false, text: t('removeFailed') });
-        } catch {
-            setNote({ ok: false, text: t('removeFailed') });
-        }
-        await load();
-        setBusy(false);
+            ok = res.ok || res.status === 404;
+        } catch { /* ok stays false */ }
+        await done({ ok, text: t(ok ? 'gone' : 'removeFailed') });
     };
 
     const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(locale, { dateStyle: 'medium' }) : '');
-    const button = 'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors disabled:opacity-50';
-    const red = 'border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30';
 
     return (
         <div className="flex-1 overflow-y-auto p-6 max-md:p-4 min-h-0">
+            <ResultNote note={note} className="mb-4" />
             <div className="max-w-3xl space-y-4">
-                {note && (
-                    <p role={note.ok ? 'status' : 'alert'}
-                        className={`text-sm break-words ${note.ok ? 'text-gray-700 dark:text-[#c8c8c8]' : 'text-red-600 dark:text-red-400'}`}>
-                        {note.text}
-                    </p>
-                )}
                 {loadFailed ? (
                     <div className="flex flex-wrap items-center gap-3">
                         <p role="alert" className="text-sm text-red-600 dark:text-red-400">{t('loadFailed')}</p>
@@ -177,7 +200,7 @@ export default function DeletedChats({ apiBase, onRestored }: {
                                 <li key={chat.entry}
                                     className="p-4 rounded-xl border border-gray-200 dark:border-[#2a2a2a] bg-white dark:bg-[#1f1f1f] flex flex-wrap items-center gap-x-4 gap-y-3">
                                     <div className="flex-1 min-w-[12rem]">
-                                        <p className="text-sm text-gray-900 dark:text-[#e6e6e6] break-words">{chat.name}</p>
+                                        <p className="text-sm text-gray-900 dark:text-[#e6e6e6] break-words">{nameOf(chat)}</p>
                                         <p className="text-xs text-gray-500 dark:text-[#8a8a8a] mt-0.5">
                                             {chat.readable ? t('row', { date: day(chat.deleted_at), until: day(chat.until) })
                                                 : t('unreadable', { date: day(chat.deleted_at) })}
@@ -186,13 +209,13 @@ export default function DeletedChats({ apiBase, onRestored }: {
                                     <div className="flex flex-wrap items-center gap-2">
                                         {chat.readable && (
                                             <button type="button" disabled={busy} onClick={() => void bringBack(chat)}
-                                                aria-label={`${t('bringBack')}${tCommon('labelSeparator')}${chat.name}`}
+                                                aria-label={`${t('bringBack')}${tCommon('labelSeparator')}${nameOf(chat)}`}
                                                 className={`${button} border-gray-200 dark:border-[#2a2a2a] text-gray-700 dark:text-[#e6e6e6] hover:bg-gray-50 dark:hover:bg-[#242424]`}>
                                                 <RotateCcw className="w-3.5 h-3.5" /> {t('bringBack')}
                                             </button>
                                         )}
                                         <button type="button" disabled={busy} onClick={() => setAsked(chat)}
-                                            aria-label={`${t('deleteForGood')}${tCommon('labelSeparator')}${chat.name}`}
+                                            aria-label={`${t('deleteForGood')}${tCommon('labelSeparator')}${nameOf(chat)}`}
                                             className={`${button} ${red}`}>
                                             <Trash2 className="w-3.5 h-3.5" /> {t('deleteForGood')}
                                         </button>
@@ -210,7 +233,7 @@ export default function DeletedChats({ apiBase, onRestored }: {
             </div>
             <ConfirmDialog
                 open={asked !== null}
-                title={asked === 'all' ? t('confirmAllTitle', { count: chats?.length ?? 0 }) : t('confirmTitle', { name: asked?.name ?? '' })}
+                title={asked === 'all' ? t('confirmAllTitle', { count: chats?.length ?? 0 }) : t('confirmTitle', { name: asked ? nameOf(asked) : '' })}
                 body={<><p>{asked === 'all' ? t('confirmAllBody') : t('confirmBody')}</p><p>{t('filesStay')}</p></>}
                 confirmLabel={t('deleteForGood')}
                 cancelLabel={tCommon('cancel')}
@@ -224,70 +247,134 @@ export default function DeletedChats({ apiBase, onRestored }: {
 }
 
 /** How long deleted chats are kept, for administrators, beside the backups. */
-export function KeepDeletedChatsSetting({ value, onChange }: {
+export function KeepDeletedChatsSetting({ apiBase, value, saved, onChange }: {
+    apiBase: string;
     value: unknown;
-    onChange: (key: string, value: number) => void;
+    /** What VAF goes by now: this stays the setting while the field holds no valid number. */
+    saved: unknown;
+    onChange: (key: string, value: unknown) => void;
 }) {
     const t = useTranslations('deletedChats');
-    // What is being typed; only a whole number from 0 to 365 becomes the setting.
     const [typed, setTyped] = useState<string | null>(null);
     const days = readKeepDays(value);
+    const invalid = typed !== null && typedKeepDays(typed) === null && days !== null;
     return (
         <div>
             <label className="flex flex-col gap-1.5">
-                <span className="text-sm font-medium text-gray-700 ml-1">{t('settingLabel')}</span>
+                <span className="text-sm font-medium text-gray-700">{t('settingLabel')}</span>
                 <input
                     type="number" min={0} max={MAX_KEEP_DAYS} step={1} inputMode="numeric"
                     value={typed ?? (days === null ? '' : String(days))}
                     placeholder={String(DEFAULT_KEEP_DAYS)}
                     onChange={(e) => {
                         setTyped(e.target.value);
-                        if (/^\d{1,3}$/.test(e.target.value) && Number(e.target.value) <= MAX_KEEP_DAYS) {
-                            onChange(KEEP_DAYS_KEY, Number(e.target.value));
-                        }
+                        onChange(KEEP_DAYS_KEY, typedKeepDays(e.target.value) ?? saved);
                     }}
-                    onBlur={() => setTyped(null)}
+                    onBlur={() => { if (!invalid) setTyped(null); }}
+                    aria-invalid={invalid}
                     className="w-32 h-10 px-4 bg-white border border-gray-200 rounded-lg text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
                 />
             </label>
             <p className="text-xs text-gray-500 mt-1.5">{t('settingDesc')}</p>
-            {days === null && <p role="status" className="text-xs text-amber-700 mt-1.5">{t('settingUnreadable')}</p>}
+            <p role="status" className="text-xs text-amber-700 mt-1.5 empty:hidden">
+                {days === null ? t('settingUnreadable') : invalid ? t('settingInvalid', { days: shownKeepDays(saved) }) : null}
+            </p>
+            <UnreadableChats apiBase={apiBase} />
         </div>
+    );
+}
+
+/** The deleted chats nobody can read and nobody has in a list: their number and one button. */
+function UnreadableChats({ apiBase }: { apiBase: string }) {
+    const t = useTranslations('deletedChats');
+    const tCommon = useTranslations('common');
+    const [count, setCount] = useState(0);
+    const [asked, setAsked] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [note, setNote] = useState<Note | null>(null);
+    const url = `${apiBase}/api/archive/unreadable`;
+    const load = useCallback(async () => {
+        try {
+            const res = await fetch(url, { credentials: 'include' });
+            const body = res.ok ? await res.json() : null;
+            if (typeof body?.count === 'number') setCount(body.count);
+        } catch { /* nothing is shown */ }
+    }, [url]);
+    useEffect(() => { void load(); }, [load]);
+    const remove = async () => {
+        setAsked(false);
+        setBusy(true);
+        setNote(null);
+        let ok = false;
+        try {
+            ok = (await fetch(url, { method: 'DELETE', credentials: 'include' })).ok;
+        } catch { /* ok stays false */ }
+        await load();
+        setBusy(false);
+        setNote({ ok, text: t(ok ? 'gone' : 'removeFailed') });
+    };
+    return (
+        <>
+            {count > 0 && (
+                <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <p className="flex-1 min-w-[12rem] text-xs text-gray-500">{t('lost', { count })}</p>
+                    <button type="button" disabled={busy} onClick={() => setAsked(true)} className={`${button} ${red}`}>
+                        <Trash2 className="w-3.5 h-3.5" /> {t('lostRemove')}
+                    </button>
+                </div>
+            )}
+            <ResultNote note={note} className="mt-2" />
+            <Question
+                open={asked}
+                title={t('lostTitle', { count })}
+                body={t('lostBody')}
+                confirmLabel={t('deleteForGood')}
+                cancelLabel={tCommon('cancel')}
+                onConfirm={() => void remove()}
+                onCancel={() => setAsked(false)}
+            />
+        </>
     );
 }
 
 /**
  * The question before a shorter time is saved: `ask(saved, next, save)` saves at once when no chat
- * goes, otherwise first says how many, which the server counts for the whole installation.
+ * goes, otherwise first says how many, which the server counts for the whole installation. Once the
+ * settings are not `open` any more, a question under way saves nothing.
  */
-export function useShorterTimeQuestion(apiBase: string) {
+export function useShorterTimeQuestion(apiBase: string, settingsOpen: boolean) {
     const t = useTranslations('deletedChats');
     const tCommon = useTranslations('common');
     // count null: it could not be asked for, and the question then comes without a number.
-    const [open, setOpen] = useState<{ count: number | null } | null>(null);
+    const [open, setOpen] = useState<{ count: number | null; days: number } | null>(null);
     const save = useRef<() => void>(() => {});
     const asking = useRef(false);
+    const opening = useRef(0);
+    useEffect(() => () => { opening.current += 1; setOpen(null); }, [settingsOpen]);
 
     const ask = async (saved: unknown, next: unknown, go: () => void) => {
         if (!isShorter(saved, next)) { go(); return; }
         if (asking.current) return;
         asking.current = true;
+        const asked = opening.current;
+        const days = shownKeepDays(next);
         let count: number | null = null;
         try {
-            const res = await fetch(`${apiBase}/api/archive/deleted/preview?days=${readKeepDays(next)}`, { credentials: 'include' });
+            const res = await fetch(`${apiBase}/api/archive/deleted/preview?days=${days}`, { credentials: 'include' });
             const body = res.ok ? await res.json() : null;
             if (typeof body?.count === 'number') count = body.count;
         } catch { /* asked without a number */ }
         asking.current = false;
+        if (opening.current !== asked) return;
         if (count === 0) { go(); return; }
         save.current = go;
-        setOpen({ count });
+        setOpen({ count, days });
     };
 
     const question = (
         <ConfirmDialog
             open={open !== null}
-            title={t('shorterTitle')}
+            title={t('shorterTitle', { days: open?.days ?? 0 })}
             body={open?.count == null ? t('shorterUnknown') : t('shorterBody', { count: open.count })}
             confirmLabel={t('deleteForGood')}
             cancelLabel={tCommon('cancel')}

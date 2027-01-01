@@ -128,33 +128,29 @@ _ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE = {
     ("vaf/core/config.py", '(role or "").lower() == "admin"'):
         "config_for_user's role parameter; its callers pass 'admin' after asking the rule",
     ("vaf/api/auth_routes.py", 'LocalUser.role == "admin"'): "a query over account rows",
-    ("vaf/api/user_routes.py", 'LocalUser.role == "admin"'): "a query over account rows",
     ("vaf/auth/user_admin.py", 'LocalUser.role == "admin"'): "a query over account rows",
     ("vaf/harness/web_server.py", 'u.role != "admin"'): "listing account rows, not the caller",
-    ("vaf/api/user_routes.py", '(target_role or "").lower() == "admin"'):
+    ("vaf/auth/user_admin.py", '(target_role or "").lower() == "admin"'):
         "the TARGET account's stored role (last-admin protection), not the caller's rights",
-    ("vaf/api/user_routes.py", 'str(new_role).lower() != "admin"'):
+    ("vaf/auth/user_admin.py", 'str(new_role).lower() != "admin"'):
         "the role being assigned (a demotion), not the caller's rights",
-    ("vaf/api/auth_routes.py", 'user.role != "admin"'):
-        "the localhost 2FA exemption: an authentication exemption decides on the stored role "
-        "alone and is never widened by a scope match",
     ("vaf/harness/web_server.py", 'payload.get("role") == "admin"'):
-        "the same localhost 2FA exemption on the WebSocket",
-    ("vaf/tools/automation.py", '(user_role or "").strip().lower() == "admin"'):
-        "the role half on its own: the local-admin scope is answered by the branch before it, "
-        "which picks a different store",
+        "the 2FA exemption on this machine: an authentication exemption decides on the token's "
+        "role alone and is never widened by a scope match",
 }
 
 
 def test_no_role_is_compared_to_admin_by_hand():
     """The inline copies: 26 in the WebSocket handlers and two more elsewhere spelled the rule
     by hand, with a case-exact role comparison. A comparison of anything role-shaped to
-    "admin" is now either the shared rule or a listed exception with its reason."""
+    "admin" is now either the shared rule or a listed exception with its reason. An entry that
+    matches nothing any more goes: it would excuse a new comparison in the file the code left.
+    MUTATION: leave an entry under the file its comparison moved away from - red."""
     import ast
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    found = []
+    found, listed = [], set()
     for path in sorted((root / "vaf").rglob("*.py")):
         src = path.read_text(encoding="utf-8")
         rel = path.relative_to(root).as_posix()
@@ -169,7 +165,10 @@ def test_no_role_is_compared_to_admin_by_hand():
             if "role" not in (ast.get_source_segment(src, other) or "").lower():
                 continue
             key = (rel, ast.get_source_segment(src, node))
-            if key not in _ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE:
+            if key in _ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE:
+                listed.add(key)
+            else:
                 found.append(f"{rel}:{node.lineno}: {key[1]}")
     assert not found, ("a role compared to 'admin' by hand; ask config.is_admin_identity, or list "
                        "it with its reason:\n" + "\n".join(found))
+    assert set(_ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE) == listed, "entries that match nothing any more"

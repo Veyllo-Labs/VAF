@@ -265,7 +265,8 @@ def _fill(w, name, scope, phone="4917000001"):
 
 def _hashes(root):
     return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()}
+            for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()
+            and p.suffix != ".lock"}      # a lock file holds no data, and taking the lock may rewrite it
 
 
 # ── what a new account of the name could read ─────────────────────────────────

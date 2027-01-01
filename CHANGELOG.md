@@ -227,7 +227,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   opening it says so (`docs/EMBEDDING.md`).
 - For interfaces built on VAF: `PUT /api/users/{id}` takes `expected_tools` and `expected_workflows`,
   the lists a change was made from. When another list is stored by now it answers 409 and changes
-  nothing. Existing interfaces keep working.
+  nothing (wire contract `76f8f821e1fb`). Existing interfaces keep working.
 
 ### Fixed
 

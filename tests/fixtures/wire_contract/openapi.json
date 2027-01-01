@@ -2665,6 +2665,34 @@
       ],
       "title": "Email"
      },
+     "expected_tools": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Tools"
+     },
+     "expected_workflows": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Workflows"
+     },
      "is_active": {
       "anyOf": [
        {

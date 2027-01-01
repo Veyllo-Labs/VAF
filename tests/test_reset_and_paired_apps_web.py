@@ -337,7 +337,7 @@ def test_a_question_goes_with_the_editor_it_belongs_to():
         got = _sign_out(["press:signOutEverywhere", step, "go on"])
         assert got["events"] == [] and [call for call, _ in got["calls"]] == ["GET users/7"], step
     source = (ROOT / "web/components/SettingsModal.tsx").read_bytes().decode("utf-8")
-    assert "<SignOutEverywhere key={editingUser.id} user={users.find(u => u.id === editingUser.id) ?? editingUser} />" in source
+    assert "<SignOutEverywhere key={editingUser.id} user={editingUser.stored} />" in source
 
 
 def test_a_failed_sign_out_names_the_account():
@@ -406,5 +406,8 @@ def test_the_editor_opens_the_dialog_and_the_device_list_is_read_again():
     """MUTATION: the browser's own confirm back, or the list not read again - red."""
     source = (ROOT / "web/components/SettingsModal.tsx").read_bytes().decode("utf-8")
     assert "confirmResetPassword" not in source and "confirmResetTwoFa" not in source
-    assert len(re.findall(r"setResetting\(\{ user: editingUser, what: '(?:password|twofa)' \}\)", source)) == 2
+    assert len(re.findall(r"setResetting\(\{ user: editingUser\.stored, what: '(?:password|twofa)' \}\)", source)) == 2
+    # A name that is typed and not saved is nobody's yet: every question names the stored account.
+    assert source.count("setEditingUser({ ...user, stored: user })") == 1
+    assert source.count("setDeletingUser(editingUser.stored)") == 1 and "(editingUser)" not in source
     assert "onAppsGone={() => setAppsGone(n => n + 1)}" in source and "<SessionsSection key={appsGone} />" in source

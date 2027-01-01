@@ -261,7 +261,7 @@ def test_the_settings_page_leads_there():
     name an old connection blocks opens the way out. MUTATION: take one of the three away - red."""
     src = (ROOT / "web" / "components" / "SettingsModal.tsx").read_text(encoding="utf-8")
     assert "onClick={() => setDeletingUser(user)}" in src
-    assert "onClick={() => setDeletingUser(editingUser)}" in src
+    assert "onClick={() => setDeletingUser(editingUser.stored)}" in src
     assert re.search(r"<DeleteUserDialog key=\{deletingUser\.id\} user=\{deletingUser\}", src)
     assert "if (err?.code === 'keyring_silent') { setSilentKeyring(err); return; }" in src
     # Usable while the network is off: outside of both greyed blocks.

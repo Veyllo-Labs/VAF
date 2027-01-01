@@ -146,5 +146,5 @@ def test_the_buttons_at_the_bottom_wrap_on_a_phone():
     for window in (account, editor):
         footer = re.findall(r'<div className="([^"]*border-t [^"]*)"', window)[-1].split()
         assert "flex-wrap" in footer and "h-20" not in footer
-    delete = re.search(r'setDeletingUser\(editingUser\)[^\n]*className="([^"]*)"', editor)[1].split()
+    delete = re.search(r'setDeletingUser\(editingUser\.stored\)[^\n]*className="([^"]*)"', editor)[1].split()
     assert "mr-auto" in delete, "delete stands apart from cancel and save"

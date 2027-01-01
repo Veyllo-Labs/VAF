@@ -2269,7 +2269,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     // as the save that silently deactivated accounts. A stale temporary password from another
     // user was displayed in the same way.
     const openUserEditor = useCallback((user: any) => {
-        setEditingUser(user);
+        // `stored` is the account as it is saved: the fields above it are being typed.
+        setEditingUser({ ...user, stored: user });
         setEditAccessPreset('custom');
         setPwResetTemp(null);
         setTwoFaResetDone(false);
@@ -8552,7 +8553,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         {pwResetTemp ? (
                                             <span className="shrink-0 whitespace-nowrap ml-auto text-xs font-mono text-gray-800 bg-gray-100 px-2 py-1 rounded select-all" title={tModals('editUser.tempPasswordHint')}>{pwResetTemp}</span>
                                         ) : (
-                                            <button onClick={() => setResetting({ user: editingUser, what: 'password' })} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tCommon('reset')}</button>
+                                            <button onClick={() => setResetting({ user: editingUser.stored, what: 'password' })} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tCommon('reset')}</button>
                                         )}
                                     </div>
 
@@ -8566,7 +8567,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         {twoFaResetDone ? (
                                             <span className="text-xs text-green-600">{tModals('editUser.twoFaResetDone')}</span>
                                         ) : (
-                                            <button onClick={() => setResetting({ user: editingUser, what: 'twofa' })} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tModals('editUser.resetTwoFa')}</button>
+                                            <button onClick={() => setResetting({ user: editingUser.stored, what: 'twofa' })} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tModals('editUser.resetTwoFa')}</button>
                                         )}
                                     </div>
 
@@ -8577,7 +8578,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             </div>
                                             <span className="text-sm font-medium text-gray-700">{tModals('editUser.sessions')}</span>
                                         </div>
-                                        <SignOutEverywhere key={editingUser.id} user={users.find(u => u.id === editingUser.id) ?? editingUser} />
+                                        <SignOutEverywhere key={editingUser.id} user={editingUser.stored} />
                                     </div>
 
                                     <div className="flex items-center justify-between p-3 border border-gray-200 rounded-lg hover:border-gray-300 transition-colors">
@@ -8617,7 +8618,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         </div>
 
                         <div className="flex flex-wrap items-center justify-end gap-3 p-6 max-md:p-4 border-t border-gray-100 bg-gray-50/50 rounded-b-2xl shrink-0">
-                            <button onClick={() => setDeletingUser(editingUser)} disabled={editingUser.id === currentUser?.id} title={editingUser.id === currentUser?.id ? tAccountEnd('errOwn') : undefined} className="mr-auto px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
+                            <button onClick={() => setDeletingUser(editingUser.stored)} disabled={editingUser.id === currentUser?.id} title={editingUser.id === currentUser?.id ? tAccountEnd('errOwn') : undefined} className="mr-auto px-4 py-2 text-red-600 hover:bg-red-50 font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
                                 <Trash2 size={16} /> {tModals('editUser.deleteUser')}
                             </button>
                             <button onClick={() => setEditingUser(null)} className="px-4 py-2 text-gray-600 hover:bg-gray-200 font-medium rounded-lg transition-colors">

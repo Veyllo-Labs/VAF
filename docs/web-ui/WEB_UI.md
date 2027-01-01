@@ -1723,6 +1723,15 @@ Files and folders can be deleted from the tile hover actions; a confirmation dia
 
 This matters most when VAF runs as a server: the browser is then the only way to get files in and out of the workspace.
 
+### The account window (Settings, Users)
+
+A click on an account in the user table shows its role and state, when it was last active, and the tools and
+workflows it may use, read from the stored lists by the rules of the picker (`StoredAccess` in
+`web/components/SettingsModal.tsx`, `ticked` and `emptyListMeaning` in `web/lib/accessPresets.ts`): the
+names, workflows by their title, or one sentence for a list without a limit or with nothing in it. An
+administrator has one sentence and no lists. Nothing is changed here; that is what "Edit user" is for.
+Guarded by `tests/test_user_detail_web.py`.
+
 ### Central Data Explorer (all workspaces)
 
 The workspace window's index view lists ALL of the requesting user's workspaces (`GET /api/workspaces`, security model in `docs/security/USER_ISOLATION.md`). Its visual language, implemented in the index grid in `web/app/page.tsx` (its words are the `workspaceWindow` catalogue):

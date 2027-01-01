@@ -360,6 +360,50 @@ const DATE_TIME_TIME_FORMATS: { value: string; label: string }[] = [
 ];
 
 
+/** What an account may use, read from its two stored lists: the names, or the sentence for a list
+ *  that names nothing. Nothing can be changed here; that is what "Edit user" is for. */
+function StoredAccess({ role, storedTools, storedWorkflows, workflows }: {
+    role: string;
+    storedTools: string[];
+    storedWorkflows: string[];
+    /** The saved workflows, for their titles: an account's list holds ids. */
+    workflows: { id: string; name: string }[];
+}) {
+    const tModals = useTranslations('modals');
+    if (role.trim().toLowerCase() === 'admin') {
+        return <p className="text-sm text-gray-700">{tModals('userDetail.adminUnlimited')}</p>;
+    }
+    const toolsMeaning = emptyListMeaning(storedTools);
+    const workflowsMeaning = emptyListMeaning(storedWorkflows);
+    const chips = (names: string[]) => (
+        <ul className="flex flex-wrap gap-2">
+            {names.map((name, i) => (
+                <li key={i} className="px-2.5 py-1 text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded-lg break-all">{name}</li>
+            ))}
+        </ul>
+    );
+    return (
+        <div className="space-y-6">
+            <div>
+                <h4 className="text-sm font-bold text-gray-900 mb-3 flex items-center gap-2">
+                    <Cpu size={16} /> {tModals('userDetail.authorizedTools')}
+                </h4>
+                {toolsMeaning
+                    ? <p className="text-sm text-gray-500">{tModals(toolsMeaning === 'noLimit' ? 'addUser.noToolLimit' : 'addUser.noToolsChosen')}</p>
+                    : chips(ticked(storedTools))}
+            </div>
+            <div>
+                <h4 className="text-sm font-bold text-gray-900 mb-3 flex items-center gap-2">
+                    <Workflow size={16} /> {tModals('userDetail.activeWorkflows')}
+                </h4>
+                {workflowsMeaning
+                    ? <p className="text-sm text-gray-500">{tModals(workflowsMeaning === 'noLimit' ? 'addUser.noWorkflowLimit' : 'addUser.noWorkflowsChosen')}</p>
+                    : chips(ticked(storedWorkflows).map(id => workflows.find(w => w.id === id)?.name || id))}
+            </div>
+        </div>
+    );
+}
+
 /** Apple-simple access picker: preset chips (Standard / Full / Read-only / Custom); the granular tool +
  *  workflow grids appear only for 'Custom'. Used by both Add User and Edit User. Pure presentation —
  *  the preset->selection recompute lives in the parent. The parent holds both lists in their stored
@@ -1809,7 +1853,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     /** `status` is PRESENCE (a live WebSocket), `accountActive` is the is_active ACCOUNT flag.
      *  They are separate fields because they were once one, and the edit dialog then wrote
      *  presence back as the account state - saving an offline user deactivated them. */
-    const [users, setUsers] = useState<Array<{ id: number; username: string; email?: string; role: string; lastActive: string; status: string; accountActive: boolean; tools: string[]; workflows: string[]; access: string; confirmation_bypass?: boolean; must_change_password?: boolean }>>([]);
+    const [users, setUsers] = useState<Array<{ id: number; username: string; email?: string; role: string; lastActive: string; status: string; accountActive: boolean; tools: string[]; workflows: string[]; confirmation_bypass?: boolean; must_change_password?: boolean }>>([]);
     // Starts true: the user table is only drawn on the tab whose first render starts the load,
     // and a first frame reading "no users yet" before that would flash a false empty state.
     const [usersLoading, setUsersLoading] = useState(true);
@@ -8725,61 +8769,17 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                         {/* Content */}
                         <div className="flex-1 overflow-y-auto p-8 space-y-8">
                             
-                            {/* Stats Grid */}
-                            <div className="grid grid-cols-3 gap-4">
-                                <div className="p-4 bg-gray-50 rounded-xl border border-gray-100">
-                                    <div className="text-xs text-gray-500 uppercase tracking-wide font-semibold mb-1">{tModals('userDetail.lastActive')}</div>
-                                    <div className="text-lg font-mono font-medium text-gray-900">{selectedUser.lastActive}</div>
-                                </div>
-                                <div className="p-4 bg-gray-50 rounded-xl border border-gray-100">
-                                    <div className="text-xs text-gray-500 uppercase tracking-wide font-semibold mb-1">{tModals('userDetail.accessLevel')}</div>
-                                    <div className="text-lg font-medium text-gray-900 capitalize">{selectedUser.access}</div>
-                                </div>
-                                <div className="p-4 bg-gray-50 rounded-xl border border-gray-100">
-                                    <div className="text-xs text-gray-500 uppercase tracking-wide font-semibold mb-1">{tModals('userDetail.memoryUsage')}</div>
-                                    <div className="text-lg font-mono font-medium text-gray-900">24.5 MB</div>
-                                </div>
+                            <div className="p-4 bg-gray-50 rounded-xl border border-gray-100">
+                                <div className="text-xs text-gray-500 uppercase tracking-wide font-semibold mb-1">{tModals('userDetail.lastActive')}</div>
+                                <div className="text-lg font-mono font-medium text-gray-900">{selectedUser.lastActive}</div>
                             </div>
 
-                            {/* Permissions */}
-                            <div className="space-y-6">
-                                <div>
-                                    <h4 className="text-sm font-bold text-gray-900 mb-3 flex items-center gap-2">
-                                        <Cpu size={16} /> {tModals('userDetail.authorizedTools')}
-                                    </h4>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        {['Web Search', 'File System', 'Code Interpreter', 'Memory System', 'Data Analysis', 'Image Gen'].map(tool => {
-                                            const isEnabled = selectedUser.tools.includes('all') || selectedUser.tools.includes(tool.toLowerCase().replace(' ', '_'));
-                                            return (
-                                                <div key={tool} className={cn(
-                                                    "flex items-center justify-between p-3 rounded-lg border transition-all",
-                                                    isEnabled ? "bg-white border-green-200 shadow-sm" : "bg-gray-50 border-gray-100 opacity-60"
-                                                )}>
-                                                    <span className={cn("text-sm", isEnabled ? "text-gray-900 font-medium" : "text-gray-500")}>{tool}</span>
-                                                    {isEnabled && <CheckCircle size={16} className="text-green-500" />}
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <h4 className="text-sm font-bold text-gray-900 mb-3 flex items-center gap-2">
-                                        <Workflow size={16} /> {tModals('userDetail.activeWorkflows')}
-                                    </h4>
-                                    <div className="space-y-2">
-                                        {['Daily Summary', 'Code Review', 'Data Sync'].map(wf => {
-                                            const isEnabled = selectedUser.workflows.includes('all');
-                                            return (
-                                                <div key={wf} className="flex items-center justify-between p-3 bg-white border border-gray-200 rounded-lg">
-                                                    <span className="text-sm text-gray-700">{wf}</span>
-                                                    <Switch label="" checked={isEnabled} onChange={() => {}} />
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-                            </div>
+                            <StoredAccess
+                                role={selectedUser.role}
+                                storedTools={selectedUser.tools}
+                                storedWorkflows={selectedUser.workflows}
+                                workflows={workflows}
+                            />
                         </div>
 
                         {/* Footer */}

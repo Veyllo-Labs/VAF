@@ -3224,11 +3224,10 @@
     },
     "userDetail": {
       "lastActive": "마지막 활동",
-      "accessLevel": "접근 수준",
-      "memoryUsage": "메모리 사용량",
       "activeAccount": "계정 사용 중",
-      "authorizedTools": "허용한 도구",
-      "activeWorkflows": "사용 중인 워크플로",
+      "authorizedTools": "허용된 도구",
+      "activeWorkflows": "허용된 워크플로",
+      "adminUnlimited": "관리자는 모든 도구와 워크플로를 쓸 수 있어요.",
       "editUser": "사용자 편집"
     },
     "networkMap": {

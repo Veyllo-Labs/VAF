@@ -3224,11 +3224,10 @@
     },
     "userDetail": {
       "lastActive": "最近活跃",
-      "accessLevel": "访问级别",
-      "memoryUsage": "存储占用",
       "activeAccount": "账户正常",
-      "authorizedTools": "已授权工具",
-      "activeWorkflows": "启用中的工作流",
+      "authorizedTools": "允许的工具",
+      "activeWorkflows": "允许的工作流",
+      "adminUnlimited": "管理员可以使用所有工具和工作流。",
       "editUser": "编辑用户"
     },
     "networkMap": {

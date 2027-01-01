@@ -464,6 +464,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Deleting a sandbox environment can be tried again when Docker had removed its container and kept
   its volume. Before, the second try said that there is no such environment.
 - Every messenger and mail chat now has its own folder. Chats you already have keep theirs.
+- The account window in the settings shows the tools and workflows the person may really use, instead
+  of sample entries.
 - Thinking runs without a messenger now read the chat you see in the browser.
 - A running helper agent can still be stopped by its owner after its chat was deleted.
 - Learned word suggestions are saved again after a failed write, and passwords in more forms of a

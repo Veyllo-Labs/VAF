@@ -3224,11 +3224,10 @@
     },
     "userDetail": {
       "lastActive": "Last Active",
-      "accessLevel": "Access Level",
-      "memoryUsage": "Memory Usage",
       "activeAccount": "Active Account",
-      "authorizedTools": "Authorized Tools",
-      "activeWorkflows": "Active Workflows",
+      "authorizedTools": "Allowed tools",
+      "activeWorkflows": "Allowed workflows",
+      "adminUnlimited": "Administrators can use all tools and workflows.",
       "editUser": "Edit User"
     },
     "networkMap": {

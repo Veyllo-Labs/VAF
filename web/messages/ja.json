@@ -3224,11 +3224,10 @@
     },
     "userDetail": {
       "lastActive": "最終アクセス",
-      "accessLevel": "アクセスレベル",
-      "memoryUsage": "メモリ使用量",
       "activeAccount": "アカウント有効",
       "authorizedTools": "許可されたツール",
-      "activeWorkflows": "有効なワークフロー",
+      "activeWorkflows": "許可されたワークフロー",
+      "adminUnlimited": "管理者はすべてのツールとワークフローを使えます。",
       "editUser": "ユーザーを編集"
     },
     "networkMap": {

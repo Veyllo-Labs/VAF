@@ -3224,11 +3224,10 @@
     },
     "userDetail": {
       "lastActive": "Son etkinlik",
-      "accessLevel": "Erişim düzeyi",
-      "memoryUsage": "Bellek kullanımı",
       "activeAccount": "Aktif hesap",
-      "authorizedTools": "Yetkili araçlar",
-      "activeWorkflows": "Aktif iş akışları",
+      "authorizedTools": "İzin verilen araçlar",
+      "activeWorkflows": "İzin verilen iş akışları",
+      "adminUnlimited": "Yöneticiler tüm araçları ve iş akışlarını kullanabilir.",
       "editUser": "Kullanıcıyı düzenle"
     },
     "networkMap": {

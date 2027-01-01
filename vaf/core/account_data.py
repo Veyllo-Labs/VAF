@@ -157,7 +157,8 @@ def _scope_entries(work: _Work) -> None:
         def clear() -> None:
             for name in _names(folder):
                 if name.casefold() not in taken and any(
-                        name.casefold() == mine + end for mine in work.mine for end in _ENDINGS):
+                        name.casefold() == mine + end for mine in work.mine for end in _ENDINGS) \
+                        or name.casefold().startswith(tuple(f"{m}.json.damaged-" for m in work.mine)):
                     work.remove(store.pattern, folder / name)
         work.attempt(store.pattern, clear)
 

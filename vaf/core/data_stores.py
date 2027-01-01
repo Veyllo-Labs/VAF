@@ -220,6 +220,8 @@ STORES: Tuple[Store, ...] = (
     _s("vaf", "autosuggest.json", DERIVED, "vaf/cli/autosuggest.py",
        sealed=("autosuggest.json",), account="none"),
     _s("vaf", "autosuggest.json.lock", RUNTIME, "vaf/cli/autosuggest.py", account="none"),
+    _s("vaf", "autosuggest.json.damaged-*", DERIVED, "vaf/cli/autosuggest.py",
+       "a word list that cannot be read, kept beside the new one", account="none"),
     _s("vaf", "autosuggest", DERIVED, "vaf/cli/autosuggest.py", sealed=("autosuggest/*.json",),
        account="scope"),
     _s("vaf", "history", DATA, "vaf/cli/history.py", "the terminal's prompt history",

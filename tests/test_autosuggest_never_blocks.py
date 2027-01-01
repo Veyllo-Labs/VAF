@@ -10,12 +10,14 @@ receive loop, a newer ask replaces the one before it, and an answer names the te
 """
 import ast
 import asyncio
+import json
 import os
 import random
 import threading
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -246,3 +248,122 @@ def test_ask_interleavings(monkeypatch):
             await draw()
 
     asyncio.run(draws())
+
+
+# ── a write that does not work ────────────────────────────────────────────────
+
+@pytest.fixture
+def words(tmp_path, monkeypatch):
+    """A word list whose timers only run when a test says so, and the waits it asked for."""
+    from vaf.cli import autosuggest
+
+    class Timer:
+        def __init__(self, seconds, call):
+            self.seconds, self.call, self.cancelled = seconds, call, False
+
+        def start(self):
+            waits.append(self)
+
+        def cancel(self):
+            self.cancelled = True
+    waits = []
+    monkeypatch.setattr(autosuggest.threading, "Timer", Timer)
+    path = tmp_path / "autosuggest.json"
+
+    def fire():
+        timer = waits.pop()
+        assert not waits or all(t.cancelled for t in waits)
+        waits.clear()
+        timer.call()
+        return timer.seconds
+    return SimpleNamespace(path=path, waits=waits, fire=fire, make=lambda: autosuggest.SmartAutoSuggest(path))
+
+
+def _stored(path):
+    from vaf.core import data_files
+    return json.loads(data_files.read_bytes(path))
+
+
+@pytest.mark.parametrize("what", ["the write", "the read before it"])
+def test_a_failed_write_is_tried_again_without_typing(words, monkeypatch, what):
+    """After 3, 30 and 300 seconds and then every 300, until it works; then the waits begin anew.
+    MUTATIONS: no new timer after the failure; never forget the failed writes - red."""
+    from vaf.core import data_files
+    list_ = words.make()
+    name = "write_json_atomic" if what == "the write" else "read_bytes"
+    real = getattr(data_files, name)
+
+    def refuse(*_a, **_k):
+        raise OSError("no space left")
+    if what != "the write":
+        words.path.write_text('{"good": {"evening": 1}}', encoding="utf-8")
+    monkeypatch.setattr(data_files, name, refuse)
+    list_.learn("good morning")
+    assert [words.fire() for _ in range(6)] == [3.0, 3.0, 30.0, 300.0, 300.0, 300.0]
+    monkeypatch.setattr(data_files, name, real)
+    assert words.fire() == 300.0 and words.waits == []
+    assert _stored(words.path)["good"]["morning"] == 1
+    monkeypatch.setattr(data_files, name, refuse)
+    words.path.write_text("{}", encoding="utf-8")       # by another process
+    list_.learn("good night")
+    assert [words.fire() for _ in range(3)] == [3.0, 3.0, 30.0]
+
+
+def test_typing_goes_on_while_the_file_cannot_be_written(words, monkeypatch):
+    """MUTATION: write again on the thread that learns - red."""
+    from vaf.core import data_files
+    list_, writers = words.make(), []
+
+    def refuse(*_a, **_k):
+        writers.append(threading.current_thread())
+        raise OSError("no space left")
+    monkeypatch.setattr(data_files, "write_json_atomic", refuse)
+    for word in ("one two", "three four"):
+        list_.learn(word)
+        assert list_.suggest(word.split()[0] + " ") == word.split()[1]
+    assert writers == [] and len([t for t in words.waits if not t.cancelled]) == 1
+
+
+@pytest.mark.parametrize("raw", [b"{torn", b"[1]", b'{"good": 3}', b'{"good": {"a": "b"}}', b"\xff\xfe", "sealed"])
+def test_a_damaged_file_is_kept_under_another_name(words, monkeypatch, raw, caplog):
+    """Once, when there is something to write, and with one line in the log. MUTATION: write over it
+    - red."""
+    from vaf.core import data_files
+    if raw == "sealed":
+        monkeypatch.setattr(data_files, "key_opens_other_files", lambda _p: True)
+        raw = data_files.FILE_MAGIC + b"x" * 60
+    words.path.write_bytes(raw)
+    list_ = words.make()
+    list_.flush()
+    assert words.path.read_bytes() == raw and words.waits == []
+    list_.learn("good morning")
+    words.fire()
+    assert _stored(words.path)["good"] == {"morning": 1}
+    kept = [p for p in words.path.parent.iterdir() if ".damaged-" in p.name]
+    assert [p.read_bytes() for p in kept] == [raw]
+    assert len([r for r in caplog.records if "damaged" in r.message]) == 1
+    list_.learn("good night")
+    words.fire()
+    assert [p for p in words.path.parent.iterdir() if ".damaged-" in p.name] == kept
+
+
+@pytest.mark.parametrize("why", ["in use", "its key is not here"])
+def test_a_file_that_is_only_closed_now_stays(words, monkeypatch, why):
+    """MUTATION: take every file that cannot be read for damaged - red."""
+    from vaf.core import data_files, secure_store
+    raw = b'{"good": {"evening": 1}}'
+    if why == "in use":
+        def read(_path, **_k):
+            raise PermissionError("another program has it")
+        words.path.write_bytes(raw)
+        monkeypatch.setattr(data_files, "read_past_a_writer", read)
+        monkeypatch.setattr(secure_store, "read_past_a_writer", read)
+    else:
+        raw = data_files.FILE_MAGIC + b"x" * 60
+        words.path.write_bytes(raw)
+        monkeypatch.setattr(data_files, "key_opens_other_files", lambda _p: False)
+    list_ = words.make()
+    list_.learn("good morning")
+    assert words.fire() == 3.0 and words.fire() == 3.0
+    assert words.path.read_bytes() == raw
+    assert [p.name for p in words.path.parent.iterdir() if "damaged" in p.name] == []

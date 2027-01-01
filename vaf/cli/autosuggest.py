@@ -15,6 +15,8 @@ plaintext) and answered every connection's suggestion request from it, so a word
 typed - a name, an address, a password - could be offered to another.
 """
 import contextlib
+import json
+import logging
 import os
 import threading
 import time
@@ -25,6 +27,8 @@ from collections import Counter
 from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
 from prompt_toolkit.document import Document
 from prompt_toolkit.buffer import Buffer
+
+logger = logging.getLogger(__name__)
 
 
 class SmartAutoSuggest(AutoSuggest):
@@ -106,6 +110,7 @@ class SmartAutoSuggest(AutoSuggest):
         # forget would otherwise end after the forget's own and put the value back into the file.
         self._write_lock = threading.Lock()
         self._save_timer = None
+        self._failed_writes = 0
         # What was learned here and is not in the file yet; `learned_phrases` holds it too.
         self._unsaved: Dict[str, Counter] = {}
         # Parts of forgotten values, until a write without them has reached the file.
@@ -137,15 +142,47 @@ class SmartAutoSuggest(AutoSuggest):
 
     def _stored_phrases(self) -> Optional[Dict[str, Counter]]:
         """What the file holds (a plaintext file from before encryption still opens); None when
-        it is there but not readable now: in use by another program, or its key is not here."""
+        it is there but gives no word list now: in use by another program, its key is not here,
+        or damaged (`_is_damaged`)."""
         try:
             from vaf.core import data_files
-            data = data_files.read_json(self.history_file, default={}) or {}
-            return {k: Counter(v) for k, v in data.items()}
-        except (OSError, ValueError):
-            return None
+            return self._parsed(data_files.read_bytes(self.history_file))
         except Exception:
-            return {}
+            return None
+
+    @staticmethod
+    def _parsed(raw: bytes) -> Dict[str, Counter]:
+        """The word list in the bytes of a file. Raises for anything else."""
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+        if not isinstance(data, dict) or not all(
+                isinstance(words, dict) and all(isinstance(n, int) for n in words.values())
+                for words in data.values()):
+            raise ValueError("no word list")
+        return {k: Counter(v) for k, v in data.items()}
+
+    def _is_damaged(self) -> bool:
+        """Whether the file was read and is no word list, so that waiting for it is in vain. Not a
+        file that cannot be read now, and not one whose key is not here: a key that opens nothing
+        else either is only locked (`data_files.key_opens_other_files`)."""
+        from vaf.core import data_files
+        from vaf.core.secure_store import read_past_a_writer
+        try:
+            raw = read_past_a_writer(self.history_file)
+        except OSError:
+            return False
+        try:
+            raw, sealed = data_files.decrypt_bytes(raw), data_files.is_encrypted(raw)
+        except Exception:
+            try:
+                return data_files.is_encrypted(raw) and data_files.key_opens_other_files(
+                    self.history_file)
+            except Exception:
+                return False
+        try:
+            self._parsed(raw)
+        except Exception:
+            return True
+        return False
 
     # The learned corpus grows without bound (measured on a real install:
     # 2.5 MB / 48k prefixes), and writing it costs ~140 ms. `learn()` used to
@@ -155,16 +192,33 @@ class SmartAutoSuggest(AutoSuggest):
     # in-memory corpus is updated immediately either way, so a suggestion is
     # never stale, only the file lags by a couple of seconds.
     SAVE_DEBOUNCE_SECONDS = 3.0
+    # A write that did not work is tried again by itself: a full disk or a program that holds the
+    # file would otherwise keep the words out of it until somebody types again. The last wait
+    # repeats.
+    WRITE_AGAIN_SECONDS = (3.0, 30.0, 300.0)
 
     def _save_learned(self):
         """Persist the learned corpus - debounced, never on the caller's thread."""
+        self._write_in(self.SAVE_DEBOUNCE_SECONDS)
+
+    def _write_in(self, seconds: float):
         with self._save_lock:
             if self._save_timer is not None:
                 self._save_timer.cancel()
-            timer = threading.Timer(self.SAVE_DEBOUNCE_SECONDS, self._write_learned)
+            timer = threading.Timer(seconds, self._write_learned)
             timer.daemon = True
             self._save_timer = timer
             timer.start()
+
+    def _write_again(self):
+        """After a write that did not work. A write that waits already (something was learned
+        meanwhile) comes sooner and is the next try."""
+        with self._save_lock:
+            waits = self.WRITE_AGAIN_SECONDS
+            seconds = waits[min(self._failed_writes, len(waits) - 1)]
+            self._failed_writes += 1
+            if self._save_timer is None and (self._changed or self._forget_in_file):
+                self._write_in(seconds)
 
     def flush(self):
         """Write pending learning out NOW (call on a clean shutdown)."""
@@ -215,12 +269,19 @@ class SmartAutoSuggest(AutoSuggest):
                     lock.release()
 
     def _write_learned(self):
+        """Bring the file up to what is known here. What does not work now is tried again later
+        (`_write_again`), on the timer's thread: nobody who types waits for it. A damaged file is
+        kept under another name before a new one is written. NAMED BOUNDARY: nobody can tell what
+        is in that copy, so a credential forgotten later stays in it, sealed like the file."""
+        with self._save_lock:
+            self._save_timer = None
         with self._only_writer():
-            if not self._join_file():
+            if not self._join_file() and not self._without_the_damaged():
+                self._write_again()
                 return
             with self._save_lock:
-                self._save_timer = None
                 if not self._changed:
+                    self._failed_writes = 0
                     self._forget_in_file = set()
                     return
                 data = {k: dict(v) for k, v in self.learned_phrases.items()}
@@ -236,10 +297,29 @@ class SmartAutoSuggest(AutoSuggest):
                     for prefix, words in saving.items():
                         self._unsaved.setdefault(prefix, Counter()).update(words)
                     self._changed = True
+                self._write_again()
                 return
             with self._save_lock:
+                self._failed_writes = 0
                 self._forget_in_file -= forgotten
                 self._seen = self._file_state()
+
+    def _without_the_damaged(self) -> bool:
+        """Put a damaged file aside, when there is something to write. False when the file must
+        stay as it is, or when it cannot be moved."""
+        with self._save_lock:
+            if not self._changed:
+                return False
+        if not self._is_damaged():
+            return False
+        from vaf.core.secure_store import set_aside
+        try:
+            kept = set_aside(self.history_file, "damaged")
+        except OSError:
+            return False
+        logger.warning("The learned words in %s are damaged. The file is kept as %s, and a new one "
+                       "is written.", self.history_file.name, kept.name)
+        return self._join_file()
 
     # How long a file that could not be read is left alone, unless it changes.
     READ_AGAIN_SECONDS = 30.0

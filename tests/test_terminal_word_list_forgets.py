@@ -262,14 +262,14 @@ def test_a_look_at_the_file_is_all_a_key_costs(home, monkeypatch):
     suggester.add_to_history("alpha beta")
     suggester.flush()
     data_files.write_json_atomic(home / "autosuggest.json", {"alpha": {"gamma": 9}})
-    real, held, readers = data_files.read_json, threading.Event(), []
+    real, held, readers = data_files.read_bytes, threading.Event(), []
 
     def slow(*args, **kwargs):
         readers.append(threading.current_thread())
         held.wait(20)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(data_files, "read_json", slow)
+    monkeypatch.setattr(data_files, "read_bytes", slow)
     assert [suggester.suggest("alpha ") for _ in range(5)] == [None] * 5
     assert _until(lambda: readers)
     held.set()
@@ -284,13 +284,13 @@ def test_a_file_that_stays_unreadable_costs_neither_suggestions_nor_reads(home, 
     suggester = _app()
     suggester.add_to_history("alpha beta")
     suggester.flush()
-    path, real, reads = home / "autosuggest.json", data_files.read_json, []
+    path, real, reads = home / "autosuggest.json", data_files.read_bytes, []
 
     def refused(*args, **kwargs):
         reads.append(True)
         raise PermissionError(13, "refused")
 
-    monkeypatch.setattr(data_files, "read_json", refused)
+    monkeypatch.setattr(data_files, "read_bytes", refused)
     data_files.write_json_atomic(path, {"alpha": {"gamma": 9}})
     assert _until(lambda: suggester.suggest("alpha ") == "beta")
     assert [suggester.suggest("alpha ") for _ in range(50)] == ["beta"] * 50 and len(reads) == 1
@@ -301,7 +301,7 @@ def test_a_file_that_stays_unreadable_costs_neither_suggestions_nor_reads(home, 
     suggester.smart._read_again_at = 0.0
     suggester.suggest("alpha ")
     assert _until(lambda: len(reads) == before + 1 and not suggester.smart._catching_up)
-    monkeypatch.setattr(data_files, "read_json", real)
+    monkeypatch.setattr(data_files, "read_bytes", real)
     data_files.write_json_atomic(path, {"alpha": {"beta": 1, "delta": 5}})
     assert _until(lambda: suggester.suggest("alpha ") == "delta")
 

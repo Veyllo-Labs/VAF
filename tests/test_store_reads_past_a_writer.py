@@ -890,7 +890,7 @@ def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
     refused = windows_file_semantics.refuse_reads(monkeypatch, path)
     session = SmartAutoSuggest(path)
     refused.clear()
-    real, free = data_files.read_json, []
+    real, free = data_files.read_bytes, []
 
     def read(*args, **kwargs):
         def ask():
@@ -902,7 +902,7 @@ def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
         asking.join(10)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(data_files, "read_json", read)
+    monkeypatch.setattr(data_files, "read_bytes", read)
     session.flush()
     assert free == [True] and session._seen
 

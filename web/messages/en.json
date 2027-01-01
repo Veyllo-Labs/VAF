@@ -3812,6 +3812,7 @@
     "status": {
       "on": "{channel} connected",
       "off": "{channel} stopped",
+      "none": "{channel} not connected",
       "mail": "{count, plural, one {# mail account} other {# mail accounts}}"
     },
     "kind": {

@@ -13,6 +13,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Breaking changes
 
+- **`status` in `GET /api/inbox` describes the asking account's own WhatsApp and Telegram.** Affected:
+  an interface of your own that reads `running` or `configured` there as the state of the whole
+  installation. An ordinary account gets `false` for a channel it does not use itself; an
+  administrator still sees the shared Telegram bot. The fields and `protocolVersion` stay.
 - **`vaf.open_for_write` saves below `Documents/VAF_Projects` only in ordinary folders.** Affected:
   an application built on VAF that calls it without `expect_folder` or `dir_fd` for a file in a
   project or chat folder that is a link, or behind a link that leads out of a chat's folder. It
@@ -243,6 +247,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Microsoft is not sent by itself. Save the event again to send it.
 - A WhatsApp or mail contact's chat with the agent continues when the name of this machine's owner
   changes. Before, the contact's next message opened a new chat.
+- The inbox shows whether your own WhatsApp and Telegram are connected, and says "not connected"
+  instead of "stopped" for a channel you do not use. Reload open tabs after the update.
 - Two settings saved at the same moment are both kept, also for mail accounts, sender rules, cloud
   storage, GitHub and stored keys. Restart a running VAF.
 - After signing out yourself, the sign-in page no longer says that your session ended.

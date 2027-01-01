@@ -3812,6 +3812,7 @@
     "status": {
       "on": "{channel}は接続済み",
       "off": "{channel}は停止中",
+      "none": "{channel}は未接続",
       "mail": "メールアカウント{count}件"
     },
     "kind": {

@@ -12,7 +12,11 @@ goes red; give Discord no jump and the jump test goes red.
 """
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -226,3 +230,26 @@ def test_the_seven_catalogues_carry_the_nav_entry_and_the_block_with_the_same_ar
                 flat.add(prefix + k)
     flatten(ref["inbox"])
     assert used <= flat, used - flat
+
+
+def test_a_channel_the_account_does_not_have_is_not_called_stopped():
+    """The status of another account never reaches the page, so "stopped" is only said of what the
+    signed-in account has; an answer without the channel reads the same. MUTATION: say "stopped"
+    whenever nothing runs - red."""
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    body = re.search(r"const statusLine = .*?\n    \};\n", _read(WINDOW), re.S).group(0)
+    lines = body[body.index("const s = status[ch];"):body.rindex("};")]
+    cases = [("whatsapp", None), ("whatsapp", {"linked": False, "running": False}),
+             ("whatsapp", {"linked": True, "running": False}), ("whatsapp", {"linked": True, "running": True}),
+             ("telegram", {"configured": False, "running": False}),
+             ("telegram", {"configured": True, "running": False}),
+             ("telegram", {"configured": True, "running": True})]
+    script = (f"const line = (ch, status) => {{ const t = k => k; {lines} }};"
+              f"console.log(JSON.stringify({json.dumps(cases)}.map(([ch, s]) => line(ch, {{[ch]: s}}))))")
+    out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert [o["text"].split(".")[1] for o in out] == ["none", "none", "off", "on", "none", "off", "on"]
+    assert [o["on"] for o in out] == [False, False, False, True, False, False, True]
+    for path in sorted((WEB / "messages").glob("*.json")):
+        texts = json.loads(_read(path))["inbox"]["status"]
+        assert "{channel}" in texts["none"] and texts["none"] != texts["off"], path.name

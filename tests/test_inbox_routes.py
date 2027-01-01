@@ -55,7 +55,7 @@ def world(monkeypatch, tmp_path):
     import vaf.core.whatsapp_auth as wa_auth
     monkeypatch.setattr(wa_auth, "whatsapp_auth_exists", lambda username: username == "alice")
     import vaf.api.whatsapp_bridge as wa
-    monkeypatch.setattr(wa, "is_bridge_running", lambda: True)
+    monkeypatch.setattr(wa, "has_process_for_user", lambda username, scope=None: scope == SCOPE)
     monkeypatch.setattr(wa, "get_whatsapp_chats", lambda *a, **k: pytest.fail("a GET asked the bridge"))
     import vaf.api.telegram_bridge as tg
     monkeypatch.setattr(tg, "is_bridge_running", lambda: False)
@@ -78,7 +78,7 @@ def test_the_list_carries_rows_counts_and_status_without_asking_a_bridge(world):
     assert [r["key"] for r in out["rows"]] == ["telegram:7", "whatsapp:+491700000042"]
     assert out["counts"]["waits"] == 2 and out["counts"]["unread"] == 2
     assert out["status"]["whatsapp"] == {"linked": True, "running": True}
-    assert out["status"]["telegram"] == {"configured": True, "running": False}
+    assert out["status"]["telegram"] == {"configured": False, "running": False}, "not on the bot"
     assert out["status"]["discord"] == {"configured": False, "running": False}, "not the local admin"
     assert out["status"]["mail"] == {"accounts": 0, "last_sync_at": None}
     only = _list(channel="whatsapp", view="waits")
@@ -87,6 +87,48 @@ def test_the_list_carries_rows_counts_and_status_without_asking_a_bridge(world):
     with pytest.raises(HTTPException) as e:
         _list(channel="fax")
     assert e.value.status_code == 400
+
+
+def _telegram(monkeypatch, *, whitelist=(), relay=(), switch=True, bot_on=True, running=True):
+    monkeypatch.setitem(CONFIG, "telegram_config", {
+        "enabled": bot_on, "bot_token": "t", "verified": True,
+        "whitelist": [{"user_scope_id": s, "telegram_user_id": "7"} for s in whitelist],
+        "relay_whitelist": [{"user_scope_id": s, "telegram_user_id": "8"} for s in relay]})
+    monkeypatch.setitem(CONFIG, "connection_enabled_by_scope", {SCOPE: {"telegram": switch}})
+    monkeypatch.setattr("vaf.api.telegram_bridge.is_bridge_running", lambda: running)
+
+
+def test_an_account_hears_about_its_own_whatsapp_and_not_about_anybody_elses(world, monkeypatch):
+    """Somebody's bridge runs all the while. MUTATION: ask is_bridge_running instead of the
+    account's own process - red."""
+    monkeypatch.setattr("vaf.api.whatsapp_bridge.is_bridge_running", lambda: True)
+    assert _list()["status"]["whatsapp"] == {"linked": True, "running": True}
+    assert _list(_request(OTHER, "bob"))["status"]["whatsapp"] == {"linked": False, "running": False}
+
+
+@pytest.mark.parametrize("setup, expected", [
+    ({}, (False, False)),
+    ({"whitelist": [OTHER]}, (False, False)),
+    ({"whitelist": [None]}, (False, False)),
+    ({"whitelist": [SCOPE]}, (True, True)),
+    ({"relay": [SCOPE]}, (True, True)),
+    ({"whitelist": [SCOPE], "switch": False}, (True, False)),
+    ({"whitelist": [SCOPE], "running": False}, (True, False)),
+])
+def test_an_account_hears_about_the_shared_telegram_bot_once_it_is_on_it(world, monkeypatch, setup, expected):
+    """MUTATION: drop the own entry or the own switch from the answer - its rows are red."""
+    _telegram(monkeypatch, **setup)
+    status = _list()["status"]["telegram"]
+    assert (status["configured"], status["running"]) == expected
+
+
+def test_an_administrator_still_sees_the_state_of_the_bot(world, monkeypatch):
+    """MUTATION: treat everybody as an ordinary account - red."""
+    _telegram(monkeypatch)
+    admin = SimpleNamespace(state=SimpleNamespace(
+        user={"username": "carol", "user_scope_id": OTHER, "role": "admin"}))
+    assert _list(admin)["status"]["telegram"] == {"configured": True, "running": True}
+    assert _list(SimpleNamespace(state=SimpleNamespace(user=None)))["status"]["telegram"]["running"]
 
 
 def test_the_summary_counts_waits_and_unread_for_the_badge(world):

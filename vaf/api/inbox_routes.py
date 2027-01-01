@@ -9,8 +9,9 @@ Rules:
   dashboards use.
 - Every store read runs under asyncio.to_thread; nothing here blocks the event loop.
 - A GET never waits on a bridge. The per-channel status is what this process knows about
-  itself (the linked WhatsApp account, a running bridge, the mail accounts and their last
-  sync), never a round trip to a Node process.
+  the asking account's own lanes (its WhatsApp and the process that runs for it, its Telegram
+  on the shared bot, its mail accounts and their last sync), never a round trip to a Node
+  process and never whether a messenger runs for somebody else.
 - Sending stays with the channel routes: the inbox opens the channel window (with the draft
   flag) instead of sending.
 """
@@ -19,7 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from vaf.auth.caller import request_account
+from vaf.auth.caller import caller_is_admin, request_account
 from vaf.core.channel_secrets import has_channel_secret
 
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
@@ -47,21 +48,31 @@ def _channels(channel: Optional[str]) -> Optional[List[str]]:
     return wanted
 
 
-def _status(username: str, user_scope_id: Optional[str]) -> Dict[str, Any]:
-    """What the process knows about each channel without asking a bridge."""
+def _status(username: str, user_scope_id: Optional[str], is_admin: bool = False) -> Dict[str, Any]:
+    """What the process knows about each channel of this account without asking a bridge."""
     from vaf.core.config import Config
     out: Dict[str, Any] = {}
     try:
-        from vaf.api.whatsapp_bridge import is_bridge_running as wa_running
+        from vaf.api.whatsapp_bridge import has_process_for_user
         from vaf.core.whatsapp_auth import login_name, whatsapp_auth_exists
-        out["whatsapp"] = {"linked": bool(whatsapp_auth_exists(login_name(username, user_scope_id))), "running": bool(wa_running())}
+        out["whatsapp"] = {"linked": bool(whatsapp_auth_exists(login_name(username, user_scope_id))),
+                           "running": bool(has_process_for_user(username, user_scope_id))}
     except Exception:
         out["whatsapp"] = {"linked": False, "running": False}
     try:
         from vaf.api.telegram_bridge import is_bridge_running as tg_running
         tc = Config.get("telegram_config") or {}
         tc = tc if isinstance(tc, dict) else {}
-        out["telegram"] = {"configured": bool(tc.get("verified") and has_channel_secret("telegram")), "running": bool(tg_running())}
+        configured, lane_on = bool(tc.get("verified") and has_channel_secret("telegram")), True
+        if not is_admin:
+            # The bot is shared. An ordinary account hears about it once it is on it itself (its
+            # own Telegram, or a relay contact of its own) and its switch is on.
+            from vaf.core.messaging_connections import _channel_entries, channel_enabled_for_scope
+            configured = configured and any(
+                str(e.get("user_scope_id") or "").strip() == user_scope_id
+                for e in _channel_entries("telegram", "whitelist", "relay_whitelist"))
+            lane_on = configured and channel_enabled_for_scope("telegram", user_scope_id, admin=False)
+        out["telegram"] = {"configured": configured, "running": bool(lane_on and tg_running())}
     except Exception:
         out["telegram"] = {"configured": False, "running": False}
     out["discord"] = {"configured": False, "running": False}
@@ -103,7 +114,8 @@ async def list_inbox(request: Request, channel: Optional[str] = None, view: str 
         list_conversations, user["username"], user["user_scope_id"], channels=channels, view=view,
         include_groups=groups, include_done=done, include_bulk=bulk, query=q,
         limit=min(max(int(limit or 1), 1), _LIMIT_MAX))
-    result["status"] = await asyncio.to_thread(_status, user["username"], user["user_scope_id"])
+    result["status"] = await asyncio.to_thread(_status, user["username"], user["user_scope_id"],
+                                               caller_is_admin(request))
     return result
 
 

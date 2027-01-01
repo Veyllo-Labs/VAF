@@ -336,8 +336,10 @@ export default function InboxWindow({ isOpen, onClose, version, onOpenInChannel,
             return { on: n > 0, text: t('status.mail', { count: n }) };
         }
         const s = status[ch];
-        const on = ch === 'whatsapp' ? !!(s && 'linked' in s && s.linked && s.running) : !!(s && s.running);
-        return { on, text: on ? t('status.on', { channel: t(`channel.${ch}`) }) : t('status.off', { channel: t(`channel.${ch}`) }) };
+        // Set up for the signed-in account: "stopped" is only said of a channel that account has.
+        const setUp = !!s && ('linked' in s ? s.linked : s.configured);
+        const on = !!s?.running && (setUp || ch !== 'whatsapp');
+        return { on, text: t(on ? 'status.on' : setUp ? 'status.off' : 'status.none', { channel: t(`channel.${ch}`) }) };
     };
 
     if (!isOpen) return null;

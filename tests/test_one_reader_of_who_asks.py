@@ -111,7 +111,7 @@ def _asked(monkeypatch):
                         lambda **who: seen.append((who["username"], who["user_scope_id"])) or [])
     monkeypatch.setattr("vaf.core.inbox.list_conversations",
                         lambda name, scope, **_k: seen.append((name, scope)) or {"rows": [], "counts": {}})
-    monkeypatch.setattr(inbox_routes, "_status", lambda name, scope: seen.append((name, scope)) or {})
+    monkeypatch.setattr(inbox_routes, "_status", lambda name, scope, _admin: seen.append((name, scope)) or {})
     monkeypatch.setattr("vaf.core.user_notifications.get_notifications",
                         lambda scope, limit=50: seen.append(scope) or [])
     return seen

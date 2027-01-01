@@ -463,3 +463,32 @@ def test_a_resolution_marks_the_installation_it_wrote_its_key_into(tmp_path, mon
                 mint=mint_while_the_directory_switches, validate=lambda v: True)
     assert (first / "data_keys.established").exists() and (first / "data_keys.enc").exists()
     assert not (second / "data_keys.established").exists()
+
+
+def test_a_store_with_keys_from_before_the_marker_gets_one(cfg):
+    """Every key was there before the marker was: reading one writes it, so a store that goes
+    missing later is refused instead of made anew. MUTATION: mark only where a key is made - red."""
+    dk.set_data_secret("some_secret", "x" * 40)
+    dk._established_marker().unlink(missing_ok=True)
+    assert dk.get_data_secret("some_secret") == "x" * 40
+    dk._ring().enc_path.unlink()
+    with pytest.raises(RuntimeError, match="key store is gone"):
+        dk.get_data_secret("some_secret")
+
+
+@pytest.mark.parametrize("ask", [lambda: dk.get_data_secret("new_secret"),
+                                 lambda: dk.set_data_secret("new_secret", "y" * 40)], ids=["get", "set"])
+def test_a_store_that_goes_between_the_look_and_the_write_is_not_made_anew(cfg, monkeypatch, ask):
+    """A restore moves the file while a key is asked for. MUTATION: drop the second question in
+    `_put` - red: a store with one new key stands where the real one belongs."""
+    dk.set_data_secret("some_secret", "x" * 40)
+    dk.get_data_secret("some_secret")
+    ring, real = dk._ring(), dk._ring().update
+
+    def _gone_by_then(mutate, **k):
+        ring.enc_path.unlink()
+        return real(mutate, **k)
+    monkeypatch.setattr(ring, "update", _gone_by_then)
+    with pytest.raises(RuntimeError, match="key store is gone"):
+        ask()
+    assert not ring.enc_path.exists()

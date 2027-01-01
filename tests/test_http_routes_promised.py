@@ -134,6 +134,16 @@ def test_the_sign_in_routes_answer_what_is_promised(world, monkeypatch):
                backup_codes=True).json()
     assert len(made["backup_codes"]) == 10
 
+    from vaf.auth import crypto, second_factor
+
+    def _away(**_k):
+        raise crypto.KeyStoreUnavailable("its file is away")
+    monkeypatch.setattr(second_factor, "need_keys", _away)
+    ask(new, "POST /api/auth/login", 503, username="alice", password="a whole new password")
+    ask(new, "POST /api/auth/setup-2fa", 503, headers=bearer)
+    ask(new, "POST /api/auth/verify-2fa", 503, code="123456", temp_token=second["temp_token"])
+    ask(new, choose, 503, temp_token=due["temp_token"], new_password="a whole new password")
+
     promised = {(route, name) for route, row in HTTP_ROUTES.items() if "/api/auth/" in route
                 for name in (*row["answers"], *row["codes"])}
     assert promised == world.met, sorted(promised ^ world.met)

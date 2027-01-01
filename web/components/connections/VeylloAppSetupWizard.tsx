@@ -87,7 +87,7 @@ const RUNNING: ReadonlySet<string> = new Set(['issued', 'claimed', 'awaiting_con
 
 /** A refusal of the window or of a QR, by its `code`: a sentence of this window's own, or the
  *  Account tab's wording for the same 2FA answer. */
-const REFUSAL_KEYS: Record<string, { ns: 'own' | 'account'; key: string }> = {
+const REFUSAL_KEYS: Record<string, { ns: 'own' | 'account' | 'common'; key: string }> = {
     window_closed: { ns: 'own', key: 'refusals.window_closed' },
     relay_off: { ns: 'own', key: 'refusals.relay_off' },
     no_direct_path: { ns: 'own', key: 'refusals.no_direct_path' },
@@ -96,6 +96,7 @@ const REFUSAL_KEYS: Record<string, { ns: 'own' | 'account'; key: string }> = {
     twofa_unreadable: { ns: 'account', key: 'errTwofaUnreadable' },
     code_spent: { ns: 'account', key: 'errCodeSpent' },
     wrong_code: { ns: 'account', key: 'errWrongCode' },
+    keys_unavailable: { ns: 'common', key: 'keysUnavailable' },
 };
 
 /** The relay problems a waiting pairing can carry (`relay_error`, vaf/core/app_link/relay.py). */
@@ -264,7 +265,7 @@ export default function VeylloAppSetupWizard({ isOpen, onClose, onComplete, isAd
     const refusalText = useCallback((data: { code?: string; detail?: string }, res?: Response): string => {
         const known = REFUSAL_KEYS[String(data.code || '')];
         if (known?.key === 'refusals.no_direct_path' && isAdmin) return t('refusalNoDirectAdmin');
-        if (known) return known.ns === 'account' ? tAccount(known.key) : t(known.key);
+        if (known) return { own: t, account: tAccount, common: tCommon }[known.ns](known.key);
         if (res?.status === 429) return tCommon('tooManyAttempts', { when: retryWhen(retryAfterSeconds(res), locale) });
         if (res?.status === 404) return t('errNoAccount');
         return String(data.detail || t('failedGeneric'));
@@ -892,7 +893,7 @@ function RelayAdminSection({ onChanged }: { onChanged: () => void }) {
                 else {
                     const data = await res.json().catch(() => ({}));
                     const known = REFUSAL_KEYS[String(data.code || '')];
-                    setCodeNote(known ? (known.ns === 'account' ? tAccount(known.key) : t(known.key))
+                    setCodeNote(known ? { own: t, account: tAccount, common: tCommon }[known.ns](known.key)
                         : res.status === 429 ? tCommon('tooManyAttempts', { when: retryWhen(retryAfterSeconds(res), locale) })
                             : String(data.detail || t('failedGeneric')));
                 }

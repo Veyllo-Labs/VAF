@@ -13,7 +13,7 @@ phishing page worked again for up to 90 seconds (measured: the same code accepte
 WHAT IT DOES. `check_second_factor(user, code)` answers None (accepted) or the reason:
 - `throttled`: the account's second-factor window is closed (vaf/auth/rate_limit.py);
 - `not_set_up`: the account has no second factor;
-- `unreadable`: the stored secret cannot be decrypted on this machine (the caller repairs);
+- `unreadable`: the key was read and does not open the stored secret (the caller repairs);
 - `wrong_code`: not a code of the steps -1, 0, +1. It counts in the window and is the
   security event `twofa_failed`.
 - `spent`: the code of a step that is not later than the last step accepted for this account,
@@ -32,6 +32,17 @@ commit it calls `backup_code_accepted`.
 
 The wrong code that closes the window is said to the account and the local admin at once
 (vaf/auth/sign_in_alerts.py): the password was right, so someone else may have it.
+
+A KEY THAT CANNOT BE READ is no reason but `crypto.KeyStoreUnavailable`: the store may be back in a
+moment, so nothing is counted, spent or cleared, and the door answers 503 (vaf/auth/keys_answer.py).
+A caller asks `need_keys` first, before it locks a row or spends anything.
+
+NAMED BOUNDARY: an EMPTY key store is told from a store that is away. vaf/core/data_keyring.py
+refuses to make new keys where this installation had some (its marker beside config.json), and
+`stored_secret` clears nothing while the store holds another seal key than this process uses. Only
+when the store AND the marker are gone and VAF has been started anew on that is there nothing left
+to compare with: it is a new installation over an old database, its accounts are adopted under the
+new keys, and their second factors, which no key opens any more, are set up again.
 
 NAMED BOUNDARY: the last accepted step lives in this process; after a restart a code seen
 before it can be used once more within its 90 seconds.
@@ -67,14 +78,49 @@ def _matching_step(secret: str, code: str) -> Optional[int]:
     return matched
 
 
+def need_keys(*, backup_codes: bool = False) -> None:
+    """Raise `KeyStoreUnavailable` unless the keys a door is about to use can be read: the signing
+    secret (the app's secret is encrypted under it), the seal's, and with `backup_codes` the codes'.
+    Before the row's lock, and before a code is spent."""
+    from vaf.auth import account_seal, crypto, sign_in_state
+    crypto.get_jwt_secret()
+    try:
+        account_seal.load_key()
+    except Exception as e:
+        raise crypto.KeyStoreUnavailable(f"the key of the account seal ({type(e).__name__}: {e})") from e
+    if not sign_in_state.load_key() and backup_codes:
+        raise crypto.KeyStoreUnavailable("the key of the backup codes")
+
+
+def stored_secret(user) -> Optional[str]:
+    """The secret the account's app was set up with, or None when it is lost: the key of this
+    installation was read and does not open it. Raises `KeyStoreUnavailable` when the key cannot be
+    read, or when the key store is not the one this process started with."""
+    from cryptography.exceptions import InvalidTag
+    from vaf.auth import account_seal
+    from vaf.auth.crypto import KeyStoreUnavailable, decrypt_totp_secret
+    try:
+        return decrypt_totp_secret(user.totp_secret, user.totp_nonce)
+    except (InvalidTag, ValueError, TypeError):
+        pass
+    try:
+        same = account_seal.same_key_store()
+    except Exception as e:
+        raise KeyStoreUnavailable(f"the key of the account seal ({type(e).__name__}: {e})") from e
+    if not same:
+        raise KeyStoreUnavailable("the key store is not the one this VAF started with; if it was "
+                                  "restored or replaced on purpose, restart VAF")
+    return None
+
+
 def check_second_factor(user, code: str, *, ip: str = "", where: str = "",
                         backup: bool = False) -> Optional[str]:
     """None when `code` is a fresh, valid code of `user`'s second factor, else the reason.
 
     `where` names the door in the security log; `ip` is the real client. `backup`: one of the
-    account's backup codes does as well, and is marked as used in the row."""
+    account's backup codes does as well, and is marked as used in the row. Raises
+    `KeyStoreUnavailable`, with nothing counted and nothing used."""
     from vaf.auth import rate_limit, sign_in_state
-    from vaf.auth.crypto import decrypt_totp_secret
 
     key = rate_limit.second_factor_key(user)
     username = str(getattr(user, "username", "") or "")
@@ -84,9 +130,8 @@ def check_second_factor(user, code: str, *, ip: str = "", where: str = "",
         return THROTTLED
     if not getattr(user, "totp_secret", None) or not getattr(user, "totp_nonce", None):
         return NOT_SET_UP
-    try:
-        secret = decrypt_totp_secret(user.totp_secret, user.totp_nonce)
-    except Exception:
+    secret = stored_secret(user)
+    if secret is None:
         return UNREADABLE
 
     cleaned = str(code or "").strip().replace(" ", "")

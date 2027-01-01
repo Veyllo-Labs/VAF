@@ -46,6 +46,8 @@ class Harness:
         monkeypatch.setattr(crypto, "_get_jwt_secret", lambda: JWT_SECRET)
         monkeypatch.setattr(account_seal, "_key_cache", b"k" * 32)
         monkeypatch.setattr(account_seal, "_enforced_cache", True)
+        # These fixed keys are in no store; tests/test_key_store_away.py runs the real one.
+        monkeypatch.setattr(account_seal, "same_key_store", lambda: True)
         from vaf.auth import sign_in_state
         monkeypatch.setattr(sign_in_state, "_key_cache", b"b" * 32)
         # The terminal door's hash copy lives in the keyring; never touched from a test.

@@ -77,7 +77,7 @@ When it fails, look at the status first and then at `code` in the answer:
 - 400 with `code: "code_spent"`: wait for the next six digits. `backup_code_spent`: take another backup code.
 - 403 with `code: "password_change_required"`: an administrator set this password. Ask for a new one and send it
   with this answer's `temp_token`. 400 then: `password_too_short` (under 12), `password_common`, `same_password`.
-- 429: too many tries. The header `Retry-After` says how many seconds to wait.
+- 429: too many tries. 503 with `code: "keys_unavailable"`: VAF cannot read its keys just now. Both say in `Retry-After` how many seconds to wait.
 
 With your own page the first setup of a new VAF is yours too. `GET /api/auth/needs-setup` also answers
 `{needs_setup, setup_code_required}`. When `needs_setup` is true, `POST /api/auth/bootstrap` with
@@ -295,6 +295,6 @@ Any tool works that writes plain files with an `index.html` (Vite, Astro, a stat
 - [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests,
   tokens for programs that are not a browser, and [deleting an account](setup/NETWORK_FEATURES.md#8-deleting-an-account).
 - [EMBEDDING.md](EMBEDDING.md#build-your-own-ui): an interface in Python, without a web server.
-- [CHANGELOG](../CHANGELOG.md): what changes. A field removed, renamed or with a new meaning raises `protocolVersion` (without `/ws`:
-  `GET /api/version`), a new `type`, route, optional field or `code` does not: the number covers the messages and the HTTP requests on
+- [CHANGELOG](../CHANGELOG.md): what changes. A field removed, renamed, newly required, newly missing or with a new meaning raises `protocolVersion`
+  (without `/ws`: `GET /api/version`), a new `type`, route, optional field or `code` does not: the number covers the messages and the HTTP requests on
   this page. Every other route under `/api` may change with a line there only, and so may keys inside `config`: they are settings, not message fields.

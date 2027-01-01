@@ -31,12 +31,14 @@ from starlette.concurrency import run_in_threadpool
 
 from vaf.api.user_routes import GrantRevokeRequest, require_admin
 from vaf.auth.caller import request_account, signed_in_identity
+from vaf.auth.crypto import KeyStoreUnavailable
+from vaf.auth.keys_answer import KeysRoute
 from vaf.core.channels import CHAT_CHANNELS
 from vaf.core.security_events import read_security_events
 from vaf.core.service_health import inspect_containers
 from vaf.core.service_stack import SERVICES, is_docker_daemon_running
 
-router = APIRouter(prefix="/api/security", tags=["security"])
+router = APIRouter(prefix="/api/security", tags=["security"], route_class=KeysRoute)
 
 # The internal network postgres and redis live on; no sandbox may join it.
 _INTERNAL_NETWORK = "vaf-network"
@@ -834,7 +836,8 @@ def _caller_ip(request: Request) -> str:
 
 
 async def verify_admin_totp(user: Dict[str, Any], code: str, ip: str = "") -> None:
-    """Verify the CURRENT admin's TOTP code or raise (403 wrong code, 400 no 2FA, 429 held).
+    """Verify the CURRENT admin's TOTP code or raise (403 wrong code, 400 no 2FA, 429 held, and
+    `KeyStoreUnavailable`: 503 through `KeysRoute`).
 
     The one admin step-up check: every route that must not yield to a stolen admin session
     alone calls it. The false-positive restore here re-exposes a HIGH-scanned skill to the
@@ -856,6 +859,7 @@ async def verify_admin_totp(user: Dict[str, Any], code: str, ip: str = "") -> No
             result = await db.execute(select(LocalUser).where(LocalUser.id == _uuid.UUID(user_id)))
             db_user = result.scalar_one_or_none()
         from vaf.auth import account_seal, second_factor
+        second_factor.need_keys()
         if db_user is not None and not account_seal.check(db_user, where="step-up 2FA"):
             raise HTTPException(status_code=403, detail=account_seal.REFUSAL_LOGIN)
         if db_user is None or not db_user.totp_secret or not db_user.totp_nonce:
@@ -871,7 +875,7 @@ async def verify_admin_totp(user: Dict[str, Any], code: str, ip: str = "") -> No
                                                         "next code in your authenticator app.")
         if reason is not None:
             raise HTTPException(status_code=403, detail="Invalid 2FA code")
-    except HTTPException:
+    except (HTTPException, KeyStoreUnavailable):
         raise
     except Exception:
         raise HTTPException(status_code=400, detail="2FA verification failed")

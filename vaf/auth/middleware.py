@@ -311,6 +311,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         client_ip = connection_client_ip(request)
 
         from vaf.auth.access_token import access_claims, presented_token
+        from vaf.auth.crypto import KeyStoreUnavailable
+        from vaf.auth.keys_answer import keys_unavailable
         token = presented_token(request)
 
         # Honor a presented JWT regardless of the peer IP. The integrated HTTPS proxy forwards LAN
@@ -324,6 +326,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if token:
             try:
                 payload, reason = access_claims(token)
+            except KeyStoreUnavailable as e:
+                # That is this machine's fault and says nothing about the token: a device is told
+                # to come back, and keeps its cookie. The machine itself goes on below, as with any
+                # token that opens nothing.
+                if not is_localhost(client_ip):
+                    return keys_unavailable(e)
+                payload, reason = None, "invalid"
             except Exception as e:
                 logger.warning("Auth middleware token decode error for %s: %s", client_ip, e)
                 payload, reason = None, "invalid"

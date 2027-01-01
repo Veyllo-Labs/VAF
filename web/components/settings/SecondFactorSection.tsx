@@ -39,8 +39,11 @@ export default function SecondFactorSection({ username }: { username?: string })
     });
     // The keyboard stays where the person was: back on the button the form came from.
     const replaceButton = useRef<HTMLButtonElement>(null);
+    const renewField = useRef<HTMLInputElement>(null);
+    const [saved, setSaved] = useState(false);
     const [cancelled, setCancelled] = useState(false);
     useEffect(() => { if (cancelled && !replacing) replaceButton.current?.focus(); }, [cancelled, replacing]);
+    useEffect(() => { if (saved && codes.length === 0) renewField.current?.focus(); }, [saved, codes]);
 
     const load = useCallback(async () => {
         setLoadFailed(false);
@@ -81,6 +84,7 @@ export default function SecondFactorSection({ username }: { username?: string })
         const data = await post('/api/auth/backup-codes', { code: renewCode.trim() }, setRenewNote);
         if (!data) return;
         setRenewCode('');
+        setSaved(false);
         setCodes(Array.isArray(data.backup_codes) ? data.backup_codes.map(String) : []);
         void load();
     };
@@ -111,7 +115,7 @@ export default function SecondFactorSection({ username }: { username?: string })
     if (codes.length > 0) {
         content = (
             <div className="max-w-md">
-                <BackupCodes codes={codes} username={username} inSettings onDone={() => setCodes([])} />
+                <BackupCodes codes={codes} username={username} inSettings onDone={() => { setSaved(true); setCodes([]); }} />
             </div>
         );
     } else if (state === null) {
@@ -135,13 +139,13 @@ export default function SecondFactorSection({ username }: { username?: string })
                 <p className="text-sm font-medium text-gray-900 mb-1">{t('left', { count: state.backup_codes_left })}</p>
                 <p className="text-xs text-gray-600 mb-4 max-w-md">
                     {state.backup_codes_left > 0 ? t('lostWithCodes') : (
-                        <>{withoutCodes[0]}<code className="font-mono text-gray-700 break-words">{command}</code>{withoutCodes[1]}</>
+                        <>{withoutCodes[0]}<code className="inline-block max-w-full font-mono text-gray-700 break-words">{command}</code>{withoutCodes[1]}</>
                     )}
                 </p>
                 <form className="max-w-md" onSubmit={e => { e.preventDefault(); void renew(); }}>
                     <p id="renew-hint" className="text-xs text-gray-600 mb-2">{t('renewHint')}</p>
                     <div className="flex gap-3 max-md:flex-col">
-                        <input aria-label={tAccount('code')} aria-describedby="renew-hint" value={renewCode}
+                        <input ref={renewField} aria-label={tAccount('code')} aria-describedby="renew-hint" value={renewCode}
                             onChange={e => setRenewCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric"
                             autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono md:!w-40`} />
                         <button type="submit" disabled={busy || renewCode.length < 6} className={primary}>{t('renew')}</button>

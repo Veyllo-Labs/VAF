@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vaf.auth.models import LocalUser, UserSession, account_named, utc_now_naive
 from vaf.auth.database import get_auth_db
-from vaf.auth import account_seal, owner_password, sign_in_state, user_admin
+from vaf.auth import account_seal, owner_password, second_factor, sign_in_state, user_admin
 from vaf.auth.access_token import (
     TOKEN_COOKIE,
     access_claims,
@@ -52,6 +52,7 @@ from vaf.auth.access_token import (
     presented_token,
 )
 from vaf.auth.caller import signed_in_identity
+from vaf.auth.keys_answer import KeysRoute
 from vaf.harness.ws_protocol import PROTOCOL_VERSION
 from vaf.auth.sessions import end_account_sessions, end_session, open_session, signed_in_from
 from vaf.auth.crypto import (
@@ -61,7 +62,7 @@ from vaf.auth.crypto import (
     decode_token,
     token_hash_for_db,
     encrypt_totp_secret,
-    decrypt_totp_secret,
+    KeyStoreUnavailable,
     generate_totp_secret,
     get_totp_uri,
 )
@@ -70,7 +71,7 @@ from vaf import describe_error
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=KeysRoute)
 
 # The life of the token /login answers a correct password with before the second factor.
 TEMP_TOKEN_HOURS = 0.25
@@ -573,18 +574,23 @@ async def test_veyllo_key(body: TestVeylloKeyRequest, request: Request):
 
 async def _second_factor_step_token(token: str, client_ip: Optional[str] = None,
                                     step: str = "") -> Optional[dict]:
-    """The decoded token a 2FA step (/setup-2fa, /verify-2fa) was called with, or None.
+    """The decoded token a step of the sign-in (/setup-2fa, /verify-2fa, /choose-password) was
+    called with, or None.
 
-    Both routes are exempt from the middleware, so they make its check themselves. They used
+    The three routes are exempt from the middleware, so they make its check themselves. They used
     to check only the signature: a token whose session had ended (a logout, an admin's 2FA
     reset, a terminal reset) still enrolled a new second factor and came back as a live
     session (measured: setup-2fa 200, verify-2fa 200, and the new token answered as the
     account). A token from after the second factor (the bootstrap's, a signed-in account's)
     must stand like on every other route; a token from before it is checked against the
     password it was minted with (`_minted_with_current_password`). `step` is the claim the token
-    has to carry: the token of one step does not open another."""
-    payload = decode_token(token) if token else None
-    if not payload or payload.get("type") != "access" or str(payload.get("step") or "") != step:
+    has to carry: the token of one step does not open another.
+
+    The keys of the whole step are asked for here, before the row is locked (`need_keys`): one that
+    cannot be read is this machine's fault, not a wrong token."""
+    second_factor.need_keys()
+    payload = access_claims(token)[0] if token else None
+    if not payload or str(payload.get("step") or "") != step:
         return None
     if payload.get("is_2fa_verified") is True:
         from vaf.auth.middleware import token_account_stands
@@ -677,7 +683,6 @@ async def verify_2fa(body: Verify2FARequest, request: Request, response: Respons
     user_id = payload.get("sub")
     code = body.code or ""
     user_id_uuid = uuid_module.UUID(user_id)
-    sign_in_state.load_key()
 
     async with get_auth_db() as db:
         user = await account_seal.row_for_update(
@@ -699,13 +704,12 @@ async def verify_2fa(body: Verify2FARequest, request: Request, response: Respons
         if not user or not user.totp_secret or not user.totp_nonce:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA not set up")
 
-        from vaf.auth import second_factor
         reason = second_factor.check_second_factor(user, code, ip=_client_ip(request), backup=True)
         if reason == second_factor.THROTTLED:
             from vaf.auth.rate_limit import too_many_attempts
             return too_many_attempts(second_factor.held_for(user))
         if reason == second_factor.UNREADABLE:
-            # Wrong key (e.g. config/restart changed JWT secret) or corrupted data
+            # The key of this installation is another one than the secret was stored under.
             sign_in_state.forget_second_factor(user)
             await db.commit()
             raise HTTPException(
@@ -731,20 +735,19 @@ async def verify_2fa(body: Verify2FARequest, request: Request, response: Respons
         user.requires_2fa_setup = False
         user.last_login = utc_now_naive()
         app_code = not sign_in_state.backup_code(code)
-        codes = _first_backup_codes(user, app_code=app_code, wanted=body.backup_codes)
         # One commit: the code that was used, and what it opened.
         await db.commit()
         second_factor.backup_code_accepted(user, code, ip=_client_ip(request))
 
-        return await _finish_sign_in(db, request, response, user, app_code=app_code, codes=codes)
+        return await _finish_sign_in(db, request, response, user, app_code=app_code,
+                                     backup_codes=body.backup_codes)
 
 
 def _first_backup_codes(user, *, app_code: bool, wanted: bool) -> list:
     """Backup codes for an account that has no unused one, when the page can show them, at a sign-in
     with the app: whoever came in with a backup code may not have the app any more, and new codes are
-    made with its code only. The caller holds the row's lock and commits. Not while the password is
-    still to be replaced: the codes come after that step."""
-    if not (wanted and app_code) or sign_in_state.must_change(user) or sign_in_state.codes_left(user):
+    made with its code only. The caller holds the row's lock and commits."""
+    if not (wanted and app_code) or sign_in_state.codes_left(user):
         return []
     try:
         return sign_in_state.make_codes(user)
@@ -764,21 +767,23 @@ def _sign_in_over(request: Request, user, detail: str) -> JSONResponse:
 
 
 async def _finish_sign_in(db, request: Request, response: Response, user, *, app_code: bool = False,
-                          codes=()):
+                          backup_codes: bool = False):
     """The password, and the second factor where there is one, are right and stored. A password
     somebody else set is replaced first: until then there is no session and no cookie, so there is
     no list of routes that are closed meanwhile and no route it could miss. Else the sign-in
-    completes, and the answer shows `codes`, the only time they are shown."""
+    completes. `backup_codes`: the page can show new ones, and this answer is the only time it does.
+    `app_code`: the code came from the app."""
     if sign_in_state.must_change(user):
         return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, headers=_NO_STORE, content={
             "detail": PASSWORD_CHANGE_TEXT, "code": "password_change_required",
             "temp_token": _new_password_token(user, app_code=app_code)})
-    refused = await _complete_sign_in(db, request, response, user)
-    if refused is not None:
-        return refused
+    codes = await _complete_sign_in(db, request, response, user, app_code=app_code,
+                                    backup_codes=backup_codes)
+    if isinstance(codes, Response):
+        return codes
     if codes:
         response.headers.update(_NO_STORE)
-    return {"ok": True, **({"backup_codes": list(codes)} if codes else {})}
+    return {"ok": True, **({"backup_codes": codes} if codes else {})}
 
 
 def _coded(e) -> dict:
@@ -811,7 +816,6 @@ async def choose_password(body: ChoosePasswordRequest, request: Request, respons
     if payload is None or payload.get("is_2fa_verified") is True:
         return _sign_in_over(request, None, "choose-password: the step is over")
     mine = (LocalUser.id == uuid_module.UUID(payload["sub"]), LocalUser.is_active == True)  # noqa: E712
-    sign_in_state.load_key()
     async with get_auth_db() as db:
         user = (await db.execute(select(LocalUser).where(*mine))).scalar_one_or_none()
     refused = _refused(user)
@@ -829,13 +833,13 @@ async def choose_password(body: ChoosePasswordRequest, request: Request, respons
             return refused
         user.password_hash = new_hash
         sign_in_state.set_must_change(user, False)
-        codes = _first_backup_codes(user, app_code=payload.get("app_code") is True,
-                                    wanted=body.backup_codes)
         await db.commit()
         owner_password.mirror_if_owner(user.password_hash, username=user.username,
                                        user_scope_id=user.user_scope_id)
         _log_event("password_changed", request, user, "chosen at the sign-in")
-        return await _finish_sign_in(db, request, response, user, codes=codes)
+        return await _finish_sign_in(db, request, response, user,
+                                     app_code=payload.get("app_code") is True,
+                                     backup_codes=body.backup_codes)
 
 
 # How long an address that completed a sign-in for an account stays exempt from that
@@ -856,9 +860,10 @@ def _granted_for(user) -> tuple:
     return (user.password_hash, sign_in_state.factor_mark(user), bool(user.requires_2fa_setup))
 
 
-async def _complete_sign_in(db, request: Request, response: Response, user) -> Optional[JSONResponse]:
-    """The one place a sign-in after the second factor ends: `/verify-2fa` and `/login` for an
-    account without one both come here (they each minted, opened the session and set the
+async def _complete_sign_in(db, request: Request, response: Response, user, *, app_code: bool = False,
+                            backup_codes: bool = False):
+    """The one place a sign-in after the second factor ends: `/verify-2fa`, `/choose-password` and
+    `/login` for an account without one come here (they once each minted, opened the session and set the
     cookie by hand, and the 30 days for the machine itself sat only in the branch no account
     VAF creates reaches). Mints the token, asks whether this address completed a sign-in for
     the account within 30 days BEFORE the new row makes it known, opens the session, ends the
@@ -869,7 +874,8 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> O
     The caller stored its part in a commit of its own. The session opens in the commit that reads
     the account again under its lock: a reset, a deactivation or a changed record in between leaves
     no session and no cookie, and the refusal is returned (401 `sign_in_expired`). A reset that
-    comes later finds the session and ends it. None when the person is signed in."""
+    comes later finds the session and ends it. Else the account's first backup codes, [] when there
+    are none to show: made in that commit too, so a refused sign-in stores none nobody saw."""
     from vaf.network.binding import is_localhost
     ip = _client_ip(request)
     user_agent = request.headers.get("user-agent", "")
@@ -893,9 +899,10 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> O
     if (row is None or _granted_for(row) != granted or sign_in_state.must_change(row)
             or not account_seal.check(row, where="sign-in", ip=ip)):
         # Said before the rollback: after it the row can only be read by asking the store again.
-        refused = _sign_in_over(request, row, "the account changed during the sign-in")
+        refused = _sign_in_over(request, row or user, "the account changed during the sign-in")
         await db.rollback()
         return refused
+    codes = _first_backup_codes(row, app_code=app_code, wanted=backup_codes)
     await open_session(db, row, access, ip=ip, user_agent=user_agent)      # commits
     previous = cookie_token(request)
     if previous and previous != access:
@@ -916,7 +923,7 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> O
         except Exception:
             pass
         sign_in_alerts.new_address(user, ip, user_agent)
-    return None
+    return codes
 
 
 async def _account_window_refusal(request: Request, username: str):
@@ -999,6 +1006,7 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
                                               body.password or "")
     if not row or not password_ok:
         raise _refuse("unknown user" if not row else "wrong password")
+    second_factor.need_keys()
     async with get_auth_db() as db:
         user = await account_seal.row_for_update(
             db, LocalUser.id == row.id, LocalUser.is_active == True)  # noqa: E712
@@ -1012,14 +1020,10 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
         if not account_seal.check(user, where="/api/auth/login", ip=_client_ip(request)):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=account_seal.REFUSAL_LOGIN)
 
-        # 2FA data may become undecryptable after key/config changes.
-        # Repair this state here so login can continue with fresh 2FA setup,
-        # instead of failing later in /verify-2fa.
-        if user.totp_secret and user.totp_nonce and not user.requires_2fa_setup:
-            try:
-                _ = decrypt_totp_secret(user.totp_secret, user.totp_nonce)
-            except Exception:
-                sign_in_state.forget_second_factor(user)
+        # A secret stored under another key than this installation has can never check a code
+        # again: the person sets 2FA up anew now, instead of failing later in /verify-2fa.
+        if sign_in_state.factor_is_set_up(user) and second_factor.stored_secret(user) is None:
+            sign_in_state.forget_second_factor(user)
 
         user.last_login = utc_now_naive()
         await db.commit()
@@ -1268,11 +1272,16 @@ async def end_other_sessions(request: Request):
 
 def _remove_app_devices(user, reason: str) -> None:
     """The account's Veyllo App devices are devices too: where it signs its devices out, they pair
-    again. Never raises: the sign-out itself has happened."""
+    again. A pairing that was open is over too, or a QR code shown before would still bring a device
+    in. Never raises: the sign-out itself has happened."""
     try:
         from vaf.core.app_link import devices as app_devices
-        app_devices.remove_account_devices(str(user.user_scope_id or ""), by=str(user.username or ""),
-                                           reason=reason)
+        from vaf.core.app_link import pairing
+        scope = str(user.user_scope_id or "")
+        try:
+            pairing.end_for_account(scope)
+        finally:
+            app_devices.remove_account_devices(scope, by=str(user.username or ""), reason=reason)
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not remove the account's Veyllo App devices: %s", e)
 
@@ -1284,11 +1293,11 @@ def own_second_factor_refusal(user, code, *, ip: str, where: str, what: str):
     `_RATE_LIMITED_PATHS`, and by the account's second-factor window); 429 while held. The
     one copy for every route that hands out something on the strength of that code: a token
     for programs, a Veyllo App pairing window."""
-    from vaf.auth import second_factor
     if not (user.totp_secret and user.totp_nonce and not user.requires_2fa_setup):
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={
             "detail": f"Set up 2FA for this account first: {what} is confirmed with its code.",
             "code": "twofa_not_set_up"})
+    second_factor.need_keys()
     reason = second_factor.check_second_factor(user, code, ip=ip, where=where)
     if reason == second_factor.THROTTLED:
         from vaf.auth.rate_limit import too_many_attempts
@@ -1359,8 +1368,7 @@ def _own_change_refusal(e, request: Request, user, where: str) -> JSONResponse:
                           detail=f"{where}: wrong password")
     headers = None
     if e.code == "throttled":
-        from vaf.auth.second_factor import held_for
-        headers = {"Retry-After": str(max(1, int(held_for(user))))}
+        headers = {"Retry-After": str(max(1, int(second_factor.held_for(user))))}
     return JSONResponse(status_code=e.http_status, headers=headers, content=_coded(e))
 
 
@@ -1388,7 +1396,7 @@ async def change_password(body: ChangePasswordRequest, request: Request):
             # must throw the intruder out (measured before: the old token still answered 200).
             # The session that made the change stays; its own sockets reconnect with it.
             ended = await end_account_sessions(db, user.id, keep_token=presented_token(request))
-    except HTTPException:
+    except (HTTPException, KeyStoreUnavailable):
         raise
     except Exception as e:
         logger.error("change-password failed: %s", e)
@@ -1427,7 +1435,7 @@ async def new_backup_codes(body: OwnCodeRequest, request: Request):
     """New backup codes for the caller's account, shown in this answer only; the old ones end. The
     code from the app confirms it and a backup code does not: one code from a sheet of paper would
     otherwise buy ten new ones."""
-    sign_in_state.load_key()
+    second_factor.need_keys(backup_codes=True)
     async with get_auth_db() as db:
         user = await _caller_account(db, request)
         if user is not None:

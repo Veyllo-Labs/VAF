@@ -178,16 +178,17 @@ def test_every_refusal_has_a_sentence():
              for k, v in zip(d.keys, d.values)
              if isinstance(k, ast.Constant) and k.value == "code" and isinstance(v, ast.Constant)}
     assert twofa == {"twofa_not_set_up", "twofa_unreadable", "code_spent", "wrong_code"}, twofa
-    server = set(app_link_routes._REFUSALS) | {"bad_mode"} | twofa
+    server = set(app_link_routes._REFUSALS) | {"bad_mode", "keys_unavailable"} | twofa
     block = _const_block(_src(WIZARD), "REFUSAL_KEYS")
-    entries = dict(re.findall(r"(\w+): \{ ns: '(?:own|account)', key: '([\w.]+)' \}", block))
+    entries = dict(re.findall(r"(\w+): \{ ns: '(?:own|account|common)', key: '([\w.]+)' \}", block))
     assert set(entries) == server
     own = {k for k, v in entries.items() if v.startswith("refusals.")}
     for locale in LOCALES:
         cat = _catalog(locale)
         assert set(cat["settings"]["veylloApp"]["refusals"]) == own, locale
         for code, key in entries.items():
-            node = cat["settings"]["veylloApp"] if key.startswith("refusals.") else cat["account"]
+            node = (cat["settings"]["veylloApp"] if key.startswith("refusals.")
+                    else cat["common"] if code == "keys_unavailable" else cat["account"])
             for part in key.split("."):
                 node = node[part]
             assert isinstance(node, str) and node, (locale, code)

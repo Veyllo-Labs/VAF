@@ -227,6 +227,7 @@ export default function CertificateSection({ sectionId }: { sectionId?: string }
             return t('refused');
         }
         if (res.status === 429) return t('codeThrottled');
+        if (answer?.code === 'keys_unavailable') return tCommon('keysUnavailable');
         if (res.status === 400) return t.rich('codeUnavailable', RICH);
         if (res.status === 403 && data?.step_up_required) return t('codeWrong');
         return t('failed');

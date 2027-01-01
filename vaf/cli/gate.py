@@ -137,14 +137,14 @@ def refuse_agent_command() -> bool:
 
 def name_to_type(name: str) -> str:
     """An account's name the way it is typed in a command, in quotes when it has blanks. Not
-    replaced by question marks: that would name another account. A name no shell reads the way it is
-    written stays NAME (web/lib/resetCommand.ts is the same rule)."""
+    replaced by question marks: that would name another account. A leading @ is quoted too: PowerShell
+    reads @name as a variable. A name no shell reads the way it is written, or that starts with a
+    mark for the letter before it, stays NAME (web/lib/resetCommand.ts is the same rule)."""
     name = str(name or "").strip()
-    if not name or not (name[0].isalnum() or name[0] in "_.@"):
+    if not name or not (unicodedata.category(name[0])[0] in "LN" or name[0] in "_.@"):
         return "NAME"
-    extra = {ch for ch in name if not (ch.isalnum() or unicodedata.category(ch)[0] == "M"
-                                       or ch in "_.@-")}
-    if not extra:
+    extra = {ch for ch in name if not (unicodedata.category(ch)[0] in "LMN" or ch in "_.@-")}
+    if not extra and name[0] != "@":
         return name
     return f'"{name}"' if extra <= set(" '(),+") else "NAME"
 

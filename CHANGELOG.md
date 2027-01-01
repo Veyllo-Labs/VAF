@@ -79,7 +79,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   your own, and a script that creates an account and signs in as it. `POST /api/auth/verify-2fa` and
   `POST /api/auth/login` then answer 403 with `code: password_change_required` and a `temp_token`.
   Send that token and the new password to `POST /api/auth/choose-password`, which signs the person
-  in. `protocolVersion` stays (wire contract `9b7c8f45dc53`).
+  in. `protocolVersion` stays (wire contract `7901927daf7b`).
 
 ### Added
 
@@ -224,6 +224,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - After signing out yourself, the sign-in page no longer says that your session ended.
 - A sign-in during which the account is reset or changed has to be started again.
+- When VAF cannot read its keys for a moment, signing in says so and nobody has to set up 2FA again.
+  A sign-in page of your own gets 503 with `code: keys_unavailable`.
 - `vaf users reset-password` says when the terminal keeps the old password, and names an account that
   belongs to this machine's owner, or to an administrator, before it accepts a changed record.
   Except for this machine's owner, the person then chooses a password of their own at the next

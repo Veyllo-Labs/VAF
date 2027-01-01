@@ -126,7 +126,7 @@
     "backToLogin": "Girişe dön",
     "invalidCode": "Geçersiz kod.",
     "codeSpent": "Bu kod zaten kullanıldı. Doğrulayıcı uygulamandaki bir sonraki kodu bekle.",
-    "signInExpired": "Bu giriş çok uzun sürdü. Geri dön ve yeniden giriş yap.",
+    "signInExpired": "Bu giriş çok uzun sürdü ya da hesabın değiştirildi. Geri dön ve yeniden giriş yap.",
     "accountChanged": "Giriş sırasında hesabın değiştirildi. Yeniden giriş yap.",
     "sessionEnded": "Oturumun kapatıldı. Oturum başka bir yerde sona erdi (çıkış, parola değişikliği veya sıfırlama) ya da süresi doldu.",
     "networkError": "Ağ hatası.",
@@ -139,7 +139,7 @@
     "backupCodeSpent": "Bu yedek kod zaten kullanıldı. Başka birini kullan.",
     "choosePasswordTitle": "Kendi parolanı belirle",
     "choosePasswordIntro": "Şu anki parolanı bir yönetici belirledi. Yalnızca senin bildiğin bir parola seç.",
-    "choosePasswordRule": "En az {n} karakter ve yaygın bir parola olmamalı.",
+    "choosePasswordRule": "En az {n} karakter olmalı ve yaygın bir parola olmamalı.",
     "savePassword": "Kaydet ve devam et"
   },
   "status": {
@@ -889,6 +889,7 @@
   "common": {
     "save": "Kaydet",
     "tooManyAttempts": "Çok fazla başarısız deneme. {when} tekrar dene.",
+    "keysUnavailable": "VAF bunu şu anda kontrol edemiyor. Hiçbir şey değiştirilmedi. Birazdan yeniden dene.",
     "cancel": "İptal",
     "close": "Kapat",
     "create": "Oluştur",
@@ -3155,7 +3156,7 @@
       "errPasswordsUnreadable": "VAF {file} dosyasını okuyamıyor. Bu dosyada kayıtlı parolalar ve oturumlar var; bu kullanıcı adını taşıyan silinmiş bir hesaptan kalanlar da hâlâ içinde olabilir. Dosyayı veya anahtarını bir yedekten geri yükle ya da dosyayı başka bir yere taşı. Taşırsan, içinde kayıtlı olan her şeyin bütün hesaplar için yeniden girilmesi gerekir.",
       "errRecordUnreadable": "VAF, verileri saklanan silinmiş hesapların listesi olan {file} dosyasını okuyamıyor. Okuyana kadar hiçbir hesap oluşturulmaz veya silinmez. Dosyayı veya anahtarını bir yedekten geri yükle ya da dosyayı başka bir yere taşı. Taşırsan saklanan veriler kalır, ama VAF bunların hangi hesaplara ait olduğunu artık bilmez.",
       "errKeyringSilent": "Bu bilgisayarın anahtarlığı yanıt vermiyor. İçinde, bu kullanıcı adını taşıyan silinmiş bir hesabın parolaları ve oturumları hâlâ bulunabilir. VAF'ı anahtarlığın kilidinin açık olduğu yerde başlat ve hesabı yeniden oluştur ya da başka bir kullanıcı adı seç. O anahtarlık artık yoksa eski girdiyi buradan kaldır: {entry}. Bunun için config.json dosyasını değiştirmen gerekmez.",
-      "passwordRule": "Boş bırakırsan bir parola oluşturulur. Kendi parolan en az {n} karakter olmalı ve en yaygın parolalardan biri olmamalı. Kişi ilk girişte kendi parolasını belirler.",
+      "passwordRule": "Boş bırakırsan bir parola oluşturulur. Kendi parolan en az {n} karakter olmalı ve en yaygın parolalardan biri olmamalı. Kişi ilk girişte bunun yerine yeni bir parola belirler.",
       "access": "Erişim",
       "accessDesc": "Bu kullanıcı için öngörülen erişim",
       "accessNotEnforced": "Belirlenen bir sınır, kaydettikten sonra her yerde geçerli olur: sohbette, kodlama ajanının içinde ve iş akışı adımlarında. Bu kullanıcı o zaman araçlardan yalnızca seçilenleri kullanabilir, kayıtlı iş akışlarından yalnızca seçilenleri başlatabilir.",

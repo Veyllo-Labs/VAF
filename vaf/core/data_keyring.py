@@ -175,6 +175,9 @@ def _resolve(
     data = ring.load_strict()  # raises SecureStoreUnreadable instead of minting
     stored = data.get(name, "")
     if stored:
+        # Also where every key was there before the marker was: without it a store that goes
+        # missing later reads as a first run.
+        _mark_established(marker)
         return stored
 
     adopted: Optional[str] = None
@@ -202,6 +205,9 @@ def _resolve(
         ensure_pre_migration_backup()
 
     def _put(payload):
+        if not payload:
+            # Asked again under the store's lock: it was there above and may have gone since.
+            _refuse_if_the_ring_vanished()
         # Another process may have won the race; keep the first value.
         payload.setdefault(name, adopted)
 
@@ -306,6 +312,8 @@ def set_data_secret(name: str, value: str) -> None:
     _refuse_if_the_ring_vanished()
 
     def _put(payload):
+        if not payload:
+            _refuse_if_the_ring_vanished()
         payload[name] = value
 
     # strict: writing one entry must never be able to discard the others.

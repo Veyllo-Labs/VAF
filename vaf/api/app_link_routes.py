@@ -26,10 +26,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from vaf.auth.caller import caller_is_admin, request_account
+from vaf.auth.keys_answer import KeysRoute
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=KeysRoute)
 
 
 def _register_agent_names() -> None:

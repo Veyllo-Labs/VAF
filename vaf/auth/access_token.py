@@ -11,9 +11,8 @@ keeps its own answer to a refusal; the table is in docs/setup/NETWORK_FEATURES.m
 
 Two readers look at a token with `crypto.decode_token` instead, for one claim and never to let
 anybody in: the cookie's lifetime (`auth_routes._cookie_max_age_for`) and the session row's
-expiry (vaf/auth/sessions.py). A third is the 2FA steps' own check
-(`auth_routes._second_factor_step_token`), which has to take a token from before the second
-factor.
+expiry (vaf/auth/sessions.py). The steps of a sign-in (`auth_routes._second_factor_step_token`) take
+the claims of a token from before the second factor, which `access_claims` refuses to everybody else.
 
 No web package is imported here: the terminal app's client (vaf/harness/ws_client.py) reads the
 cookie's name from this module.

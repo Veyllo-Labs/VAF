@@ -692,8 +692,9 @@ async def _check_own_password(user: LocalUser, current_password: str, where: str
     """The first half of a change an account makes to its own sign-in: the record still verifies
     and the current password is right, so a session left open on someone else's screen is not
     enough. Not under the row's lock: Argon2 is slow."""
-    from vaf.auth import account_seal
+    from vaf.auth import account_seal, second_factor
     from vaf.auth.crypto import verify_password_async
+    second_factor.need_keys()
     if not account_seal.check(user, where=where):
         raise UserAdminError("record_changed", account_seal.REFUSAL_LOGIN, 403)
     if not await verify_password_async(user.password_hash, current_password or ""):
@@ -708,7 +709,6 @@ async def _own_row_for_change(db, user: LocalUser, code: str, *, ip: str, where:
     comes last, so no refusal costs the person their code. The caller changes the row and commits."""
     from vaf.auth import account_seal, second_factor
     checked = user.password_hash
-    sign_in_state.load_key()
     user = await account_seal.row_for_update(db, LocalUser.id == user.id)
     if user is None or not account_seal.check(user, where=where) or user.password_hash != checked:
         raise UserAdminError("record_changed_meanwhile", "This account was changed at the same "

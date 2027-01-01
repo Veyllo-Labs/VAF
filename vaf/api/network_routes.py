@@ -28,11 +28,12 @@ from pydantic import BaseModel, Field
 
 from vaf.api.user_routes import require_admin
 from vaf.auth.caller import signed_in_identity
+from vaf.auth.keys_answer import KeysRoute
 from vaf.core.config import Config
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/network", tags=["network"])
+router = APIRouter(prefix="/api/network", tags=["network"], route_class=KeysRoute)
 
 
 def _access_port() -> int:

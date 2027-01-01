@@ -173,6 +173,17 @@ def withdraw(user_scope_id: str) -> bool:
     return had
 
 
+def end_for_account(user_scope_id: str) -> None:
+    """End whatever pairing the account has open: its window, its QR, and a device that waits for
+    the confirmation. For a change that the second factor which opened the window does not cover any
+    more."""
+    scope = str(user_scope_id or "").strip()
+    with _lock:
+        _windows.pop(scope, None)
+    withdraw(scope)
+    confirm(scope, False)
+
+
 def live_relay_pairings() -> List[Pairing]:
     """The relay pairings whose P may still be claimed (issued or waiting, unexpired)."""
     now = _clock()

@@ -214,10 +214,13 @@ def test_a_temporary_password_opens_the_door_with_a_note(monkeypatch, stored_has
 
 @pytest.mark.parametrize("name, typed", [
     ("alice", "alice"), ("J\u00f6rg", "J\u00f6rg"), ("\u5f20\u4f1f", "\u5f20\u4f1f"), ("Anna Lee", '"Anna Lee"'),
-    ("o'neil", '"o\'neil"'), ("a$b", "NAME"), ("-x", "NAME"), ('a"b', "NAME"), ("a!b", "NAME"), ("", "NAME")])
+    ("o'neil", '"o\'neil"'), ("a$b", "NAME"), ("-x", "NAME"), ('a"b', "NAME"), ("a!b", "NAME"), ("", "NAME"),
+    ("@alice", '"@alice"'), ("a@b.c", "a@b.c"), ("_x", "_x"), ("\u0301alice", "NAME"), ("e\u0301ve", "e\u0301ve"),
+    ("\u0967\u0968", "\u0967\u0968"), ("\u24d0b", "NAME")])
 def test_a_command_names_the_account_the_way_it_is_typed(name, typed):
     """In the terminal's note and on the web pages alike. MUTATION: a question mark for what is not
-    ASCII, which names another account - red."""
+    ASCII, which names another account; leave a leading @ without quotes, or let a combining mark
+    begin a name, in one of the two - red."""
     import shutil
     import subprocess
     from pathlib import Path

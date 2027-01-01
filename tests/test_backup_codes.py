@@ -364,16 +364,18 @@ def test_an_account_without_2fa_hears_that(h):
 
 def test_the_move_to_a_new_app_needs_both_proofs_and_ends_every_session(h, alice, monkeypatch):
     """With a backup code, because the old phone may be gone. The next sign-in shows the QR code.
-    The open sockets close and the account's paired Veyllo Apps go, only when it happened. MUTATIONS:
-    skip the password; end the sessions after the commit; drop the closing, or the removal - red."""
+    The open sockets close, the account's paired Veyllo Apps go and a pairing it has open ends, only
+    when it happened. MUTATIONS: skip the password; end the sessions after the commit; drop the
+    closing, the removal, or the end of the pairing - red."""
     from vaf.auth import sessions
-    from vaf.core.app_link import devices
+    from vaf.core.app_link import devices, pairing
     from vaf.harness.web_interface import WebInterfaceManager
     closed, removed, scope = [], [], str(h.user("alice").user_scope_id)
     monkeypatch.setattr(WebInterfaceManager, "close_account_connections",
                         lambda self, scope: closed.append(scope))
     monkeypatch.setattr(devices, "remove_account_devices",
                         lambda scope, **why: removed.append((scope, why)) or 1)
+    monkeypatch.setattr(pairing, "end_for_account", lambda scope: removed.append(scope))
     c, codes = _signed_in(h, alice)
     other = h.client("192.168.1.99")
     assert _sign_in(h, other, codes[0]).status_code == 200
@@ -387,7 +389,7 @@ def test_the_move_to_a_new_app_needs_both_proofs_and_ends_every_session(h, alice
     r = c.post("/api/auth/second-factor/replace", json={"current_password": PASSWORD, "code": codes[1]})
     assert r.status_code == 200 and not c.cookies.get("vaf_token"), r.text
     assert closed == [scope]
-    assert removed == [(scope, {"by": "alice", "reason": "set up a new authenticator app"})]
+    assert removed == [scope, (scope, {"by": "alice", "reason": "set up a new authenticator app"})]
     sessions.forget_cached_sessions()
     assert other.get("/api/auth/me").status_code == 401
     assert h.login(h.client(), "alice", PASSWORD).json()["needs_2fa_setup"] is True

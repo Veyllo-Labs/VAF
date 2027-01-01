@@ -138,6 +138,7 @@ export default function LoginPage() {
     // already, or simply a wrong code.
     const codeErrorText = (res: Response, data: { code?: string; detail?: string }) => {
         if (res.status === 429) return heldText(res);
+        if (data?.code === 'keys_unavailable') return tCommon('keysUnavailable');
         if (data?.code === 'sign_in_expired') return tAuth('signInExpired');
         if (data?.code === 'code_spent') return tAuth('codeSpent');
         if (data?.code === 'backup_code_spent') return tAuth('backupCodeSpent');
@@ -644,6 +645,7 @@ export default function LoginPage() {
             if (askedForNewPassword(data)) return;
             if (!res.ok) {
                 setLoginError(res.status === 429 ? heldText(res)
+                    : data?.code === 'keys_unavailable' ? tCommon('keysUnavailable')
                     : data?.code === 'sign_in_expired' ? tAuth('accountChanged') : ((data?.detail as string) || tAuth('loginFailed')));
                 setIsLoading(false);
                 return;
@@ -666,6 +668,10 @@ export default function LoginPage() {
                             const setupData = await setupRes.json();
                             setQrCodeBase64(setupData.qr_code_base64 || null);
                             setTwoFASecret(setupData.secret || null);
+                        } else if ((await setupRes.json().catch(() => ({})))?.code === 'keys_unavailable') {
+                            // Without the QR code there is nothing to type a code from.
+                            setStep('login');
+                            setLoginError(tCommon('keysUnavailable'));
                         }
                     } catch {
                         // optional QR
@@ -744,6 +750,7 @@ export default function LoginPage() {
             }
             const known: Record<string, string> = {
                 sign_in_expired: tAuth('signInExpired'),
+                keys_unavailable: tCommon('keysUnavailable'),
                 same_password: tAccount('errSamePassword'),
                 password_too_short: tAccount('tooShort', { n: MIN_PASSWORD_LEN }),
                 password_common: tAccount('errCommonPassword'),
@@ -1340,7 +1347,7 @@ export default function LoginPage() {
                                 )}
                                 {withBackupCode && (
                                     <p className="mt-2 text-xs text-gray-500">
-                                        {noCodeHelp[0]}<code className="font-mono text-gray-700 break-words">{command}</code>{noCodeHelp[1]}
+                                        {noCodeHelp[0]}<code className="inline-block max-w-full font-mono text-gray-700 break-words">{command}</code>{noCodeHelp[1]}
                                     </p>
                                 )}
                                 <button

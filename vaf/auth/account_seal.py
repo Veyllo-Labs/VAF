@@ -90,6 +90,20 @@ def _key() -> bytes:
     return _key_cache
 
 
+def load_key() -> None:
+    """Read the key of the seal, for a caller about to check one. Raises when it cannot be read:
+    `check` can only answer that as a record changed outside VAF."""
+    _key()
+
+
+def same_key_store() -> bool:
+    """Whether the key store still holds the key this process seals with. False for another one in
+    its place: a folder that was away for a moment and came back empty, a store of another
+    installation. Raises when the store cannot be read."""
+    from vaf.core.data_keyring import peek_data_secret
+    return peek_data_secret(_KEY_NAME) == base64.b64encode(_key()).decode("ascii")
+
+
 def _norm(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "b64:" + base64.b64encode(bytes(value)).decode("ascii")
@@ -293,7 +307,8 @@ async def row_for_update(db: Any, *where: Any) -> Any:
     one stored (`populate_existing`: also when its session had loaded the row before).
 
     Hold it for the write and nothing slow: no password hashing and no keyring before the commit
-    (the keys of the seal and of the second factor are cached). A lock on one row per
+    (the keys of the seal and of the backup codes are cached; a code from the app reads the key
+    store, a local file, once). A lock on one row per
     transaction, so two writers cannot wait for each other; who needs more rows takes them in
     one statement (`user_admin.row_and_admins_for_update`)."""
     from sqlalchemy import select

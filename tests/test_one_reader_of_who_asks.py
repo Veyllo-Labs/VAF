@@ -434,8 +434,7 @@ REVIEWED = {
         "a stored messenger reply; no code stores one (test_writing_routes_ask_whose.py)",
 }
 DECODES = {("vaf/auth/crypto.py", "decode_token"), ("vaf/auth/sessions.py", None),
-           ("vaf/api/auth_routes.py", "_cookie_max_age_for"),
-           ("vaf/api/auth_routes.py", "_second_factor_step_token")}
+           ("vaf/api/auth_routes.py", "_cookie_max_age_for")}
 
 
 def _text(node) -> str:

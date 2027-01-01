@@ -315,6 +315,7 @@
     "ok": "bool"
    },
    "codes": [
+    "keys_unavailable",
     "password_common",
     "password_too_short",
     "same_password",
@@ -334,6 +335,7 @@
     "user": "dict?"
    },
    "codes": [
+    "keys_unavailable",
     "password_change_required",
     "sign_in_expired"
    ],
@@ -352,7 +354,9 @@
     "qr_code_base64": "str",
     "secret": "str"
    },
-   "codes": [],
+   "codes": [
+    "keys_unavailable"
+   ],
    "sends": {}
   },
   "POST /api/auth/verify-2fa": {
@@ -364,6 +368,7 @@
    "codes": [
     "backup_code_spent",
     "code_spent",
+    "keys_unavailable",
     "password_change_required",
     "sign_in_expired"
    ],

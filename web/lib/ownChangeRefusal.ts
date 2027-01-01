@@ -23,6 +23,7 @@ export function useOwnChangeRefusal(fallback: string, own: Record<string, string
             wrong_password: t('errWrongPassword'), wrong_code: t('errWrongCode'),
             same_password: t('errSamePassword'), record_changed: t('errRecordChanged'),
             twofa_unreadable: t('errTwofaUnreadable'),
+            keys_unavailable: tCommon('keysUnavailable'),
             throttled: t('errThrottled', { when }),
             code_spent: t('errCodeSpent'),
             backup_code_spent: tAuth('backupCodeSpent'),

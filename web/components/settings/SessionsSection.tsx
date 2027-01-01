@@ -195,6 +195,7 @@ export default function SessionsSection() {
                     invalid: t('errTokenInvalid'), wrong_code: t('errWrongCode'),
                     code_spent: t('errCodeSpent'), twofa_not_set_up: t('errTwofaNotSetUp'),
                     twofa_unreadable: t('errTwofaUnreadable'), record_changed: t('errRecordChanged'),
+                    keys_unavailable: tCommon('keysUnavailable'),
                 };
                 const held = res.status === 429 ? tCommon('tooManyAttempts', { when: wait }) : '';
                 setTokenNote(known[String(data.code || '')] || held || String(data.detail || t('actionFailed')));

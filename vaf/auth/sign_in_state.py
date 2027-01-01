@@ -22,8 +22,9 @@ codes used since are good again. The password is still asked, and new codes end 
 make new ones after a restore.
 
 WRITING. Every function here that changes something changes the row it is given and nothing else. The
-caller read that row under its lock (`account_seal.row_for_update`) and commits. It calls
-`load_key` before it takes the lock: the keyring may be slow, so nothing here asks it under the lock.
+caller read that row under its lock (`account_seal.row_for_update`) and commits. Before it takes the
+lock it calls `second_factor.need_keys`, which reads the key of the codes too (`load_key`): the
+keyring may be slow, so nothing here asks it under the lock.
 """
 from __future__ import annotations
 
@@ -123,23 +124,26 @@ def factor_mark(user: Any) -> str:
     return hashlib.sha256(bytes(nonce)).hexdigest()[:16] if nonce else ""
 
 
-def load_key() -> None:
+def load_key() -> bool:
     """Read the key of the codes once per process, for a caller about to lock a row. Never raises:
-    a sign-in with the app does not need it, and whoever does need it is refused by `_key`."""
+    a sign-in with the app does not need it, and whoever does need it is refused by `_key`. Whether
+    it is there."""
     global _key_cache
     if _key_cache is not None:
-        return
+        return True
     try:
         from vaf.core.data_keyring import get_data_key
         _key_cache = get_data_key(KEY_NAME)
     except Exception as e:  # noqa: BLE001
         logger.warning("The key of the backup codes could not be read: %s", type(e).__name__)
+    return _key_cache is not None
 
 
 def _key() -> bytes:
     """The key `load_key` read. Not asked again here: the caller holds the row's lock."""
     if _key_cache is None:
-        raise RuntimeError("The key of the backup codes could not be read from the data keyring")
+        from vaf.auth.crypto import KeyStoreUnavailable
+        raise KeyStoreUnavailable("the key of the backup codes could not be read from the data keyring")
     return _key_cache
 
 
@@ -198,7 +202,7 @@ def use_code(user: Any, code: str) -> Optional[str]:
 def forget_second_factor(user: Any) -> None:
     """The second factor is set up again at the next sign-in, and its backup codes go with it. The
     one place that clears it: an administrator's reset, the terminal's, an account's own move to a
-    new app, and a stored secret that can no longer be read."""
+    new app, and a stored secret the key does not open (`second_factor.stored_secret`)."""
     user.totp_secret = None
     user.totp_nonce = None
     user.requires_2fa_setup = True

@@ -56,7 +56,23 @@ def test_the_password_change_and_the_step_up_name_the_wait():
     assert "res.status === 429 && !data.code ? tCommon('tooManyAttempts', { when })" in OWN_CHANGE
     for section in (ACCOUNT, FACTOR):
         assert "useOwnChangeRefusal(" in section and "refusal(res, data)" in section
-    assert DASHBOARD.count("setQError(res.status === 429 ? heldText(res)") == 2
+    assert DASHBOARD.count("setQError(refusedText(res, d));") == 2
+    assert "res.status === 429 ? heldText(res)" in DASHBOARD
+
+
+def test_a_key_store_that_is_away_is_said_by_every_page_with_a_second_factor():
+    """Never as a wrong code. MUTATION: drop the code from one of the pages - red by its name."""
+    web, said = ROOT / "web", "tCommon('keysUnavailable')"
+    for path, times in (("app/login/page.tsx", 4), ("lib/ownChangeRefusal.ts", 1),
+                        ("components/settings/SessionsSection.tsx", 1),
+                        ("components/settings/CertificateSection.tsx", 1),
+                        ("components/NotificationsModal.tsx", 1)):
+        assert (web / path).read_text(encoding="utf-8").count(said) == times, path
+    assert "keys_unavailable: { ns: 'common', key: 'keysUnavailable' }" in (
+        web / "components/connections/VeylloAppSetupWizard.tsx").read_text(encoding="utf-8")
+    for locale in ("en", "de", "ja", "ko", "zh", "tr", "th"):
+        cat = json.loads((web / "messages" / f"{locale}.json").read_text(encoding="utf-8"))
+        assert cat["common"]["keysUnavailable"], locale
 
 
 def test_the_sentences_carry_the_wait():

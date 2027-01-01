@@ -1537,6 +1537,9 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
   // A step-up held after repeated wrong codes (429), in the reader's language with its wait.
   const heldText = (res: Response) =>
     tCommon('tooManyAttempts', { when: retryWhen(retryAfterSeconds(res), locale) });
+  const refusedText = (res: Response, d: { code?: string; detail?: string } | null) =>
+    res.status === 429 ? heldText(res)
+      : d?.code === 'keys_unavailable' ? tCommon('keysUnavailable') : String(d?.detail ?? `HTTP ${res.status}`);
   const runSkillAction = async (id: string, action: SkillAction) => {
     setQBusy(true);
     setQError(null);
@@ -1549,7 +1552,7 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
       });
       if (!res.ok) {
         const d = await res.json().catch(() => null);
-        setQError(res.status === 429 ? heldText(res) : String(d?.detail ?? `HTTP ${res.status}`));
+        setQError(refusedText(res, d));
       } else {
         setQCode('');
         setQPending(null);
@@ -1583,7 +1586,7 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
       });
       if (!res.ok) {
         const d = await res.json().catch(() => null);
-        setQError(res.status === 429 ? heldText(res) : String(d?.detail ?? `HTTP ${res.status}`));
+        setQError(refusedText(res, d));
       } else {
         setQCode('');
         setThreatPending(null);

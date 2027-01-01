@@ -171,6 +171,26 @@ def test_deny_and_timeout(app_link_home, monkeypatch):
     assert devices.all_devices() == []
 
 
+def test_the_end_of_a_pairing_takes_the_window_the_code_and_a_waiting_device(app_link_home):
+    """MUTATIONS: leave the window, the QR code or the waiting device - red."""
+    p = _issue()
+    waiting, _pipe, _key = _scan(p)
+    assert pairing.current(SCOPE_A)["state"] == "awaiting_confirm"
+    pairing.end_for_account(SCOPE_A)
+    waiting.pump()
+    assert waiting.of("pair_error") == [{"t": "pair_error", "code": "denied"}]
+    assert pairing.confirm(SCOPE_A, True) == "none"
+    with pytest.raises(pairing.PairingRefused, match="window_closed"):
+        pairing.issue(SCOPE_A, "alice", "local")
+    shown, other = _issue(), _issue(scope=SCOPE_B, username="bob")
+    pairing.end_for_account(SCOPE_A)
+    _scan(shown, peer="10.0.0.6")
+    assert pairing.confirm(SCOPE_A, True) == "none"
+    _scan(other, peer="10.0.0.7")
+    assert pairing.current(SCOPE_B)["state"] == "awaiting_confirm"      # another account's goes on
+    assert devices.for_scope(SCOPE_A) == []
+
+
 def test_only_the_first_frame_may_be_pair(app_link_home):
     pipe = Pipe()
     client = AppClient(ca_der(), sni=pr.SNI_PAIR).attach(pipe).connect()

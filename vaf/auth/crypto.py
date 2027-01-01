@@ -45,14 +45,22 @@ def _get_jwt_secret() -> str:
     )
 
 
+class KeyStoreUnavailable(RuntimeError):
+    """A key cannot be read right now. That says nothing about what is stored under it, so whoever
+    meets this changes nothing and lets the person try again (vaf/auth/keys_answer.py)."""
+
+
 def get_jwt_secret() -> str:
-    """The signing secret minting and reading a token both ask for."""
-    return _get_jwt_secret()
+    """The signing secret minting and reading a token both ask for. Raises `KeyStoreUnavailable`."""
+    try:
+        return _get_jwt_secret()
+    except Exception as e:
+        raise KeyStoreUnavailable(f"the signing secret ({type(e).__name__}: {e})") from e
 
 
 def _get_totp_key() -> bytes:
     """Derive 32-byte key for TOTP encryption from JWT secret."""
-    return hashlib.sha256(_get_jwt_secret().encode()).digest()
+    return hashlib.sha256(get_jwt_secret().encode()).digest()
 
 
 def hash_password(password: str) -> str:
@@ -234,7 +242,8 @@ def encrypt_totp_secret(plaintext: str) -> tuple[bytes, bytes]:
 
 
 def decrypt_totp_secret(ciphertext: bytes, nonce: bytes) -> str:
-    """Decrypt TOTP secret."""
+    """Decrypt TOTP secret. Raises `KeyStoreUnavailable` when the key cannot be read, and something
+    else when it was read and does not open this secret: only that is about the secret."""
     key = _get_totp_key()
     aes = AESGCM(key)
     return aes.decrypt(nonce, ciphertext, None).decode("utf-8")

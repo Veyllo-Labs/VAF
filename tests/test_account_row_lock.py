@@ -204,7 +204,8 @@ REFUSED = {
 
 
 # A reset that takes the row between the code and the session of the same sign-in: what the code was
-# right for is over, so the first one is told to start again.
+# right for is over, so the first one is told to start again, and no backup codes are stored that
+# nobody was shown.
 OVERTAKEN = {("confirm 2FA", "reset 2FA"): 401, ("confirm 2FA", "reset password"): 401}
 
 
@@ -249,8 +250,9 @@ async def _both(h, first, second):
 @pytest.mark.parametrize("second", sorted(WRITERS))
 @pytest.mark.parametrize("first", sorted(WRITERS))
 def test_two_writers_at_once_leave_both_changes_and_the_seal(h, first, second):
-    """All 49 ordered pairs. MUTATION: read the row with a plain select in one writer - its pairs
-    go red (another one's change is lost, or the seal does not match)."""
+    """All 49 ordered pairs. MUTATIONS: read the row with a plain select in one writer - its pairs
+    go red (another one's change is lost, or the seal does not match); make the first backup codes
+    in the commit before the sign-in's last check - red."""
     w = _signing_in(h)
     one, two = asyncio.run(_at_once(h, first, second, w))
     assert one.status_code == OVERTAKEN.get((first, second), 200), (first, one.status_code, one.text)
@@ -261,8 +263,9 @@ def test_two_writers_at_once_leave_both_changes_and_the_seal(h, first, second):
     # The later one stands where both set a column, except `permissions`, which holds the tools of
     # one and the codes of the other; codes end with their second factor.
     kept = {c: holds for c, holds in mine.items() if c == "permissions" or c not in others}
-    if (first, second) == ("confirm 2FA", "reset 2FA"):
+    if one.status_code != 200:
         del kept["permissions"]
+        assert _codes(row.permissions) == []
     left = {column: getattr(row, column) for column, holds in (*kept.items(), *others.items())
             if not holds(getattr(row, column))}
     assert left == {}, "a change of the two is lost"
@@ -394,8 +397,8 @@ def test_a_password_is_chosen_once_and_not_after_a_reset(h, first):
 
 @pytest.mark.parametrize("writer", sorted(OWN))
 def test_nor_while_codes_or_a_chosen_password_are_stored(h, monkeypatch, writer):
-    """The key of the codes is read before the lock. MUTATION: drop `load_key` from one of the four
-    routes - red."""
+    """The key of the codes is read before the lock. MUTATION: drop `need_keys` from one of the
+    doors - red."""
     w = (_due if writer == "choose" else _enrolled)(h)
     if writer == "choose":                  # none left, so the step makes new ones
         with Session(h.engine) as s:
@@ -426,11 +429,11 @@ def test_a_key_that_cannot_be_read_is_not_asked_again_under_the_lock(h, monkeypa
     code = w["codes"][0] if writer == "sign in with a code" else code_at(w["secret"])
     sent = _ask(h, "", "POST", "/api/auth/verify-2fa",
                 {"temp_token": w["step"], "code": code, "backup_codes": True}, {})
+    answer = asyncio.run(sent)
     if writer == "sign in with a code":
-        with pytest.raises(RuntimeError, match="data keyring"):
-            asyncio.run(sent)
+        assert (answer.status_code, answer.json()["code"]) == (503, "keys_unavailable"), answer.text
     else:
-        assert asyncio.run(sent).json() == {"ok": True}
+        assert answer.json() == {"ok": True}
     assert asked == [0]
 
 
@@ -472,16 +475,18 @@ def test_what_changes_before_the_session_opens_leaves_no_session(h, monkeypatch,
                OWN["choose"](_due(h), h.id))
     real = auth_routes._complete_sign_in
 
-    async def _later(*a):
+    async def _later(*a, **k):
         change = MEANWHILE[meanwhile](h)
         if change:
             assert (await _ask(h, "", *change)).status_code == 200
-        return await real(*a)
+        return await real(*a, **k)
     monkeypatch.setattr(auth_routes, "_complete_sign_in", _later)
     h.shim.rows = _Rows()
     answer = asyncio.run(_ask(h, "", *request))
     assert (answer.status_code, answer.json()["code"]) == (401, "sign_in_expired"), answer.text
     assert "set-cookie" not in answer.headers and h.sessions() == [] and h.shim.rows.held == 0
+    # Whoever reads the log sees whose sign-in it was, a deactivated account's too.
+    assert [e["username"] for e in h.kinds("twofa_failed")] == ["alice"]
 
 
 def test_the_session_opens_in_the_commit_that_holds_the_row(h, monkeypatch):
@@ -490,9 +495,9 @@ def test_the_session_opens_in_the_commit_that_holds_the_row(h, monkeypatch):
     from vaf.api import auth_routes
     real, held = auth_routes._complete_sign_in, []
 
-    async def _later(*a):
+    async def _later(*a, **k):
         assert (await _ask(h, "", *WRITERS["edit"][0]({}, h.id))).status_code == 200
-        return await real(*a)
+        return await real(*a, **k)
     monkeypatch.setattr(auth_routes, "_complete_sign_in", _later)
     commit = h.shim.commit
 
@@ -504,6 +509,23 @@ def test_the_session_opens_in_the_commit_that_holds_the_row(h, monkeypatch):
     answer = asyncio.run(_ask(h, "", *_login_alone(h)))
     assert answer.status_code == 200 and "set-cookie" in answer.headers, answer.text
     assert held == [1] and [s.is_active for s in h.sessions()] == [True]
+
+
+def test_the_first_backup_codes_are_stored_with_the_session(h, monkeypatch):
+    """One commit, so nobody is signed in without the codes the answer shows. MUTATION: make them
+    after that commit - red."""
+    w, stored = _signing_in(h), []
+    commit = h.shim.commit
+
+    async def _commit(self):
+        if any(isinstance(o, UserSession) for o in self._s.new):
+            stored.extend(len(_codes(o.permissions)) for o in self._s.dirty if isinstance(o, LocalUser))
+        await commit(self)
+    monkeypatch.setattr(h.shim, "commit", _commit)
+    h.shim.rows = _Rows()
+    answer = asyncio.run(_send(h, "confirm 2FA", w))
+    assert answer.status_code == 200 and len(answer.json()["backup_codes"]) == 10, answer.text
+    assert stored == [10]
 
 
 def test_a_request_between_the_end_of_the_sessions_and_the_commit_lets_nobody_in(h, monkeypatch):

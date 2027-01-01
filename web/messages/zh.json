@@ -4051,6 +4051,7 @@
     "errCodeSpent": "此验证码已被使用。请等待验证器应用中的下一个验证码。",
     "errSamePassword": "新密码与当前密码相同。",
     "errRecordChanged": "此账户的记录已在 VAF 之外被修改。管理员可以在安全日志中查看。",
+    "errChangedMeanwhile": "此账户刚好同时被更改，因此没有更改你的密码。请再试一次。",
     "errTwofaUnreadable": "无法在这台电脑上读取此账户的 2FA 密钥。请退出并重新登录，重新设置 2FA。",
     "forgotten": "忘记密码？管理员可以在“本地网络”下的“用户管理”中重置。管理员自己的密码需要在这台电脑的终端中重置：vaf users reset-password。",
     "devicesTitle": "已登录的设备",
@@ -4429,5 +4430,15 @@
       "files": "文件",
       "other": "其他数据"
     }
+  },
+  "accountNames": {
+    "username_invalid": "用户名需要 {min} 到 {max} 个字符。",
+    "username_characters": "VAF 会用用户名创建文件夹，因此不能使用这个用户名。用户名至少要有一个字母、文字或数字，不能以点开头或结尾，不能以 scope_ 开头，不能包含不可见字符或文件名中不允许的字符（例如 / 或 :），也不能是 CON 这类 Windows 保留名称。",
+    "username_reserved": "这个用户名已被保留，请换一个。",
+    "username_taken": "这个用户名已被使用，或者与其他账户、数据仍保留的已删除账户的名称过于相似。仅大小写、重音符号、点或空格不同还不够。请换一个。",
+    "login_leftover": "无法移开以前同名账户留下的内容。请换一个用户名，或检查运行 VAF 的电脑上的文件夹权限。",
+    "record_changed_meanwhile": "这个账户刚好同时被更改，因此没有重置任何内容。请再试一次。",
+    "createFailed": "无法创建用户。",
+    "nameMissing": "请输入用户名。"
   }
 }

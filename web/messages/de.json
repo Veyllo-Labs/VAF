@@ -4051,6 +4051,7 @@
     "errCodeSpent": "Dieser Code wurde schon verwendet. Warte auf den nächsten Code in deiner Authenticator-App.",
     "errSamePassword": "Das neue Passwort ist das aktuelle.",
     "errRecordChanged": "Die Kontodaten wurden außerhalb von VAF verändert. Ein Admin findet den Eintrag im Sicherheitsprotokoll.",
+    "errChangedMeanwhile": "Dieses Konto wurde im selben Moment geändert, deshalb wurde dein Passwort nicht geändert. Versuche es noch einmal.",
     "errTwofaUnreadable": "Der 2FA-Schlüssel dieses Kontos lässt sich auf diesem Rechner nicht lesen. Melde dich ab und wieder an, dann richtest du 2FA neu ein.",
     "forgotten": "Passwort vergessen? Ein Admin setzt es unter Lokales Netzwerk, Benutzerverwaltung zurück. Das Passwort des Admins selbst wird in einem Terminal auf diesem Rechner zurückgesetzt: vaf users reset-password.",
     "devicesTitle": "Angemeldete Geräte",
@@ -4429,5 +4430,15 @@
       "files": "Dateien",
       "other": "weitere Daten"
     }
+  },
+  "accountNames": {
+    "username_invalid": "Ein Benutzername braucht {min} bis {max} Zeichen.",
+    "username_characters": "Dieser Benutzername geht nicht, weil VAF damit Ordner anlegt. Er braucht mindestens einen Buchstaben oder eine Ziffer. Er darf nicht mit einem Punkt anfangen oder enden, nicht mit scope_ anfangen, keine unsichtbaren Zeichen und keine in Dateinamen verbotenen Zeichen wie / oder : enthalten und kein von Windows reservierter Name wie CON sein.",
+    "username_reserved": "Dieser Benutzername ist reserviert. Wähle einen anderen.",
+    "username_taken": "Dieser Benutzername ist vergeben oder dem Namen eines anderen Kontos zu ähnlich, vielleicht auch dem eines gelöschten Kontos, dessen Daten aufbewahrt werden. Andere Großschreibung, Akzente, Punkte oder Leerzeichen allein reichen nicht. Wähle einen anderen.",
+    "login_leftover": "Etwas von einem früheren Konto mit diesem Namen konnte nicht beiseitegelegt werden. Wähle einen anderen Benutzernamen oder prüfe die Ordnerrechte auf dem Rechner, auf dem VAF läuft.",
+    "record_changed_meanwhile": "Dieses Konto wurde im selben Moment geändert, deshalb wurde nichts zurückgesetzt. Versuche es noch einmal.",
+    "createFailed": "Der Nutzer konnte nicht angelegt werden.",
+    "nameMissing": "Gib einen Benutzernamen ein."
   }
 }

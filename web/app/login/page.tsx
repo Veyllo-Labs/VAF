@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import { getApiBase } from '@/lib/utils';
 import { retryAfterSeconds, retryWhen } from '@/lib/retryAfter';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
+import { codedText, knowsCode } from '@/lib/apiRefusal';
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { useLocaleStore } from '@/lib/localeStore';
 import { veylloDashboardUrl } from '@/lib/veyllo';
@@ -117,6 +118,7 @@ export default function LoginPage() {
     // The login and boot surfaces are their own namespace: they render before a
     // language has been chosen and long after onboarding is over.
     const tAuth = useTranslations('auth');
+    const tNames = useTranslations('accountNames');
     const tCommon = useTranslations('common');
     const locale = useLocale();
     // A held sign-in (429) in the reader's language, with the wait the server sent.
@@ -466,6 +468,14 @@ export default function LoginPage() {
                 // Back to the step that asks for the password; everything typed after it stays.
                 setBootstrapError(passwordRefusal[String(bootstrapData.code)]);
                 setCreateAdminSubStep('password');
+                setStep('create_admin');
+                setIsLoading(false);
+                return;
+            }
+            if (knowsCode(tNames, bootstrapData?.code)) {
+                // Back to the step that asks for the user name; everything typed after it stays.
+                setBootstrapError(codedText(tNames, bootstrapData, t('accountCreationFailed')));
+                setCreateAdminSubStep('username');
                 setStep('create_admin');
                 setIsLoading(false);
                 return;
@@ -1069,6 +1079,9 @@ export default function LoginPage() {
                                                     />
                                                 </div>
                                             </div>
+                                            {bootstrapError && (
+                                                <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{bootstrapError}</p>
+                                            )}
                                             <button
                                                 type="submit"
                                                 disabled={username.trim().length < 2}

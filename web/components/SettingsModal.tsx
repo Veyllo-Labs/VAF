@@ -43,6 +43,7 @@ import FtpSection from './settings/FtpSection';
 import AccountSection from './settings/AccountSection';
 import SessionsSection from './settings/SessionsSection';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
+import { codedText } from '@/lib/apiRefusal';
 import SandboxSection from './settings/SandboxSection';
 import RemoteAccessSection from './settings/RemoteAccessSection';
 import CertificateSection from './settings/CertificateSection';
@@ -598,6 +599,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const tLocalEngine = useTranslations('localEngine');
     const tLocalNet = useTranslations('settings.localNetwork');
     const tAccountEnd = useTranslations('accountEnd');
+    const tNames = useTranslations('accountNames');
     const tAutomations = useTranslations('settings.automations');
     const tAbout = useTranslations('settings.about');
     const tModals = useTranslations('modals');
@@ -2809,7 +2811,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const handleCreateUser = async () => {
         if (presetSaveBlocked(accessPreset, toolUniverse.state)) return;
         if (!newUser.username) {
-            alert('Username is required');
+            alert(tNames('nameMissing'));
             return;
         }
 
@@ -2837,7 +2839,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 const created = await res.json().catch(() => null);
                 const tempPassword = created?.temporary_password || null;
                 if (tempPassword) {
-                    setCreatedUserCreds({ username: newUser.username, password: tempPassword });
+                    // The name as it was stored: trimmed, and in one Unicode form.
+                    setCreatedUserCreds({ username: created.username || newUser.username, password: tempPassword });
                 }
                 setShowAddUserModal(false);
                 loadUsers();
@@ -2855,11 +2858,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 const err = await res.json().catch(() => ({}));
                 // Its own dialog: the way out is an old connection that is removed right there.
                 if (err?.code === 'keyring_silent') { setSilentKeyring(err); return; }
-                alert(passwordRefusal(err) || storeRefusal(err) || `Failed to create user: ${err.detail || 'Unknown error'}`);
+                alert(passwordRefusal(err) || storeRefusal(err) || codedText(tNames, err, tNames('createFailed')));
             }
         } catch (error) {
             console.error('Error creating user:', error);
-            alert('Error creating user');
+            alert(tNames('createFailed'));
         }
     };
 
@@ -2921,8 +2924,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 setPwResetTemp(data.temporary_password || null);
             } else {
                 const err = await res.json().catch(() => ({}));
-                alert(passwordRefusal(err)
-                    || `${tModals('editUser.resetPasswordFailed')}${tCommon('labelSeparator')}${err.detail || ''}`);
+                alert(passwordRefusal(err) || codedText(tNames, err, tModals('editUser.resetPasswordFailed')));
             }
         } catch {
             alert(tModals('editUser.resetPasswordFailed'));

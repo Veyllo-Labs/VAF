@@ -52,6 +52,7 @@ export default function AccountSection() {
                 const known: Record<string, string> = {
                     wrong_password: t('errWrongPassword'), wrong_code: t('errWrongCode'),
                     same_password: t('errSamePassword'), record_changed: t('errRecordChanged'),
+                    record_changed_meanwhile: t('errChangedMeanwhile'),
                     twofa_unreadable: t('errTwofaUnreadable'),
                     throttled: t('errThrottled', { when }),
                     code_spent: t('errCodeSpent'),

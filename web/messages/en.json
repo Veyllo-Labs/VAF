@@ -4051,6 +4051,7 @@
     "errCodeSpent": "This code was already used. Wait for the next code in your authenticator app.",
     "errSamePassword": "The new password is the current one.",
     "errRecordChanged": "This account's record was changed outside VAF. An admin finds the event in the security log.",
+    "errChangedMeanwhile": "This account was changed at the same moment, so your password was not changed. Try again.",
     "errTwofaUnreadable": "The 2FA secret of this account cannot be read on this computer. Sign out and sign in again to set up 2FA anew.",
     "forgotten": "Forgot your password? An admin resets it under Local Network, User Management. The admin's own is reset in a terminal on this computer: vaf users reset-password.",
     "devicesTitle": "Signed-in devices",
@@ -4429,5 +4430,15 @@
       "files": "files",
       "other": "other data"
     }
+  },
+  "accountNames": {
+    "username_invalid": "A user name needs {min} to {max} characters.",
+    "username_characters": "This user name cannot be used, because VAF creates folders with it. It needs at least one letter or digit. It must not begin or end with a dot, begin with scope_, contain invisible characters or characters that file names do not allow, such as / or :, or be a name that Windows reserves, such as CON.",
+    "username_reserved": "This user name is reserved. Choose another one.",
+    "username_taken": "This user name is taken or too similar to the name of another account or of a deleted one whose data is kept. Capitals, accents, dots and spaces alone do not make a name different enough. Choose another one.",
+    "login_leftover": "Something from an earlier account with this name could not be set aside. Choose another user name, or check the folder permissions on the computer VAF runs on.",
+    "record_changed_meanwhile": "This account was changed at the same moment, so nothing was reset. Try again.",
+    "createFailed": "The user could not be created.",
+    "nameMissing": "Enter a user name."
   }
 }

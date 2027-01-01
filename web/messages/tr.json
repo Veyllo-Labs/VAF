@@ -4051,6 +4051,7 @@
     "errCodeSpent": "Bu kod zaten kullanıldı. Doğrulayıcı uygulamandaki bir sonraki kodu bekle.",
     "errSamePassword": "Yeni parola mevcut parolayla aynı.",
     "errRecordChanged": "Bu hesabın kaydı VAF dışında değiştirildi. Bir yönetici olayı güvenlik günlüğünde bulur.",
+    "errChangedMeanwhile": "Bu hesap aynı anda değiştirildi, bu yüzden parolan değiştirilmedi. Tekrar dene.",
     "errTwofaUnreadable": "Bu hesabın 2FA anahtarı bu bilgisayarda okunamıyor. 2FA'yı yeniden kurmak için oturumu kapatıp tekrar giriş yap.",
     "forgotten": "Parolanı mı unuttun? Bir yönetici Yerel Ağ, Kullanıcı Yönetimi altında sıfırlar. Yöneticinin kendi parolası bu bilgisayarda bir terminalde sıfırlanır: vaf users reset-password.",
     "devicesTitle": "Oturum açık cihazlar",
@@ -4429,5 +4430,15 @@
       "files": "dosyalar",
       "other": "diğer veriler"
     }
+  },
+  "accountNames": {
+    "username_invalid": "Kullanıcı adı {min} ile {max} karakter arasında olmalı.",
+    "username_characters": "VAF bu adla klasör oluşturduğu için bu kullanıcı adı kullanılamaz. En az bir harf veya rakam içermeli. Noktayla başlayamaz veya bitemez, scope_ ile başlayamaz, görünmeyen karakterler veya / ve : gibi dosya adlarında yasak olan karakterler içeremez ve CON gibi Windows için ayrılmış bir ad olamaz.",
+    "username_reserved": "Bu kullanıcı adı ayrılmış. Başka bir ad seç.",
+    "username_taken": "Bu kullanıcı adı alınmış ya da başka bir hesabın veya verileri saklanan silinmiş bir hesabın adına fazla benziyor. Yalnızca büyük harf, aksan, nokta veya boşluk farkı yetmez. Başka bir ad seç.",
+    "login_leftover": "Bu adı taşıyan eski bir hesaptan kalanlar kenara alınamadı. Başka bir kullanıcı adı seç veya VAF'ın çalıştığı bilgisayardaki klasör izinlerini kontrol et.",
+    "record_changed_meanwhile": "Bu hesap aynı anda değiştirildi, bu yüzden hiçbir şey sıfırlanmadı. Tekrar dene.",
+    "createFailed": "Kullanıcı oluşturulamadı.",
+    "nameMissing": "Bir kullanıcı adı gir."
   }
 }

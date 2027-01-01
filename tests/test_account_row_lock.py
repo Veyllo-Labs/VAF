@@ -32,6 +32,7 @@ import auth_harness
 from auth_harness import PROXY_PEER, Harness, code_at
 from vaf.auth import account_seal, crypto, user_admin
 from vaf.auth.models import LocalUser, UserSession
+from vaf.core.platform import Platform
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD, NEW = "the-old-password-1", "the-new-password-1"
@@ -212,6 +213,7 @@ async def _at_once(h, first, second, w):
 async def _both(h, first, second):
     """The first writer stands before its commit while the second one runs."""
     rows = h.shim.rows = _Rows()
+    rows.loop = asyncio.get_running_loop()
     rows.stop = "first"
     one = asyncio.create_task(first("first"))
     stopped = asyncio.create_task(rows.stopped.wait())
@@ -331,7 +333,7 @@ ENDS = {"demote": lambda u: ("PUT", f"/api/users/{u}", {"role": "user"}, {}),
 
 
 @pytest.fixture
-def two_admins(h, monkeypatch):
+def two_admins(h, monkeypatch, tmp_path):
     """dana and erin are the administrators; alice sits at the machine."""
     from vaf.core import account_end
 
@@ -340,6 +342,18 @@ def two_admins(h, monkeypatch):
         end_access = withdraw = leave = staticmethod(lambda *_a: None)
         remove_data = staticmethod(lambda *_a: {"data": "kept", "left": []})
     monkeypatch.setattr(account_end, "begin_account_end", lambda *_a: _End())
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    take = user_admin._NamesHeld._take
+
+    def _take(self):
+        # A deletion waits for the lock on the names before it waits for a row.
+        if account_end._tlock.acquire(blocking=False):
+            account_end._tlock.release()
+        else:
+            rows = h.shim.rows
+            rows.loop.call_soon_threadsafe(rows.waits.set)
+        take(self)
+    monkeypatch.setattr(user_admin._NamesHeld, "_take", _take)
     return [h.add_user(name, OLD, role="admin", no_second_factor=True)[0] for name in ("dana", "erin")]
 
 
@@ -371,6 +385,61 @@ def test_all_administrators_are_locked_in_one_order(h, two_admins):
     assert asyncio.run(_go()) == ("alice", 3, None)
     assert all(" ".join(s.split()).endswith("ORDER BY local_users.id FOR UPDATE")
                for s in h.shim.rows.statements)
+
+
+def test_a_deletion_that_waits_for_the_names_keeps_nobody_else_waiting(h, two_admins):
+    """Another end can hold the names for a minute, and every administrator's sign-in writes the
+    row. MUTATION: lock the rows before the names in `delete_account` - red."""
+    from vaf.core import account_end
+
+    async def _go():
+        rows = h.shim.rows = _Rows()
+        rows.loop = asyncio.get_running_loop()
+        with account_end.names_held():              # this thread; the deletion waits in its own
+            deletion = asyncio.create_task(_ask(h, "deletion", *ENDS["delete"](two_admins[0])))
+            waits = asyncio.create_task(rows.waits.wait())
+            await asyncio.wait({deletion, waits}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+            assert rows.waits.is_set() and not deletion.done() and rows.held == 0
+            edit = await asyncio.wait_for(_ask(h, "edit", "PUT", f"/api/users/{two_admins[0]}",
+                                               {"tools": ["read_file"]}, {}), 20)
+        return edit, await asyncio.wait_for(deletion, 20)
+
+    assert [a.status_code for a in asyncio.run(_go())] == [200, 200]
+
+
+def test_a_deletion_that_does_not_get_the_names_deletes_nothing(h, two_admins, monkeypatch):
+    """MUTATION: no `except AccountEndError` around the lock - a 500 without the reason, red."""
+    from vaf.core import account_end
+    monkeypatch.setattr(account_end, "_LOCK_SECONDS", 0.05)
+
+    async def _go():
+        h.shim.rows = _Rows()
+        h.shim.rows.loop = asyncio.get_running_loop()
+        with account_end.names_held():
+            return await _ask(h, "deletion", *ENDS["delete"](two_admins[0]))
+    answer = asyncio.run(_go())
+    assert (answer.status_code, answer.json()["code"]) == (500, "end_not_recorded"), answer.text
+    assert "deleted or created right now" in answer.json()["detail"] and h.user("dana")
+
+
+@pytest.mark.parametrize("writer", ["reset password", "own password"])
+def test_a_row_changed_outside_vaf_while_the_password_is_hashed_is_refused(h, monkeypatch, writer):
+    """Between the first look and the lock. MUTATION: no second `account_seal.check` in the writer -
+    500 and no event, red."""
+    from sqlalchemy import text
+
+    from vaf.api import user_routes
+    module = user_routes if writer == "reset password" else user_admin
+    real, before = module.hash_password_async, h.user("alice").password_hash
+
+    async def _hash(password):
+        with h.engine.begin() as conn:
+            conn.execute(text("UPDATE local_users SET role = 'admin'"))
+        return await real(password)
+    monkeypatch.setattr(module, "hash_password_async", _hash)
+    answer = asyncio.run(_send(h, writer, {}))
+    assert answer.status_code == 409, answer.text
+    assert len(h.kinds("account_seal_broken")) == 1 and h.user("alice").password_hash == before
 
 
 def test_an_account_deleted_twice_at_once_is_deleted_once(h, two_admins):

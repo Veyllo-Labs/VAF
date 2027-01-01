@@ -229,6 +229,9 @@ def reset_password(
 
     try:
         seen = asyncio.run(_check())
+    except UserAdminError as e:
+        UI.error(e.message)
+        raise typer.Exit(1)
     except Exception as e:
         UI.error(f"The accounts could not be read: {e}")
         raise typer.Exit(1)
@@ -352,11 +355,11 @@ def list_sessions(username: str = typer.Argument(..., help="The account whose se
         raise typer.Exit(1)
     from vaf.auth import sessions
     from vaf.auth.database import get_auth_db
+    from vaf.auth.user_admin import UserAdminError, find_user
 
     async def _load():
         found = None
         async with get_auth_db() as db:
-            from vaf.auth.user_admin import find_user
             user = await find_user(db, username)
             if user is not None:
                 found = await sessions.list_account_sessions(db, user.id)
@@ -364,6 +367,9 @@ def list_sessions(username: str = typer.Argument(..., help="The account whose se
 
     try:
         rows = asyncio.run(_load())
+    except UserAdminError as e:
+        UI.error(e.message)
+        raise typer.Exit(1)
     except Exception as e:
         UI.error(f"The sessions could not be read: {e}")
         raise typer.Exit(1)
@@ -397,7 +403,7 @@ def sign_out(username: str = typer.Argument(..., help="The account to sign out e
         raise typer.Exit(1)
     from vaf.auth.database import get_auth_db
     from vaf.auth.sessions import end_account_sessions
-    from vaf.auth.user_admin import find_user
+    from vaf.auth.user_admin import UserAdminError, find_user
 
     async def _end():
         async with get_auth_db() as db:
@@ -408,6 +414,9 @@ def sign_out(username: str = typer.Argument(..., help="The account to sign out e
 
     try:
         done = asyncio.run(_end())
+    except UserAdminError as e:
+        UI.error(e.message)
+        raise typer.Exit(1)
     except Exception as e:
         UI.error(f"The sessions could not be ended: {e}")
         raise typer.Exit(1)
@@ -503,7 +512,7 @@ def make_token(
     if not proof:
         raise typer.Exit(1)
     from vaf.auth.database import get_auth_db
-    from vaf.auth.user_admin import find_user
+    from vaf.auth.user_admin import UserAdminError, find_user
 
     async def _mint():
         async with get_auth_db() as db:
@@ -517,6 +526,9 @@ def make_token(
     try:
         minted = asyncio.run(_mint())
     except sessions.ProgramTokenRefused as e:
+        UI.error(e.message)
+        raise typer.Exit(1)
+    except UserAdminError as e:
         UI.error(e.message)
         raise typer.Exit(1)
     except Exception as e:
@@ -655,6 +667,9 @@ def delete_user(
 
     try:
         found = asyncio.run(_find())
+    except user_admin.UserAdminError as e:
+        UI.error(e.message)
+        raise typer.Exit(1)
     except Exception as e:
         UI.error(f"The accounts could not be read: {e}")
         raise typer.Exit(1)
@@ -722,7 +737,7 @@ def _kept_entries() -> list:
     try:
         return asyncio.run(user_admin.ended_accounts_view())
     except user_admin.UserAdminError as e:
-        UI.error(_ascii(e))
+        UI.error(e.message)
         raise typer.Exit(1)
 
 

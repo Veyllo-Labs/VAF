@@ -1665,11 +1665,13 @@ def blocked_before(username: Optional[str] = None,
     not find them answered: of the two mistakes, answering somebody who was blocked is the one
     the person cannot take back. An own decision about the same person always wins
     (`sender_access`), so they can be allowed again. Empty for everybody whose name gives no
-    such file."""
+    such file.
+
+    NAMED BOUNDARY: an account with such a name can tell whether an address is blocked in that
+    file, because the contact book says that the assistant does not answer there. It is a yes or
+    no for an address the account entered itself; no name and nothing else of the file is shown."""
     name = (username or "").strip()
     folder = Platform.data_dir() / "users" / reduced_name(name, lower=True)
-    if not name or folder.name == "users":
-        return {}
     blocked = [c for c in _load_path(folder / "contacts.json") if contact_access(c) == ACCESS_DENIED]
     if not blocked or doubtful_folder(folder.parent, name, "contacts.json", lower=True) is None:
         return {}
@@ -1842,15 +1844,15 @@ def assistant_reach(
         doors = front_office_doors(raw_policy)
     answers, reason = False, "not_paired"
     for lane in (lanes or [""]):
-        if not access and set(endpoints.get(lane) or ()) & set((blocked or {}).get(lane, ())):
-            access = ACCESS_DENIED
-        ok, why = evaluate_ingress(lane, raw_policy, explicit_match=False, access=access,
+        # An own decision holds on every channel, a block from before for its address alone.
+        before = not access and set(endpoints.get(lane) or ()) & set((blocked or {}).get(lane, ()))
+        ok, why = evaluate_ingress(lane, raw_policy, explicit_match=False,
+                                   access=ACCESS_DENIED if before else access,
                                    door_open=bool(doors.get(lane, False)))
-        reason = why
+        if reason != "contact_denied" or ok:
+            reason = why
         if ok:
             answers = True
-            break
-        if why == "contact_denied":
             break
     return {"answers": answers, "reason": reason, "channels": lanes}
 

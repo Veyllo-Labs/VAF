@@ -34,7 +34,7 @@ import qrcode
 from fastapi import APIRouter, HTTPException, status, Response, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vaf.auth.models import LocalUser, UserSession, account_named, utc_now_naive
@@ -1018,9 +1018,8 @@ async def _caller_account(db, request: Request):
             return None
         return (await db.execute(select(LocalUser).where(
             LocalUser.id == wanted, LocalUser.is_active == True))).scalar_one_or_none()  # noqa: E712
-    return (await db.execute(select(LocalUser).where(
-        func.lower(LocalUser.username) == get_local_admin_username().lower(),
-        LocalUser.is_active == True))).scalar_one_or_none()  # noqa: E712
+    return await account_named(db, get_local_admin_username(),
+                               where=(LocalUser.is_active == True,))  # noqa: E712
 
 
 _NO_ACCOUNT = "No account to show the sessions of"

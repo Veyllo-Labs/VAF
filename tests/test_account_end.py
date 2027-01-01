@@ -1561,18 +1561,29 @@ def test_a_deletion_that_is_still_running_keeps_its_record(world, who):
 
 
 def test_a_look_during_the_deletion_itself(world, monkeypatch):
-    """The admin's route, stopped between the record and the commit. MUTATION: withdraw whenever the
-    account stands - red."""
+    """The admin's route, stopped between the record and the commit: whoever looks for unfinished
+    ends waits until the row is gone, and takes nothing back. MUTATION: give the lock on the names
+    back before the row is removed - red."""
+    import threading
     world.add("alice")
-    real, seen = AsyncSessionShim.commit, []
+    rows = _directory(world.h.engine)             # one connection: the other side gets a list
+    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: list(rows))
+    real, waited, left, looks = AsyncSessionShim.commit, [], [], []
 
     async def commit(self):
-        seen.append(await asyncio.to_thread(account_end.resume_account_ends))
-        seen.append([e["state"] for e in account_end.ended_accounts()])
+        if not looks:
+            looks.append(threading.Thread(
+                target=lambda: left.append(account_end.resume_account_ends())))
+            looks[0].start()
+            await asyncio.to_thread(looks[0].join, 0.5)
+            waited.append(looks[0].is_alive())
         await real(self)
+        rows[:] = _directory(world.h.engine)
     monkeypatch.setattr(AsyncSessionShim, "commit", commit)
     world.delete("alice")
-    assert seen == [1, ["ending"]]
+    looks[0].join(20)
+    assert waited == [True] and left == [0]
+    assert [e["state"] for e in account_end.ended_accounts()] == ["kept"]
 
 
 def test_a_new_account_and_its_name_are_one_step(world, monkeypatch):
@@ -1969,9 +1980,12 @@ def _fuzz_round(seed, base, monkeypatch):
 
     def lost(name):
         now = _opens(tmp, name)
-        return set(now) > set(before[name]) or any(
-                   now.get(at) != text for at, text in before[name].items()
-                   if at[1] == name or portable_name_key(at[1]) not in gone)
+        # Nothing came, nothing that is there says something else, and only what lay under the
+        # name of an ended account may be missing.
+        return set(now) - set(before[name]) or any(
+            now[at] != text if at in now else
+            at[1] == name or portable_name_key(at[1]) not in gone
+            for at, text in before[name].items())
     for name, _scope in standing:
         if lost(name):
             problems.append(f"{name!r} stands and lost something")

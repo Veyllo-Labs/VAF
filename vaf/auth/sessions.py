@@ -95,8 +95,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
-from vaf.auth.models import utc_now_naive
-
 logger = logging.getLogger(__name__)
 
 LIVE = "live"
@@ -147,6 +145,13 @@ def forget_ended_sessions() -> None:
 def _ttl() -> float:
     from vaf.auth.permissions import _TTL_SECONDS
     return _TTL_SECONDS
+
+
+def utc_now_naive() -> datetime:
+    """Now, as every time column of the accounts and their sessions stores it: UTC without a
+    zone (TIMESTAMP WITHOUT TIME ZONE). Here and not with the columns: a terminal imports this
+    module also where the account store's packages are missing, and says so in a sentence."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def forget_cached_sessions() -> None:
@@ -426,7 +431,8 @@ async def signed_in_from(db, username: str, ip: str, *, days: int = 30) -> bool:
 
     if not ip:
         return False
-    account = await account_named(db, username, LocalUser.id)
+    account = await account_named(db, username, LocalUser.id,
+                                  where=(LocalUser.is_active == True,))  # noqa: E712
     rows = (await db.execute(
         select(UserSession.device_info)
         .where(UserSession.user_id == (account.id if account else None),

@@ -509,6 +509,7 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
             user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
             if not user:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+            _refuse_unsealed(user, "/api/users reset-password")
             if user.password_hash != before:
                 return _refusal(user_admin.UserAdminError(
                     "record_changed_meanwhile",

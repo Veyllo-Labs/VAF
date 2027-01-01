@@ -185,6 +185,15 @@ def test_a_whatsapp_row_says_whether_the_agent_answers_that_person_and_why(world
     assert (dave["assistant_answers"], dave["assistant_reason"]) == (False, "contact_denied")
     assert carol["contact_access"] is None and dave["contact_access"] == "denied"
 
+    # A number blocked in an older contact file, without a decision of its own. MUTATION: no
+    # `blocked=` in the row's `assistant_reach` - the switch promises an answer, red.
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(contacts_store, "blocked_before", lambda *_a: {
+            "whatsapp": {contacts_store._endpoint_key("whatsapp", "+491700000042", SCOPE)}})
+        rows = {s["chat_id"]: s for s in asyncio.run(routes.get_whatsapp_dashboard(_request()))["sessions"]}
+    assert (rows["+491700000042"]["assistant_answers"], rows["+491700000042"]["assistant_reason"]) == \
+        (False, "contact_denied")
+
     # Forwarding off stops every sender before the agent, so the open switch answers nobody
     # here and the row says so instead of showing a switch that promises an answer.
     world["whatsapp_config"] = dict(world["whatsapp_config"], inbound_to_agent=False)

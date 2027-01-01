@@ -33,7 +33,7 @@ from vaf.api.user_routes import (
     refuse_dangerous_user_change,
     update_user,
 )
-from vaf.auth.user_admin import delete_account
+from vaf.auth.user_admin import _record_and_remove, delete_account
 
 ME = "11111111-0000-4000-8000-000000000001"
 OTHER = "22222222-0000-4000-8000-000000000002"
@@ -188,7 +188,10 @@ def test_the_update_route_consults_the_guard():
 def test_the_deletion_consults_the_same_guard_and_declares_deletion():
     """Deleting is the third door; a delete route with its own private rule is how the
     hole existed in the first place."""
-    calls = _calls_guard(delete_account)      # the one function behind the route and the terminal
+    # The one function behind the route and the terminal, and the half of it that holds the locks.
+    assert "_record_and_remove" in {n.id for n in ast.walk(ast.parse(textwrap.dedent(
+        inspect.getsource(delete_account)))) if isinstance(n, ast.Name)}
+    calls = _calls_guard(_record_and_remove)
     assert calls, "delete_account no longer consults refuse_dangerous_user_change"
     kw = {k.arg for k in calls[0].keywords}
     assert "deleting" in kw and "other_active_admins" in kw

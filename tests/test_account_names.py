@@ -206,6 +206,65 @@ def test_of_two_old_spellings_each_signs_in_to_its_own(world):
         assert world.h.run_db(lambda db: user_admin.find_user(db, name)).username == name
 
 
+@pytest.fixture(params=[("Alice", "alice"), ("alice", "Alice")], ids=["capital first", "capital last"])
+def twins(world, request):
+    """Two accounts from before that differ in capitals alone, in both orders of creation."""
+    for name in request.param:
+        world.h.add_user(name, f"password-of-{name}", no_second_factor=True)
+    return world
+
+
+def test_of_two_names_that_differ_in_capitals_the_typed_one_is_meant(twins):
+    """MUTATION: no exact name before the small letters - red; take the first of two equal
+    matches - red."""
+    from vaf.auth.sessions import signed_in_from
+    app = twins.h.app()
+    for name, ip in (("Alice", "192.168.1.71"), ("alice", "192.168.1.72")):
+        assert twins.h.run_db(lambda db: user_admin.find_user(db, name)).username == name
+        twins.h.sign_in(twins.h.client(ip, app=app), name, f"password-of-{name}", None)
+    assert twins.h.run_db(lambda db: signed_in_from(db, "Alice", "192.168.1.71"))
+    assert not twins.h.run_db(lambda db: signed_in_from(db, "alice", "192.168.1.71"))
+    with pytest.raises(user_admin.UserAdminError) as refused:
+        twins.h.run_db(lambda db: user_admin.find_user(db, "ALICE"))
+    assert refused.value.code == "name_ambiguous"
+    assert "'Alice', 'alice'" in refused.value.message and "exactly" in refused.value.message
+
+
+def test_a_name_that_means_two_accounts_signs_in_like_an_unknown_one(twins, monkeypatch):
+    """Outside nobody learns that there are two: the same answer, one password check against the
+    hash of nobody, counted the same. MUTATION: try the password of one of them - red."""
+    from vaf.api import auth_routes
+    from vaf.auth import sign_in_alerts
+    checked, answers = [], []
+    real = auth_routes.verify_password_async
+
+    async def _check(stored, password):
+        checked.append(stored)
+        return await real(stored, password)
+    monkeypatch.setattr(auth_routes, "verify_password_async", _check)
+    app = twins.h.app()
+    for name in ("ALICE", "nobody"):
+        for n in range(12):
+            said = twins.h.login(twins.h.client(f"10.9.0.{n}", app=app), name, "password-of-alice")
+            answers.append((name, said.status_code, said.text))
+    assert [a[1:] for a in answers[:12]] == [a[1:] for a in answers[12:]]
+    assert {a[1] for a in answers} == {401, 429} and set(checked) == {None}
+    assert sign_in_alerts._account_of("ALICE") is None
+    assert sign_in_alerts._account_of("alice")[1] == "alice"
+
+
+def test_the_machines_own_person_is_the_account_the_settings_name(twins, monkeypatch):
+    """MUTATION: compare in small letters alone in `_caller_account` - red."""
+    from types import SimpleNamespace
+
+    from vaf.api import auth_routes
+    monkeypatch.setattr(auth_routes, "signed_in_identity", lambda _request: None)
+    for name in ("Alice", "alice"):
+        monkeypatch.setattr(auth_routes, "get_local_admin_username", lambda: name)
+        assert twins.h.run_db(
+            lambda db: auth_routes._caller_account(db, SimpleNamespace())).username == name
+
+
 def test_both_spellings_count_against_one_account():
     """Else a guesser has the attempts twice. MUTATION: key the window by what was typed - red."""
     from vaf.auth.rate_limit import account_key
@@ -523,6 +582,38 @@ def test_only_an_own_decision_lifts_an_older_block(world):
     contacts_store.update_contact(row["id"], "al.ice", user_scope_id=scope, assistant_access="allowed")
     assert _admitted("al.ice", scope, BLOCKED) == (True, "contact_allowed")
     assert contacts_store.denied_endpoints("al.ice", scope, "telegram") == set()
+
+
+@pytest.mark.parametrize("name,other,form,blocks", [
+    ("us.ers", "us ers", "users", {BLOCKED}), ("...", "@@@", "", set())], ids=["users", "no form"])
+def test_every_form_but_an_empty_one_has_its_blocks(world, name, other, form, blocks):
+    """Where nothing is left of a name there is no folder of that form, and no block. MUTATION: leave
+    out the folder called "users" - red."""
+    scope = world.add(name)
+    world.add(other)
+    _shared_block(world, form or ".")
+    assert contacts_store.blocked_before(name, scope).get("telegram", set()) == blocks
+
+
+@pytest.mark.parametrize("order", [["telegram", "email"], ["email", "telegram"]])
+def test_an_older_block_holds_for_its_own_address_alone(order):
+    """Asked about the person, not about one channel: whoever can write by mail is answered there.
+    MUTATION: carry the block on to the next channel, or end at it, or take the reason of the
+    last channel - each red in one order."""
+    from vaf.core.channel_ingress_policy import set_front_office
+    person = {"id": "1", "name": "M", "telegram_user_id": BLOCKED, "email": "m@example.org"}
+    policy = set_front_office(set_front_office({}, True, "telegram"), True, "email")
+
+    def reach(contact, mail_open):
+        said = contacts_store.assistant_reach(
+            contact, channels=order, raw_policy=policy, blocked={"telegram": {BLOCKED}},
+            doors={"telegram": True, "email": mail_open})
+        return said["answers"], said["reason"]
+
+    assert reach(person, True) == (True, "front_office_open")
+    assert reach(person, False) == (False, "contact_denied")
+    assert reach({**person, "assistant_access": "denied"}, True) == (False, "contact_denied")
+    assert reach({**person, "assistant_access": "allowed"}, False) == (True, "contact_allowed")
 
 
 def test_a_file_that_is_certainly_ones_own_blocks_nobody_by_itself(world):

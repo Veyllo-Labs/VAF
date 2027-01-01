@@ -11,7 +11,6 @@ Tables:
 
 import unicodedata
 import uuid
-from datetime import datetime, timezone
 from enum import Enum
 from sqlalchemy import (
     Column,
@@ -25,13 +24,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
+from vaf.auth.sessions import utc_now_naive
 from vaf.memory.models import Base
-
-
-def utc_now_naive() -> datetime:
-    """Now, as every time column of the accounts and their sessions stores it: UTC without a
-    zone (TIMESTAMP WITHOUT TIME ZONE)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def name_keys(typed: str) -> list:
@@ -42,16 +36,34 @@ def name_keys(typed: str) -> list:
     return list(dict.fromkeys((lowered, unicodedata.normalize("NFC", lowered))))
 
 
-async def account_named(db, typed: str, *columns, where=()):
-    """The account a typed name means, or None: the one lookup of the sign-in, the terminal and
-    the sign-in rules about a name. ``columns`` are read in place of the whole account, and come
-    back as a row."""
-    from sqlalchemy import func, select
-    keys = name_keys(typed)
+async def accounts_named(db, typed: str, *columns, where=()) -> list:
+    """The accounts a typed name means: one, none, or several when nothing tells them apart. The
+    one stored exactly as it was typed comes first, then the one in composed form, then those
+    that match in small letters (`name_keys`): accounts from before the rules on names can
+    differ in capitals alone. ``columns`` are read in place of the whole account, and come back
+    as a row."""
+    from sqlalchemy import func, or_, select
+    exact = str(typed or "").strip()
+    exact, keys = [exact, unicodedata.normalize("NFC", exact)], name_keys(typed)
     rows = (await db.execute(select(LocalUser.username, *(columns or (LocalUser,))).where(
-        func.lower(LocalUser.username).in_(keys), *where))).all()
-    rows.sort(key=lambda row: [*keys, row[0].lower()].index(row[0].lower()))
-    return None if not rows else rows[0] if columns else rows[0][1]
+        or_(LocalUser.username.in_(exact), func.lower(LocalUser.username).in_(keys)),
+        *where))).all()
+
+    def rank(name: str) -> int:
+        if name in exact:
+            return exact.index(name)
+        return 2 + [*keys, name.lower()].index(name.lower())
+
+    best = min((rank(row[0]) for row in rows), default=0)
+    return [row if columns else row[1] for row in rows if rank(row[0]) == best]
+
+
+async def account_named(db, typed: str, *columns, where=()):
+    """The account a typed name means, or None, also when it means more than one: nobody is
+    chosen then. The one lookup of the sign-in and of the rules about a name; the terminal says
+    which accounts they are (`user_admin.find_user`)."""
+    found = await accounts_named(db, typed, *columns, where=where)
+    return found[0] if len(found) == 1 else None
 
 
 class UserRole(str, Enum):

@@ -30,6 +30,8 @@ NAMED BOUNDARIES:
   stricter answer there would take the folder of their scheduled work away.
 - The reduced form drops combining marks, so two Thai names that differ in nothing else count as
   one ("taken"). Older files lie under those forms.
+- On macOS and Windows accounts from before that differ in capitals alone open one folder by
+  their own names, so there the mark does not separate them either.
 - Names that look alike with visible letters (a Cyrillic letter for a Latin one) are two names,
   each with its own folder. Refusing mixed scripts would refuse real names.
 """

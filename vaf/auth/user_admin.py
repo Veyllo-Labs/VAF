@@ -405,16 +405,68 @@ async def count_other_active_admins(db, target_id) -> int:
 
 async def row_and_admins_for_update(db, user_id) -> Optional[LocalUser]:
     """`account_seal.row_for_update` for a change that can take an administrator away: every active
-    administrator is locked with the row, before anybody counts who is left. Two that each took
-    the other's role, or deleted the other, had both counted the one they were taking away, and
-    no administrator was left. Always in the order of the ids, so the two cannot wait for each
-    other."""
+    administrator is locked with the row, in the order of the ids, before anybody counts who is
+    left."""
     rows = (await db.execute(select(LocalUser).where(or_(
         LocalUser.id == user_id,
         and_(LocalUser.role == "admin", LocalUser.is_active == True)))  # noqa: E712
         .order_by(LocalUser.id).with_for_update().execution_options(
             populate_existing=True))).scalars().all()
     return next((row for row in rows if row.id == user_id), None)
+
+
+def _end_not_recorded(e: Exception) -> UserAdminError:
+    if getattr(e, "file", ""):
+        return _unreadable(e.file, "The account was not deleted. ")
+    return UserAdminError(
+        "end_not_recorded",
+        f"The account was not deleted: {describe_error(e)}. Try again, or ask whoever runs "
+        "this server to check the disk space and the folder permissions.", 500)
+
+
+async def _record_and_remove(db, user_id, caller: Tuple[Any, Any], delete_data: bool,
+                             held: _NamesHeld) -> Tuple[Any, str, str]:
+    """The record of the end and the removal of the row, for `delete_account`, which holds the
+    lock on the names already: it can take a minute to get, and the rows that are locked here
+    would keep every administrator's sign-in waiting. Every writer that needs both takes them in
+    this order. Returns (the end, scope, name)."""
+    from vaf.core.account_end import AccountEndError, OwnersData, begin_account_end
+    caller_id, caller_scope = caller
+    user = await row_and_admins_for_update(db, user_id)
+    if user is None:
+        raise UserAdminError("user_not_found", "This account does not exist any more.", 404)
+    # Counted by ACTIVE admins: by rows, a deactivated admin's row let the last active one be
+    # deleted, and nobody could sign in to repair it.
+    reason = refuse_dangerous_user_change(
+        caller_id=caller_id, caller_scope=caller_scope, target_id=user.id,
+        target_scope=user.user_scope_id, target_role=user.role, target_active=user.is_active,
+        deleting=True, other_active_admins=await count_other_active_admins(db, user.id))
+    if reason:
+        raise UserAdminError("own_account" if reason.startswith("You ") else "last_admin",
+                             reason, 400)
+    scope, username = str(user.user_scope_id or ""), str(user.username or "")
+    try:
+        end = await held.run(begin_account_end, scope, username, bool(delete_data))
+    except OwnersData as e:
+        raise UserAdminError("owners_data", f"The account was not deleted. {OWNERS_DATA}",
+                             400) from e
+    except (AccountEndError, OSError) as e:
+        raise _end_not_recorded(e) from e
+    try:
+        await db.delete(user)
+        await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+            if any(row_scope == scope for _name, row_scope in await _names_and_scopes(db)):
+                await held.run(end.withdraw)
+        except Exception as e:                                            # noqa: BLE001
+            # The next start asks the store again and withdraws or finishes the record.
+            logger.warning("Whether an account still stands could not be checked: %s",
+                           describe_error(e))
+        end.leave()
+        raise
+    return end, scope, username
 
 
 async def delete_account(db, user: LocalUser, *, caller: Tuple[Any, Any],
@@ -431,47 +483,12 @@ async def delete_account(db, user: LocalUser, *, caller: Tuple[Any, Any],
     tries again. ``{"data": "kept" | "deleted" | "partly_deleted", "left": [...], "kept_id": <id in
     ended_accounts, while there is one>}``. ``by`` is who deleted it, for the security log."""
     import asyncio
-    from vaf.core.account_end import AccountEndError, OwnersData, begin_account_end
-    caller_id, caller_scope = caller
-    user = await row_and_admins_for_update(db, user.id)
-    if user is None:
-        raise UserAdminError("user_not_found", "This account does not exist any more.", 404)
-    # Counted by ACTIVE admins: by rows, a deactivated admin's row let the last active one be
-    # deleted, and nobody could sign in to repair it.
-    reason = refuse_dangerous_user_change(
-        caller_id=caller_id, caller_scope=caller_scope, target_id=user.id,
-        target_scope=user.user_scope_id, target_role=user.role, target_active=user.is_active,
-        deleting=True, other_active_admins=await count_other_active_admins(db, user.id))
-    if reason:
-        raise UserAdminError("own_account" if reason.startswith("You ") else "last_admin",
-                             reason, 400)
-    scope, username = str(user.user_scope_id or ""), str(user.username or "")
+    from vaf.core.account_end import AccountEndError
     try:
-        end = await asyncio.to_thread(begin_account_end, scope, username, bool(delete_data))
-    except OwnersData as e:
-        raise UserAdminError("owners_data", f"The account was not deleted. {OWNERS_DATA}",
-                             400) from e
-    except (AccountEndError, OSError) as e:
-        if getattr(e, "file", ""):
-            raise _unreadable(e.file, "The account was not deleted. ") from e
-        raise UserAdminError(
-            "end_not_recorded",
-            f"The account was not deleted: {describe_error(e)}. Try again, or ask whoever runs "
-            "this server to check the disk space and the folder permissions.", 500) from e
-    try:
-        await db.delete(user)
-        await db.commit()
-    except Exception:
-        try:
-            await db.rollback()
-            if any(row_scope == scope for _name, row_scope in await _names_and_scopes(db)):
-                await asyncio.to_thread(end.withdraw)
-        except Exception as e:                                            # noqa: BLE001
-            # The next start asks the store again and withdraws or finishes the record.
-            logger.warning("Whether an account still stands could not be checked: %s",
-                           describe_error(e))
-        end.leave()
-        raise
+        async with _NamesHeld() as held:
+            end, scope, username = await _record_and_remove(db, user.id, caller, delete_data, held)
+    except AccountEndError as e:
+        raise _end_not_recorded(e) from e
     from vaf.auth.permissions import invalidate_permissions_cache
     from vaf.core import revocation
     # After the commit: before it, a lookup could cache the old answer again.
@@ -655,8 +672,15 @@ def apply_terminal_reset(user: LocalUser, new_password: str) -> None:
 
 
 async def find_user(db, username: str) -> Optional[LocalUser]:
-    from vaf.auth.models import account_named
-    return await account_named(db, username)
+    """The account a name typed in a terminal means, or None. Where it means several, which only
+    accounts from before the rules on names can bring about, `UserAdminError` names them."""
+    from vaf.auth.models import accounts_named
+    found = await accounts_named(db, username)
+    if len(found) > 1:
+        names = ", ".join(sorted(repr(str(user.username)) for user in found))
+        raise UserAdminError("name_ambiguous", f"More than one account matches this name: {names}. "
+                             "Type the name exactly as it is written here.", 409)
+    return found[0] if found else None
 
 
 async def change_own_password(db, user: LocalUser, current_password: str, new_password: str,
@@ -684,7 +708,8 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
         raise UserAdminError("same_password", "The new password is the current one", 400)
     checked, new_hash = user.password_hash, await hash_password_async(new_password)
     user = await account_seal.row_for_update(db, LocalUser.id == user.id)
-    if user is None or user.password_hash != checked:
+    if user is None or not account_seal.check(user, where="change own password") \
+            or user.password_hash != checked:
         raise UserAdminError("record_changed_meanwhile", "This account was changed at the same "
                              "moment, so your password was not changed. Try again.", 409)
     if user.totp_secret and user.totp_nonce and not user.requires_2fa_setup:

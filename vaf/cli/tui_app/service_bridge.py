@@ -3741,7 +3741,7 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
     `StoreRefused` when the store failed at once, which is worth another try while the service
     starts, and not when it accepted and stayed silent."""
     from vaf.auth import sessions
-    from vaf.auth.user_admin import find_user
+    from vaf.auth.user_admin import UserAdminError, find_user
     from vaf.core.config import get_local_admin_username
 
     username = get_local_admin_username()
@@ -3756,6 +3756,8 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
         minted = _run_auth(_mint, undo=_end_session,
                            slow_note=SIGNING_IN_NOTE, stop_note=STOPPING_NOTE)
     except sessions.ProgramTokenRefused as exc:
+        raise AttachRefused(exc.message) from None
+    except UserAdminError as exc:           # the name in the settings means several accounts
         raise AttachRefused(exc.message) from None
     except Exception as exc:
         kind = AttachRefused if isinstance(exc, TimeoutError) else StoreRefused

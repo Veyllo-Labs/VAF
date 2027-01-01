@@ -193,6 +193,21 @@ def test_no_attached_path_meets_vaf_runs_own_sigint_handler(monkeypatch):
 
 # ── the mint and the boot ───────────────────────────────────────────────────────────
 
+def test_a_name_in_the_settings_that_means_two_accounts_is_said(store, monkeypatch):
+    """Another try cannot help, so it is no `StoreRefused`. MUTATION: no `except UserAdminError` in
+    `mint_token` - red."""
+    import vaf.auth.user_admin as user_admin
+    from vaf.cli.tui_app import service_bridge
+
+    async def _two(_db, _name):
+        raise user_admin.UserAdminError("name_ambiguous", "More than one account matches", 409)
+    monkeypatch.setattr(user_admin, "find_user", _two)
+    with pytest.raises(service_bridge.AttachRefused) as refused:
+        service_bridge.mint_token()
+    assert type(refused.value) is service_bridge.AttachRefused
+    assert "More than one account matches" in refused.value.reason and store.minted == []
+
+
 def test_a_signal_during_the_mint_ends_its_token(store):
     """The signal comes while the mint is in flight, after the token was committed: the mint
     completes, the boot stops at its next point and ends the token, exactly once. The order

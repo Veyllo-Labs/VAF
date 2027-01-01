@@ -149,10 +149,10 @@ def _account_of(name: str) -> Optional[Tuple[str, str]]:
 
     async def _lookup():
         from vaf.auth.database import get_auth_db
-        from vaf.auth.user_admin import find_user
+        from vaf.auth.models import LocalUser, account_named
         async with get_auth_db() as db:
-            user = await find_user(db, name)
-            if user is None or not user.is_active:
+            user = await account_named(db, name, where=(LocalUser.is_active == True,))  # noqa: E712
+            if user is None:
                 return None
             return str(user.user_scope_id or ""), str(user.username or "")
 

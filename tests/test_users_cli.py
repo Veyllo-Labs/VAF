@@ -883,6 +883,61 @@ def test_a_confirmed_record_is_reset_only_as_it_was_confirmed(store):
                              "old_password": False, "sessions": [False, False]}
 
 
+@pytest.fixture(params=[("Alice", "alice"), ("alice", "Alice")], ids=["capital first", "capital last"])
+def twins(store, request, monkeypatch):
+    """Two accounts from before that differ in capitals alone, each signed in once."""
+    import vaf.cli.gate as gate
+    monkeypatch.setattr(gate, "require_admin_password", lambda *_a, **_k: True)
+    store.ids = {name: store.add_user(name, "a-password-1", no_second_factor=True)[0]
+                 for name in request.param}
+    for name in store.ids:
+        store.sign_in(store.client("192.168.21.1"), name, "a-password-1", None)
+    return store
+
+
+def _of_twins(h):
+    """Per account: the hash, and its sessions as (live, program)."""
+    from sqlalchemy.orm import Session
+    from vaf.auth.models import LocalUser
+    with Session(h.engine) as s:
+        hashes = {u.username: u.password_hash for u in s.query(LocalUser)}
+    return {name: (hashes[name], sorted((s.is_active, s.device_info.get("device_type") == "program")
+                                        for s in h.sessions() if str(s.user_id) == uid))
+            for name, uid in h.ids.items()}
+
+
+TWIN_COMMANDS = {
+    "reset-password": ["--recovery-key"], "sessions": [], "sign-out": [],
+    "token": ["--label", "x", "--recovery-key"], "delete": ["--recovery-key"]}
+
+
+@pytest.mark.parametrize("command", TWIN_COMMANDS)
+def test_a_command_acts_on_the_account_that_was_typed(twins, command):
+    """MUTATION: take the first account that matches in small letters - red for every command that
+    changes something."""
+    before = _of_twins(twins)
+    for name, other in (("alice", "Alice"), ("Alice", "alice")):
+        kept = _of_twins(twins)[other]
+        twins.answers = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+        r = _run([command, name, *TWIN_COMMANDS[command]], input_text="n\n")
+        assert r.exit_code == 0, r.output
+        assert _of_twins(twins)[other] == kept, "the other account was changed"
+        if command in ("reset-password", "sign-out", "token"):
+            assert _of_twins(twins)[name] != before[name]
+
+
+@pytest.mark.parametrize("command", TWIN_COMMANDS)
+def test_a_command_refuses_a_name_that_means_two_accounts(twins, command):
+    """MUTATION: no `except UserAdminError` in the command - "could not be read" in front, red."""
+    before = _of_twins(twins)
+    twins.answers = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run([command, "ALICE", *TWIN_COMMANDS[command]], input_text="y\n")
+    said = " ".join(r.output.split())
+    assert r.exit_code == 1 and _of_twins(twins) == before
+    assert ("Error More than one account matches this name: 'Alice', 'alice'. Type the name "
+            "exactly as it is written here.") in said, said
+
+
 @pytest.mark.parametrize("failing_commit", [1, 2])
 def test_the_password_and_the_ended_sessions_are_one_write(store, monkeypatch, failing_commit):
     """Committed one after the other, a failure between the two left the password reset while

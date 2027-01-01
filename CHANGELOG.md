@@ -522,16 +522,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   letter or digit. It can no longer contain characters that file names do not allow or invisible
   characters, or be a name Windows reserves. It must differ from every other account's, and from a
   deleted one's whose data is kept, in more than dots, spaces or other signs (`al.ice`, `alice`).
-  Existing accounts keep their names. The refusal is shown in your language.
+  Existing accounts keep their names. The refusal is shown in your language. If two existing names
+  differ only in capitals, type yours exactly; `vaf users` names both when it cannot tell them apart.
   An application built on VAF asks the same rules with `vaf.check_account_name` (`docs/EMBEDDING.md`).
 - **Check Inbound if two account names look alike.** Every account now has its own Inbound (Front
   Office) instructions, contacts and mail chats, whatever its name looks like. If two user names
   differ only in dots, spaces or other signs (`al.ice`, `alice`), ask both people to sign in and look
   at Settings, Connections, Inbound and at their contacts themselves. What was saved under the shared
-  name stays with the account that is called exactly that. The other one, or both if each name has
-  such a sign (`al.ice`, `al ice`), has to enter its instructions and contacts again; until then its
-  agent answers without them. Who was blocked there stays blocked for both, until you allow the
-  person yourself.
+  name (`alice`) stays with the account that is called exactly that. The other one, or both if each
+  name has such a sign (`al.ice`, `al ice`), has to enter its instructions and contacts again; until
+  then its agent answers without them. Who was blocked there stays blocked for each account, until
+  that account allows them.
 - Two changes to one account at the same moment no longer lock that account. If two administrators
   reset the same password at once, the second is told to try again. The last administrator cannot be
   removed, also when two do it at once.

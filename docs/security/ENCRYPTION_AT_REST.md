@@ -83,8 +83,9 @@ THE MASTER KEY, per platform (secure_store_kek_backend = "auto"):
         |                                (vaf/auth/account_seal.py)
         +-- backup_code_key              keys the hashes of the 2FA backup codes in the
         |                                account rows (vaf/auth/sign_in_state.py)
-        +-- admin_password_temporary     fingerprint of admin_password_hash while an
-        |                                administrator's temporary password is in force
+        +-- admin_password_temporary     fingerprint of the last password an administrator
+        |                                set for the owner; it counts only while it matches
+        |                                admin_password_hash
         +-- account_seal_adopted         the existing accounts were sealed once
         +-- admin_established            this installation has had an admin (the web
         |                                setup stays closed)

@@ -21,6 +21,7 @@ import { retryAfterSeconds, retryWhen } from '@/lib/retryAfter';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { codedText, knowsCode } from '@/lib/apiRefusal';
 import { clearOwnSignOut } from '@/lib/ownSignOut';
+import { resetCommand } from '@/lib/resetCommand';
 import { AgentAvatar } from '@/components/AgentAvatar';
 import BackupCodes from '@/components/BackupCodes';
 import { useLocaleStore } from '@/lib/localeStore';
@@ -29,10 +30,6 @@ import { StepCircle, StepConnector } from '@/components/connections/SetupWizardS
 import { useThemeStore } from '@/lib/themeStore';
 import { languages } from '@/lib/languages';
 import EngineChoice, { type EngineId } from '@/components/settings/EngineChoice';
-
-// What the only administrator types when phone and backup codes are gone. Not translated: it is a
-// command, and its NAME stands for the account.
-const RESET_COMMAND = 'vaf users reset-password NAME';
 
 // On the 2FA step, the agent "wakes up" (materialises + the eye opens) where the logo would be, then
 // settles into the patient `waiting` loop. `lite` keeps it leak-safe (no border-radius morph).
@@ -76,6 +73,8 @@ export default function LoginPage() {
     // The code field takes one of the saved backup codes instead of the app's six digits.
     const [withBackupCode, setWithBackupCode] = useState(false);
     const [backupCodes, setBackupCodes] = useState<string[]>([]);
+    // The codes came at the end of the first setup: its progress and subtitle stay.
+    const [codesInSetup, setCodesInSetup] = useState(false);
     const [newPasswordError, setNewPasswordError] = useState<string | null>(null);
     const [qrCodeBase64, setQrCodeBase64] = useState<string | null>(null);
     const [twoFASecret, setTwoFASecret] = useState<string | null>(null);
@@ -620,6 +619,7 @@ export default function LoginPage() {
                 sessionStorage.removeItem('vaf_onboarding_vllm');
                 sessionStorage.removeItem('vaf_onboarding_engine');
             }
+            setCodesInSetup(true);
             enter(data);
             return;
         } catch {
@@ -643,7 +643,8 @@ export default function LoginPage() {
             const data = await res.json().catch(() => ({}));
             if (askedForNewPassword(data)) return;
             if (!res.ok) {
-                setLoginError(res.status === 429 ? heldText(res) : ((data?.detail as string) || tAuth('loginFailed')));
+                setLoginError(res.status === 429 ? heldText(res)
+                    : data?.code === 'sign_in_expired' ? tAuth('accountChanged') : ((data?.detail as string) || tAuth('loginFailed')));
                 setIsLoading(false);
                 return;
             }
@@ -764,14 +765,14 @@ export default function LoginPage() {
         { id: 5, label: t('step2fa') },
     ];
     const onboardingCurrentStep =
-        step === 'create_admin' ? 1 : step === 'agent_name' ? 2 : step === 'soul_wizard' ? 3 : step === 'veyllo_api' ? 4 : step === 'setup_2fa' ? 5 : 0;
+        step === 'create_admin' ? 1 : step === 'agent_name' ? 2 : step === 'soul_wizard' ? 3 : step === 'veyllo_api' ? 4 : step === 'setup_2fa' || (step === 'backup_codes' && codesInSetup) ? 5 : 0;
     const showOnboardingProgress = onboardingCurrentStep >= 1;
     // First-run setup borrows this page's header, so the subtitle has to name which of the
-    // two the visitor is actually in: 'login', '2fa', 'new_password' and 'backup_codes' are the
-    // sign-in lane, every other step belongs to the wizard. Only the wizard half is translated, because the sign-in
+    // two the visitor is actually in: 'login', '2fa', 'new_password' and 'backup_codes' (not at the
+    // end of the setup) are the sign-in lane, every other step belongs to the wizard. Only the wizard half is translated, because the sign-in
     // card below it is English throughout - a lone German subtitle over an English form
     // reads worse than the honest mismatch.
-    const isSetupStep = !['login', '2fa', 'new_password', 'backup_codes'].includes(step);
+    const isSetupStep = codesInSetup || !['login', '2fa', 'new_password', 'backup_codes'].includes(step);
 
     // WebKit/WKWebView (the macOS desktop window) fix for the "double-play" step
     // animation. framer-motion v10 runs opacity/transform via the WAAPI
@@ -791,8 +792,9 @@ export default function LoginPage() {
 
     const codeTooShort = withBackupCode
         ? twoFACode.replace(/[^0-9a-z]/gi, '').length < 12 : twoFACode.length < 6;
-    // The sentence around the command, which is shown as code and never broken over two lines.
-    const noCodeHelp = tAuth('noCodeHelp', { command: RESET_COMMAND }).split(RESET_COMMAND);
+    // The sentence around the command, which is shown as code.
+    const command = resetCommand(username);
+    const noCodeHelp = tAuth('noCodeHelp', { command }).split(command);
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
@@ -1338,7 +1340,7 @@ export default function LoginPage() {
                                 )}
                                 {withBackupCode && (
                                     <p className="mt-2 text-xs text-gray-500">
-                                        {noCodeHelp[0]}<code className="font-mono text-gray-700 whitespace-nowrap">{RESET_COMMAND}</code>{noCodeHelp[1]}
+                                        {noCodeHelp[0]}<code className="font-mono text-gray-700 break-words">{command}</code>{noCodeHelp[1]}
                                     </p>
                                 )}
                                 <button
@@ -1373,6 +1375,7 @@ export default function LoginPage() {
                                                 onChange={(e) => { setPassword(e.target.value); setNewPasswordError(null); }}
                                                 className="w-full pl-11 pr-11 py-3 bg-white border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500 transition-all"
                                                 autoComplete="new-password"
+                                                aria-describedby="choose-rule"
                                                 autoFocus
                                             />
                                             <button
@@ -1385,6 +1388,7 @@ export default function LoginPage() {
                                             </button>
                                         </div>
                                     </div>
+                                    <p id="choose-rule" className="!mt-1.5 text-xs text-gray-500 ml-1">{tAuth('choosePasswordRule', { n: MIN_PASSWORD_LEN })}</p>
                                     <div className="space-y-1.5">
                                         <label htmlFor="choose-repeat" className="text-sm font-medium text-gray-700 ml-1">{tAccount('repeat')}</label>
                                         <div className="relative">
@@ -1429,7 +1433,7 @@ export default function LoginPage() {
                 {!checkingSetup && step === 'backup_codes' && (
                     <motion.div key="backup_codes" {...stepAnim} className="w-full max-w-md">
                         <div className="bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden p-8 max-sm:p-5">
-                            <BackupCodes codes={backupCodes} onDone={() => enter({})} />
+                            <BackupCodes codes={backupCodes} username={username} onDone={() => enter({})} />
                         </div>
                     </motion.div>
                 )}

@@ -251,6 +251,62 @@ def test_the_new_password_passes_the_rule_and_is_not_the_temporary_one(due):
     assert _choose(c, token).status_code == 200
 
 
+def test_a_token_from_after_the_sign_in_does_not_lead_to_the_step(h):
+    """It was made without the account's password (a token for programs). It sets up no second factor
+    either while the password is due. MUTATION: ask `/verify-2fa` for the mark only after the code -
+    red."""
+    from vaf.auth import sessions, user_admin
+    h.add_user("alice", OLD)
+
+    async def _token(db):
+        user = await user_admin.find_user(db, "alice")
+        sign_in_state.set_must_change(user, True)
+        await db.commit()
+        return (await sessions.mint_program_token(db, user, name="backup job", days=7))[0]
+    token, c = h.run_db(_token), h.client()
+    secret = c.post("/api/auth/setup-2fa", headers={"Authorization": f"Bearer {token}"}).json()["secret"]
+    r = h.verify(c, token, code_at(secret))
+    assert (r.status_code, r.json()["code"]) == (401, "sign_in_expired"), r.text
+    assert "temp_token" not in r.json() and h.user("alice").requires_2fa_setup is True
+
+
+def test_a_deactivated_account_chooses_nothing(due):
+    """MUTATION: leave the active flag out of the question - red."""
+    h, token, _temporary = due
+    assert h.client(None).put(f"/api/users/{h.user('alice').id}", json={"is_active": False}).status_code == 200
+    before = h.user("alice").password_hash
+    assert _choose(h.client(), token).json()["code"] == "sign_in_expired"
+    assert h.user("alice").password_hash == before and _live(h) == []
+
+
+def test_no_database_session_is_open_while_the_passwords_are_hashed(due, monkeypatch):
+    """Two workers hash, so a burst would hold a connection each. MUTATION: judge the password inside
+    the first session - red."""
+    import contextlib
+
+    import vaf.auth.database as database
+    from vaf.auth import user_admin
+    h, token, _temporary = due
+    store, judged, open_now, seen = database._store, user_admin.judged_new_password, [], []
+
+    @contextlib.asynccontextmanager
+    async def _counted():
+        async with store() as db:
+            open_now.append(1)
+            try:
+                yield db
+            finally:
+                open_now.pop()
+
+    async def _judge(*a):
+        seen.append(len(open_now))
+        return await judged(*a)
+    monkeypatch.setattr(database, "_store", _counted)
+    monkeypatch.setattr(user_admin, "judged_new_password", _judge)
+    assert _choose(h.client(), token).status_code == 200
+    assert seen == [0]
+
+
 def test_guessing_tokens_is_held_by_the_address_window(h):
     """MUTATION: leave the path out of `_RATE_LIMITED_PATHS` - red."""
     c = h.client("192.168.1.81")

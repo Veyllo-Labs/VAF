@@ -3,25 +3,25 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { useLocale, useTranslations } from 'next-intl';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslations } from 'next-intl';
 import BackupCodes from '@/components/BackupCodes';
 import Skeleton, { SkeletonBar } from '@/components/ui/Skeleton';
-import { markOwnSignOut } from '@/lib/ownSignOut';
-import { retryAfterSeconds, retryWhen } from '@/lib/retryAfter';
+import { useOwnChangeRefusal } from '@/lib/ownChangeRefusal';
+import { clearOwnSignOut, markOwnSignOut } from '@/lib/ownSignOut';
+import { resetCommand } from '@/lib/resetCommand';
 
 /**
  * The account's own second factor: how many backup codes are left (GET /api/auth/second-factor),
  * new ones (POST /api/auth/backup-codes, the code from the app only) and the move to another
  * authenticator app (POST /api/auth/second-factor/replace, the password and a code). The move ends
- * every session, this one too, and the next sign-in shows the QR code.
+ * every session, this one too, removes the paired Veyllo Apps, and the next sign-in shows the QR
+ * code. `username` names the account in the saved file and in the command of the terminal.
  */
-export default function SecondFactorSection() {
+export default function SecondFactorSection({ username }: { username?: string }) {
     const t = useTranslations('backupCodes');
     const tAccount = useTranslations('account');
-    const tAuth = useTranslations('auth');
     const tCommon = useTranslations('common');
-    const locale = useLocale();
     const apiBase = typeof window !== 'undefined' ? (document.location.origin || '') : '';
     const [state, setState] = useState<{ set_up: boolean; backup_codes_left: number } | null>(null);
     const [loadFailed, setLoadFailed] = useState(false);
@@ -34,6 +34,13 @@ export default function SecondFactorSection() {
     const [current, setCurrent] = useState('');
     const [replaceCode, setReplaceCode] = useState('');
     const [replaceNote, setReplaceNote] = useState('');
+    const refusal = useOwnChangeRefusal(tAccount('actionFailed'), {
+        record_changed_meanwhile: tAccount('actionFailed'), twofa_not_set_up: t('notSetUp'),
+    });
+    // The keyboard stays where the person was: back on the button the form came from.
+    const replaceButton = useRef<HTMLButtonElement>(null);
+    const [cancelled, setCancelled] = useState(false);
+    useEffect(() => { if (cancelled && !replacing) replaceButton.current?.focus(); }, [cancelled, replacing]);
 
     const load = useCallback(async () => {
         setLoadFailed(false);
@@ -49,24 +56,6 @@ export default function SecondFactorSection() {
     }, [apiBase]);
 
     useEffect(() => { void load(); }, [load]);
-
-    // A known refusal in the reader's language; anything else as sent. A hold names its wait.
-    const refusal = (res: Response, data: { code?: string; detail?: string }) => {
-        const when = retryWhen(retryAfterSeconds(res), locale);
-        const known: Record<string, string> = {
-            wrong_password: tAccount('errWrongPassword'),
-            wrong_code: tAccount('errWrongCode'),
-            code_spent: tAccount('errCodeSpent'),
-            backup_code_spent: tAuth('backupCodeSpent'),
-            throttled: tAccount('errThrottled', { when }),
-            record_changed: tAccount('errRecordChanged'),
-            record_changed_meanwhile: tAccount('actionFailed'),
-            twofa_unreadable: tAccount('errTwofaUnreadable'),
-            twofa_not_set_up: t('notSetUp'),
-        };
-        const held = res.status === 429 && !data.code ? tCommon('tooManyAttempts', { when }) : '';
-        return known[String(data.code || '')] || held || String(data.detail || tAccount('actionFailed'));
-    };
 
     const post = async (path: string, body: object, say: (text: string) => void) => {
         say('');
@@ -97,14 +86,20 @@ export default function SecondFactorSection() {
     };
 
     const replace = async () => {
+        // Before the request: the server closes the sockets, and a tab can notice before the answer
+        // arrives here. A refusal or a failure takes the mark back.
+        markOwnSignOut();
         const data = await post('/api/auth/second-factor/replace',
             { current_password: current, code: replaceCode.trim() }, setReplaceNote);
-        if (!data) return;
-        markOwnSignOut();
+        if (!data) { clearOwnSignOut(); return; }
         window.location.replace(`${window.location.origin}/login`);
     };
 
     if (noAccount) return null;
+
+    // The sentence around the command, which is shown as code.
+    const command = resetCommand(username);
+    const withoutCodes = t('lostWithoutCodes', { command }).split(command);
 
     const field = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-400';
     const label = 'block text-xs font-semibold text-gray-700 mb-1';
@@ -116,7 +111,7 @@ export default function SecondFactorSection() {
     if (codes.length > 0) {
         content = (
             <div className="max-w-md">
-                <BackupCodes codes={codes} onDone={() => setCodes([])} />
+                <BackupCodes codes={codes} username={username} inSettings onDone={() => setCodes([])} />
             </div>
         );
     } else if (state === null) {
@@ -137,7 +132,12 @@ export default function SecondFactorSection() {
     } else {
         content = (
             <>
-                <p className="text-sm font-medium text-gray-900 mb-3">{t('left', { count: state.backup_codes_left })}</p>
+                <p className="text-sm font-medium text-gray-900 mb-1">{t('left', { count: state.backup_codes_left })}</p>
+                <p className="text-xs text-gray-600 mb-4 max-w-md">
+                    {state.backup_codes_left > 0 ? t('lostWithCodes') : (
+                        <>{withoutCodes[0]}<code className="font-mono text-gray-700 break-words">{command}</code>{withoutCodes[1]}</>
+                    )}
+                </p>
                 <form className="max-w-md" onSubmit={e => { e.preventDefault(); void renew(); }}>
                     <p id="renew-hint" className="text-xs text-gray-600 mb-2">{t('renewHint')}</p>
                     <div className="flex gap-3 max-md:flex-col">
@@ -150,7 +150,7 @@ export default function SecondFactorSection() {
                 </form>
                 <div className="mt-5 pt-5 border-t border-gray-200">
                     {!replacing ? (
-                        <button type="button" onClick={() => setReplacing(true)} className={secondary}>{t('replace')}</button>
+                        <button type="button" ref={replaceButton} onClick={() => { setCancelled(false); setReplacing(true); }} className={secondary}>{t('replace')}</button>
                     ) : (
                         <form className="flex flex-col gap-3 max-w-md" onSubmit={e => { e.preventDefault(); void replace(); }}>
                             <p className="text-xs text-gray-600">{t('replaceHint')}</p>
@@ -162,12 +162,12 @@ export default function SecondFactorSection() {
                             <div>
                                 <label className={label} htmlFor="factor-code">{tAccount('code')}</label>
                                 <input id="factor-code" value={replaceCode} onChange={e => setReplaceCode(e.target.value)} inputMode="text"
-                                    autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono max-w-[13rem]`} />
+                                    autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono max-w-[13rem] max-md:max-w-none`} />
                             </div>
                             <div className="flex gap-3 max-md:flex-col">
                                 <button type="submit" disabled={busy || !current || !replaceCode.trim()} className={primary}>{t('replace')}</button>
                                 <button type="button" disabled={busy} className={secondary}
-                                    onClick={() => { setReplacing(false); setCurrent(''); setReplaceCode(''); setReplaceNote(''); }}>
+                                    onClick={() => { setReplacing(false); setCancelled(true); setCurrent(''); setReplaceCode(''); setReplaceNote(''); }}>
                                     {tCommon('cancel')}
                                 </button>
                             </div>

@@ -18,6 +18,6 @@
     "{username} için bir yedek kod kullanıldı. Kalan: {left}. Bu sen değilsen Ayarlar, Hesap altında parolayı değiştir ve yeni kodlar oluştur."
   ],
   "zh": [
-    "{username} 使用了一个备用代码，剩余 {left} 个。如果不是你本人，请在“设置”中的“账号”里修改密码并生成新代码。"
+    "{username} 使用了一个备用代码，剩余 {left} 个。如果不是你本人，请在“设置”的“账户”中修改密码并生成新代码。"
   ]
 }

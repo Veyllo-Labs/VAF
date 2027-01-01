@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LOGIN = (ROOT / "web" / "app" / "login" / "page.tsx").read_text(encoding="utf-8")
 APP = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
 ACCOUNT = (ROOT / "web" / "components" / "settings" / "AccountSection.tsx").read_text(encoding="utf-8")
+FACTOR = (ROOT / "web" / "components" / "settings" / "SecondFactorSection.tsx").read_text(encoding="utf-8")
+OWN_CHANGE = (ROOT / "web" / "lib" / "ownChangeRefusal.ts").read_text(encoding="utf-8")     # what both ask
 DASHBOARD = (ROOT / "web" / "components" / "NotificationsModal.tsx").read_text(encoding="utf-8")
 
 
@@ -49,9 +51,11 @@ def test_a_session_that_ended_elsewhere_is_named_on_the_login_page():
 
 
 def test_the_password_change_and_the_step_up_name_the_wait():
-    assert "throttled: t('errThrottled', { when })" in ACCOUNT
-    assert "code_spent: t('errCodeSpent')" in ACCOUNT
-    assert "res.status === 429 && !data.code ? tCommon('tooManyAttempts', { when })" in ACCOUNT
+    assert "throttled: t('errThrottled', { when })" in OWN_CHANGE
+    assert "code_spent: t('errCodeSpent')" in OWN_CHANGE
+    assert "res.status === 429 && !data.code ? tCommon('tooManyAttempts', { when })" in OWN_CHANGE
+    for section in (ACCOUNT, FACTOR):
+        assert "useOwnChangeRefusal(" in section and "refusal(res, data)" in section
     assert DASHBOARD.count("setQError(res.status === 429 ? heldText(res)") == 2
 
 

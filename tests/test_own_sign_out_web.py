@@ -76,4 +76,7 @@ def test_who_marks_and_who_clears():
     enter = login[login.index("const enter = ("):]
     assert "clearOwnSignOut();" in enter[:enter.index("window.location.replace")]
     factor = (ROOT / "web/components/settings/SecondFactorSection.tsx").read_text(encoding="utf-8")
-    assert factor.index("markOwnSignOut();\n") < factor.index("window.location.replace")
+    move = factor[factor.index("const replace = async"):]
+    move = move[:move.index("window.location.replace")]
+    assert move.index("markOwnSignOut();") < move.index("await post('/api/auth/second-factor/replace'")
+    assert "if (!data) { clearOwnSignOut(); return; }" in move

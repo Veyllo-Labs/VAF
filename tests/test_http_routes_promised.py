@@ -63,6 +63,9 @@ def held(route, answer, met):
         if said.get("code"):
             assert said["code"] in row["codes"], (route, said)
             met.add((route, said["code"]))
+        for field in set(row["answers"]) & set(said):
+            assert admits(row["answers"][field].removesuffix("?"), said[field]), (route, field)
+            met.add((route, field))
         return
     for field, token in row["answers"].items():
         if field in said:
@@ -104,6 +107,11 @@ def test_the_sign_in_routes_answer_what_is_promised(world, monkeypatch):
     world.harness.add_user("alice", PASSWORD, no_second_factor=True)
     signed_in = ask(world.harness.client(None), "POST /api/auth/login", username="alice", password=PASSWORD)
     assert signed_in.json()["user"]["username"] == "alice"
+
+    from vaf.api import auth_routes
+    with monkeypatch.context() as meanwhile:            # the account changes before the session opens
+        meanwhile.setattr(auth_routes, "_granted_for", lambda user: object())
+        ask(world.harness.client(None), "POST /api/auth/login", 401, username="alice", password=PASSWORD)
 
     # A password an administrator set is replaced before the first session, without a second factor
     # right after the password, with one after its code.

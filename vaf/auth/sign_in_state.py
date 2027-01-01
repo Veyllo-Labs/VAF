@@ -16,9 +16,14 @@ bits could be searched by whoever reads the database, and Argon2 would hold the 
 ten checks. The HMAC covers the account and the nonce of its second factor, so the codes belong to
 THIS second factor: however it is reset, they are worth nothing afterwards.
 
+NAMED BOUNDARY: that a code was used is written in the account row and nowhere else. A database
+restored from a backup, or an account row put back as it was, has its state of then, seal included:
+codes used since are good again. The password is still asked, and new codes end all older ones, so
+make new ones after a restore.
+
 WRITING. Every function here that changes something changes the row it is given and nothing else. The
 caller read that row under its lock (`account_seal.row_for_update`) and commits. It calls
-`load_key` before it takes the lock: the keyring may be slow.
+`load_key` before it takes the lock: the keyring may be slow, so nothing here asks it under the lock.
 """
 from __future__ import annotations
 
@@ -120,18 +125,21 @@ def factor_mark(user: Any) -> str:
 
 def load_key() -> None:
     """Read the key of the codes once per process, for a caller about to lock a row. Never raises:
-    a sign-in with the app does not need it, and whoever does need it asks again and hears why."""
+    a sign-in with the app does not need it, and whoever does need it is refused by `_key`."""
+    global _key_cache
+    if _key_cache is not None:
+        return
     try:
-        _key()
+        from vaf.core.data_keyring import get_data_key
+        _key_cache = get_data_key(KEY_NAME)
     except Exception as e:  # noqa: BLE001
         logger.warning("The key of the backup codes could not be read: %s", type(e).__name__)
 
 
 def _key() -> bytes:
-    global _key_cache
+    """The key `load_key` read. Not asked again here: the caller holds the row's lock."""
     if _key_cache is None:
-        from vaf.core.data_keyring import get_data_key
-        _key_cache = get_data_key(KEY_NAME)
+        raise RuntimeError("The key of the backup codes could not be read from the data keyring")
     return _key_cache
 
 

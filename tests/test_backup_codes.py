@@ -18,9 +18,10 @@ import pytest
 from sqlalchemy import text
 
 from auth_harness import Harness, code_at, wrong_code
-from vaf.auth import account_seal, second_factor, sign_in_state
+from vaf.auth import account_seal, second_factor, sign_in_alerts, sign_in_state
 
 PASSWORD = "alice-password-1"
+_SPAWN = sign_in_alerts._spawn          # the harness puts a list in its place
 
 
 @pytest.fixture
@@ -225,7 +226,10 @@ def _unreadable(h, c, secret):
     with Session(h.engine) as s:
         s.query(LocalUser).one().totp_secret = b"\x00" * 40
         s.commit()
-    assert h.verify(c, _step(h, c), "123456").status_code != 200
+    # Already the password's answer leads to the new QR code. MUTATION: no repair in `/login` - red.
+    said = h.login(c, "alice", PASSWORD).json()
+    assert said["needs_2fa_setup"] is True
+    assert h.verify(c, said["temp_token"], "123456").status_code != 200
 
 
 @pytest.mark.parametrize("reset", [_admin_reset, _terminal_reset, _replace, _older_vaf, _unreadable],
@@ -358,10 +362,18 @@ def test_an_account_without_2fa_hears_that(h):
         assert (r.status_code, r.json()["code"]) == (400, "twofa_not_set_up"), r.text
 
 
-def test_the_move_to_a_new_app_needs_both_proofs_and_ends_every_session(h, alice):
+def test_the_move_to_a_new_app_needs_both_proofs_and_ends_every_session(h, alice, monkeypatch):
     """With a backup code, because the old phone may be gone. The next sign-in shows the QR code.
-    MUTATIONS: skip the password; end the sessions after the commit - red."""
+    The open sockets close and the account's paired Veyllo Apps go, only when it happened. MUTATIONS:
+    skip the password; end the sessions after the commit; drop the closing, or the removal - red."""
     from vaf.auth import sessions
+    from vaf.core.app_link import devices
+    from vaf.harness.web_interface import WebInterfaceManager
+    closed, removed, scope = [], [], str(h.user("alice").user_scope_id)
+    monkeypatch.setattr(WebInterfaceManager, "close_account_connections",
+                        lambda self, scope: closed.append(scope))
+    monkeypatch.setattr(devices, "remove_account_devices",
+                        lambda scope, **why: removed.append((scope, why)) or 1)
     c, codes = _signed_in(h, alice)
     other = h.client("192.168.1.99")
     assert _sign_in(h, other, codes[0]).status_code == 200
@@ -371,8 +383,11 @@ def test_the_move_to_a_new_app_needs_both_proofs_and_ends_every_session(h, alice
         r = c.post("/api/auth/second-factor/replace", json=body)
         assert r.json()["code"] == code, r.text
     assert other.get("/api/auth/me").status_code == 200 and _left(h) == 9
+    assert closed == [] and removed == []
     r = c.post("/api/auth/second-factor/replace", json={"current_password": PASSWORD, "code": codes[1]})
     assert r.status_code == 200 and not c.cookies.get("vaf_token"), r.text
+    assert closed == [scope]
+    assert removed == [(scope, {"by": "alice", "reason": "set up a new authenticator app"})]
     sessions.forget_cached_sessions()
     assert other.get("/api/auth/me").status_code == 401
     assert h.login(h.client(), "alice", PASSWORD).json()["needs_2fa_setup"] is True
@@ -416,6 +431,19 @@ def test_a_key_that_cannot_be_read_stops_no_sign_in_with_the_app(h, alice, monke
     monkeypatch.setattr("vaf.core.data_keyring.get_data_key", _locked)
     r = _sign_in(h, h.client(), code_at(alice))
     assert r.status_code == 200 and r.json() == {"ok": True}
+
+
+def test_a_message_that_cannot_be_sent_stops_no_sign_in(h, alice, monkeypatch):
+    """The code is used by then. MUTATION: let a thread that does not start out of `_spawn` - red."""
+    from types import SimpleNamespace
+    _c, codes = _signed_in(h, alice)
+
+    def _none_left(**_k):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(sign_in_alerts, "_spawn", _SPAWN)
+    monkeypatch.setattr(sign_in_alerts, "threading", SimpleNamespace(Thread=_none_left))
+    r = _sign_in(h, h.client("192.168.1.98"), codes[0])
+    assert r.status_code == 200 and r.cookies.get("vaf_token"), r.text
 
 
 # ── any text at all ───────────────────────────────────────────────────────────

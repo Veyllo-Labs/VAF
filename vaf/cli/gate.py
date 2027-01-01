@@ -41,6 +41,7 @@ import getpass
 import logging
 import os
 import sys
+import unicodedata
 
 from vaf.auth import owner_password
 
@@ -134,15 +135,29 @@ def refuse_agent_command() -> bool:
     return True
 
 
+def name_to_type(name: str) -> str:
+    """An account's name the way it is typed in a command, in quotes when it has blanks. Not
+    replaced by question marks: that would name another account. A name no shell reads the way it is
+    written stays NAME (web/lib/resetCommand.ts is the same rule)."""
+    name = str(name or "").strip()
+    if not name or not (name[0].isalnum() or name[0] in "_.@"):
+        return "NAME"
+    extra = {ch for ch in name if not (ch.isalnum() or unicodedata.category(ch)[0] == "M"
+                                       or ch in "_.@-")}
+    if not extra:
+        return name
+    return f'"{name}"' if extra <= set(" '(),+") else "NAME"
+
+
 def _note_a_temporary_password(stored: str) -> None:
     """Another administrator set the owner's password. Said and not refused: a new one needs the
     database, and the door has to open while that is down."""
     if not owner_password.is_temporary(stored):
         return
     from vaf.core.config import get_local_admin_username
-    name = get_local_admin_username().encode("ascii", "replace").decode("ascii")
-    print("VAF: an administrator set this password. Choose your own: "
-          f"vaf users reset-password {name}", file=sys.stderr)
+    print("VAF: an administrator set this password. Choose your own in the web interface (sign in, "
+          f"or Settings, Account). vaf users reset-password {name_to_type(get_local_admin_username())} "
+          "does it too, but also resets 2FA and signs out every device.", file=sys.stderr)
 
 
 def require_admin_password(*, force: bool = False) -> bool:

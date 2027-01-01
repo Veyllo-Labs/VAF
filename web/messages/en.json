@@ -127,6 +127,7 @@
     "invalidCode": "Invalid code.",
     "codeSpent": "This code was already used. Wait for the next code in your authenticator app.",
     "signInExpired": "This sign-in took too long. Go back and sign in again.",
+    "accountChanged": "Your account was changed during the sign-in. Sign in again.",
     "sessionEnded": "You were signed out. The session ended elsewhere (a sign-out, a password change or a reset) or it ran out.",
     "networkError": "Network error.",
     "enterCode": "Enter code.",
@@ -138,6 +139,7 @@
     "backupCodeSpent": "This backup code was already used. Take another one.",
     "choosePasswordTitle": "Choose your own password",
     "choosePasswordIntro": "An administrator set your current password. Choose one that only you know.",
+    "choosePasswordRule": "At least {n} characters, and not a common password.",
     "savePassword": "Save and continue"
   },
   "status": {
@@ -3153,7 +3155,7 @@
       "errPasswordsUnreadable": "VAF cannot read the file {file}. It holds stored passwords and sign-ins, so what a deleted account left under this user name could still be in it. Restore the file or its key from a backup, or move the file away. Everything stored in it then has to be entered again, for every account.",
       "errRecordUnreadable": "VAF cannot read the file {file}, the list of deleted accounts whose data is kept. Until it can, no account is created or deleted. Restore the file or its key from a backup, or move the file away. The kept data then stays, but VAF no longer knows which accounts it belongs to.",
       "errKeyringSilent": "The keyring of this computer does not answer. It may still hold passwords and sign-ins of a deleted account with this user name. Start VAF where the keyring is unlocked and create the account again, or choose another user name. If that keyring is gone for good, remove the old entry here: {entry}. You do not have to change config.json for that.",
-      "passwordRule": "Leave empty for a generated one. A password of your own needs at least {n} characters and may not be a common one.",
+      "passwordRule": "Leave empty for a generated one. A password of your own needs at least {n} characters and may not be a common one. The person chooses their own at the first sign-in.",
       "access": "Access",
       "accessDesc": "This user's intended access",
       "accessNotEnforced": "A limit you set applies everywhere once you save: in chat, inside the coding agent and in workflow steps. Of the tools, this user can then call only the selected ones; of the saved workflows, start only the selected ones.",
@@ -3187,7 +3189,7 @@
       "enableMemoryOff": "No memory storage - conversations won't be saved between sessions",
       "createUser": "Create User",
       "createdTitle": "User created",
-      "createdHint": "This password is shown once and cannot be retrieved again. Pass it to the user; they can change it after signing in.",
+      "createdHint": "This password is shown once and cannot be retrieved again. Pass it to the user, who chooses a new one at the first sign-in.",
       "createdDone": "Done"
     },
     "editUser": {
@@ -4122,8 +4124,13 @@
     "renew": "Make new codes",
     "renewHint": "Your old codes stop working. Confirm with the code from your authenticator app.",
     "replace": "Set up a new authenticator app",
-    "replaceHint": "This signs you out on every device and ends your tokens for programs. At the next sign-in you scan a new QR code. Confirm with your password and a code from the app or a backup code.",
-    "notSetUp": "2FA is not set up yet. You do that at your next sign-in."
+    "replaceHint": "This signs you out on every device, ends your tokens for programs and removes your Veyllo App devices, which then pair again. At the next sign-in you scan a new QR code. Confirm with your password and a code from the app or a backup code.",
+    "notSetUp": "2FA is not set up yet. You do that at your next sign-in.",
+    "lostWithCodes": "Lost your phone? Set up a new authenticator app now, with another of your codes.",
+    "lostWithoutCodes": "Is the app gone too? Without it you cannot make new codes. Ask an administrator to reset 2FA, or you cannot sign in again. The only administrator does it in a terminal on the computer VAF runs on: {command}",
+    "copyFailed": "Copying did not work. Select the codes and copy them, or save them as a file.",
+    "fileFor": "VAF backup codes for {username}",
+    "fileOnce": "Each code works once."
   },
   "documentViewer": {
     "pageLoading": "Loading the page…",

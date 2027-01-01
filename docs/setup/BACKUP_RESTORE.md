@@ -66,6 +66,9 @@ those messages reach the app as their text with the `[File: <name>]` line.
 after a restore. One that was written or decided while the backup ran may be in it without the
 file: it is then not sent and has to be asked for again.
 
+**Backup codes for 2FA** are as they were when the backup was made: one used since then works again.
+After a restore, make new ones in Settings, Account.
+
 **Named boundary:** the working memory (`~/.vaf/main`: the agent's goal, plan, tasks and
 notes per chat) is scratch state, runtime data like the queue, and is not backed up.
 

@@ -127,6 +127,7 @@
     "invalidCode": "Geçersiz kod.",
     "codeSpent": "Bu kod zaten kullanıldı. Doğrulayıcı uygulamandaki bir sonraki kodu bekle.",
     "signInExpired": "Bu giriş çok uzun sürdü. Geri dön ve yeniden giriş yap.",
+    "accountChanged": "Giriş sırasında hesabın değiştirildi. Yeniden giriş yap.",
     "sessionEnded": "Oturumun kapatıldı. Oturum başka bir yerde sona erdi (çıkış, parola değişikliği veya sıfırlama) ya da süresi doldu.",
     "networkError": "Ağ hatası.",
     "enterCode": "Kodu gir.",
@@ -134,10 +135,11 @@
     "useAppCode": "Uygulamadaki kodu kullan",
     "backupCode": "Yedek kod",
     "backupCodeHint": "Kaydettiğin kodlardan biri. Her biri bir kez geçerlidir.",
-    "noCodeHelp": "Ne uygulama ne yedek kod mu var? Bir yönetici 2FA'yı senin için sıfırlayabilir. Tek yönetici bunu VAF'ın çalıştığı bilgisayarda bir terminalde yapar: {command}",
+    "noCodeHelp": "Uygulama da yedek kod da yok mu? Bir yönetici 2FA'yı senin için sıfırlayabilir. Tek yönetici bunu VAF'ın çalıştığı bilgisayarda bir terminalde yapar: {command}",
     "backupCodeSpent": "Bu yedek kod zaten kullanıldı. Başka birini kullan.",
     "choosePasswordTitle": "Kendi parolanı belirle",
     "choosePasswordIntro": "Şu anki parolanı bir yönetici belirledi. Yalnızca senin bildiğin bir parola seç.",
+    "choosePasswordRule": "En az {n} karakter ve yaygın bir parola olmamalı.",
     "savePassword": "Kaydet ve devam et"
   },
   "status": {
@@ -3153,7 +3155,7 @@
       "errPasswordsUnreadable": "VAF {file} dosyasını okuyamıyor. Bu dosyada kayıtlı parolalar ve oturumlar var; bu kullanıcı adını taşıyan silinmiş bir hesaptan kalanlar da hâlâ içinde olabilir. Dosyayı veya anahtarını bir yedekten geri yükle ya da dosyayı başka bir yere taşı. Taşırsan, içinde kayıtlı olan her şeyin bütün hesaplar için yeniden girilmesi gerekir.",
       "errRecordUnreadable": "VAF, verileri saklanan silinmiş hesapların listesi olan {file} dosyasını okuyamıyor. Okuyana kadar hiçbir hesap oluşturulmaz veya silinmez. Dosyayı veya anahtarını bir yedekten geri yükle ya da dosyayı başka bir yere taşı. Taşırsan saklanan veriler kalır, ama VAF bunların hangi hesaplara ait olduğunu artık bilmez.",
       "errKeyringSilent": "Bu bilgisayarın anahtarlığı yanıt vermiyor. İçinde, bu kullanıcı adını taşıyan silinmiş bir hesabın parolaları ve oturumları hâlâ bulunabilir. VAF'ı anahtarlığın kilidinin açık olduğu yerde başlat ve hesabı yeniden oluştur ya da başka bir kullanıcı adı seç. O anahtarlık artık yoksa eski girdiyi buradan kaldır: {entry}. Bunun için config.json dosyasını değiştirmen gerekmez.",
-      "passwordRule": "Boş bırakırsan bir parola oluşturulur. Kendi parolan en az {n} karakter olmalı ve en yaygın parolalardan biri olmamalı.",
+      "passwordRule": "Boş bırakırsan bir parola oluşturulur. Kendi parolan en az {n} karakter olmalı ve en yaygın parolalardan biri olmamalı. Kişi ilk girişte kendi parolasını belirler.",
       "access": "Erişim",
       "accessDesc": "Bu kullanıcı için öngörülen erişim",
       "accessNotEnforced": "Belirlenen bir sınır, kaydettikten sonra her yerde geçerli olur: sohbette, kodlama ajanının içinde ve iş akışı adımlarında. Bu kullanıcı o zaman araçlardan yalnızca seçilenleri kullanabilir, kayıtlı iş akışlarından yalnızca seçilenleri başlatabilir.",
@@ -3187,7 +3189,7 @@
       "enableMemoryOff": "Bellek depolaması yok - konuşmalar oturumlar arasında saklanmaz",
       "createUser": "Kullanıcı oluştur",
       "createdTitle": "Kullanıcı oluşturuldu",
-      "createdHint": "Bu parola yalnızca bir kez gösterilir ve sonradan görüntülenemez. Kullanıcıya ilet; giriş yaptıktan sonra değiştirebilir.",
+      "createdHint": "Bu parola yalnızca bir kez gösterilir ve sonradan görüntülenemez. Kullanıcıya ilet; ilk girişte kendi parolasını belirler.",
       "createdDone": "Tamam"
     },
     "editUser": {
@@ -4122,8 +4124,13 @@
     "renew": "Yeni kodlar oluştur",
     "renewHint": "Eski kodların artık geçmez. Doğrulayıcı uygulamandaki kodla onayla.",
     "replace": "Yeni doğrulayıcı uygulama kur",
-    "replaceHint": "Tüm cihazlarda oturumun kapanır ve programlar için token'ların sona erer. Bir sonraki girişte yeni bir QR kodu tararsın. Parolanla ve uygulamadaki bir kodla ya da yedek kodla onayla.",
-    "notSetUp": "2FA henüz kurulmadı. Bunu bir sonraki girişinde yaparsın."
+    "replaceHint": "Tüm cihazlarda oturumun kapanır, programlar için belirteçlerin geçersiz olur ve Veyllo App cihazların kaldırılır; onları sonra yeniden eşleştirirsin. Bir sonraki girişte yeni bir QR kodu tararsın. Parolanla ve uygulamadaki bir kodla ya da yedek kodla onayla.",
+    "notSetUp": "2FA henüz kurulmadı. Bunu bir sonraki girişinde yaparsın.",
+    "lostWithCodes": "Telefonunu mu kaybettin? Kodlarından bir başkasıyla şimdi yeni bir doğrulayıcı uygulama kur.",
+    "lostWithoutCodes": "Uygulama da mı yok? Onsuz yeni kod oluşturamazsın. Bir yöneticiden 2FA'yı sıfırlamasını iste, yoksa bir daha giriş yapamazsın. Tek yönetici bunu VAF'ın çalıştığı bilgisayarda bir terminalde yapar: {command}",
+    "copyFailed": "Kopyalanamadı. Kodları seçip kopyala ya da dosya olarak kaydet.",
+    "fileFor": "{username} için VAF yedek kodları",
+    "fileOnce": "Her kod bir kez geçerlidir."
   },
   "documentViewer": {
     "pageLoading": "Sayfa yükleniyor…",

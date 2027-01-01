@@ -79,13 +79,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   your own, and a script that creates an account and signs in as it. `POST /api/auth/verify-2fa` and
   `POST /api/auth/login` then answer 403 with `code: password_change_required` and a `temp_token`.
   Send that token and the new password to `POST /api/auth/choose-password`, which signs the person
-  in. `protocolVersion` stays (wire contract `427f4f89fc86`).
+  in. `protocolVersion` stays (wire contract `9b7c8f45dc53`).
 
 ### Added
 
 - **Backup codes for 2FA.** You get ten when you set it up, or at your next sign-in if you already
   have it, and each one replaces the code from the app once. Settings, Account shows how many are
-  left, makes new ones and sets up a new authenticator app.
+  left, makes new ones and sets up a new authenticator app, which also removes your Veyllo App
+  devices. After restoring a backup, make new codes.
 - For applications built on VAF: `vaf.document_text` gives the text of a Word or PowerPoint file
   (`docs/EMBEDDING.md`).
 - For applications built on VAF: `agent.last_turn.closed_by_tool` says that a tool ended the turn,
@@ -222,9 +223,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Fixed
 
 - After signing out yourself, the sign-in page no longer says that your session ended.
+- A sign-in during which the account is reset or changed has to be started again.
 - `vaf users reset-password` says when the terminal keeps the old password, and names an account that
-  belongs to this machine's owner, or to an administrator, before it accepts a changed record. The
-  person chooses a password of their own at the next sign-in; with `--keep` the one you typed stays.
+  belongs to this machine's owner, or to an administrator, before it accepts a changed record.
+  Except for this machine's owner, the person then chooses a password of their own at the next
+  sign-in; with `--keep` the one you typed stays.
 - On Windows, `vaf` started without any input no longer waits for a password.
 - The security log names the owner of the machine by their own name, also when they work without
   signing in. It used to say admin.

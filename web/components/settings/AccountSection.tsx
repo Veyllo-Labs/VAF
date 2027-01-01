@@ -4,8 +4,8 @@
 'use client';
 
 import { useState } from 'react';
-import { useLocale, useTranslations } from 'next-intl';
-import { retryAfterSeconds, retryWhen } from '@/lib/retryAfter';
+import { useTranslations } from 'next-intl';
+import { useOwnChangeRefusal } from '@/lib/ownChangeRefusal';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 
 /**
@@ -17,9 +17,7 @@ import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
  */
 export default function AccountSection() {
     const t = useTranslations('account');
-    const tCommon = useTranslations('common');
-    const tAuth = useTranslations('auth');
-    const locale = useLocale();
+    const refusal = useOwnChangeRefusal(t('failed'), { record_changed_meanwhile: t('errChangedMeanwhile') });
     const apiBase = typeof window !== 'undefined' ? (document.location.origin || '') : '';
     const [current, setCurrent] = useState('');
     const [next, setNext] = useState('');
@@ -47,22 +45,7 @@ export default function AccountSection() {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                // A known refusal is said in the reader's language; anything else as sent. A
-                // hold (429) names its wait: the second factor's, or the address window's.
-                const when = retryWhen(retryAfterSeconds(res), locale);
-                const known: Record<string, string> = {
-                    wrong_password: t('errWrongPassword'), wrong_code: t('errWrongCode'),
-                    same_password: t('errSamePassword'), record_changed: t('errRecordChanged'),
-                    record_changed_meanwhile: t('errChangedMeanwhile'),
-                    twofa_unreadable: t('errTwofaUnreadable'),
-                    throttled: t('errThrottled', { when }),
-                    code_spent: t('errCodeSpent'),
-                    backup_code_spent: tAuth('backupCodeSpent'),
-                    password_too_short: t('tooShort', { n: MIN_PASSWORD_LEN }),
-                    password_common: t('errCommonPassword'),
-                };
-                const held = res.status === 429 && !data.code ? tCommon('tooManyAttempts', { when }) : '';
-                setNote({ ok: false, text: known[String(data.code || '')] || held || String(data.detail || t('failed')) });
+                setNote({ ok: false, text: refusal(res, data) });
                 return;
             }
             setCurrent('');
@@ -102,7 +85,7 @@ export default function AccountSection() {
                 <div>
                     <label className={label} htmlFor="acct-code">{t('code')}</label>
                     <input id="acct-code" value={code} onChange={e => setCode(e.target.value)} inputMode="text"
-                        autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono max-w-[13rem]`} />
+                        autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono max-w-[13rem] max-md:max-w-none`} />
                     <p className="text-xs text-gray-500 mt-1">{t('codeHint')}</p>
                 </div>
                 <div>

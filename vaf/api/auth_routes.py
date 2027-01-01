@@ -88,7 +88,7 @@ NEW_PASSWORD_STEP = "new_password"
 
 # An older sign-in page shows this sentence as it is.
 PASSWORD_CHANGE_TEXT = ("An administrator set this password. Choose your own to finish signing in. "
-                        "If this page has no step for that, ask your administrator.")
+                        "If this page has no step for that, reload it, or ask your administrator.")
 
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -689,6 +689,10 @@ async def verify_2fa(body: Verify2FARequest, request: Request, response: Respons
             # in again), and a holder of the old token learns nothing more from it.
             return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED,
                                 content={"detail": "Invalid temp token", "code": "sign_in_expired"})
+        if user is not None and payload.get("is_2fa_verified") is True and sign_in_state.must_change(user):
+            # No password was checked on the way to this token (a token for programs, the wizard's
+            # session), so it does not lead to the step that replaces the password.
+            return _sign_in_over(request, user, "a token from after the sign-in, and a new password is due")
         if user is not None and not account_seal.check(user, where="/api/auth/verify-2fa",
                                                        ip=_client_ip(request)):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=account_seal.REFUSAL_LOGIN)
@@ -750,6 +754,15 @@ def _first_backup_codes(user, *, app_code: bool, wanted: bool) -> list:
         return []
 
 
+def _sign_in_over(request: Request, user, detail: str) -> JSONResponse:
+    """This sign-in, or the step it waits in, does not stand any more: the person starts again."""
+    _log_auth_failure("twofa_failed", request, username=str(getattr(user, "username", "") or ""),
+                      detail=detail)
+    return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED,
+                        content={"detail": "This sign-in step is over. Sign in again.",
+                                 "code": "sign_in_expired"})
+
+
 async def _finish_sign_in(db, request: Request, response: Response, user, *, app_code: bool = False,
                           codes=()):
     """The password, and the second factor where there is one, are right and stored. A password
@@ -760,7 +773,9 @@ async def _finish_sign_in(db, request: Request, response: Response, user, *, app
         return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, headers=_NO_STORE, content={
             "detail": PASSWORD_CHANGE_TEXT, "code": "password_change_required",
             "temp_token": _new_password_token(user, app_code=app_code)})
-    await _complete_sign_in(db, request, response, user)
+    refused = await _complete_sign_in(db, request, response, user)
+    if refused is not None:
+        return refused
     if codes:
         response.headers.update(_NO_STORE)
     return {"ok": True, **({"backup_codes": list(codes)} if codes else {})}
@@ -780,37 +795,38 @@ async def choose_password(body: ChoosePasswordRequest, request: Request, respons
     The token stands for the password and the second factor it was made after, and for an account
     whose password is still to be replaced; the row is asked again under its lock, so a second
     request with one token, and one after another reset, changes nothing (401 `sign_in_expired`)."""
-    def _over():
-        _log_auth_failure("twofa_failed", request, detail="choose-password: the step is over")
-        return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED,
-                            content={"detail": "This sign-in step is over. Sign in again.",
-                                     "code": "sign_in_expired"})
-
     def _stands(row) -> bool:
         return (row is not None and _minted_with_current_password(payload, row)
                 and payload.get("factor") == sign_in_state.factor_mark(row)
                 and sign_in_state.must_change(row))
 
+    def _refused(row):
+        if not _stands(row):
+            return _sign_in_over(request, row, "choose-password: the step is over")
+        if not account_seal.check(row, where="/api/auth/choose-password", ip=_client_ip(request)):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=account_seal.REFUSAL_LOGIN)
+        return None
+
     payload = await _second_factor_step_token(body.temp_token, _client_ip(request), NEW_PASSWORD_STEP)
     if payload is None or payload.get("is_2fa_verified") is True:
-        return _over()
+        return _sign_in_over(request, None, "choose-password: the step is over")
     mine = (LocalUser.id == uuid_module.UUID(payload["sub"]), LocalUser.is_active == True)  # noqa: E712
     sign_in_state.load_key()
     async with get_auth_db() as db:
         user = (await db.execute(select(LocalUser).where(*mine))).scalar_one_or_none()
-        if not _stands(user):
-            return _over()
-        if not account_seal.check(user, where="/api/auth/choose-password", ip=_client_ip(request)):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=account_seal.REFUSAL_LOGIN)
-        try:
-            new_hash = await user_admin.judged_new_password(user, body.new_password)
-        except user_admin.UserAdminError as e:
-            return JSONResponse(status_code=e.http_status, content=_coded(e))
+    refused = _refused(user)
+    if refused is not None:
+        return refused
+    # No database session is open while the passwords are hashed, as at `/login`.
+    try:
+        new_hash = await user_admin.judged_new_password(user, body.new_password)
+    except user_admin.UserAdminError as e:
+        return JSONResponse(status_code=e.http_status, content=_coded(e))
+    async with get_auth_db() as db:
         user = await account_seal.row_for_update(db, *mine)
-        if not _stands(user):
-            return _over()
-        if not account_seal.check(user, where="/api/auth/choose-password", ip=_client_ip(request)):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=account_seal.REFUSAL_LOGIN)
+        refused = _refused(user)
+        if refused is not None:
+            return refused
         user.password_hash = new_hash
         sign_in_state.set_must_change(user, False)
         codes = _first_backup_codes(user, app_code=payload.get("app_code") is True,
@@ -835,7 +851,12 @@ def _sign_in_hours(request: Request) -> Optional[float]:
     return LOCAL_SESSION_HOURS if is_localhost(_client_ip(request)) else None
 
 
-async def _complete_sign_in(db, request: Request, response: Response, user) -> str:
+def _granted_for(user) -> tuple:
+    """What a sign-in was let in with. Another password or second factor is another sign-in."""
+    return (user.password_hash, sign_in_state.factor_mark(user), bool(user.requires_2fa_setup))
+
+
+async def _complete_sign_in(db, request: Request, response: Response, user) -> Optional[JSONResponse]:
     """The one place a sign-in after the second factor ends: `/verify-2fa` and `/login` for an
     account without one both come here (they each minted, opened the session and set the
     cookie by hand, and the 30 days for the machine itself sat only in the branch no account
@@ -843,8 +864,12 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> s
     the account within 30 days BEFORE the new row makes it known, opens the session, ends the
     session of the cookie this browser carried (every sign-in left the previous one of the same
     browser live for its whole life), sets the cookie, and for a new address on another device
-    records `login_new_address` and tells the account (vaf/auth/sign_in_alerts.py). Returns the
-    token."""
+    records `login_new_address` and tells the account (vaf/auth/sign_in_alerts.py).
+
+    The caller stored its part in a commit of its own. The session opens in the commit that reads
+    the account again under its lock: a reset, a deactivation or a changed record in between leaves
+    no session and no cookie, and the refusal is returned (401 `sign_in_expired`). A reset that
+    comes later finds the session and ends it. None when the person is signed in."""
     from vaf.network.binding import is_localhost
     ip = _client_ip(request)
     user_agent = request.headers.get("user-agent", "")
@@ -857,13 +882,19 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> s
         is_2fa_verified=True,
         this_machine=is_localhost(ip),
     )
-    known = True
+    granted, known = _granted_for(user), True
     if not is_localhost(ip):
         try:
             known = await signed_in_from(db, user.username, ip, days=_KNOWN_ADDRESS_DAYS)
         except Exception as e:
             logger.warning("Whether the address is known could not be asked; no alert: %s", e)
-    await open_session(db, user, access, ip=ip, user_agent=user_agent)
+    row = await account_seal.row_for_update(
+        db, LocalUser.id == user.id, LocalUser.is_active == True)  # noqa: E712
+    if (row is None or _granted_for(row) != granted or sign_in_state.must_change(row)
+            or not account_seal.check(row, where="sign-in", ip=ip)):
+        await db.rollback()
+        return _sign_in_over(request, row, "the account changed during the sign-in")
+    await open_session(db, row, access, ip=ip, user_agent=user_agent)      # commits
     previous = cookie_token(request)
     if previous and previous != access:
         try:
@@ -883,7 +914,7 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> s
         except Exception:
             pass
         sign_in_alerts.new_address(user, ip, user_agent)
-    return access
+    return None
 
 
 async def _account_window_refusal(request: Request, username: str):
@@ -1229,14 +1260,19 @@ async def end_other_sessions(request: Request):
         ended = await end_account_sessions(db, user.id, keep_token=presented_token(request))
         scope = str(user.user_scope_id or "")
     close_account_sockets(scope)
-    # The account's Veyllo App devices are other devices too: they pair again.
+    _remove_app_devices(user, "signed out every other device")
+    return {"ended": ended}
+
+
+def _remove_app_devices(user, reason: str) -> None:
+    """The account's Veyllo App devices are devices too: where it signs its devices out, they pair
+    again. Never raises: the sign-out itself has happened."""
     try:
         from vaf.core.app_link import devices as app_devices
-        app_devices.remove_account_devices(scope, by=str(user.username or ""),
-                                           reason="signed out every other device")
-    except Exception as e:  # noqa: BLE001 - the sign-out itself has happened
+        app_devices.remove_account_devices(str(user.user_scope_id or ""), by=str(user.username or ""),
+                                           reason=reason)
+    except Exception as e:  # noqa: BLE001
         logger.warning("Could not remove the account's Veyllo App devices: %s", e)
-    return {"ended": ended}
 
 
 def own_second_factor_refusal(user, code, *, ip: str, where: str, what: str):
@@ -1413,8 +1449,7 @@ async def new_backup_codes(body: OwnCodeRequest, request: Request):
 async def replace_second_factor(body: ReplaceSecondFactorRequest, request: Request):
     """The caller moves to a new authenticator app: the current password and a code, from the app or
     a backup code (vaf/auth/user_admin.py replace_second_factor). Every session of the account ends,
-    this one too, and the next sign-in shows the QR code."""
-    from vaf.auth.sessions import remember_account_endings
+    this one too, its paired Veyllo Apps are removed, and the next sign-in shows the QR code."""
     async with get_auth_db() as db:
         user = await _caller_account(db, request)
         if user is None:
@@ -1424,12 +1459,10 @@ async def replace_second_factor(body: ReplaceSecondFactorRequest, request: Reque
                                                    ip=_client_ip(request))
         except user_admin.UserAdminError as e:
             return _own_change_refusal(e, request, user, "new authenticator app")
-        # A request between the end of the sessions and the commit could have been let in, and
-        # remembered, once more.
-        await remember_account_endings(db, user.id)
         scope = str(user.user_scope_id or "")
         _log_event("second_factor_changed", request, user, "replaced by the account")
     close_account_sockets(scope)
+    _remove_app_devices(user, "set up a new authenticator app")
     answer = JSONResponse(content={"ok": True})
     answer.delete_cookie(key=TOKEN_COOKIE, path="/")
     return answer

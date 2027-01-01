@@ -6179,7 +6179,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             </div>
                         )}
 
-                        {activeTab === 'account' && <><AccountSection /><SecondFactorSection /><SessionsSection /><StandingGrantsSection endpoint="/api/security/grants" own sectionId={slugifySection(tGrants('title'))} /></>}
+                        {activeTab === 'account' && <><AccountSection /><SecondFactorSection username={currentUser?.username} /><SessionsSection /><StandingGrantsSection endpoint="/api/security/grants" own sectionId={slugifySection(tGrants('title'))} /></>}
                         {activeTab === 'about' && (
                             <div className="space-y-6 pb-8">
                                 <div className="text-center py-6">
@@ -8535,11 +8535,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             <Section title={tModals('editUser.securityAccess')}>
                                 <div className="space-y-3">
                                     <div className="flex items-center justify-between p-3 border border-gray-200 rounded-lg hover:border-gray-300 transition-colors">
-                                        <div className="flex items-center gap-3">
+                                        <div className="flex items-center gap-3 min-w-0">
                                             <div className="p-2 bg-yellow-50 text-yellow-600 rounded-lg">
                                                 <Lock size={16} />
                                             </div>
-                                            <div>
+                                            <div className="min-w-0">
                                                 <span className="text-sm font-medium text-gray-700">{tModals('editUser.password')}</span>
                                                 {editingUser.must_change_password && (
                                                     <p className="text-xs text-gray-500 mt-0.5">{tModals('editUser.passwordChangeDue')}</p>
@@ -8547,7 +8547,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             </div>
                                         </div>
                                         {pwResetTemp ? (
-                                            <span className="text-xs font-mono text-gray-800 bg-gray-100 px-2 py-1 rounded select-all" title={tModals('editUser.tempPasswordHint')}>{pwResetTemp}</span>
+                                            <span className="shrink-0 whitespace-nowrap ml-3 text-xs font-mono text-gray-800 bg-gray-100 px-2 py-1 rounded select-all" title={tModals('editUser.tempPasswordHint')}>{pwResetTemp}</span>
                                         ) : (
                                             <button onClick={handleResetPassword} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tCommon('reset')}</button>
                                         )}

@@ -334,7 +334,8 @@
     "user": "dict?"
    },
    "codes": [
-    "password_change_required"
+    "password_change_required",
+    "sign_in_expired"
    ],
    "sends": {
     "password": "str",
@@ -357,7 +358,8 @@
   "POST /api/auth/verify-2fa": {
    "answers": {
     "backup_codes": "list?",
-    "ok": "bool"
+    "ok": "bool",
+    "temp_token": "str?"
    },
    "codes": [
     "backup_code_spent",

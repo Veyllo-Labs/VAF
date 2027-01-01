@@ -200,6 +200,11 @@ REFUSED = {
 }
 
 
+# A reset that takes the row between the code and the session of the same sign-in: what the code was
+# right for is over, so the first one is told to start again.
+OVERTAKEN = {("confirm 2FA", "reset 2FA"): 401, ("confirm 2FA", "reset password"): 401}
+
+
 async def _send(h, writer, w, name=""):
     return await _ask(h, name, *WRITERS[writer][0](w, h.id))
 
@@ -245,7 +250,7 @@ def test_two_writers_at_once_leave_both_changes_and_the_seal(h, first, second):
     go red (another one's change is lost, or the seal does not match)."""
     w = _signing_in(h)
     one, two = asyncio.run(_at_once(h, first, second, w))
-    assert one.status_code == 200, (first, one.status_code, one.text)
+    assert one.status_code == OVERTAKEN.get((first, second), 200), (first, one.status_code, one.text)
     assert two.status_code == REFUSED.get((first, second), 200), (second, two.text)
     row = h.user("alice")
     assert account_seal.is_sealed(row) and h.kinds("account_seal_broken") == []
@@ -398,6 +403,129 @@ def test_nor_while_codes_or_a_chosen_password_are_stored(h, monkeypatch, writer)
     assert "key" in _nothing_slow(h, monkeypatch, OWN[writer](w, h.id))
 
 
+@pytest.mark.parametrize("writer", ["sign in with a code", "sign in with the app"])
+def test_a_key_that_cannot_be_read_is_not_asked_again_under_the_lock(h, monkeypatch, writer):
+    """The keyring may wait for a person. MUTATION: let `_key` read it once more - red."""
+    from vaf.core import data_keyring
+    w, asked = _enrolled(h), []
+    _changed(h, permissions={})                 # no codes, so the app's code would make new ones
+
+    def _locked(_name):
+        asked.append(h.shim.rows.held)
+        raise RuntimeError("the key store is locked")
+    if writer == "sign in with a code":         # an entry to compare with needs the key
+        with Session(h.engine) as s:
+            w["codes"] = sign_in_state.make_codes(s.query(LocalUser).one())
+            s.commit()
+    monkeypatch.setattr(sign_in_state, "_key_cache", None)
+    monkeypatch.setattr(data_keyring, "get_data_key", _locked)
+    h.shim.rows = _Rows()
+    code = w["codes"][0] if writer == "sign in with a code" else code_at(w["secret"])
+    sent = _ask(h, "", "POST", "/api/auth/verify-2fa",
+                {"temp_token": w["step"], "code": code, "backup_codes": True}, {})
+    if writer == "sign in with a code":
+        with pytest.raises(RuntimeError, match="data keyring"):
+            asyncio.run(sent)
+    else:
+        assert asyncio.run(sent).json() == {"ok": True}
+    assert asked == [0]
+
+
+# ── between the end of the sign-in and its session ────────────────────────────
+
+def _login_alone(h):
+    return ("POST", "/api/auth/login", {"username": "alice", "password": OLD}, {})
+
+
+def _outside(h):
+    from sqlalchemy import text
+    with h.engine.begin() as conn:
+        conn.execute(text("UPDATE local_users SET role = 'admin'"))
+
+
+def _mark_alone(h):
+    with Session(h.engine) as s:
+        sign_in_state.set_must_change(s.query(LocalUser).one(), True)
+        s.commit()
+
+
+MEANWHILE = {"reset password": lambda h: WRITERS["reset password"][0]({}, h.id),
+             "reset 2FA": lambda h: WRITERS["reset 2FA"][0]({}, h.id),
+             "deactivate": lambda h: ("PUT", f"/api/users/{h.id}", {"is_active": False}, {}),
+             "another password": lambda h: _changed(
+                 h, password_hash=crypto.hash_password("the-other-password-1")),
+             "changed outside": _outside, "a new password is due": _mark_alone}
+
+
+@pytest.mark.parametrize("meanwhile", sorted(MEANWHILE))
+@pytest.mark.parametrize("door", ["password alone", "with 2FA", "chosen password"])
+def test_what_changes_before_the_session_opens_leaves_no_session(h, monkeypatch, door, meanwhile):
+    """The sign-in stored its part, and the account changes before its session opens. MUTATIONS:
+    leave the password, the second factor, the mark, the active flag or the seal out of what is
+    asked again; open the session without asking - red."""
+    from vaf.api import auth_routes
+    request = (_login_alone(h) if door == "password alone" else
+               OWN["sign in with a code"](_enrolled(h), h.id) if door == "with 2FA" else
+               OWN["choose"](_due(h), h.id))
+    real = auth_routes._complete_sign_in
+
+    async def _later(*a):
+        change = MEANWHILE[meanwhile](h)
+        if change:
+            assert (await _ask(h, "", *change)).status_code == 200
+        return await real(*a)
+    monkeypatch.setattr(auth_routes, "_complete_sign_in", _later)
+    h.shim.rows = _Rows()
+    answer = asyncio.run(_ask(h, "", *request))
+    assert (answer.status_code, answer.json()["code"]) == (401, "sign_in_expired"), answer.text
+    assert "set-cookie" not in answer.headers and h.sessions() == [] and h.shim.rows.held == 0
+
+
+def test_the_session_opens_in_the_commit_that_holds_the_row(h, monkeypatch):
+    """So a reset comes before it, or finds it. Another edit meanwhile stops nobody. MUTATION:
+    commit between the question and the session - red."""
+    from vaf.api import auth_routes
+    real, held = auth_routes._complete_sign_in, []
+
+    async def _later(*a):
+        assert (await _ask(h, "", *WRITERS["edit"][0]({}, h.id))).status_code == 200
+        return await real(*a)
+    monkeypatch.setattr(auth_routes, "_complete_sign_in", _later)
+    commit = h.shim.commit
+
+    async def _commit(self):
+        if any(isinstance(o, UserSession) for o in self._s.new):
+            held.append(type(self).rows.held)
+        await commit(self)
+    monkeypatch.setattr(h.shim, "commit", _commit)
+    answer = asyncio.run(_ask(h, "", *_login_alone(h)))
+    assert answer.status_code == 200 and "set-cookie" in answer.headers, answer.text
+    assert held == [1] and [s.is_active for s in h.sessions()] == [True]
+
+
+def test_a_request_between_the_end_of_the_sessions_and_the_commit_lets_nobody_in(h, monkeypatch):
+    """The store still says `live` then. MUTATION: ask the cache before what this process ended -
+    red."""
+    from vaf.auth import sessions
+    w = _enrolled(h)
+    c = h.client("192.168.1.64", app=h.http)
+    step = Harness.login(c, "alice", OLD).json()["temp_token"]
+    assert Harness.verify(c, step, w["codes"][1]).status_code == 200
+    token, seen = c.cookies.get("vaf_token"), []
+    commit = h.shim.commit
+
+    async def _commit(self):
+        if any(isinstance(o, LocalUser) for o in self._s.dirty):
+            key = crypto.token_hash_for_db(token)
+            sessions._cache[key] = (sessions.time.monotonic(), sessions.LIVE, False)   # a check in this moment
+            seen.append([s.is_active for s in h.sessions()])
+        await commit(self)
+    monkeypatch.setattr(h.shim, "commit", _commit)
+    answer = asyncio.run(_ask(h, "", *OWN["new app with a code"](w, h.id)))
+    assert answer.status_code == 200 and seen == [[True]], answer.text
+    assert asyncio.run(sessions.session_standing_async(token)) == sessions.ENDED
+
+
 @pytest.mark.parametrize("writer", sorted(WRITERS))
 def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
     """No Argon2 and no keyring: everybody else's write to this account waits for the lock, and a
@@ -538,13 +666,14 @@ def test_a_deletion_that_does_not_get_the_names_deletes_nothing(h, two_admins, m
     assert "deleted or created right now" in answer.json()["detail"] and h.user("dana")
 
 
-@pytest.mark.parametrize("writer", ["reset password", "own password"])
+@pytest.mark.parametrize("writer", ["reset password", "own password", "choose"])
 def test_a_row_changed_outside_vaf_while_the_password_is_hashed_is_refused(h, monkeypatch, writer):
     """Between the first look and the lock. MUTATION: no second `account_seal.check` in the writer -
     500 and no event, red."""
     from sqlalchemy import text
 
     from vaf.api import user_routes
+    w = _due(h) if writer == "choose" else {}
     module = user_routes if writer == "reset password" else user_admin
     real, before = module.hash_password_async, h.user("alice").password_hash
 
@@ -553,8 +682,8 @@ def test_a_row_changed_outside_vaf_while_the_password_is_hashed_is_refused(h, mo
             conn.execute(text("UPDATE local_users SET role = 'admin'"))
         return await real(password)
     monkeypatch.setattr(module, "hash_password_async", _hash)
-    answer = asyncio.run(_send(h, writer, {}))
-    assert answer.status_code == 409, answer.text
+    answer = asyncio.run(_own(h, writer, w)(""))
+    assert answer.status_code == (403 if writer == "choose" else 409), answer.text
     assert len(h.kinds("account_seal_broken")) == 1 and h.user("alice").password_hash == before
 
 

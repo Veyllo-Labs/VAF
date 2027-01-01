@@ -10,6 +10,8 @@ not make anything safer - it makes an unattended machine stop working after a
 reboot, which is the one outcome the design rules out. So the tests that matter
 most here are the negative ones.
 """
+import json
+
 import pytest
 
 from vaf.auth import owner_password
@@ -200,13 +202,38 @@ def test_a_temporary_password_opens_the_door_with_a_note(monkeypatch, stored_has
     monkeypatch.setattr(gate.getpass, "getpass", lambda _p: "correct horse")
     assert gate.require_admin_password() is True
     said = capsys.readouterr()
-    assert "an administrator set this password" in said.err and "vaf users reset-password" in said.err
+    assert "an administrator set this password" in said.err and "web interface" in said.err
+    assert "vaf users reset-password" in said.err and "resets 2FA and signs out every device" in said.err
     assert said.out == ""
     for other in ("", password_fingerprint("another hash")):
         kept[owner_password.TEMPORARY_KEY] = other
         monkeypatch.setattr(gate, "_unlocked", False)
         assert gate.require_admin_password() is True
         assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("name, typed", [
+    ("alice", "alice"), ("J\u00f6rg", "J\u00f6rg"), ("\u5f20\u4f1f", "\u5f20\u4f1f"), ("Anna Lee", '"Anna Lee"'),
+    ("o'neil", '"o\'neil"'), ("a$b", "NAME"), ("-x", "NAME"), ('a"b', "NAME"), ("a!b", "NAME"), ("", "NAME")])
+def test_a_command_names_the_account_the_way_it_is_typed(name, typed):
+    """In the terminal's note and on the web pages alike. MUTATION: a question mark for what is not
+    ASCII, which names another account - red."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    assert gate.name_to_type(name) == typed
+    web = Path(__file__).resolve().parents[1] / "web"
+    if shutil.which("node") is None or not (web / "node_modules" / "typescript").is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    script = ("const ts = require(process.argv[1]), src = require('fs').readFileSync(process.argv[2], 'utf8');"
+              "const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+              " target: ts.ScriptTarget.ES2019}}).outputText;"
+              "const m = {exports: {}}; new Function('module', 'exports', js)(m, m.exports);"
+              "process.stdout.write(JSON.stringify(m.exports.resetCommand(JSON.parse(process.argv[3]))));")
+    done = subprocess.run(["node", "-e", script, str(web / "node_modules" / "typescript"),
+                           str(web / "lib" / "resetCommand.ts"), json.dumps(name)],
+                          capture_output=True, text=True, check=True, timeout=60)
+    assert json.loads(done.stdout) == f"vaf users reset-password {typed}"
 
 
 def test_three_wrong_attempts_refuse(monkeypatch, stored_hash):

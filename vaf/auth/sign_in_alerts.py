@@ -65,8 +65,12 @@ _AFTER_PASSWORD = frozenset({"", "change-password", "new authenticator app"})
 
 
 def _spawn(fn: Callable[[], None]) -> None:
-    """Run one delivery off the request path. The test seam."""
-    threading.Thread(target=fn, name="vaf-sign-in-alert", daemon=True).start()
+    """Run one delivery off the request path. Never raises: a sign-in that was accepted stands,
+    also when no thread can be started for its message. The test seam."""
+    try:
+        threading.Thread(target=fn, name="vaf-sign-in-alert", daemon=True).start()
+    except Exception as e:
+        logger.warning("A sign-in alert could not be started: %s", e)
 
 
 def _headline(key: str, lang: str, text: str, **fmt) -> str:

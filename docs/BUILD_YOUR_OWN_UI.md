@@ -72,7 +72,7 @@ The code may be a backup code with letters, like `K7QM-2XRD-9HTV`. Can your page
 `backup_codes: true` with the last two requests: an account without any gets a list `backup_codes`, only once.
 When it fails, look at the status first and then at `code` in the answer:
 
-- 401 with `code: "sign_in_expired"`: the step took too long. Start again with the password.
+- 401 with `code: "sign_in_expired"`: it took too long, or the account changed. Start again with the password.
 - 401 without a `code`: wrong name, wrong password, or a wrong code.
 - 400 with `code: "code_spent"`: wait for the next six digits. `backup_code_spent`: take another backup code.
 - 403 with `code: "password_change_required"`: an administrator set this password. Ask for a new one and send it
@@ -295,6 +295,6 @@ Any tool works that writes plain files with an `index.html` (Vite, Astro, a stat
 - [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests,
   tokens for programs that are not a browser, and [deleting an account](setup/NETWORK_FEATURES.md#8-deleting-an-account).
 - [EMBEDDING.md](EMBEDDING.md#build-your-own-ui): an interface in Python, without a web server.
-- [CHANGELOG](../CHANGELOG.md): what changes. A break raises `protocolVersion` (without `/ws`: `GET /api/version`):
-  the number covers the messages and the HTTP requests on this page. Every other route under `/api` may change with a
-  line there only, and so may keys inside `config`: they are settings, not message fields.
+- [CHANGELOG](../CHANGELOG.md): what changes. A field removed, renamed or with a new meaning raises `protocolVersion` (without `/ws`:
+  `GET /api/version`), a new `type`, route, optional field or `code` does not: the number covers the messages and the HTTP requests on
+  this page. Every other route under `/api` may change with a line there only, and so may keys inside `config`: they are settings, not message fields.

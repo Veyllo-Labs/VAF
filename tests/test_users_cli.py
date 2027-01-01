@@ -608,8 +608,10 @@ def test_every_refusal_of_the_own_change_is_said_in_the_readers_language():
     assert {"wrong_password", "wrong_code", "backup_code_spent", "password_too_short"} <= raised   # the scan works
 
     root = Path(__file__).resolve().parents[1]
-    page = (root / "web/components/settings/AccountSection.tsx").read_text(encoding="utf-8")
-    known = page.split("const known", 1)[1].split("};", 1)[0]
+    shared = (root / "web/lib/ownChangeRefusal.ts").read_text(encoding="utf-8")
+    section = (root / "web/components/settings/AccountSection.tsx").read_text(encoding="utf-8")
+    known = (shared.split("const known", 1)[1].split("};", 1)[0]
+             + section.split("useOwnChangeRefusal(t(", 1)[1].split("});", 1)[0])
     mapped = {code: (area or "account", key) for code, area, key
               in re.findall(r"(\w+): t(Auth)?\('(\w+)'", known)}
     assert raised <= set(mapped), sorted(raised - set(mapped))

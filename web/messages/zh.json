@@ -3204,6 +3204,8 @@
       "deleteUser": "删除用户",
       "confirmResetPassword": "把这个用户的密码重置为一个新的临时密码？",
       "resetPasswordFailed": "密码重置失败",
+      "resetPassword": "重置密码",
+      "passwordResetDone": "密码已重置。临时密码显示在“密码”一行。",
       "tempPasswordHint": "临时密码。请转交给用户，他们下次登录时会设置新密码。",
       "passwordChangeDue": "下次登录时设置新密码",
       "confirmResetTwoFa": "清除这个用户的两步验证？他们下次登录时需要重新设置。",
@@ -4480,5 +4482,18 @@
     "record_changed_meanwhile": "这个账户刚好同时被更改，因此没有重置任何内容。请再试一次。",
     "createFailed": "无法创建用户。",
     "nameMissing": "请输入用户名。"
+  },
+  "appsAfterReset": {
+    "question": "如何处理 Veyllo App？",
+    "paired": "此账户已配对 {count, plural, other {# 个 Veyllo App}}。",
+    "pairedOwn": "你的账户已配对 {count, plural, other {# 个 Veyllo App}}：",
+    "unknown": "目前无法读取是否有已配对的 Veyllo App。",
+    "keep": "保持连接",
+    "keepDesc": "Veyllo App 照常使用。",
+    "disconnect": "断开连接",
+    "disconnectDesc": "如果设备丢失或被盗，或者有陌生人获得过访问权限，请选择此项。之后需要重新配对 Veyllo App。",
+    "disconnected": "{count, plural, =0 {已没有配对的 Veyllo App。} other {已断开 # 个 Veyllo App。}}",
+    "failed": "此账户的 Veyllo App 仍然连接着。请在“设置”、“连接”、“Veyllo App”中移除，或在这台电脑的终端中使用 vaf devices remove。",
+    "failedOwn": "你的 Veyllo App 仍然连接着。请在下方“已登录的设备”中移除。"
   }
 }

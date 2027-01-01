@@ -226,7 +226,10 @@ async def list_devices(request: Request, all: int = 0):  # noqa: A002 - the quer
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="Only an admin can list every account's devices.")
         return _no_store({"devices": [_device_view(r, with_user=True) for r in devices.all_devices()]})
-    return _no_store({"devices": [_device_view(r) for r in devices.for_scope(user["user_scope_id"])]})
+    answer: Dict[str, Any] = {"devices": [_device_view(r) for r in devices.for_scope(user["user_scope_id"])]}
+    if not answer["devices"] and devices.count_by_account() is None:
+        answer["unreadable"] = True         # an empty list that does not mean "none"
+    return _no_store(answer)
 
 
 @router.delete("/api/app-link/devices/{device_id}")

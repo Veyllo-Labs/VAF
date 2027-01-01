@@ -3204,6 +3204,8 @@
       "deleteUser": "ユーザーを削除",
       "confirmResetPassword": "このユーザーのパスワードを新しい一時パスワードにリセットしますか？",
       "resetPasswordFailed": "パスワードをリセットできませんでした",
+      "resetPassword": "パスワードをリセット",
+      "passwordResetDone": "パスワードをリセットしました。一時パスワードは「パスワード」の行にあります。",
       "tempPasswordHint": "一時パスワードです。本人に渡してください。次回のログイン時に本人が新しいパスワードを設定します。",
       "passwordChangeDue": "次回のログイン時に新しいパスワードを設定します",
       "confirmResetTwoFa": "このユーザーの2段階認証を削除しますか？次回のログイン時に本人が設定し直します。",
@@ -4480,5 +4482,18 @@
     "record_changed_meanwhile": "同時にこのアカウントが変更されたため、何もリセットされませんでした。もう一度お試しください。",
     "createFailed": "ユーザーを作成できませんでした。",
     "nameMissing": "ユーザー名を入力してください。"
+  },
+  "appsAfterReset": {
+    "question": "Veyllo Appをどうしますか？",
+    "paired": "このアカウントには{count, plural, other {#台のVeyllo App}}がペアリングされています。",
+    "pairedOwn": "アカウントには{count, plural, other {#台のVeyllo App}}がペアリングされています：",
+    "unknown": "Veyllo Appがペアリングされているかどうか、今は読み取れません。",
+    "keep": "接続したままにする",
+    "keepDesc": "Veyllo Appはこれまでどおり使えます。",
+    "disconnect": "切断する",
+    "disconnectDesc": "デバイスの紛失や盗難があったとき、または他人がアクセスしたときに選んでください。その後、Veyllo Appをもう一度ペアリングする必要があります。",
+    "disconnected": "{count, plural, =0 {ペアリングされたVeyllo Appはもうありませんでした。} other {#台のVeyllo Appを切断しました。}}",
+    "failed": "このアカウントのVeyllo Appはまだ接続されています。設定の「連携」、「Veyllo App」で削除するか、このコンピューターのターミナルでvaf devices removeを使ってください。",
+    "failedOwn": "Veyllo Appはまだ接続されています。下の「ログイン中のデバイス」で削除してください。"
   }
 }

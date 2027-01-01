@@ -647,6 +647,21 @@ def remove_account_devices(user_scope_id: Any, *, by: str, reason: str) -> int:
     return len(gone)
 
 
+def count_by_account() -> Optional[Dict[str, int]]:
+    """How many devices each account has paired, by its scope, or None when the list cannot be read
+    just now: whoever asks a person about them must not take that for "none"."""
+    try:
+        rows = _load(to_write=True)["devices"]
+    except Exception as exc:
+        logger.warning("The Veyllo App device list cannot be read: %s", exc)
+        return None
+    counts: Dict[str, int] = {}
+    for row in rows:
+        scope = _scope(row.get("user_scope_id"))
+        counts[scope] = counts.get(scope, 0) + 1
+    return counts
+
+
 def expire_idle(now: Optional[float] = None) -> int:
     now = time.time() if now is None else now
     limit = idle_days() * 86400

@@ -32,7 +32,8 @@ def world(monkeypatch):
     import vaf.core.security_events as security_events
 
     state = {"user": SimpleNamespace(username="alice", role="admin", seal="x",
-                                     id="11111111-0000-4000-8000-0000000000a1"),
+                                     id="11111111-0000-4000-8000-0000000000a1",
+                                     user_scope_id="22222222-0000-4000-8000-0000000000a1"),
              "resets": [], "events": [], "answers": [], "sealed": True, "closed": [],
              "close_answer": None,
              "after": {"must_change": False, "copied": None}}
@@ -1646,3 +1647,29 @@ def test_a_running_vaf_stops_what_lost_its_right(monkeypatch):
     r = h.client(None).put(f"/api/users/{user.id}", json={"tools": ["!none"]})
     assert r.status_code == 200 and isinstance(r.json()["message"], str)
     assert stopped == [str(user.user_scope_id)]
+
+
+def test_a_reset_disconnects_the_paired_apps_when_told_to(world, monkeypatch):
+    """After the reset, and only then; a removal that fails is said and the reset stands.
+    MUTATIONS: never call it; call it before the reset; say nothing about a failure - red."""
+    from vaf.core.app_link import devices
+    scope, told = world["user"].user_scope_id, []
+    monkeypatch.setattr(devices, "count_by_account", lambda: {scope: 2})
+    monkeypatch.setattr(users_cmd, "_disconnect_apps",
+                        lambda uid, s: told.append((uid, s, len(world["resets"]))) or world.get("gone"))
+
+    def reset(*options, text=""):
+        world["answers"] = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+        world["resets"].clear()
+        told.clear()
+        r = _run(["reset-password", "alice", "--recovery-key", *options], text)
+        assert r.exit_code == 0 and len(world["resets"]) == 1, r.output
+        return " ".join(r.output.split())
+    assert "Disconnect?" in reset(text="n\n") and told == []
+    assert "Disconnect?" not in reset("--keep-apps") and told == []
+    world["gone"] = 2
+    assert "2 Veyllo Apps disconnected" in reset(text="y\n")
+    assert told == [(world["user"].id, scope, 1)]
+    world["gone"] = None
+    said = reset("--disconnect-apps")
+    assert "still connected" in said and "vaf devices remove" in said and "New password set" in said

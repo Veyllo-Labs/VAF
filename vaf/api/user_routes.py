@@ -119,6 +119,31 @@ class UserResponse(BaseModel):
         from_attributes = True
 
 
+class ResetRequest(BaseModel):
+    """What may go with a reset or a sign-out everywhere. Without a body the account's paired Veyllo
+    Apps stay connected, as they always did."""
+    disconnect_apps: bool = False
+
+
+async def _apps_gone(data: Optional[ResetRequest], user, admin: Dict[str, Any], reason: str) -> Optional[int]:
+    """`apps_disconnected` of an answer: how many of the account's Veyllo Apps were disconnected, 0
+    when that was not asked for, None when it failed (they are still connected)."""
+    if data is None or not data.disconnect_apps:
+        return 0
+    from vaf.api.auth_routes import disconnect_apps
+    return await disconnect_apps(str(user.user_scope_id or ""), by=str(admin.get("username") or ""),
+                                 reason=reason)
+
+
+async def _paired_apps():
+    """scope -> how many Veyllo Apps that account has paired; None for everybody when the list of
+    devices cannot be read just now."""
+    import asyncio
+    from vaf.core.app_link import devices
+    counts = await asyncio.to_thread(devices.count_by_account)
+    return lambda scope: None if counts is None else counts.get(str(scope or "").strip(), 0)
+
+
 # --- Endpoints ---
 
 @router.get("/tool-universe")
@@ -166,6 +191,7 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
             pass
         admin_scope = str(get_local_admin_scope_id())
         can_be_deleted = user_admin.data_can_be_deleted()
+        paired_apps = await _paired_apps()
 
         def _is_online(u) -> bool:
             uscope = str(u.user_scope_id) if u.user_scope_id else ""
@@ -192,6 +218,8 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
                     # Whether DELETE with data=delete is possible: never for the machine owner's.
                     "data_can_be_deleted": can_be_deleted(user.user_scope_id),
                     "sealed": account_seal.is_sealed(user),
+                    # How many Veyllo Apps the account has paired; null while that cannot be read.
+                    "paired_apps": paired_apps(user.user_scope_id),
                     "tools": user.permissions.get("tools", []) if user.permissions else [],
                     "workflows": user.permissions.get("workflows", []) if user.permissions else [],
                     "confirmation_bypass": bool(user.permissions.get("confirmation_bypass")) if user.permissions else False,
@@ -319,6 +347,7 @@ async def get_user(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
                 "is_active": user.is_active,
                 "requires_2fa_setup": user.requires_2fa_setup,
                 "must_change_password": sign_in_state.must_change(user),
+                "paired_apps": (await _paired_apps())(user.user_scope_id),
                 "tools": user.permissions.get("tools", []) if user.permissions else [],
                 "workflows": user.permissions.get("workflows", []) if user.permissions else [],
                 "confirmation_bypass": bool(user.permissions.get("confirmation_bypass")) if user.permissions else False,
@@ -483,11 +512,13 @@ async def _end_every_session(db, user) -> None:
 
 
 @router.post("/{user_id}/sign-out")
-async def sign_out_everywhere(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
+async def sign_out_everywhere(user_id: str, data: Optional[ResetRequest] = None,
+                              admin: Dict[str, Any] = Depends(require_admin)):
     """Sign an account out everywhere (admin only): every session of it ends and its open
     sockets close. `vaf users reset-password` asks this of the running service after it ended
     the sessions in the database itself: only the service holds the sockets, and a socket is
-    checked only at its handshake, so an intruder's open chat stayed until a restart."""
+    checked only at its handshake, so an intruder's open chat stayed until a restart. With
+    `disconnect_apps` the account's paired Veyllo Apps go too."""
     try:
         wanted = uuid_module.UUID(user_id)
     except ValueError:
@@ -502,17 +533,20 @@ async def sign_out_everywhere(user_id: str, _: Dict[str, Any] = Depends(require_
         await remember_account_endings(db, user.id)
         from vaf.api.auth_routes import close_account_sockets
         close_account_sockets(str(user.user_scope_id or ""))
-    return {"ended": ended}
+        apps = await _apps_gone(data, user, admin, "signed out everywhere by an administrator")
+    return {"ended": ended, "apps_disconnected": apps}
 
 
 @router.post("/{user_id}/reset-password")
-async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
+async def reset_password(user_id: str, data: Optional[ResetRequest] = None,
+                         admin: Dict[str, Any] = Depends(require_admin)):
     """Reset a user's password to a freshly generated temporary one (admin only). Returns the temporary
     password ONCE so the admin can hand it over; it is hashed (Argon2) before storage, and the person
     replaces it at the next sign-in (`password_change_required`, vaf/api/auth_routes.py). A password
     changed meanwhile, by a second reset or by the account itself, stays (409, code
     ``record_changed_meanwhile``): of two resets at once only one password can work, and nobody
-    is handed the other."""
+    is handed the other. The account's paired Veyllo Apps stay connected unless `disconnect_apps` asks
+    otherwise: only the person knows whether a device was stolen or a password forgotten."""
     try:
         async with get_auth_db() as db:
             result = await db.execute(select(LocalUser).where(LocalUser.id == uuid_module.UUID(user_id)))
@@ -547,7 +581,8 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
                                    detail="reset by an admin in Settings")
             except Exception:
                 pass
-            return {"temporary_password": new_password}
+            return {"temporary_password": new_password,
+                    "apps_disconnected": await _apps_gone(data, user, admin, "password reset by an administrator")}
     except HTTPException:
         raise
     except Exception as e:
@@ -600,9 +635,10 @@ async def revoke_user_grants(user_id: str, data: GrantRevokeRequest,
 
 
 @router.post("/{user_id}/reset-2fa")
-async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
+async def reset_2fa(user_id: str, data: Optional[ResetRequest] = None,
+                    admin: Dict[str, Any] = Depends(require_admin)):
     """Clear a user's 2FA (admin only): removes the stored TOTP secret and the backup codes and forces a fresh 2FA setup on
-    the user's next login."""
+    the user's next login. Paired Veyllo Apps as in a password reset."""
     try:
         async with get_auth_db() as db:
             user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
@@ -619,7 +655,8 @@ async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
                                    detail="reset by an administrator")
             except Exception:
                 pass
-            return {"message": "2FA reset; the user will set it up again on next login"}
+            return {"message": "2FA reset; the user will set it up again on next login",
+                    "apps_disconnected": await _apps_gone(data, user, admin, "2FA reset by an administrator")}
     except HTTPException:
         raise
     except Exception as e:

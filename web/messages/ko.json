@@ -3204,6 +3204,8 @@
       "deleteUser": "사용자 삭제",
       "confirmResetPassword": "이 사용자의 비밀번호를 새 임시 비밀번호로 초기화할까요?",
       "resetPasswordFailed": "비밀번호를 초기화하지 못했어요",
+      "resetPassword": "비밀번호 재설정",
+      "passwordResetDone": "비밀번호를 재설정했습니다. 임시 비밀번호는 비밀번호 줄에 있습니다.",
       "tempPasswordHint": "임시 비밀번호예요. 이 사용자에게 전해 주세요. 다음 로그인 때 본인이 새 비밀번호를 정해요.",
       "passwordChangeDue": "다음 로그인 때 새 비밀번호를 정해요",
       "confirmResetTwoFa": "이 사용자의 2단계 인증을 지울까요? 다음 로그인 때 다시 설정해야 해요.",
@@ -4480,5 +4482,18 @@
     "record_changed_meanwhile": "같은 순간에 이 계정이 변경되어 아무것도 재설정하지 않았어요. 다시 시도해 주세요.",
     "createFailed": "사용자를 만들지 못했어요.",
     "nameMissing": "사용자 이름을 입력해 주세요."
+  },
+  "appsAfterReset": {
+    "question": "Veyllo App을 어떻게 할까요?",
+    "paired": "이 계정에 페어링된 Veyllo App이 {count, plural, other {#개}} 있습니다.",
+    "pairedOwn": "내 계정에 페어링된 Veyllo App이 {count, plural, other {#개}} 있습니다:",
+    "unknown": "Veyllo App이 페어링되어 있는지 지금은 읽을 수 없습니다.",
+    "keep": "연결 유지",
+    "keepDesc": "Veyllo App은 지금처럼 계속 작동합니다.",
+    "disconnect": "연결 해제",
+    "disconnectDesc": "기기를 잃어버렸거나 도난당했을 때, 또는 다른 사람이 접근했을 때 선택하세요. 그 후에는 Veyllo App을 다시 페어링해야 합니다.",
+    "disconnected": "{count, plural, =0 {페어링된 Veyllo App이 더 이상 없었습니다.} other {Veyllo App #개의 연결을 해제했습니다.}}",
+    "failed": "이 계정의 Veyllo App이 아직 연결되어 있습니다. 설정, 연결, Veyllo App에서 제거하거나 이 컴퓨터의 터미널에서 vaf devices remove로 제거하세요.",
+    "failedOwn": "내 Veyllo App이 아직 연결되어 있습니다. 아래 로그인한 기기에서 제거하세요."
   }
 }

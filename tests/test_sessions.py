@@ -340,7 +340,7 @@ def test_the_sign_out_route_ends_every_session_and_closes_the_sockets(h, monkeyp
                         lambda self, scope: closed.append(scope))
     user_id, a, b = _two_devices(h)
     r = h.client(None).post(f"/api/users/{user_id}/sign-out")
-    assert r.status_code == 200 and r.json() == {"ended": 2}
+    assert r.status_code == 200 and r.json() == {"ended": 2, "apps_disconnected": 0}
     assert _probe(h, a) == 401 and _probe(h, b) == 401
     assert closed == [str(h.user("alice").user_scope_id)]
     # Admin only.
@@ -572,6 +572,6 @@ def test_admin_signs_out_an_account(h, monkeypatch):
                                       headers={"Authorization": f"Bearer {other}"})
     assert r.status_code == 403
     r = admin.post(f"/api/users/{user_id}/sign-out")
-    assert r.status_code == 200 and r.json() == {"ended": 3}
+    assert r.status_code == 200 and r.json() == {"ended": 3, "apps_disconnected": 0}
     assert _probe(h, a) == 401 and _probe(h, b) == 401 and _probe(h, other) == 401
     assert closed == [str(h.user("alice").user_scope_id)]

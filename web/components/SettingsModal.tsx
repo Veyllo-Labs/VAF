@@ -46,6 +46,7 @@ import { clearOwnSignOut, markOwnSignOut } from '@/lib/ownSignOut';
 import SessionsSection from './settings/SessionsSection';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { codedText } from '@/lib/apiRefusal';
+import ResetAccountDialog, { type ResetAnswer } from '@/components/settings/ResetAccountDialog';
 import SandboxSection from './settings/SandboxSection';
 import RemoteAccessSection from './settings/RemoteAccessSection';
 import CertificateSection from './settings/CertificateSection';
@@ -1805,6 +1806,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     // Workflow Visualization State
     const [workflowModal, setWorkflowModal] = useState<any>(null);
     const [selectedUser, setSelectedUser] = useState<any>(null);
+    // The device list below the password is read again when a password change removed apps from it.
+    const [appsGone, setAppsGone] = useState(0);
     const [nodes, setNodes, onNodesChange] = useNodesState([]);
     const [edges, setEdges, onEdgesChange] = useEdgesState([]);
     
@@ -2256,6 +2259,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     // hooks have to run on every render or React throws "rendered more hooks than previous render").
     const [pwResetTemp, setPwResetTemp] = useState<string | null>(null);
     const [twoFaResetDone, setTwoFaResetDone] = useState(false);
+    const [resetting, setResetting] = useState<{ user: any; what: 'password' | 'twofa' } | null>(null);
     // How many sessions "Sign out everywhere" ended for the user on screen (null: not done).
     const [signedOutCount, setSignedOutCount] = useState<number | null>(null);
     // ONE way to open the user editor. Two entry points (table row, detail modal) each carried
@@ -2967,40 +2971,14 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         return '';
     };
 
-    // Admin-only: reset a user's password to a fresh temporary one (shown once) or clear their 2FA.
-    const handleResetPassword = async () => {
-        if (!editingUser) return;
-        if (!confirm(tModals('editUser.confirmResetPassword'))) return;
-        const target = editingUser.id;
-        try {
-            const res = await fetch(`/api/users/${target}/reset-password`, { method: 'POST' });
-            if (res.ok) {
-                const data = await res.json();
-                setPwResetTemp(data.temporary_password || null);
-                setEditingUser((u: any) => (u && u.id === target ? { ...u, must_change_password: true } : u));
-                loadUsers();
-            } else {
-                const err = await res.json().catch(() => ({}));
-                alert(passwordRefusal(err) || codedText(tNames, err, tModals('editUser.resetPasswordFailed')));
-            }
-        } catch {
-            alert(tModals('editUser.resetPasswordFailed'));
-        }
-    };
-    const handleReset2fa = async () => {
-        if (!editingUser) return;
-        if (!confirm(tModals('editUser.confirmResetTwoFa'))) return;
-        try {
-            const res = await fetch(`/api/users/${editingUser.id}/reset-2fa`, { method: 'POST' });
-            if (res.ok) {
-                setTwoFaResetDone(true);
-            } else {
-                const err = await res.json();
-                alert(`${tModals('editUser.resetTwoFaFailed')}${tCommon('labelSeparator')}${err.detail || ''}`);
-            }
-        } catch {
-            alert(tModals('editUser.resetTwoFaFailed'));
-        }
+    // Admin-only: what ResetAccountDialog did, shown in the editor's own rows.
+    const handleResetDone = (id: string, what: 'password' | 'twofa', answer: ResetAnswer) => {
+        if (what === 'password') setPwResetTemp(answer.temporary_password || null);
+        else setTwoFaResetDone(true);
+        setEditingUser((u: any) => (u && u.id === id ? { ...u,
+            ...(what === 'password' ? { must_change_password: true } : {}),
+            ...(answer.apps_disconnected ? { paired_apps: 0 } : {}) } : u));
+        loadUsers();
     };
 
     // Admin-only: every session of the account ends (devices, this computer, tokens for programs)
@@ -6226,7 +6204,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             </div>
                         )}
 
-                        {activeTab === 'account' && <><AccountSection /><SecondFactorSection username={currentUser?.username} /><SessionsSection /><StandingGrantsSection endpoint="/api/security/grants" own sectionId={slugifySection(tGrants('title'))} /></>}
+                        {activeTab === 'account' && <><AccountSection onAppsGone={() => setAppsGone(n => n + 1)} /><SecondFactorSection username={currentUser?.username} /><SessionsSection key={appsGone} /><StandingGrantsSection endpoint="/api/security/grants" own sectionId={slugifySection(tGrants('title'))} /></>}
                         {activeTab === 'about' && (
                             <div className="space-y-6 pb-8">
                                 <div className="text-center py-6">
@@ -8596,7 +8574,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         {pwResetTemp ? (
                                             <span className="shrink-0 whitespace-nowrap ml-auto text-xs font-mono text-gray-800 bg-gray-100 px-2 py-1 rounded select-all" title={tModals('editUser.tempPasswordHint')}>{pwResetTemp}</span>
                                         ) : (
-                                            <button onClick={handleResetPassword} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tCommon('reset')}</button>
+                                            <button onClick={() => setResetting({ user: editingUser, what: 'password' })} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tCommon('reset')}</button>
                                         )}
                                     </div>
 
@@ -8610,7 +8588,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                         {twoFaResetDone ? (
                                             <span className="text-xs text-green-600">{tModals('editUser.twoFaResetDone')}</span>
                                         ) : (
-                                            <button onClick={handleReset2fa} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tModals('editUser.resetTwoFa')}</button>
+                                            <button onClick={() => setResetting({ user: editingUser, what: 'twofa' })} className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">{tModals('editUser.resetTwoFa')}</button>
                                         )}
                                     </div>
 
@@ -8679,6 +8657,11 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 </div>
             )}
 
+            {resetting && (
+                <ResetAccountDialog user={resetting.user} what={resetting.what}
+                    onClose={() => setResetting(null)}
+                    onDone={(answer) => handleResetDone(resetting.user.id, resetting.what, answer)} />
+            )}
             {deletingUser && (
                 <DeleteUserDialog key={deletingUser.id} user={deletingUser}
                     onClose={() => setDeletingUser(null)} onChanged={accountsChanged} />

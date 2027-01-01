@@ -202,7 +202,7 @@ def test_the_account_tab_words_every_refusal():
     for path in ("/api/auth/sessions", "/api/auth/sessions/end-others", "/api/auth/tokens"):
         assert path in page, path
     modal = (root / "web" / "components" / "SettingsModal.tsx").read_text(encoding="utf-8")
-    assert ("{activeTab === 'account' && <><AccountSection /><SecondFactorSection username={currentUser?.username} /><SessionsSection />"
+    assert ("{activeTab === 'account' && <><AccountSection onAppsGone={() => setAppsGone(n => n + 1)} /><SecondFactorSection username={currentUser?.username} /><SessionsSection key={appsGone} />"
             "<StandingGrantsSection"
             " endpoint=\"/api/security/grants\" own sectionId={slugifySection(tGrants('title'))} /></>}") in modal
     assert "fetch(`/api/users/${target}/sign-out`" in modal

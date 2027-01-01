@@ -103,7 +103,7 @@ def test_the_setup_door_reads_the_same_key(monkeypatch):
 
 def _admin_reset(h, user_id):
     from vaf.api.user_routes import reset_password
-    asyncio.run(reset_password(user_id, {}))
+    asyncio.run(reset_password(user_id, admin={}))
 
 
 def _own_change(h, user_id):

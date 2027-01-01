@@ -16,7 +16,8 @@ opens for a caller without a terminal, and it asks for exactly the password that
 The reset sets a new password, makes the second factor be set up again at the next login,
 and re-seals the record as it stands now; a record that was changed outside VAF is shown
 and asked about first. Whoever is not this machine's owner replaces that password at the next
-sign-in, because somebody else typed it here; `--keep` leaves it in force. Every reset is the
+sign-in, because somebody else typed it here; `--keep` leaves it in force. When the account has a
+Veyllo App paired it asks whether to disconnect it, or `--disconnect-apps` and `--keep-apps` say so. Every reset is the
 security events `password_changed` and `second_factor_changed`.
 
 `sessions NAME` lists the account's live sessions (browsers, this computer, tokens for
@@ -223,6 +224,10 @@ def reset_password(
     keep: bool = typer.Option(False, "--keep",
                               help="The password you type stays. Without it, everybody but this "
                                    "machine's owner chooses a new one at the next sign-in"),
+    apps: Optional[bool] = typer.Option(None, "--disconnect-apps/--keep-apps",
+                                        help="Whether the account's paired Veyllo Apps are "
+                                             "disconnected. Without either the command asks when "
+                                             "one is paired, and keeps them when nobody can answer"),
 ):
     """A new password for an account; its second factor is set up again at the next login."""
     proof = _proof(recovery_key)
@@ -238,19 +243,20 @@ def reset_password(
             user = await find_user(db, username)
             if user is None:
                 return None
-            return terminal_reset_view(user)
+            return terminal_reset_view(user), str(user.user_scope_id or "")
 
     try:
-        seen = asyncio.run(_check())
+        found = asyncio.run(_check())
     except UserAdminError as e:
         UI.error(e.message)
         raise typer.Exit(1)
     except Exception as e:
         UI.error(f"The accounts could not be read: {e}")
         raise typer.Exit(1)
-    if seen is None:
+    if found is None:
         _no_account(username)
         raise typer.Exit(1)
+    seen, scope = found
     if not seen["sealed"]:
         UI.warning(f"This account's record was changed outside VAF. {_what_it_is_now(seen)} "
                    "Resetting it accepts the record as it stands.")
@@ -265,6 +271,7 @@ def reset_password(
     if not password:
         UI.info("No password was set. Run the command again.")
         raise typer.Exit(1)
+    disconnect = _apps_shall_go(scope, username, apps)
 
     async def _reset():
         async with get_auth_db() as db:
@@ -319,6 +326,59 @@ def reset_password(
         UI.warning("The terminal could not store the new password for itself, so vaf in a terminal "
                    "still asks for the old one. Sign in once in the web interface, or run this "
                    "command again.")
+    if disconnect:
+        gone = _disconnect_apps(user_id, scope)
+        if gone is None:
+            UI.warning(f"The Veyllo Apps of {_ascii(username)} are still connected. `vaf devices list` "
+                       "shows them, `vaf devices remove` takes one away.")
+        else:
+            UI.success("No Veyllo App is paired any more." if not gone else
+                       f"{_apps_count(gone)} disconnected. To use VAF there again, pair anew.")
+
+
+def _apps_count(n: int) -> str:
+    return f"{n} Veyllo App" + ("" if n == 1 else "s")
+
+
+def _apps_shall_go(scope: str, username: str, wanted: Optional[bool]) -> bool:
+    """Whether the account's paired Veyllo Apps are disconnected with the reset. VAF cannot know
+    whether somebody wants another password or a phone was stolen, so the person says it: by an
+    option, or asked here. "No" is what stands without an answer."""
+    from vaf.cli.gate import is_interactive
+    from vaf.core.app_link import devices
+    counts = devices.count_by_account()
+    count = None if counts is None else counts.get(scope, 0)
+    name = _ascii(username)
+    if wanted is not None or count == 0:
+        return bool(wanted) and count != 0
+    have = (f"{name} has {_apps_count(count)} paired." if count else
+            f"Whether {name} has a Veyllo App paired cannot be read right now.")
+    if not is_interactive():
+        UI.info(f"{have} Nothing is disconnected; --disconnect-apps does it.")
+        return False
+    UI.info(f"{have} Disconnect when a device is lost or stolen, or a stranger had access. It has to "
+            "be paired again afterwards.")
+    return _confirmed("Disconnect?")
+
+
+def _disconnect_apps(user_id: str, scope: str) -> Optional[int]:
+    """Disconnect the account's Veyllo Apps and say how many, None when that failed. The running VAF
+    does it, because it holds their connections and an open pairing; without one, or when it does not
+    say how many (an older one does not know the field), this process removes them from the list, which
+    a running VAF reads again within seconds."""
+    from vaf.cli.cmd.devices import ask_running_vaf
+    try:
+        answer = ask_running_vaf("POST", f"/api/users/{user_id}/sign-out", json={"disconnect_apps": True})
+        gone = answer[1].get("apps_disconnected") if answer and answer[0] == 200 else None
+        if isinstance(gone, int):
+            return gone
+    except Exception:
+        pass
+    try:
+        from vaf.core.app_link import pairing
+        return pairing.disconnect_account(scope, by="", reason="password reset in a terminal")
+    except Exception:
+        return None
 
 
 def _what_it_is_now(seen: dict) -> str:

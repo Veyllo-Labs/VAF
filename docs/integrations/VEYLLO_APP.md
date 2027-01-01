@@ -578,7 +578,7 @@ links that page instead of quoting amounts, which an installed VAF could not kee
   is chosen under the QR code on the next step) and removes one there.
 - Devices also go when their account is deactivated or deleted, after 90 days without use
   (`device_idle_days`), and when the account signs out every other device or sets up a new
-  authenticator app; both also end a pairing that is still open. A password change does not remove them: the device key, not the password, is their credential.
+  authenticator app; both also end a pairing that is still open. A new password or a reset of the second factor does not remove them by itself: the device key, not the password, is their credential. VAF asks instead: "Paired Veyllo Apps" in [NETWORK_FEATURES.md](../setup/NETWORK_FEATURES.md#authentication-details).
 - An admin switches the relay off and on (`vaf relay off`, `vaf relay on`, or the switch in
   the admin section of the Veyllo App window, which also shows the relay's state and how many
   devices are paired for the relay and use it now): off keeps the instance, its secret and the devices, so

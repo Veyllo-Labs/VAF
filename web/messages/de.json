@@ -3204,6 +3204,8 @@
       "deleteUser": "Nutzer entfernen",
       "confirmResetPassword": "Passwort dieses Nutzers auf ein neues temporäres zurücksetzen?",
       "resetPasswordFailed": "Passwort-Reset fehlgeschlagen",
+      "resetPassword": "Passwort zurücksetzen",
+      "passwordResetDone": "Das Passwort wurde zurückgesetzt. Das temporäre Passwort steht in der Zeile Passwort.",
       "tempPasswordHint": "Temporäres Passwort. Gib es dem Nutzer; bei der nächsten Anmeldung wählt er ein eigenes.",
       "passwordChangeDue": "Wählt bei der nächsten Anmeldung ein neues Passwort",
       "confirmResetTwoFa": "2FA dieses Nutzers löschen? Er richtet es beim nächsten Login neu ein.",
@@ -4480,5 +4482,18 @@
     "record_changed_meanwhile": "Dieses Konto wurde im selben Moment geändert, deshalb wurde nichts zurückgesetzt. Versuche es noch einmal.",
     "createFailed": "Der Nutzer konnte nicht angelegt werden.",
     "nameMissing": "Gib einen Benutzernamen ein."
+  },
+  "appsAfterReset": {
+    "question": "Was soll mit der Veyllo App geschehen?",
+    "paired": "Mit diesem Konto {count, plural, one {ist # Veyllo App} other {sind # Veyllo Apps}} gekoppelt.",
+    "pairedOwn": "Mit deinem Konto {count, plural, one {ist # Veyllo App} other {sind # Veyllo Apps}} gekoppelt:",
+    "unknown": "Ob eine Veyllo App gekoppelt ist, lässt sich gerade nicht lesen.",
+    "keep": "Verbunden lassen",
+    "keepDesc": "Die Veyllo App läuft weiter wie bisher.",
+    "disconnect": "Trennen",
+    "disconnectDesc": "Wähle das, wenn ein Gerät verloren oder gestohlen ist oder jemand Fremdes Zugang hatte. Danach muss die Veyllo App neu gekoppelt werden.",
+    "disconnected": "{count, plural, =0 {Es war keine Veyllo App mehr gekoppelt.} one {# Veyllo App wurde getrennt.} other {# Veyllo Apps wurden getrennt.}}",
+    "failed": "Die Veyllo Apps dieses Kontos sind noch verbunden. Entferne sie unter Einstellungen, Verbindungen, Veyllo App oder in einem Terminal auf diesem Rechner mit vaf devices remove.",
+    "failedOwn": "Deine Veyllo Apps sind noch verbunden. Entferne sie weiter unten unter Angemeldete Geräte."
   }
 }

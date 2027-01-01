@@ -249,6 +249,7 @@ class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
     code: str = ""
+    disconnect_apps: bool = False      # the account's paired Veyllo Apps are removed as well
 
 
 class OwnCodeRequest(BaseModel):
@@ -1264,26 +1265,22 @@ async def end_other_sessions(request: Request):
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NO_ACCOUNT)
         ended = await end_account_sessions(db, user.id, keep_token=presented_token(request))
-        scope = str(user.user_scope_id or "")
+        scope, username = str(user.user_scope_id or ""), str(user.username or "")
     close_account_sockets(scope)
-    _remove_app_devices(user, "signed out every other device")
+    await disconnect_apps(scope, by=username, reason="signed out every other device")
     return {"ended": ended}
 
 
-def _remove_app_devices(user, reason: str) -> None:
+async def disconnect_apps(scope: str, *, by: str, reason: str) -> Optional[int]:
     """The account's Veyllo App devices are devices too: where it signs its devices out, they pair
-    again. A pairing that was open is over too, or a QR code shown before would still bring a device
-    in. Never raises: the sign-out itself has happened."""
+    again, and after a new password or second factor they do when the person asked for it. How many
+    were removed, or None when that failed. Never raises: the change it belongs to has happened."""
+    from vaf.core.app_link import pairing
     try:
-        from vaf.core.app_link import devices as app_devices
-        from vaf.core.app_link import pairing
-        scope = str(user.user_scope_id or "")
-        try:
-            pairing.end_for_account(scope)
-        finally:
-            app_devices.remove_account_devices(scope, by=str(user.username or ""), reason=reason)
+        return await asyncio.to_thread(pairing.disconnect_account, scope, by=by, reason=reason)
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not remove the account's Veyllo App devices: %s", e)
+        return None
 
 
 def own_second_factor_refusal(user, code, *, ip: str, where: str, what: str):
@@ -1377,7 +1374,8 @@ async def change_password(body: ChangePasswordRequest, request: Request):
     """The caller changes their OWN password: the current one, and the 2FA code when 2FA is set
     up (vaf/auth/user_admin.py change_own_password). The account is the authenticated caller's;
     the tokenless desktop is the machine owner's account. Rate-limited like the login, and a
-    wrong password or code counts against the same window."""
+    wrong password or code counts against the same window. Paired Veyllo Apps stay connected unless
+    `disconnect_apps` asks otherwise; `apps_disconnected` is how many went, null when that failed."""
     from vaf.auth.user_admin import UserAdminError, change_own_password
     try:
         async with get_auth_db() as db:
@@ -1410,7 +1408,10 @@ async def change_password(body: ChangePasswordRequest, request: Request):
                            detail="changed by the account itself in Settings")
     except Exception:
         pass
-    return {"ok": True}
+    apps = 0
+    if body.disconnect_apps:
+        apps = await disconnect_apps(scope, by=username, reason="password changed")
+    return {"ok": True, "apps_disconnected": apps}
 
 
 # ── the account's own second factor ───────────────────────────────────────────
@@ -1469,10 +1470,10 @@ async def replace_second_factor(body: ReplaceSecondFactorRequest, request: Reque
                                                    ip=_client_ip(request))
         except user_admin.UserAdminError as e:
             return _own_change_refusal(e, request, user, "new authenticator app")
-        scope = str(user.user_scope_id or "")
+        scope, username = str(user.user_scope_id or ""), str(user.username or "")
         _log_event("second_factor_changed", request, user, "replaced by the account")
     close_account_sockets(scope)
-    _remove_app_devices(user, "set up a new authenticator app")
+    await disconnect_apps(scope, by=username, reason="set up a new authenticator app")
     answer = JSONResponse(content={"ok": True})
     answer.delete_cookie(key=TOKEN_COOKIE, path="/")
     return answer

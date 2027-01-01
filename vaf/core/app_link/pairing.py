@@ -184,6 +184,19 @@ def end_for_account(user_scope_id: str) -> None:
     confirm(scope, False)
 
 
+def disconnect_account(user_scope_id: Any, *, by: str, reason: str) -> int:
+    """Take every Veyllo App of the account away: its paired devices, and a pairing that is open, or
+    a QR code shown before would still bring a device in. Answers how many devices were removed, and
+    raises when they could not be."""
+    from vaf.core.app_link import devices
+    scope = str(user_scope_id or "").strip()
+    try:
+        end_for_account(scope)
+    finally:
+        removed = devices.remove_account_devices(scope, by=by, reason=reason)
+    return removed
+
+
 def live_relay_pairings() -> List[Pairing]:
     """The relay pairings whose P may still be claimed (issued or waiting, unexpired)."""
     now = _clock()

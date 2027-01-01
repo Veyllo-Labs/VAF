@@ -3204,6 +3204,8 @@
       "deleteUser": "Kullanıcıyı kaldır",
       "confirmResetPassword": "Bu kullanıcının parolası yeni bir geçici parolayla sıfırlansın mı?",
       "resetPasswordFailed": "Parola sıfırlama başarısız",
+      "resetPassword": "Parolayı sıfırla",
+      "passwordResetDone": "Parola sıfırlandı. Geçici parola, Parola satırında.",
       "tempPasswordHint": "Geçici parola. Kullanıcıya ilet; bir sonraki girişte kendi parolasını belirler.",
       "passwordChangeDue": "Bir sonraki girişte yeni parola belirler",
       "confirmResetTwoFa": "Bu kullanıcının 2FA'sı silinsin mi? Bir sonraki girişte yeniden kurar.",
@@ -4480,5 +4482,18 @@
     "record_changed_meanwhile": "Bu hesap aynı anda değiştirildi, bu yüzden hiçbir şey sıfırlanmadı. Tekrar dene.",
     "createFailed": "Kullanıcı oluşturulamadı.",
     "nameMissing": "Bir kullanıcı adı gir."
+  },
+  "appsAfterReset": {
+    "question": "Veyllo App ne olsun?",
+    "paired": "Bu hesapla {count, plural, other {# Veyllo App}} eşleştirilmiş.",
+    "pairedOwn": "Hesabınla {count, plural, other {# Veyllo App}} eşleştirilmiş:",
+    "unknown": "Eşleştirilmiş bir Veyllo App olup olmadığı şu anda okunamıyor.",
+    "keep": "Bağlı kalsın",
+    "keepDesc": "Veyllo App eskisi gibi çalışmaya devam eder.",
+    "disconnect": "Bağlantıyı kes",
+    "disconnectDesc": "Bir cihaz kaybolduysa veya çalındıysa ya da bir yabancı erişim sağladıysa bunu seç. Veyllo App sonra yeniden eşleştirilmelidir.",
+    "disconnected": "{count, plural, =0 {Artık eşleştirilmiş Veyllo App yoktu.} other {# Veyllo App bağlantısı kesildi.}}",
+    "failed": "Bu hesabın Veyllo App bağlantıları hâlâ açık. Bunları Ayarlar, Bağlantılar, Veyllo App altında veya bu bilgisayardaki bir terminalde vaf devices remove ile kaldır.",
+    "failedOwn": "Veyllo App bağlantıların hâlâ açık. Aşağıda Oturum açık cihazlar altında kaldır."
   }
 }

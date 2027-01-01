@@ -262,6 +262,11 @@
       "title": "Current Password",
       "type": "string"
      },
+     "disconnect_apps": {
+      "default": false,
+      "title": "Disconnect Apps",
+      "type": "boolean"
+     },
      "new_password": {
       "title": "New Password",
       "type": "string"
@@ -1745,6 +1750,17 @@
      }
     },
     "title": "ReplaceSecondFactorRequest",
+    "type": "object"
+   },
+   "ResetRequest": {
+    "properties": {
+     "disconnect_apps": {
+      "default": false,
+      "title": "Disconnect Apps",
+      "type": "boolean"
+     }
+    },
+    "title": "ResetRequest",
     "type": "object"
    },
    "RoomLine": {
@@ -15104,6 +15120,23 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/ResetRequest"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Data"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "content": {
@@ -15142,6 +15175,23 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/ResetRequest"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Data"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "content": {
@@ -15180,6 +15230,23 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/ResetRequest"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Data"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "content": {

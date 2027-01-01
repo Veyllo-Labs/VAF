@@ -52,15 +52,17 @@ def test_the_sentences_take_the_number(locale):
 
 
 def test_the_admin_door_words_the_rule():
-    """The user editor's new account and password reset say a refused password in the admin's
-    language, and the form names the rule under its password field. MUTATION: show the server's
+    """The user editor's new account says a refused password in the admin's language, its reset a
+    refused reset, and the form names the rule under its password field. MUTATION: show the server's
     sentence for the create refusal again - red."""
     src = (ROOT / "web" / "components" / "SettingsModal.tsx").read_text(encoding="utf-8")
     refusal = src[src.index("const passwordRefusal"):].split("};", 1)[0]
     assert "'password_too_short') return t('account.tooShort', { n: MIN_PASSWORD_LEN })" in refusal
     assert "'password_common') return t('account.errCommonPassword')" in refusal
     assert "alert(passwordRefusal(err) || storeRefusal(err) || codedText(tNames, err," in src
-    assert "alert(passwordRefusal(err) || codedText(tNames, err, tModals('editUser.resetPasswordFailed')))" in src
+    # A reset makes its own password, so only what stands against the account can refuse it.
+    reset = (ROOT / "web" / "components" / "settings" / "ResetAccountDialog.tsx").read_text(encoding="utf-8")
+    assert "setError(codedText(tNames, body, failed))" in reset
     assert "{tModals('addUser.passwordRule', { n: MIN_PASSWORD_LEN })}" in src
     for locale in sorted(p.stem for p in (ROOT / "web" / "messages").glob("*.json")):
         rule = json.loads((ROOT / "web" / "messages" / f"{locale}.json").read_bytes())["modals"]["addUser"]["passwordRule"]

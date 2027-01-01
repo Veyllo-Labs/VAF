@@ -36,7 +36,7 @@ def _inside(pos: int, spans) -> bool:
 def test_own_grants_sit_on_the_account_tab():
     """Rendered once, on the Account tab, after the signed-in devices and tokens, and nowhere
     on Connections. MUTATION: put the line back under `connections`, move it before
-    `<SessionsSection />`, or delete it."""
+    `<SessionsSection>`, or delete it."""
     src = _src(_MODAL)
     assert src.count(_OWN) == 1
     pos = src.index(_OWN)
@@ -45,7 +45,7 @@ def test_own_grants_sit_on_the_account_tab():
     spans = [(a, b) for a, b in regions.get("account", []) if a <= pos < b]
     assert spans, "the own grants card is not on the Account tab"
     a, _ = spans[0]
-    sessions = src.find("<SessionsSection />", a)
+    sessions = src.find("<SessionsSection ", a)
     assert a <= sessions < pos, "the grants card must come after the signed-in devices and tokens"
 
 

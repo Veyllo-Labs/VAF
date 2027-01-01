@@ -3204,6 +3204,8 @@
       "deleteUser": "Delete User",
       "confirmResetPassword": "Reset this user's password to a new temporary one?",
       "resetPasswordFailed": "Failed to reset password",
+      "resetPassword": "Reset password",
+      "passwordResetDone": "The password was reset. The temporary password is in the Password row.",
       "tempPasswordHint": "Temporary password. Give it to the user, who chooses a new one at the next sign-in.",
       "passwordChangeDue": "Chooses a new password at the next sign-in",
       "confirmResetTwoFa": "Clear this user's 2FA? They will set it up again on next login.",
@@ -4480,5 +4482,18 @@
     "record_changed_meanwhile": "This account was changed at the same moment, so nothing was reset. Try again.",
     "createFailed": "The user could not be created.",
     "nameMissing": "Enter a user name."
+  },
+  "appsAfterReset": {
+    "question": "What should happen to the Veyllo App?",
+    "paired": "This account has {count, plural, one {# paired Veyllo App} other {# paired Veyllo Apps}}.",
+    "pairedOwn": "Your account has {count, plural, one {# paired Veyllo App} other {# paired Veyllo Apps}}:",
+    "unknown": "Whether a Veyllo App is paired cannot be read right now.",
+    "keep": "Keep connected",
+    "keepDesc": "The Veyllo App goes on working as before.",
+    "disconnect": "Disconnect",
+    "disconnectDesc": "Choose this when a device is lost or stolen, or when a stranger had access. The Veyllo App has to be paired again afterwards.",
+    "disconnected": "{count, plural, =0 {No Veyllo App was paired any more.} one {# Veyllo App was disconnected.} other {# Veyllo Apps were disconnected.}}",
+    "failed": "The Veyllo Apps of this account are still connected. Remove them under Settings, Connections, Veyllo App, or in a terminal on this computer with vaf devices remove.",
+    "failedOwn": "Your Veyllo Apps are still connected. Remove them below under Signed-in devices."
   }
 }

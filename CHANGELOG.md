@@ -87,6 +87,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- **VAF asks whether paired Veyllo Apps stay connected when a password or 2FA is set anew:** when an
+  administrator resets either, when you change your own password, and in `vaf users reset-password`
+  (`--disconnect-apps` and `--keep-apps` answer beforehand). "Keep connected" is chosen; disconnect
+  when a device is lost or stolen or a stranger had access. Restart a running VAF and reload open tabs.
+- For interfaces built on VAF: `GET /api/users` has the field `paired_apps`, and the two resets, the
+  sign-out everywhere and `POST /api/auth/change-password` take `disconnect_apps` and answer
+  `apps_disconnected`. Without the field nothing is disconnected, as before (wire contract `b83f3d4d180b`).
 - The security log shows when an administrator changes which tools or workflows an account may use:
   who did it, for whom, and the names added and removed. Restart a running VAF.
 - **Backup codes for 2FA.** You get ten when you set it up, or at your next sign-in if you already

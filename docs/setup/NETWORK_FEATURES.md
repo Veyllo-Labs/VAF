@@ -377,6 +377,19 @@ Rejections from the layers above are recorded in an always-on security event log
   and a terminal on the machine does the same with `vaf users sessions NAME` and
   `vaf users sign-out NAME` (behind the terminal door; the command asks the running VAF to
   close the open chats, as after a reset).
+- **Paired Veyllo Apps** are not sessions, and VAF cannot know whether somebody only wants another
+  password or a device was stolen. So an administrator's password or 2FA reset, the account's own
+  password change and `vaf users reset-password` ask, when the account has an app paired, whether the
+  apps stay connected (chosen beforehand) or are disconnected. The sessions end either way. An
+  interface of your own asks with `paired_apps` of `GET /api/users` and `GET /api/users/{id}` (a number,
+  or `null` while the device list cannot be read) or, for the signed-in account, with
+  `GET /api/app-link/devices` (`unreadable: true` for the same). It sends `disconnect_apps: true` in the
+  body of `POST /api/users/{id}/reset-password`, `/reset-2fa`, `/sign-out` or
+  `POST /api/auth/change-password`. Without it nothing is disconnected. The answer's
+  `apps_disconnected` is how many were; `null` means that it did not work: the change stands and the
+  apps are still connected. Every removed app is a `channel_unpaired` in the security log. The terminal
+  takes `--disconnect-apps` or `--keep-apps` in place of the question, and keeps them, saying so, when
+  nobody can answer. Choosing a password in place of a temporary one at the sign-in does not ask.
 - **What an account may use** is set in the user editor, or in a terminal on the machine with
   `vaf users tools NAME`. Without an option it shows the allowed tools and workflows. `--allow A,B`
   and `--remove A,B` change the list of tools, `--only A,B` replaces it, `--none` allows nothing and

@@ -140,6 +140,8 @@ def test_the_access_log_uses_the_same_assignment_rule(line, expected):
     "lftp\t-u\talice,%s h",
     'curl -H\t"X-Api-Key:\t%s" http://h',
     'curl -H "Authorization:\tBearer\t%s" http://h',
+    """curl\t-d\t'{"password": "%s"}'\thttp://h""",
+    """curl -d '{\r\n"password": "%s"}' http://h""",
     "cd /srv\tsshpass\t-p\t%s ssh h"])
 def test_a_body_and_a_tab_hide_no_less(command):
     """For who decides, for a record of the call and in the text itself. What stands around the
@@ -588,6 +590,60 @@ def test_random_commands_show_what_runs_and_no_credential():
         if body and os.name != "nt" and "$(" not in body[1] and "`" not in body[1]:
             gone = [p for p in gone if p not in body[1]]
         assert not gone, (draw, command, shown)
+
+
+# Every form of this table up to its value, and what can stand between two words of a command.
+_UP_TO_A_VALUE = [*NAMES, "Authorization: Basic", "Authorization:\tBasic", "-H Authorization: Basic", "Bearer",
+                  "Authorization: Bearer", "X-Api-Key:", "--token", "--password", "--secret", "sshpass -p",
+                  "mysql -p", "mysql -u root", "curl -u", "lftp -u", "-u alice:", "FTP_PASS=", "token="]
+_BETWEEN = ["\n", "\n", "\n", " \n", "\n\t", "\r\n", "\\\n", "\\\\\n", "\t", " ", ";", " && ", "|", "\n\n", "#\n", ""]
+# A command nobody has is written down by bash itself, and nothing else can start.
+_ASK_BASH = """PATH=/nonexistent
+command_not_found_handle() { builtin printf '%s\\0' "$1" >&9; }
+for ((i = 0; i < $1; i++)); do
+  ( cd "$i" && builtin eval "$(</dev/stdin)" ) <"$i.sh" >/dev/null 2>&1 9>"$i.ran"
+done"""
+
+
+def _what_bash_starts(tmp_path, commands):
+    """For each command the unknown programs a real bash started for it."""
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if os.name == "nt" or not bash:
+        pytest.skip("needs a bash")
+    for i, command in enumerate(commands):
+        (tmp_path / str(i)).mkdir()
+        (tmp_path / f"{i}.sh").write_bytes(command.encode("utf-8"))
+    subprocess.run([bash, "--norc", "--noprofile", "-c", _ASK_BASH, "ask", str(len(commands))],
+                   cwd=tmp_path, env={**os.environ, "BASH_ENV": ""}, stdin=subprocess.DEVNULL, timeout=120, check=False)
+    return [(tmp_path / f"{i}.ran").read_text(encoding="utf-8", errors="replace").split("\0")
+            for i in range(len(commands))]
+
+
+def test_what_a_real_bash_starts_is_in_the_dialog(tmp_path):
+    """Each form of the table before each kind of blank or break, and random mixes of them with
+    quotes. MUTATION: a plain line break as the blank of any row, `Authorization: Basic` among
+    them - red. VAF_FUZZ_DRAWS draws more."""
+    commands = [f"{start}{form}{between}marker77run x" for form in _UP_TO_A_VALUE
+                for between in dict.fromkeys(_BETWEEN) for start in ("echo ", "")]
+    rng = random.Random(1201)
+    for _ in range(int(os.environ.get("VAF_FUZZ_DRAWS", "1500"))):
+        parts = []
+        for n in range(rng.randint(2, 5)):
+            quote = rng.choice(["", "", "", "'", '"'])
+            parts += [rng.choice(["echo ", "", "", "X=1 ", "curl -d ", "curl\t-H\t", ">f ", "2>&1 "]), quote,
+                      rng.choice(_UP_TO_A_VALUE), rng.choice([quote, quote, ""]), rng.choice(_BETWEEN),
+                      rng.choice(["", "", "'", '"']), rng.choice([f"marker{n}7run", "ab", "$(marker8run)"]),
+                      rng.choice([" x", "", "'", '"']), rng.choice(_BETWEEN)]
+        commands.append("".join(parts))
+    started = 0
+    for command, ran in zip(commands, _what_bash_starts(tmp_path, commands)):
+        shown = redact(json.dumps({"command": command}), to_decide=True)[0]
+        markers = {name for name in ran if re.fullmatch(r"marker\d+run", name)}
+        started += len(markers)
+        assert not [name for name in markers if name not in shown], f"{command!r}\n{shown}"
+    assert started > len(commands) / 4, "the draws start too little to say anything"
 
 
 @pytest.mark.parametrize("unit", ["pass", "token=a|", "--token '", "sudo -p ", "sudo -p 'a''a' ",

@@ -251,7 +251,7 @@ _PATTERNS_TO_DECIDE = (
                 re.IGNORECASE), r"\1"),
     (re.compile(rf"{_LAUNCHED}|((?:(?<![\w=)`])|{_LINE})Bearer{_GAP}+)(?!\$)[A-Za-z0-9._~+/=\-]{{8,}}",
                 re.IGNORECASE), r"\1"),
-    _SECRET_PATTERNS[2],
+    (re.compile(rf"{_LAUNCHED}|(Authorization:{_GAP}*Basic{_GAP}+)[A-Za-z0-9+/=]+", re.IGNORECASE), r"\1"),
     (re.compile(rf"{_LAUNCHED}|((?:{_BEGINS}{_HEADER}{_GAP}*:{_GAP}*|={_HEADER}:){_QUOTE}){_WORD}",
                 re.IGNORECASE), r"\1"),
     # To the last @ of the segment, or to the character before it that ends a word.
@@ -281,17 +281,19 @@ _PATTERNS_TO_DECIDE = (
 # substitution. cmd.exe, which runs the commands on Windows, knows no single quotes.
 # The other systems read a quote behind a backslash, a tab and a line break inside quotes as text.
 _CERTAIN = _DOUBLE_QUOTED if os.name == "nt" else (
-    r"""\\"(?:[^"\\`$]|\\\\\\"|\\[nt]|\$(?![({]))*\\"|'(?:[^"'\\`$]|\\["\\nt]|\$(?![({]))*'""")
-# A blank is a space here: a shell joins what a no-break space separates, and a tab or a line break
-# is an escape in the preview, where the walk ends.
+    r"""\\"(?:[^"\\`$]|\\\\\\"|\\[nrt]|\$(?![({]))*\\"|'(?:[^"'\\`$]|\\["\\nrt]|\$(?![({]))*'""")
+# A blank is a space or a tab (`\t` in the preview; a backslash of the command's own is two there):
+# a shell joins what a no-break space separates, and at a line break the walk ends.
+# NAMED BOUNDARIES: a value with a backslash of its own in double quotes, and a body that comes to the
+# client from a pipe or a here-document, stay readable to who decides; the records hide them.
 # Only in the argument called `command`. A tool may put its arguments together for one shell, and
 # text in front of another one (`command` before `args`) would pair its quotes differently. What
 # follows `command` changes nothing in it: a shell reads from the left, and a quote left open at
 # its end hides nothing here. NAMED BOUNDARY: a tool that puts another argument before `command`.
 _CLIENT = re.compile(r'(?<="command": )" *(curl|wget|lftp|mysql|mysqldump|mysqladmin|mariadb|twine|'
-                     r"sshpass(?= +-p))(?= )")
+                     r"sshpass(?= +-p))(?= |\\t)")
 _CERTAIN_PIECE = re.compile(_CERTAIN)
-_CLIENT_WORD = re.compile(rf"""(?P<quoted>{_CERTAIN})| |[^ "'\\`$&;|<>()^]+""")
+_CLIENT_WORD = re.compile(rf"""(?P<quoted>{_CERTAIN})| |\\t|[^ "'\\`$&;|<>()^]+""")
 # What stands before a quoted argument, and the start of it that is no part of the credential.
 _USER = r" (?:-u|--user|--proxy-user)(?:=| *)"
 _BEFORE_CREDENTIAL = {"": ((re.compile(rf" {_OPTION}(?:=| +)$", re.IGNORECASE), ""),)}
@@ -379,7 +381,7 @@ def _client_arguments(text: str, name: str, pos: int) -> Iterator:
             else:
                 if name in _SENDS_JSON:
                     yield piece, None
-        elif piece.group() == " ":
+        elif piece.group() in (" ", r"\t"):
             if word < pos:
                 words.append((pos, _word_as_given(text[word:pos])))
             word = piece.end()

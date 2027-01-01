@@ -31,7 +31,8 @@ from test_sent_file_is_the_checked_file import (_actions, _needs_open_files_to_m
                                                 _with_loop, wa, world)  # noqa: F401
 
 from vaf.core import channel_message_store as store
-from vaf.core import channels, data_files, outbound_hold, secure_store, whatsapp_send
+from vaf.core import (account_names, channels, data_files, outbound_hold, secure_store,
+                      whatsapp_send)
 from vaf.core.outbound_hold import FILE_NOT_AVAILABLE, HELD_PREFIX
 from vaf.tools.send_whatsapp import SendWhatsAppTool
 
@@ -500,6 +501,8 @@ def test_copies_without_a_draft_are_swept(accounts, chat):  # noqa: F811
 
 def test_the_rest_of_a_write_that_was_cut_off_is_swept(accounts, chat, monkeypatch):  # noqa: F811
     """MUTATION: sweep the copies alone - red."""
+    account_names.account_key(ALICE)    # recorded before, so it is the copy that is cut off
+
     def killed(*_a):
         raise KeyboardInterrupt
     with monkeypatch.context() as patch:

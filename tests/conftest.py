@@ -757,6 +757,22 @@ def _no_queue_left_behind():
 
 
 @pytest.fixture(autouse=True)
+def _no_ended_account_left_behind():
+    """No test finds the list of deleted accounts another test wrote.
+
+    Making an account sets aside what an earlier test left under its name, and that writes
+    `ended_accounts.json` into the data directory the suite shares, encrypted with the key
+    of that moment (`_isolated_data_keyring` has one per test). Once the key had changed, every
+    later test that makes an account or asks who owns a record met a list it cannot open, and was
+    refused (measured in the full-suite order: five tests in two files). The path is asked before the test patches anything; a test with a
+    data directory of its own keeps its list there."""
+    from vaf.core.platform import Platform
+    path = Platform.data_dir() / "ended_accounts.json"
+    yield
+    path.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_imap_server(monkeypatch):
     """No test dials a real IMAP server.
 

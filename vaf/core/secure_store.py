@@ -409,6 +409,18 @@ def machine_lock(path: Path, timeout: float = 30) -> Iterator[bool]:
             lock.release()
 
 
+@contextlib.contextmanager
+def store_lock(store: str, *, must: bool = False) -> Iterator[None]:
+    """`machine_lock` for a store that is read, changed and written back as a whole, so that two
+    writers do not drop each other's entry; also as a decorator of such a writer. A writer that
+    cannot have it goes on without. With `must` it raises instead, for work that can wait."""
+    from vaf.core.platform import Platform
+    with machine_lock(Platform.vaf_dir() / "locks" / f"store-{store}.lock") as held:
+        if must and not held:
+            raise RuntimeError(f"{store} is in use by another program")
+        yield
+
+
 # ---------------------------------------------------------------------------
 #  KEK helpers
 # ---------------------------------------------------------------------------

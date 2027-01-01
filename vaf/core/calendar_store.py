@@ -42,6 +42,11 @@ REMINDER_GRACE_SECONDS = 6 * 3600
 PUSH_MAX_ATTEMPTS = 5
 
 SYNC_STATES = ("local_only", "synced", "pending_push", "pending_delete", "push_failed")
+# The last error of a change that waited in the calendar of an earlier scope (`take_over`).
+NOT_PUSHED_BEFORE = ("not sent: it had been waiting since before you created your account. "
+                     "Save the event again if you still want to send it.")
+_CHANGED_BY_AN_EDIT = ("title", "description", "location", "start_ts", "end_ts", "all_day", "start_date",
+                       "end_date", "tz", "status", "updated_at", "sync_state", "last_error")
 _UNSET: Any = object()
 
 
@@ -126,9 +131,17 @@ class CalendarStore:
         transaction, then the earlier file goes. Where both have an event (its id and when it was
         made, or the provider's id), an account or a setting, the present one's stays.
 
-        Nothing leaves through it: a change that waited for the provider stays in VAF, a deletion
-        that waited is dropped with its event, and a reminder whose time has passed counts as
-        missed. Only the rows are read, so the earlier store is not migrated first."""
+        Nothing leaves through it. A change that waited for the provider stays in VAF as one that
+        was not accepted (`push_failed`): a sync does not put the provider's older version over it,
+        and it goes out with the next edit of that event. That holds as well when the present store
+        has the event already, as the provider knows it. A deletion that waited is dropped with its
+        event, and a reminder whose time has passed counts as missed. Only the rows are read, so the
+        earlier store is not migrated first.
+
+        Named boundary: a program that still has the earlier file open and writes into it after the
+        last look at it, a few milliseconds before the file goes, writes into a file nobody reads.
+        One that wrote before that stops the takeover, and the next start brings what was added; a
+        change to an event that had come along already is not seen."""
         from vaf.core.platform import Platform
         source = Platform.data_dir() / "scopes" / str(former) / DB_NAME
         if not source.is_file():
@@ -136,18 +149,21 @@ class CalendarStore:
         earlier = sqlite3.connect(source, timeout=5)
         try:
             earlier.row_factory = sqlite3.Row
+            seen = earlier.execute("PRAGMA data_version").fetchone()[0]
             found = earlier.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
             if not found or int(found["value"]) > SCHEMA_VERSION:
                 raise RuntimeError("an unknown calendar.db schema")
             events, accounts, settings = ([dict(r) for r in earlier.execute(f"SELECT * FROM {table}")]
                                           for table in ("events", "accounts", "settings"))
+            store = cls(user_scope_id)
+            try:
+                store._add_rows(events, accounts, settings)
+            finally:
+                store.close()
+            if earlier.execute("PRAGMA data_version").fetchone()[0] != seen:
+                raise RuntimeError("another program wrote into the earlier calendar")
         finally:
             earlier.close()
-        store = cls(user_scope_id)
-        try:
-            store._add_rows(events, accounts, settings)
-        finally:
-            store.close()
         for path in (Path(f"{source}-wal"), Path(f"{source}-shm"), source):
             path.unlink(missing_ok=True)
 
@@ -165,25 +181,40 @@ class CalendarStore:
             own = [dict(r) for r in conn.execute("SELECT * FROM events")]
             made = {(e["id"], e["created_at"]) for e in own}
             ids = {e["id"] for e in own}
-            mirrored = {(e["account_id"], e["external_id"]) for e in own if e["external_id"]}
+            mirrored = {(e["account_id"], e["external_id"]): e for e in own if e["external_id"]}
             legacy = {e["legacy_id"] for e in own if e["legacy_id"]}
             for event in events:
                 if (event["sync_state"] == "pending_delete" or event["legacy_id"] in legacy
-                        or (event["id"], event["created_at"]) in made
-                        or (event["account_id"], event["external_id"]) in mirrored):
+                        or (event["id"], event["created_at"]) in made):
+                    continue
+                minutes = event["reminder_minutes"]
+                if (minutes is not None and not event["reminder_fired_at"] and not event["reminder_missed_at"]
+                        and event["start_ts"] - minutes * 60 <= now):
+                    event["reminder_missed_at"] = now
+                waited = event["sync_state"] == "pending_push"
+                if waited and event["external_id"]:
+                    event.update(sync_state="push_failed", last_error=NOT_PUSHED_BEFORE)
+                elif waited:
+                    event.update(sync_state="local_only", account_id=None)
+                there = mirrored.get((event["account_id"], event["external_id"]))
+                if there:
+                    # The provider's event, in both. What only VAF knows of it comes along.
+                    keys = ()
+                    if there["reminder_minutes"] is None and minutes is not None:
+                        keys += ("reminder_minutes", "reminder_fired_at", "reminder_missed_at")
+                    if there["contact_ids"] in (None, "", "[]"):
+                        keys += ("contact_ids",)
+                    if waited and there["sync_state"] == "synced" \
+                            and event["updated_at"] > (there["external_updated"] or 0):
+                        keys += _CHANGED_BY_AN_EDIT
+                    if keys:
+                        conn.execute(f"UPDATE events SET {', '.join(f'{k}=?' for k in keys)} WHERE id=?",
+                                     [*(event[k] for k in keys), there["id"]])
                     continue
                 if event["id"] in ids:
                     event["id"] = uuid.uuid5(uuid.NAMESPACE_OID, f"{event['id']} {event['created_at']}").hex
                     if event["id"] in ids:
                         continue
-                if event["sync_state"] == "pending_push":
-                    event["sync_state"] = "synced" if event["external_id"] else "local_only"
-                    if not event["external_id"]:
-                        event["account_id"] = None
-                minutes = event["reminder_minutes"]
-                if (minutes is not None and not event["reminder_fired_at"] and not event["reminder_missed_at"]
-                        and event["start_ts"] - minutes * 60 <= now):
-                    event["reminder_missed_at"] = now
                 insert("events", event)
             for account in accounts:
                 insert("accounts", account)

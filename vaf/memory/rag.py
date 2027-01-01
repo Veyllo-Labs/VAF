@@ -1645,6 +1645,9 @@ async def reown_memories(former: Sequence[str], user_scope_id: str) -> int:
             pass                                # the column holds UUIDs: it has no memory
     if not old:
         return 0
+    # Written from the memories before; the next turn writes it from all of them. First, so that
+    # one that cannot be removed now stops the move, and the next start repeats both.
+    cache = Path(Config.APP_DIR) / "user_profile_cache" / f"{user_scope_id}.txt"
     async with get_owner_db() as db:
         moved = (await db.execute(
             update(Memory).where(Memory.user_scope_id.in_(old))
@@ -1652,9 +1655,8 @@ async def reown_memories(former: Sequence[str], user_scope_id: str) -> int:
             .execution_options(synchronize_session=False))).rowcount or 0
         await db.execute(update(Chunk).where(Chunk.user_scope_id.in_(old)).values(user_scope_id=scope)
                          .execution_options(synchronize_session=False))
-    if moved:
-        # Written from the memories before; the next turn writes it from all of them.
-        (Path(Config.APP_DIR) / "user_profile_cache" / f"{user_scope_id}.txt").unlink(missing_ok=True)
+        if moved:
+            cache.unlink(missing_ok=True)
     return moved
 
 

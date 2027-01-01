@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from vaf.core.platform import Platform
+from vaf.core.secure_store import store_lock
 
 STATUSES = ("asked", "replied", "confirmed", "done", "declined")
 _MAX_ENTRIES = 50  # keep the newest N per user
@@ -124,6 +125,7 @@ def _now() -> str:
     return datetime.now().isoformat()
 
 
+@store_lock("thinking_requests")
 def add_request(
     user_scope_id: Optional[str],
     question: str,
@@ -195,6 +197,7 @@ def get_request(user_scope_id: Optional[str], request_id: str) -> Optional[dict]
     return None
 
 
+@store_lock("thinking_requests")
 def update_request_status(user_scope_id: Optional[str], request_id: str, status: str) -> Optional[dict]:
     """Move a request to a new status. Returns the updated entry, or None if not found."""
     status = (status or "").strip().lower()
@@ -214,6 +217,7 @@ def update_request_status(user_scope_id: Optional[str], request_id: str, status:
     return updated
 
 
+@store_lock("thinking_requests")
 def record_reply(
     user_scope_id: Optional[str],
     request_id: str,
@@ -242,6 +246,7 @@ def record_reply(
     return updated
 
 
+@store_lock("thinking_requests")
 def reopen_for_reconfirm(user_scope_id: Optional[str], request_id: str) -> Optional[dict]:
     """Re-open a 'replied' request whose outcome the classifier could not determine: back to 'asked'
     with needs_reconfirm=True, so the follow-up node asks ONE soft retrospective check-back. Marks
@@ -264,6 +269,7 @@ def reopen_for_reconfirm(user_scope_id: Optional[str], request_id: str) -> Optio
     return updated
 
 
+@store_lock("thinking_requests")
 def set_request_session(user_scope_id: Optional[str], request_id: str, session_id: Optional[str]) -> Optional[dict]:
     """Pin a request to the web session its question was delivered to (the anchor), so the nudge and a
     later follow-up re-use it instead of re-picking the 'latest' session. Returns the updated entry or None."""
@@ -301,6 +307,7 @@ def list_requests(
     return sorted(items, key=lambda e: (e.get("created_at") or ""), reverse=True)
 
 
+@store_lock("thinking_requests")
 def bump_followup(
     user_scope_id: Optional[str],
     request_id: str,

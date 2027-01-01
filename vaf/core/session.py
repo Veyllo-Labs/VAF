@@ -2945,19 +2945,23 @@ def chat_owner(session_id: str) -> Optional[str]:
 def chat_goes_on_in(present: str, earlier: List[str]) -> str:
     """The id a chat of the machine owner goes on under when ids carry the owner's name or scope:
     `present`, unless only a chat under one of the `earlier` ids is there and it is the machine
-    owner's. Another account's chat is never the answer. Nothing is renamed."""
-    from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+    owner's: it names no owner, the present scope, or an earlier one that a start would give them
+    (`config.claimable_owner_scopes`). Another account's chat is never the answer, also not when that
+    account was deleted. Nothing is renamed."""
+    from vaf.core.config import claimable_owner_scopes, get_local_admin_scope_id
     folder = default_sessions_dir()
     try:
-        if existing_session_files(folder, present, first=True):
+        files = existing_session_files(folder, present, first=True)
+        # Where the disk ignores case, the file of "admin" answers to "Admin" as well.
+        if files and (not any(sid.casefold() == present.casefold() for sid in earlier)
+                      or _id_and_owner(files[0])[0] == present):
             return present
         for sid in earlier:
             files = existing_session_files(folder, sid, first=True)
             if files:
-                seen = files[0].stat()
+                owner, me = _id_and_owner(files[0])[1], get_local_admin_scope_id()
                 # A chat without an owner is the machine owner's.
-                if _named_owner(files[0], seen.st_mtime_ns, seen.st_size) in (
-                        "", get_local_admin_scope_id(), *former_owner_scopes()):
+                if owner in ("", me) or owner in claimable_owner_scopes(me):
                     return sid
     except Exception as e:  # noqa: BLE001 - a chat that cannot be read is nobody's
         import logging
@@ -2966,11 +2970,17 @@ def chat_goes_on_in(present: str, earlier: List[str]) -> str:
     return present
 
 
+def _id_and_owner(path: Path) -> Tuple[str, str]:
+    """The id and the owner a chat's record names."""
+    seen = path.stat()
+    return _read_id_and_owner(path, seen.st_mtime_ns, seen.st_size)
+
+
 @functools.lru_cache(maxsize=4096)
-def _named_owner(path: Path, _mtime_ns: int, _size: int) -> str:
+def _read_id_and_owner(path: Path, _mtime_ns: int, _size: int) -> Tuple[str, str]:
     # Chat lists ask this for every chat, and a chat can be long.
     record = get_manager()._read_session_file(path)
-    return str((record.get("metadata") or {}).get("user_scope_id") or "").strip()
+    return str(record.get("id") or ""), str((record.get("metadata") or {}).get("user_scope_id") or "").strip()
 
 
 def _owner_in(data: Dict[str, Any]) -> str:

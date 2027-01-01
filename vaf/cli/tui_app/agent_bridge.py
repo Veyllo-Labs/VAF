@@ -1628,7 +1628,7 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     # service may be running beside this terminal and write into it.
     try:
         from vaf.auth.owner_data import claim_owner_data
-        claimed = claim_owner_data(session_mgr)
+        claimed = claim_owner_data(session_mgr, say=boot_tui.info)
         if claimed:
             boot_tui.info(f"Claimed {claimed} legacy session(s) for the machine owner.")
     except Exception:

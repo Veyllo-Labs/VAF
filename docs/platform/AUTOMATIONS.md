@@ -330,13 +330,14 @@ Nothing runs late because of it:
 
 - A one-time automation whose time has passed comes back switched off.
 - An automation that does the same work at the same time as one the owner already has comes back
-  switched off, so nothing runs twice.
+  switched off, so nothing runs twice. The schedules are compared as the scheduler reads them.
 - Every other one keeps its schedule, and the next run is the next regular time.
 - An event trigger begins at the newest message of its room.
 - A reminder whose time has passed is marked as missed, with a notification "Reminder missed". It
   is not sent to a messenger.
 
-One notification names the automations that run again and those that are switched off. Run logs and
+One notification names the automations that run again and those that are switched off, in the owner's
+language; the terminal app prints it at the start. Run logs and
 deleted automations in the trash come along.
 
 ## Related

@@ -233,9 +233,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - If your automations, calendar entries, reminders or memories disappeared when you created the first
   account, VAF brings them back at the next start and tells you which automations run again. Nothing
-  is sent late: one-time automations whose time has passed come back switched off, and a mail that was
-  still waiting is marked as not sent.
-- A WhatsApp or mail contact's chat with the agent goes on when the name of this machine's owner
+  is sent late. One-time automations whose time has passed, and automations you have created again
+  since, come back switched off; overdue reminders are shown as missed.
+- Emails from before you created the first account that were still waiting to be sent are not sent.
+  They appear as failed with their text, so you can send them again, and drafts go on waiting for
+  you. If their email account is no longer set up in VAF, a notification says how many stayed behind.
+- A WhatsApp or mail contact's chat with the agent continues when the name of this machine's owner
   changes. Before, the contact's next message opened a new chat.
 - After signing out yourself, the sign-in page no longer says that your session ended.
 - A sign-in during which the account is reset or changed has to be started again.

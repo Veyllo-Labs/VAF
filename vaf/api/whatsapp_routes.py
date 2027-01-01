@@ -169,9 +169,15 @@ def _visible_whitelist(request: Request, user_scope_id) -> list:
 
 def _entry_username(entry: Dict[str, Any]) -> str:
     """Whose number a whitelist entry is; one without a name is its scope's account, and without a
-    scope the machine owner's."""
+    scope the machine owner's. "" when nobody can say now: the page goes on without
+    that entry."""
     from vaf.core.config import resolve_caller_username
-    return resolve_caller_username(entry.get("vaf_username"), entry.get("user_scope_id"), allow_lookup=True)
+    try:
+        return resolve_caller_username(entry.get("vaf_username"), entry.get("user_scope_id"), allow_lookup=True)
+    except Exception as e:  # noqa: BLE001
+        from vaf import describe_error
+        logger.warning("whose number an entry of the whitelist is cannot be told now: %s", describe_error(e))
+        return ""
 
 
 def _learns_from_chat(request: Request, chat_id: str) -> bool:
@@ -315,6 +321,8 @@ async def get_whatsapp_dashboard(request: Request):
         wl_entry = whitelist_by_phone.get(key) or whitelist_by_phone.get(chat_id)
         if wl_entry:
             vaf_username = _entry_username(wl_entry)
+            if not vaf_username:
+                continue
         stype = "owner" if key in whitelist_by_phone or chat_id in whitelist_by_phone else "contact"
         if key in sessions_by_chat:
             rec = sessions_by_chat[key]
@@ -360,6 +368,8 @@ async def get_whatsapp_dashboard(request: Request):
         chat_id = phone if phone.startswith("+") else f"+{phone}"
         if chat_id not in sessions_by_chat:
             vaf_username = _entry_username(e)
+            if not vaf_username:
+                continue
             sessions_by_chat[chat_id] = {
                 "chat_id": chat_id,
                 "phone_number": phone,

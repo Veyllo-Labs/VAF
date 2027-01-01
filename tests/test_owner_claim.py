@@ -704,7 +704,7 @@ def _forget_what_was_read():
     """A new process: the database handles of the one that ended are gone."""
     from vaf.core import session
     _close_databases()
-    session._named_owner.cache_clear()
+    session._read_id_and_owner.cache_clear()
 
 
 def _fill_all(w):
@@ -719,7 +719,14 @@ def test_in_doubt_nothing_is_touched(owner, monkeypatch, why):
     """MUTATION: ask `former_owner_scopes` in place of `claimable_owner_scopes`; go on without the
     stored settings."""
     from vaf.core import account_end, tool_dispatch
+    from vaf.core.environments import get_environment_manager
+    from vaf.core.messaging_connections import whatsapp_session_id
+    from vaf.mail.inbound import email_session_id, session_for
     _fill_all(owner)
+    _environment(owner, "tea")
+    chats = [f"whatsapp_admin_{PHONE}", email_session_id("admin", "a@example.com", _me())]
+    for sid in chats:
+        _chat_under(sid, _me())
     _an_account_came(owner)
     if why == "the accounts do not answer":
         monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: [])
@@ -746,6 +753,12 @@ def test_in_doubt_nothing_is_touched(owner, monkeypatch, why):
                     if Path(k).name != "config.json" and "users" not in Path(k).parts}
         assert rest(after) == rest(before)
     assert owner.asked == []
+    if why != "the settings cannot be read":            # then the owner is not known either
+        assert whatsapp_session_id("dana", PHONE) != chats[0]
+        assert session_for("dana", "a@example.com", _me()) != chats[1]
+        assert get_environment_manager().list(_me()) == []
+        env = json.loads(next((owner.vaf / "environments").glob("*.json")).read_text("utf-8"))["id"]
+        assert get_environment_manager()._recorded_leftover(_me(), env, False) is None
 
 
 UNREADABLE = {"automation": ".vaf/automations/{s}/*.json", "reminder": ".vaf/reminders/{s}.json",
@@ -871,21 +884,222 @@ def test_a_waiting_mail_is_not_sent(owner):
     assert json.loads(json.dumps(store.get_op(ops[0])["payload"]))["raw_b64"] == "x", "the words are kept"
 
 
-def test_the_queue_of_an_earlier_mail_store_stays_out_of_one_in_use(owner):
-    """MUTATION: copy the operations too; remove the earlier file."""
-    from vaf.mail.store import MailStore
+def _ops(store, *states):
+    rows = store._conn().execute("SELECT id FROM ops ORDER BY id").fetchall()
+    return [op for op in (store.get_op(r["id"]) for r in rows) if not states or op["state"] in states]
+
+
+def _a_mail(store, account, uid, mid, folder="INBOX", date="Mon, 20 Nov 2023 10:00:00 +0000", extra=""):
+    from test_mail_inbound import _raw
+    from vaf.mail.parser import parse_message
+    from vaf.mail.verification import auth_policy_for_account
+    place = store.upsert_folder(account, folder, special_use="\\Inbox" if folder == "INBOX" else None)
+    raw = _raw(mid, date=date, extra=extra)
+    policy = auth_policy_for_account({"account_id": "me@example.com", "email": "me@example.com",
+                                      "trusted_authserv_id": "mx.google.com"})
+    return store.ingest_message(account, place, uid, parse_message(raw), raw=raw, auth_policy=policy)
+
+
+def test_unsent_mails_come_into_a_mail_store_in_use(owner):
+    """A draft goes on waiting, a mail that waited is one that failed, and the rest of the queue
+    stays behind with the earlier file. A start that was cut off adds nothing twice. MUTATION: copy
+    the queue as it is; do not look for what came already; keep the numbers of the earlier file."""
+    from vaf.mail import store as mail_store
     _mail(owner, "tea")
-    old = MailStore(_me())
-    old.enqueue_op(old.account_pk("me@example.com"), "send", {"raw_b64": "x"})
+    old = mail_store.MailStore(_me())
+    pk = old.account_pk("me@example.com")
+    for uid in (1, 2, 3):
+        asked = _a_mail(old, pk, uid, f"<q{uid}@example.org>")
+    old.enqueue_op(pk, "send", {"raw_b64": "x", "body": "waiting", "message_id": "<w@example.com>",
+                                "reply_to_pk": asked, "thread_id": 77})
+    old.enqueue_op(pk, "send", {"raw_b64": "x", "body": "draft", "message_id": "<d@example.com>",
+                                "reply_to_pk": 1}, state="held")
+    old.record_sent_id(pk, "<d@example.com>", op_id=2)
+    old.enqueue_op(pk, "flags", {"add": ["seen"], "message_pk": asked})
     place = old.db_path.parent
     _an_account_came(owner)
     _mail(owner, "milk")
+    store = mail_store.MailStore(_me())
+    mine = store.account_pk("me@example.com")
+    here = _a_mail(store, mine, 9, "<q3@example.org>")
+    thread = store.get_message(here)["thread_id"]
+    with pytest.MonkeyPatch.context() as cut:
+        cut.setattr("vaf.core.secure_store.set_aside", lambda *a: (_ for _ in ()).throw(OSError("full")))
+        _start()
+    once = _ops(store)
     _start()
-    store = MailStore(_me())
-    assert store.pending_ops() == [] and store.get_op(1) is None
+    assert _ops(store) == once and len(once) == 2, "nothing twice"
+    waiting, draft = once
+    assert store.pending_ops() == [] and [waiting["state"], draft["state"]] == ["failed", "held"]
+    assert waiting["payload"]["body"] == "waiting" and waiting["payload"]["raw_b64"] == "x"
+    assert waiting["payload"]["last_error"] == mail_store.NOT_SENT_BEFORE
+    assert (waiting["payload"]["reply_to_pk"], waiting["payload"]["thread_id"]) == (here, thread)
+    assert (draft["payload"]["reply_to_pk"], draft["payload"]["thread_id"]) == (None, None)
+    assert store.sent_id(mine, "<d@example.com>")["op_id"] == draft["id"]
     assert sorted(c["case_id"] for c in store.list_cases()) == ["milk", "tea"]
     kept = [p.name for p in place.glob("mail.db*")]
-    assert len(kept) == 1 and kept[0].startswith("mail.db.before-account-")
+    assert len(kept) == 1 and kept[0].startswith("mail.db.before-account-") and _notices() == []
+
+
+def test_unsent_mails_of_an_account_that_is_gone_are_counted_once(owner):
+    """MUTATION: count nothing; count the cancelled ones; tell it at every start."""
+    from vaf.mail.store import MailStore
+    old = MailStore(_me())
+    pk = old.upsert_account("old@example.com", "imap", "old@example.com")
+    old.enqueue_op(pk, "send", {"raw_b64": "x", "message_id": "<1@example.com>"})
+    old.enqueue_op(pk, "send", {"raw_b64": "x"}, state="held")
+    old.cancel_op(old.enqueue_op(pk, "send", {"raw_b64": "x"}))
+    old.enqueue_op(pk, "flags", {"add": ["seen"]})
+    _an_account_came(owner)
+    _mail(owner, "milk")
+    _start()
+    _start()
+    (title, text), = _notices()
+    assert title == "Unsent emails stayed behind" and "drafts: 2." in text
+    assert _ops(MailStore(_me())) == []
+
+
+@pytest.mark.parametrize("both", [True, False], ids=["a store in use", "no store yet"])
+@pytest.mark.parametrize("mode", ["send", "draft"])
+def test_mail_from_before_is_not_answered_because_the_cases_came(owner, mode, both):
+    """Neither what is in the store nor what a later sync still brings; a reply from now on is.
+    MUTATION: leave the cursor where it was; do not ask for the moment of the claim."""
+    from vaf.core import email_accounts
+    from vaf.mail import inbound
+    from vaf.mail.store import MailStore
+    account = {"account_id": "me@example.com", "email": "me@example.com", "provider": "imap",
+               "enabled": True, "trusted_authserv_id": "mx.google.com"}
+    _edit_config(lambda c: c.update(channel_ingress_policy={"email": {"reply_mode": mode}}))
+
+    def reply(store, uid, date):
+        return _a_mail(store, store.account_pk("me@example.com"), uid, f"<r{uid}@example.org>", date=date,
+                       extra="In-Reply-To: <tea-sent@example.com>\n")
+
+    def judged():
+        queue = []
+        out = inbound.process_account(_me(), "me@example.com", enqueue=lambda *a: queue.append(a))
+        return out.get("answer", 0) + out.get("draft", 0), len(queue)
+
+    def lately(**ago):
+        from email.utils import format_datetime
+        from datetime import timezone
+        return format_datetime(datetime.now(timezone.utc) + timedelta(**ago))
+
+    _mail(owner, "tea")
+    old = MailStore(_me())
+    pk = old.account_pk("me@example.com")
+    old.open_case(pk, "VAF-1", correspondent="lena@example.org")
+    old.record_sent_id(pk, "<tea-sent@example.com>", case_id="VAF-1", sent_by="front_office")
+    old.set_account_state(pk, inbound_cursor=0)
+    if not both:
+        reply(old, 1, lately(days=-3))
+    _an_account_came(owner)
+    email_accounts.save_email_config({"accounts": [account]}, "dana", _me())
+    if both:
+        store = MailStore(_me())
+        store.upsert_account("me@example.com", "imap", "me@example.com")
+        assert judged() == (0, 0), "PRECONDITION: a closed channel without a case"
+        reply(store, 1, lately(days=-3))
+        assert judged() == (0, 0)
+    _start()
+    assert judged() == (0, 0)
+    store = MailStore(_me())
+    reply(store, 2, lately(hours=-5))                   # the next sync, and the one after it
+    assert judged() == (0, 0)
+    reply(store, 3, lately(hours=-4))
+    assert judged() == (0, 0)
+    reply(store, 4, lately(minutes=1))
+    assert judged() == (1, 1), "the case came along, and mail from now on is answered"
+
+
+def test_a_mailbox_change_that_waited_is_undone(owner):
+    """The mail shows what the provider has, and a moved one is fetched again. MUTATION: cancel the
+    operations only."""
+    from vaf.mail.store import MailStore
+    _mail(owner, "tea")
+    old = MailStore(_me())
+    pk = old.account_pk("me@example.com")
+    kept, moved, read = (_a_mail(old, pk, uid, f"<{uid}@example.org>") for uid in (5, 6, 7))
+    inbox = old.get_folder(pk, "INBOX")
+    old.set_folder_state(inbox["id"], uidvalidity=1, last_seen_uid=7)
+    archive = old.upsert_folder(pk, "Archive")
+    old.set_local_flags(read, add=["\\Seen"])
+    old.enqueue_op(pk, "flags", {"folder": "INBOX", "message_pk": read, "uid": 7, "add": ["\\Seen"]})
+    old.move_message_local(moved, archive)
+    old.enqueue_op(pk, "move", {"folder": "INBOX", "dest": "Archive", "uid": 6})
+    _an_account_came(owner)
+    _start()
+    store = MailStore(_me())
+    assert store.get_message(read)["flags"] == [] and store.get_message(moved) is None
+    assert store.get_message(kept)["uid"] == 5
+    assert store.get_folder(pk, "INBOX")["last_seen_uid"] == 5
+    assert store._conn().execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0] == 2
+    assert store.list_threads() and all(t["message_count"] for t in store.list_threads())
+
+
+@pytest.mark.parametrize("what", ["mail", "event"])
+def test_what_another_program_writes_during_the_claim_is_not_lost(owner, monkeypatch, what):
+    """MUTATION: do not look whether the earlier file changed before it goes."""
+    from vaf.core.calendar_store import CalendarStore
+    from vaf.mail.store import MailStore
+    cls, step = (MailStore, "_add_from") if what == "mail" else (CalendarStore, "_add_rows")
+    real, late = getattr(cls, step), []
+    FOUND[what][0](owner, "tea")
+
+    def beside(self, *a):
+        answer = real(self, *a)
+        if not late:
+            late.append(other := cls(PLACEHOLDER))
+            if what == "mail":
+                other.open_case(1, "late")
+                other.record_sent_id(1, "<late@example.com>")
+            else:
+                other.add_event(title="late", start_ts=time.time() + 9000)
+            other.close()
+        return answer
+    monkeypatch.setattr(cls, step, beside)
+    _an_account_came(owner)
+    FOUND[what][0](owner, "milk")
+    _start()
+    _start()
+    assert late and sorted(FOUND[what][1](owner)) == ["late", "milk", "tea"]
+
+
+@pytest.mark.parametrize("store", ["request", "suggestion", "reminder"])
+def test_an_entry_made_during_the_claim_is_not_lost(owner, monkeypatch, store):
+    """It waits until the list is written. MUTATION: let the writers go without the lock."""
+    import threading
+    from vaf.core import data_files
+    fill, found = FOUND[store]
+    fill(owner, "tea")
+    _an_account_came(owner)
+    fill(owner, "milk")
+    real, writers = data_files.merge_entries, []
+
+    def slowly(own, other):
+        writers.append(threading.Thread(target=fill, args=(owner, "late")))
+        writers[-1].start()
+        writers[-1].join(1)
+        return real(own, other)
+    monkeypatch.setattr(data_files, "merge_entries", slowly)
+    _start()
+    for t in writers:
+        t.join(30)
+    assert writers and sorted(found(owner)) == ["late", "milk", "tea"]
+
+
+def test_two_entries_with_one_id_are_both_kept(owner):
+    """MUTATION: let the present one win by its id alone."""
+    from vaf.core import thinking_requests
+    _request(owner, "tea")
+    first = thinking_requests._load(thinking_requests._path(_me()))[0]["id"]
+    _an_account_came(owner)
+    _request(owner, "milk")
+    path = thinking_requests._path(_me())
+    thinking_requests._save(path, [{**thinking_requests._load(path)[0], "id": first}])
+    _start()
+    _start()
+    assert sorted(_request_found(owner)) == ["milk", "tea"]
 
 
 def test_a_calendar_change_that_waited_is_not_sent(owner):
@@ -905,9 +1119,58 @@ def test_a_calendar_change_that_waited_is_not_sent(owner):
     CalendarStore(_me()).set_settings(push_target="h")
     _start()
     store = CalendarStore(_me())
+    edit = store.find_external("g", "e1")
+    assert edit["sync_state"] == "push_failed" and edit["last_error"]
     assert store.pending_pushes() == [] and store.due_reminders(now + 1) == []
     assert sorted(e["title"] for e in store.list_events(now, now + 99999)) == ["changed", "due", "new"]
     assert store.settings() == {"push_target": "h", "default_reminder_minutes": 7}
+
+
+def _from_the_provider(store, **kw):
+    """What a sync brings: the event as the provider has had it all along."""
+    day = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT10:00:00Z")
+    return store.upsert_external("g", {"id": "e1", "summary": "theirs", "start": day,
+                                       "updated": time.time() - 5000, **kw}, source="google")
+
+
+@pytest.mark.parametrize("both", [True, False], ids=["in both", "in the earlier one"])
+def test_a_calendar_edit_that_waited_outlives_the_next_sync(owner, both):
+    """And the event is there once, goes out with the next edit only, and gives way to a newer one
+    of the provider. MUTATION: store it as synced; leave out the provider's id when comparing; let
+    the present row win whole."""
+    from vaf.core.calendar_store import CalendarStore
+    old = CalendarStore(_me())
+    _from_the_provider(old)
+    old.update_event(old.find_external("g", "e1")["id"], title="mine", reminder_minutes=5)
+    _an_account_came(owner)
+    store = CalendarStore(_me())
+    if both:
+        _from_the_provider(store)
+    _start()
+    assert _from_the_provider(store) == "kept_local"
+    (event,) = store.list_events(time.time(), time.time() + 3 * 86400)
+    assert (event["title"], event["reminder_minutes"]) == ("mine", 5)
+    assert store.pending_pushes() == []
+    store.update_event(event["id"], location="here")
+    assert [e["title"] for e in store.pending_pushes()] == ["mine"]
+    assert _from_the_provider(store, updated=time.time() + 60, summary="newer") == "updated"
+
+
+def test_an_event_of_the_provider_in_both_is_there_once(owner):
+    """With the reminder and the contacts only VAF knows. MUTATION: as above."""
+    from vaf.core.calendar_store import CalendarStore
+    old = CalendarStore(_me())
+    _from_the_provider(old)
+    mine = old.find_external("g", "e1")["id"]
+    old.update_event(mine, reminder_minutes=5, contact_ids=["c1"])
+    old.mark_pushed(mine, external_id="e1", external_updated=time.time(), etag=None, link=None)
+    _an_account_came(owner)
+    store = CalendarStore(_me())
+    _from_the_provider(store, summary="present")
+    _start()
+    (event,) = store.list_events(time.time(), time.time() + 3 * 86400)
+    assert (event["title"], event["sync_state"]) == ("present", "synced")
+    assert (event["reminder_minutes"], event["contact_ids"]) == (5, ["c1"])
 
 
 # ── automations ──────────────────────────────────────────────────────────────────────
@@ -940,10 +1203,66 @@ def test_automations_run_again_and_one_notice_names_them(owner):
     notices = _notices()
     _start()
     assert notices == _notices() and len(notices) == 1
-    text = notices[0][1]
-    assert "running again: tea." in text and "mine" not in text
-    off = text.partition("switched off: ")[2].rstrip(".").split(", ")
-    assert sorted(off) == ["again", "once past", "once run", "once unreadable"]
+    title, text = notices[0]
+    assert title == "Your earlier automations are back"
+    runs, off = text.split("\nThese stay switched off")
+    assert runs == "These are running again:\n- tea"
+    assert sorted(off.split("\n- ")[1:]) == ["again", "once past", "once run", "once unreadable"]
+
+
+@pytest.mark.parametrize("lang, title", [("de", "Deine früheren Automatisierungen sind wieder da"),
+                                         ("ja", "以前の自動化が戻りました")])
+def test_the_notice_is_in_the_language_from_before(owner, lang, title):
+    """It comes with the name, and the terminal start gets the same words. Nothing runs again here,
+    so it is no success. MUTATION: tell it before the names have moved."""
+    from vaf.auth.user_workspace import get_user_workspace
+    from vaf.core.user_notifications import get_notifications
+    get_user_workspace("admin").save_user_identity({"preferred_language": lang})
+    _job("once run", frequency="once", consumed_at=datetime.now().isoformat())
+    _an_account_came(owner)
+    said = []
+    _start(say=said.append)
+    _start(say=said.append)
+    (notice,) = get_notifications(_me())
+    assert (notice["title"], notice["status"]) == (title, "skipped")
+    assert notice["summary"].endswith("\n- once run") and len(notice["summary"].splitlines()) == 2
+    assert said == [f"{title}\n{notice['summary']}"]
+
+
+def test_the_notices_exist_in_every_language_of_the_ui():
+    """MUTATION: leave a language out; leave the number out."""
+    from vaf.core.vocab import available_languages, phrasings
+    langs = sorted(p.stem for p in (Path(__file__).parents[1] / "web" / "messages").glob("*.json"))
+    for name, forms in (("automations_back", 3), ("mail_left_behind", 2)):
+        assert available_languages(name) == langs
+        assert all(len(phrasings(name, lang)) == forms for lang in langs)
+    assert all("{count}" in phrasings("mail_left_behind", lang)[1] for lang in langs)
+
+
+def test_the_same_schedule_in_another_spelling_is_the_same_work(owner):
+    """MUTATION: compare the records as they are stored."""
+    from vaf.core import automation
+    for name, day in (("same", "15"), ("another", "16")):
+        _job(name, prompt="report", frequency="monthly", time="07:00", day=15)
+        path = next(p for p in automation._task_files(Platform.vaf_dir() / "automations" / _me())
+                    if json.loads(p.read_text("utf-8"))["name"] == name)
+        path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "day": day}), "utf-8")
+    _an_account_came(owner)
+    _job("mine", prompt="report", frequency="monthly", time="07:00", day=15)
+    _start()
+    assert _jobs() == {"same": False, "another": True, "mine": True}
+
+
+def test_the_running_scheduler_hears_of_them(owner, monkeypatch):
+    """MUTATION: do not tell the scheduler."""
+    from vaf.core import automation
+    heard = []
+    _job("tea")
+    _an_account_came(owner)
+    monkeypatch.setattr(automation, "refresh_scheduler_from_disk", lambda **kw: heard.append(1))
+    _start()
+    _start()
+    assert heard == [1]
 
 
 def test_a_one_time_automation_still_to_come_comes(owner):
@@ -1068,6 +1387,25 @@ def test_a_contacts_chat_of_another_account_is_never_the_answer(owner):
     assert whatsapp_session_id("dana", PHONE) == f"whatsapp_dana_{PHONE}"
 
 
+def test_a_name_in_other_capitals_goes_on_in_the_same_chat(owner, monkeypatch):
+    """Where the disk ignores case, one file answers to both spellings. MUTATION: answer with the
+    spelling that was asked for."""
+    from vaf.core import session
+    from vaf.core.messaging_connections import whatsapp_session_id
+    _chat_under(f"whatsapp_admin_{PHONE}", _me())
+    owner.add("Admin", role="admin")
+    _an_account_came(owner, "Admin")
+    _start()
+    real = session.existing_session_files
+
+    def ignores_case(folder, sid, **kw):
+        found = {p.stem.lower(): p.stem for p in Path(folder).glob("*.json")}
+        return real(folder, found.get(sid.lower(), sid), **kw)
+    monkeypatch.setattr(session, "existing_session_files", ignores_case)
+    sid = whatsapp_session_id("Admin", PHONE)
+    assert session.SessionManager().load(sid, restore_state=False, repoint=False).messages[0].content == "hello"
+
+
 @pytest.mark.parametrize("form", ["with its hex", "from before"])
 def test_a_mail_chat_goes_on_after_name_and_scope_changed(owner, form):
     """MUTATION: ask under the present name only; under the present scope only."""
@@ -1091,6 +1429,152 @@ def test_a_number_without_a_name_is_the_present_owners(owner):
     assert _entry_username({"vaf_username": "carl"}) == "carl"
 
 
+def test_an_entry_nobody_can_place_does_not_cost_the_page(owner, monkeypatch):
+    """MUTATION: let the error through."""
+    from vaf.api.whatsapp_routes import _entry_username
+    from vaf.core import account_names, config
+
+    def undecided(*a, **k):
+        raise account_names.AccountFolderUndecided("two folders")
+    monkeypatch.setattr(config, "resolve_caller_username", undecided)
+    assert _entry_username({"phone_number": "1"}) == ""
+
+
+# ── what both sides have, and what nobody may have ────────────────────────────────────
+
+def test_other_peoples_voices_come_along(owner):
+    """MUTATION: move the owner's own only."""
+    folder = owner.vaf / "speaker_profiles"
+    for scope, who in ((PLACEHOLDER, "carla"), ("new", "carla"), (PLACEHOLDER, "emil")):
+        place = folder / scope / "others" / who
+        place.mkdir(parents=True, exist_ok=True)
+        (place / "profile.json").write_text(json.dumps(scope == "new"), "utf-8")
+    _an_account_came(owner)
+    (folder / "new").rename(folder / _me())
+    _start()
+    there = {p.parent.name: json.loads(p.read_text("utf-8"))
+             for p in (folder / _me() / "others").glob("*/profile.json")}
+    assert there == {"carla": True, "emil": False}
+
+
+@pytest.mark.parametrize("lane", ["", "cli:"])
+def test_a_shared_room_keeps_its_owner_and_its_members(owner, lane):
+    """MUTATION: change the owner only; compare the owner without taking the lane off."""
+    from vaf.core.a2a.room import Room, owner_tenant
+    from vaf.core.a2a.store import iter_room_stores
+    Room.create(owner_scope=_me(), topic="tea")
+    (store,) = iter_room_stores()
+    assert owner_tenant(lane + PLACEHOLDER) == PLACEHOLDER, "PRECONDITION"
+    store.update_manifest(owner_scope=lane + PLACEHOLDER, tenants=[PLACEHOLDER, owner.scope("bob")])
+    _an_account_came(owner)
+    _start()
+    (store,) = iter_room_stores()
+    record = store.manifest()
+    assert record["owner_scope"] == _me() and sorted(record["tenants"]) == sorted([_me(), owner.scope("bob")])
+
+
+def test_a_book_begun_again_keeps_the_new_reading(owner):
+    """MUTATION: put the earlier one over it."""
+    from vaf.core.learn_ledger import LearnLedger
+    _ledger(owner, "tea")
+    earlier = LearnLedger.path_for("tea", PLACEHOLDER)
+    _an_account_came(owner)
+    _ledger(owner, "tea")
+    mine = LearnLedger.path_for("tea", _me())
+    mine.write_text(json.dumps({**json.loads(mine.read_text("utf-8")), "total_pages": 77}), "utf-8")
+    _start()
+    assert json.loads(mine.read_text("utf-8"))["total_pages"] == 77 and earlier.exists()
+
+
+@pytest.mark.parametrize("trouble", ["another sign-in", "the key ring cannot be read",
+                                     "the present one cannot be read"])
+def test_a_sign_in_is_never_lost(owner, monkeypatch, trouble):
+    """MUTATION: clear the earlier record without looking; read it through `oauth_record`."""
+    from vaf.core import data_keyring, mcp_oauth, mcp_secrets
+    _sign_in(owner, "tea")
+    earlier, count = mcp_oauth.account_key(_me()), []
+    _an_account_came(owner)
+    mine = mcp_oauth.account_key(_me())
+    real = data_keyring.peek_data_secret
+    again = trouble != "the key ring cannot be read"
+    if again:
+        mcp_secrets.set_oauth_record("tea", mine, {"tokens": "milk"})
+    if trouble != "another sign-in":
+        def refuses(name):
+            if again and not name.endswith(mine):
+                return real(name)
+            count.append(name)
+            raise RuntimeError("cannot be opened")
+        monkeypatch.setattr(data_keyring, "peek_data_secret", refuses)
+    _start()
+    monkeypatch.setattr(data_keyring, "peek_data_secret", real)
+    assert mcp_secrets.oauth_record("tea", earlier) == {"tokens": "tea"}
+    assert bool(count) == (trouble != "another sign-in")
+    if again:
+        assert mcp_secrets.oauth_record("tea", mine) == {"tokens": "milk"}
+    else:
+        _start()
+        assert _sign_in_found(owner) == ["tea"]
+
+
+def test_an_environment_without_its_container_is_the_owners(owner):
+    """MUTATION: ask for the present scope only."""
+    from vaf.core.environments import get_environment_manager
+    _environment(owner, "tea")
+    (env,) = (c["id"] for c in owner.docker.containers.values())
+    path = owner.vaf / "environments" / f"{env}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "kind": "project"}), "utf-8")
+    _an_account_came(owner)
+    manager = get_environment_manager()
+    assert manager._recorded_leftover(_me(), env, False).id == env
+    assert manager._recorded_leftover(owner.scope("bob"), env, False) is None
+
+
+@pytest.mark.parametrize("entry", ["cut off", "through", "unreadable"])
+def test_the_name_of_an_account_whose_deletion_was_cut_off_is_taken(owner, entry):
+    """MUTATION: do not ask the list of deleted accounts; take an unreadable one for an empty one."""
+    from vaf.core import account_end
+    kept = owner.app / "users" / "admin" / "soul.md"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("hers", "utf-8")
+    _an_account_came(owner)
+    account_end._put({**account_end._new_entry("77777777-0000-0000-0000-000000000000", "admin"),
+                      "name_freed": entry == "through"})
+    if entry == "unreadable":
+        account_end._record_path().write_bytes(b"{cut")
+    _start()
+    assert kept.exists() == (entry != "through")
+
+
+def test_a_finished_name_is_given_to_nobody(owner):
+    """The owner's contacts go on in chats that carry it. MUTATION: reserve the unfinished ones only."""
+    from vaf.core.account_names import AccountNameRefused, check_account_name
+    _an_account_came(owner)
+    _edit_config(lambda c: c.update(local_admin_former={"names": [], "names_done": ["eve"]}))
+    with pytest.raises(AccountNameRefused):
+        check_account_name("Eve", [("dana", _me())])
+    assert check_account_name("frida", [("dana", _me())]) == "frida"
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_whatsapp_login_comes_only_from_a_name_that_was_written_down(owner, recorded):
+    """The profile comes either way. MUTATION: move the login of a name that was only looked for."""
+    from vaf.core.whatsapp_auth import get_whatsapp_auth_dir
+    folder = get_whatsapp_auth_dir("admin")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "creds.json").write_text("{}", "utf-8")
+    FOUND["soul"][0](owner, "tea")
+    _an_account_came(owner)
+    if recorded:
+        _edit_config(lambda c: c.update(local_admin_former={"names": ["admin"]}))
+    _start()
+    _start()
+    assert (folder / "creds.json").exists() is not recorded
+    assert (get_whatsapp_auth_dir("dana") / "creds.json").exists() is recorded
+    assert (owner.app / "users" / "dana" / "soul.md").exists()
+    assert json.loads(Config.CONFIG_FILE.read_text("utf-8"))["local_admin_former"]["admin_done"]
+
+
 # ── the memories ─────────────────────────────────────────────────────────────────────
 
 def test_the_memories_are_asked_for_with_the_claimed_scopes_only(owner):
@@ -1101,7 +1585,9 @@ def test_the_memories_are_asked_for_with_the_claimed_scopes_only(owner):
 
 
 def test_memories_and_chunks_change_in_one_transaction(house, monkeypatch):     # noqa: F811
-    """MUTATION: leave out the chunks; commit in between; leave out the old scope."""
+    """A cached profile that cannot be removed now stops the move, or it would stay as it was.
+    MUTATION: leave out the chunks; commit in between; leave out the old scope; remove the cached
+    profile after the transaction."""
     import asyncio
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
@@ -1124,6 +1610,12 @@ def test_memories_and_chunks_change_in_one_transaction(house, monkeypatch):     
     cache = Config.APP_DIR / "user_profile_cache" / f"{house.scope('dana')}.txt"
     cache.parent.mkdir(exist_ok=True)
     cache.write_text("old", "utf-8")
+    with monkeypatch.context() as held:
+        held.setattr(Path, "unlink", lambda *a, **k: (_ for _ in ()).throw(PermissionError("in use")))
+        with pytest.raises(PermissionError):
+            asyncio.run(rag.reown_memories([PLACEHOLDER], house.scope("dana")))
+    assert "commit" not in seen and cache.exists()
+    seen.clear()
     assert asyncio.run(rag.reown_memories([PLACEHOLDER, "not-a-uuid"], house.scope("dana"))) == 2
     begin, memories, chunks, commit = seen
     assert (begin, commit) == ("begin", "commit")
@@ -1169,18 +1661,22 @@ def test_two_starts_at_once(owner, monkeypatch):
     for name in SCOPED:
         FOUND[name][0](owner, "tea")
     _an_account_came(owner)
-    gate = threading.Barrier(2)
+    gate, raised = threading.Barrier(2), []
 
     def start():
-        gate.wait()
-        _start()
+        try:
+            gate.wait()
+            _start()
+        except BaseException as e:  # noqa: BLE001 - a thread keeps its error to itself
+            raised.append(e)
     threads = [threading.Thread(target=start) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(60)
+    assert raised == [] and not any(t.is_alive() for t in threads)
     assert {name: FOUND[name][1](owner) for name in SCOPED} == {name: ["tea"] for name in SCOPED}
-    assert len([n for n in _notices() if "Automations" in n[0]]) == 1
+    assert len([n for n in _notices() if "automations" in n[0]]) == 1
     assert set(most) == {1}, "both were in the stores together"
 
 

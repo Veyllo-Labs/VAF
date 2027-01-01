@@ -21,7 +21,9 @@ fails is logged by its name and does not stop the others. What both sides have u
 stays the present owner's; the earlier one is left where it is.
 
 Nothing leaves the machine through this: queued mail, calendar changes waiting for the provider,
-overdue reminders and one-time automations whose time has passed are not carried out.
+overdue reminders and one-time automations whose time has passed are not carried out, and mail from
+before is not answered by the agent. What the person has to know about it is told once, after the
+name has moved, because their language comes with it.
 
 `CLAIMS` has an answer for every store `vaf/core/data_stores.py` says an account has entries in:
 the function that brings them along, or the reason why nothing has to. tests/test_owner_claim.py
@@ -32,7 +34,17 @@ absolute paths into it; chats and rooms find their files there (`session.former_
 In an agent room the owner joins under a new handle, because the old one is made from the scope
 and stands in signed records. The volume of the personal browser keeps its name, so its pages ask
 for the sign-in again; a voice confirmation that was waiting is asked again; the working notes of
-an agent without a chat (``main/folders``) begin anew.
+an agent without a chat (``main/folders``) begin anew. When a device was paired again since, the
+chat of the app is the new one and the earlier one is an ordinary chat in the list. The stamp in an
+earlier mail's subject and Message-ID is made from the scope and proves nothing any more; the ids of
+the sent mails came along, and by them a reply still finds its case.
+
+Writing beside it: chats, reminders, requests, suggestions, automations, devices, rooms, settings and
+the key ring have a lock that other processes take too. The lists of addresses, skills and own tools
+are locked in one process only, so an entry another process writes into one of them within the
+milliseconds between reading and writing it here is lost; that can only be at the one start that
+finds something. A notice that was not told before VAF was ended is not told again, and the list of
+notifications keeps two days.
 """
 from __future__ import annotations
 
@@ -41,8 +53,9 @@ import json
 import logging
 import os
 import threading
+from collections import deque
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, ContextManager, Deque, Dict, List, Optional, Tuple, Union
 
 from vaf.auth.owner_claim import _move_file, _move_tree, claim_names
 
@@ -51,9 +64,15 @@ logger = logging.getLogger(__name__)
 Claim = Callable[[str, str], None]
 
 
-def claim_owner_data(sessions: Any = None, *, move_login: bool = False) -> int:
+# What `_claim_stores` has to tell the person: (catalogue, whether something runs again, text of the forms).
+_notices: Deque[Tuple[str, bool, Callable[[List[str]], str]]] = deque()
+
+
+def claim_owner_data(sessions: Any = None, *, move_login: bool = False,
+                     say: Callable[[str], None] = lambda text: None) -> int:
     """Bring the machine owner's earlier data along; how many chats got their owner. Never raises,
-    and a second run changes nothing. `move_login` as in `claim_names`."""
+    and a second run changes nothing. `move_login` as in `claim_names`. `say` gets every text the
+    owner is told, for a start that shows no notifications."""
     from vaf.core.config import get_local_admin_scope_id
     chats = 0
     try:
@@ -69,6 +88,7 @@ def claim_owner_data(sessions: Any = None, *, move_login: bool = False) -> int:
         logger.warning("The owner's earlier data is not looked at until the next start: %s", e)
         scope, former = "", ()
     claim_names(move_login=move_login)
+    _tell(scope, say)
     if former:
         # Apart: the database can be slow, and nobody waits for it.
         _in_background(lambda: _claim_memories(former, scope))
@@ -238,12 +258,13 @@ def _sign_ins(old: str, new: str) -> None:
         if not name.endswith(end):
             continue
         server, account = name[len(start):-len(end)], mcp_oauth.account_key(old)
-        record = mcp_secrets.oauth_record(server, account)
-        own = mcp_secrets.oauth_record(server, mine)
+        # Not `oauth_record`, which answers a key ring that cannot be read with "not signed in".
+        record, own = (data_keyring.peek_data_secret(mcp_secrets._oauth_name(server, who))
+                       for who in (account, mine))
         if record and not own:
-            mcp_secrets.set_oauth_record(server, mine, record)
+            mcp_secrets.set_oauth_record(server, mine, json.loads(record))
             own = record
-        if own == record:
+        if record and own == record:
             mcp_secrets.clear_oauth_record(server, account)
 
 
@@ -317,17 +338,19 @@ def _voices(old: str, new: str) -> None:
 def _entries(store: str, file: str) -> Claim:
     def claim(old: str, new: str) -> None:
         from vaf.core.data_files import merge_entries
+        from vaf.core.secure_store import store_lock
         source, target = (_root("vaf") / store / scope / file for scope in (old, new))
-        earlier, was_sealed = _read(source)
-        if earlier is None:
+        if not source.exists():
             return
-        own, sealed = _read(target)
-        if not isinstance(earlier, list) or not isinstance(own, (list, type(None))):
-            raise ValueError("not a list of entries")
-        merged = merge_entries(own or [], _reowned(earlier, old, new))
-        if merged != own:
-            _write(target, merged, sealed or was_sealed)
-        source.unlink()
+        with store_lock(store, must=True):
+            earlier, was_sealed = _read(source)
+            own, sealed = _read(target)
+            if not isinstance(earlier, list) or not isinstance(own, (list, type(None))):
+                raise ValueError("not a list of entries")
+            merged = merge_entries(own or [], _reowned(earlier, old, new))
+            if merged != own:
+                _write(target, merged, sealed or was_sealed)
+            source.unlink()
         with contextlib.suppress(OSError):
             source.parent.rmdir()
     return claim
@@ -343,14 +366,12 @@ def _reminders(old: str, new: str) -> None:
 def _scopes(old: str, new: str) -> None:
     from vaf.core.calendar_store import CalendarStore
     from vaf.mail.store import MailStore
-    failed: List[Exception] = []
-    for take_over in (CalendarStore.take_over, MailStore.take_over):
-        try:
-            take_over(old, new)
-        except Exception as e:  # noqa: BLE001 - the calendar must not cost the mail
-            failed.append(e)
-    if failed:
-        raise failed[0]
+    try:
+        CalendarStore.take_over(old, new)
+    finally:                                            # the calendar must not cost the mail
+        left = MailStore.take_over(old, new)
+        if left:
+            _notices.append(("mail_left_behind", False, lambda forms: forms[0].format(count=left)))
 
 
 def _automations(old: str, new: str) -> None:
@@ -362,18 +383,26 @@ def _automations(old: str, new: str) -> None:
     finally:
         if running or off:
             refresh_scheduler_from_disk(origin="owner claim")
-            _tell_about_automations(new, running, off)
+            _notices.append(("automations_back", bool(running), lambda forms: "\n".join(
+                line for form, names in zip(forms, (running, off)) if names
+                for line in (form, *(f"- {name}" for name in names)))))
 
 
-def _tell_about_automations(scope: str, running: List[str], off: List[str]) -> None:
+def _tell(scope: str, say: Callable[[str], None]) -> None:
+    """One notification for each of `_notices`, in the owner's language. Never raises."""
     from vaf.core.config import get_local_admin_username
     from vaf.core.user_notifications import append_notification
     from vaf.core.vocab import phrasings, resolve_user_language
-    title, runs, stays_off = phrasings("automations_back",
-                                       resolve_user_language(scope, get_local_admin_username()))
-    text = " ".join(form.format(names=", ".join(names))
-                    for form, names in ((runs, running), (stays_off, off)) if names)
-    append_notification(scope, kind="automation", title=title, status="success", summary=text)
+    while _notices:
+        catalogue, good, write = _notices.popleft()
+        try:
+            title, *forms = phrasings(catalogue, resolve_user_language(scope, get_local_admin_username()))
+            text = write(forms)
+            append_notification(scope, kind="automation", title=title, summary=text,
+                                status="success" if good else "skipped")
+            say(f"{title}\n{text}")
+        except Exception as e:  # noqa: BLE001 - what was brought along stays
+            logger.warning("The owner could not be told what came along (%s): %s", catalogue, e)
 
 
 # ── the list ─────────────────────────────────────────────────────────────────────────

@@ -42,7 +42,8 @@ the provider) and `legacy_id` (the contact-book event a migrated row came from).
 `sync_state` is one of `local_only` (no account), `synced`, `pending_push` (a local
 change owed to the provider), `pending_delete` (deleted here, the provider not yet told;
 readers do not see the row any more) and `push_failed` (parked after five failed
-attempts, retried after the next local edit).
+attempts, or a change that waited in the calendar of an earlier scope of the machine owner;
+retried after the next local edit, and a sync keeps it while it is newer than the provider's event).
 
 Times are read through one grammar (`parse_user_datetime`): ISO 8601 with an offset is
 taken as given, a naive ISO time or `YYYY-MM-DD HH:MM` is the user's zone, a bare

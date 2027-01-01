@@ -1,0 +1,30 @@
+{
+  "de": [
+    "Nicht gesendete E-Mails sind zurückgeblieben",
+    "Nicht gesendete E-Mails und Entwürfe: {count}. Sie gehören zu einem E-Mail-Konto, das hier nicht mehr eingerichtet ist. Sie wurden nicht gesendet und stehen nicht im Postausgang. Schreib sie neu, wenn du sie noch brauchst."
+  ],
+  "en": [
+    "Unsent emails stayed behind",
+    "Unsent emails and drafts: {count}. They belong to an email account that is no longer set up here. They were not sent and are not in the outbox. Write them again if you still need them."
+  ],
+  "ja": [
+    "未送信のメールが引き継がれませんでした",
+    "未送信のメールと下書き：{count}件。ここでは設定されていないメールアカウントのものです。送信されておらず、送信トレイにもありません。必要な場合は、もう一度作成してください。"
+  ],
+  "ko": [
+    "보내지 않은 이메일이 남아 있어요",
+    "보내지 않은 이메일과 초안: {count}개. 여기에 더 이상 설정되어 있지 않은 이메일 계정의 것입니다. 전송되지 않았고 보낼편지함에도 없습니다. 아직 필요하면 다시 작성해 주세요."
+  ],
+  "th": [
+    "มีอีเมลที่ยังไม่ได้ส่งค้างอยู่",
+    "อีเมลที่ยังไม่ได้ส่งและฉบับร่าง: {count} ฉบับ เป็นของบัญชีอีเมลที่ไม่ได้ตั้งค่าไว้ที่นี่แล้ว ยังไม่ได้ส่งและไม่อยู่ในกล่องจดหมายออก หากยังต้องการ โปรดเขียนใหม่"
+  ],
+  "tr": [
+    "Gönderilmemiş e-postalar geride kaldı",
+    "Gönderilmemiş e-postalar ve taslaklar: {count}. Burada artık kurulu olmayan bir e-posta hesabına ait. Gönderilmediler ve giden kutusunda değiller. Hâlâ ihtiyacın varsa yeniden yaz."
+  ],
+  "zh": [
+    "有未发送的邮件未能带过来",
+    "未发送的邮件和草稿：{count} 封。它们属于一个已不在此处设置的邮箱账户，没有发送，也不在发件箱中。如果仍然需要，请重新撰写。"
+  ]
+}

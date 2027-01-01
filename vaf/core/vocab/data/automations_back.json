@@ -1,37 +1,37 @@
 {
   "de": [
-    "Automationen laufen wieder",
-    "Diese Automationen laufen wieder: {names}.",
-    "Ausgeschaltet zurück: {names}."
+    "Deine früheren Automatisierungen sind wieder da",
+    "Diese laufen wieder:",
+    "Diese bleiben ausgeschaltet, weil ihr Termin vorbei ist oder es sie schon gibt. Schalte sie nur ein, wenn du sie wirklich noch brauchst:"
   ],
   "en": [
-    "Automations are running again",
-    "These automations are running again: {names}.",
-    "Back, but switched off: {names}."
+    "Your earlier automations are back",
+    "These are running again:",
+    "These stay switched off, because their time has passed or you already have the same one. Only switch one on if you still need it:"
   ],
   "ja": [
-    "オートメーションを再開しました",
-    "再び実行されるオートメーション：{names}。",
-    "オフの状態で戻りました：{names}。"
+    "以前の自動化が戻りました",
+    "次の自動化は再び実行されます：",
+    "次の自動化は、実行時刻が過ぎているか、同じものがすでにあるため、オフのままです。必要なものだけオンにしてください："
   ],
   "ko": [
-    "자동화가 다시 실행됩니다",
-    "다시 실행되는 자동화: {names}.",
-    "꺼진 상태로 돌아온 자동화: {names}."
+    "이전 자동화가 돌아왔어요",
+    "다시 실행되는 자동화:",
+    "실행 시각이 지났거나 같은 자동화가 이미 있어서 꺼 둔 자동화입니다. 꼭 필요한 것만 켜 주세요:"
   ],
   "th": [
-    "ระบบอัตโนมัติกลับมาทำงานแล้ว",
-    "ระบบอัตโนมัติที่กลับมาทำงาน: {names}",
-    "กลับมาแล้วแต่ปิดอยู่: {names}"
+    "ระบบอัตโนมัติเดิมของคุณกลับมาแล้ว",
+    "รายการที่กลับมาทำงานแล้ว:",
+    "รายการที่ยังปิดอยู่ เพราะเลยเวลาแล้วหรือมีรายการเดียวกันอยู่แล้ว เปิดเฉพาะรายการที่ยังต้องการ:"
   ],
   "tr": [
-    "Otomasyonlar yeniden çalışıyor",
-    "Yeniden çalışan otomasyonlar: {names}.",
-    "Kapalı olarak geri geldi: {names}."
+    "Önceki otomasyonların geri geldi",
+    "Yeniden çalışanlar:",
+    "Zamanı geçtiği ya da aynısı zaten olduğu için kapalı kalanlar. Yalnızca hâlâ ihtiyacın olanları aç:"
   ],
   "zh": [
-    "自动化任务已恢复运行",
-    "重新运行的自动化任务：{names}。",
-    "已恢复但处于关闭状态：{names}。"
+    "你之前的自动化已找回",
+    "以下自动化已重新运行：",
+    "以下自动化保持关闭，因为时间已过，或已有相同的自动化。仅在仍需要时开启："
   ]
 }

@@ -245,6 +245,11 @@ def ended_scopes() -> Set[str]:
     return {_text(e.get("scope")).casefold() for e in _load() if _text(e.get("scope"))}
 
 
+def names_not_freed() -> Set[str]:
+    """The names of the ended accounts whose data still lies under them."""
+    return {_text(e.get("name")) for e in _load() if _text(e.get("name")) and not e.get("name_freed")}
+
+
 def _new_entry(scope: str, name: str) -> Dict[str, Any]:
     return {"id": uuid.uuid4().hex[:12], "scope": scope, "name": name,
             "at": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "choice": "keep",
@@ -294,7 +299,9 @@ def _standing(accounts: Optional[Iterable[Any]], ended: str = "") -> Optional[Li
     from vaf.core.config import Config, local_admin_former
     owner = _machine_owner()
     # The owner's former names too: a start brings what lies under them to the owner.
-    former = [Standing(n, "") for n in local_admin_former(Config.load())["names"]]
+    past = local_admin_former(Config.load())
+    # The finished ones as well: the owner's contacts go on in chats whose ids carry such a name.
+    former = [Standing(n, "") for n in dict.fromkeys([*past["names"], *past["names_done"]])]
     return [owner] + former + known
 
 

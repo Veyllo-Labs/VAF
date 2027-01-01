@@ -24,13 +24,13 @@ for WhatsApp. One left at "sending" (VAF ended in the middle) may have arrived, 
 again but shown as a notification.
 """
 import json
-import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from vaf.core.platform import Platform
+from vaf.core.secure_store import store_lock
 
 MAX_PENDING_PER_USER = 20
 MAX_HORIZON_DAYS = 14
@@ -38,8 +38,6 @@ GRACE_HOURS = 6
 # After this long a reminder still marked "sending" belongs to a process that ended.
 SENDING_MINUTES = 10
 _MAX_MESSAGE_CHARS = 1000
-
-_LOCK = threading.Lock()
 
 
 def _dir() -> Path:
@@ -119,7 +117,7 @@ def take_over(former: str, user_scope_id: str) -> None:
         return
     name = resolve_caller_username(None, user_scope_id, allow_lookup=True)
     missed = []
-    with _LOCK:
+    with store_lock("reminders", must=True):
         own, came = _entries(user_scope_id), []
         have = {_which(r) for r in own} - {None}
         for r in _entries(former):
@@ -184,7 +182,7 @@ def create_reminder(
         return {"ok": False, "error": f"fire_at {when.strftime('%Y-%m-%d %H:%M')} is in the past"}
     if when > now + timedelta(days=MAX_HORIZON_DAYS):
         return {"ok": False, "error": f"fire_at is beyond the {MAX_HORIZON_DAYS}-day horizon"}
-    with _LOCK:
+    with store_lock("reminders"):
         items = _load(user_scope_id, to_write=True)
         pending = [r for r in items if r.get("status") == "pending"]
         if len(pending) >= MAX_PENDING_PER_USER:
@@ -211,7 +209,7 @@ def list_reminders(user_scope_id: Optional[Any], pending_only: bool = True) -> L
 
 
 def cancel_reminder(user_scope_id: Optional[Any], reminder_id: str) -> bool:
-    with _LOCK:
+    with store_lock("reminders"):
         items = _load(user_scope_id, to_write=True)
         for r in items:
             if r.get("id") == (reminder_id or "").strip() and r.get("status") == "pending":
@@ -269,7 +267,7 @@ def _claim_due(scope: Optional[str], tick: datetime) -> "tuple[Optional[Dict[str
     """(the account's next reminder due at `tick`, now marked "sending", or None; how many others were
     settled on the way: missed, or left at "sending" by a process that ended)."""
     due, settled, overdue = None, 0, []
-    with _LOCK:
+    with store_lock("reminders"):
         items = _load(scope)
         for r in items:
             status = r.get("status")
@@ -311,7 +309,7 @@ def _claim_due(scope: Optional[str], tick: datetime) -> "tuple[Optional[Dict[str
 
 
 def _record_outcome(scope: Optional[str], reminder_id: Any, status: str) -> None:
-    with _LOCK:
+    with store_lock("reminders"):
         items = _load(scope, to_write=True)
         for r in items:
             if r.get("id") == reminder_id and r.get("status") == "sending":

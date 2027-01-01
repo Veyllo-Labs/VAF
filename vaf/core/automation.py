@@ -1567,7 +1567,10 @@ def _take_over_file(path: Path, target: Path, scope: str, own: List[Dict[str, An
     from vaf.core.data_files import write_json_atomic
 
     def work(record: Dict[str, Any]) -> Any:
-        return [record.get(key) or None for key in _SAME_WORK], _trigger_rule(record.get("trigger"))
+        # As the scheduler reads the record: a day stored as "15" and a missing time are the same
+        # schedule as 15 and the default.
+        task = AutomationTask.from_dict(record)
+        return [getattr(task, key) or None for key in _SAME_WORK], _trigger_rule(task.trigger)
 
     record = _read_task_record(path)
     if record is None:

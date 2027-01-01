@@ -13,6 +13,7 @@ from typing import List, Optional, Any
 
 from vaf.core.path_jail import safe_entry_name
 from vaf.core.platform import Platform
+from vaf.core.secure_store import store_lock
 
 
 def _suggestions_dir(user_scope_id: Optional[str]) -> Path:
@@ -41,6 +42,7 @@ def _paths_read(user_scope_id: Optional[str]) -> List[Path]:
     return [mine] + [path for path in old if path != mine and path.exists()]
 
 
+@store_lock("thinking_suggestions")
 def _change(user_scope_id: Optional[str], suggestion_id: str, field: str, value: Any) -> bool:
     for path in _paths_read(user_scope_id):
         items = _load_suggestions(path)
@@ -70,6 +72,7 @@ def _save_suggestions(path: Path, data: List[dict]) -> None:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
+@store_lock("thinking_suggestions")
 def add_suggestion(
     user_scope_id: Optional[str],
     category: str,

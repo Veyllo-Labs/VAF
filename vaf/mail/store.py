@@ -216,7 +216,8 @@ def normalize_subject(subject: str) -> str:
 #: for it, never "failed".
 INTERRUPTED_SEND = "interrupted mid-send; not auto-retried"
 # One that waited in the store of an earlier scope (`MailStore.take_over`).
-NOT_SENT_BEFORE = "not sent: it was waiting from before the account; send it again if you still want to"
+NOT_SENT_BEFORE = ("not sent: it had been waiting since before you created your account. "
+                   "Send it again if you still want to.")
 
 # The op states nothing leaves again: the message can no longer be sent, so its bytes go with
 # the UPDATE that sets one of them. `failed` is not among them: the person can still retry it.
@@ -242,66 +243,144 @@ class MailStore:
         self.ensure_schema()
 
     @classmethod
-    def take_over(cls, former: str, user_scope_id: str) -> None:
-        """The mail store of an earlier scope of the same person, as `user_scope_id`'s.
+    def take_over(cls, former: str, user_scope_id: str) -> int:
+        """The mail store of an earlier scope of the same person, as `user_scope_id`'s. Answers how
+        many unsent mails and drafts stayed behind.
 
         Where the present store has no account yet, everything is copied into it in one
         transaction and the earlier file goes. Where it has one, it stays, because the provider
-        has the mails: only the cases and the ids of the sent mails come along, and the earlier
-        file is set aside in its folder.
+        has the mails: the cases, the ids of the sent mails and the unsent mails and drafts of the
+        accounts both have come along, and the earlier file is set aside in its folder. The unsent
+        mails of an account the present store does not have stay in there and are counted.
 
         No mail leaves through it. First, in the earlier file, a mail that waited to be sent
         becomes a failed one, which only the person can send again, and every other waiting
-        change to the mailbox is cancelled. A draft that waits for approval goes on waiting."""
+        change to the mailbox is cancelled and undone, so the next sync shows what the provider
+        has. A draft that waits for approval goes on waiting. And mail from before this moment is
+        never answered by the agent (`inbound_from_ts`), whatever the cases say about it.
+
+        Named boundary: a program that still has the earlier file open and writes into it after
+        the last look at it, a few milliseconds before the file goes, writes into a file nobody
+        reads. One that wrote before that stops the takeover, and the next start brings what was added."""
         from vaf.core.platform import Platform
         from vaf.core.secure_store import set_aside
         if not (Platform.data_dir() / "scopes" / str(former) / "mail.db").is_file():
-            return
-        earlier, store = cls(former), None
+            return 0
+        # The present one first: while it cannot be opened, nothing changes in the earlier one.
+        store, earlier, left = cls(user_scope_id), None, 0
         try:
+            earlier = cls(former)
             old = earlier._conn()
+            seen = old.execute("PRAGMA data_version").fetchone()[0]
             with old:
-                for state, why in (("pending", NOT_SENT_BEFORE), ("sending", INTERRUPTED_SEND)):
-                    old.execute("UPDATE ops SET state='failed', updated_at=?, payload=json_set(payload, "
-                                "'$.last_error', ?) WHERE kind='send' AND state=?", (_now(), why, state))
-                old.execute("UPDATE ops SET state='cancelled', updated_at=?, "
-                            "payload=json_remove(payload, '$.raw_b64') "
-                            "WHERE state IN ('pending', 'sending')", (_now(),))
-            store = cls(user_scope_id)
+                old.execute("BEGIN IMMEDIATE")
+                earlier._let_nothing_leave()
             whole = not store.list_accounts()
             if whole:
                 old.backup(store._conn())
             else:
-                store._add_cases(old)
+                left = store._add_from(old)
             old.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if old.execute("PRAGMA data_version").fetchone()[0] != seen:
+                raise RuntimeError("another program wrote into the earlier mail store")
         finally:
-            earlier.close()
-            if store is not None:
-                store.close()
+            store.close()
+            if earlier is not None:
+                earlier.close()
         for end in ("-wal", "-shm"):
             Path(f"{earlier.db_path}{end}").unlink(missing_ok=True)
         if whole:
             earlier.db_path.unlink()
         else:
             set_aside(earlier.db_path, "before-account")
+        return left
 
-    def _add_cases(self, earlier: sqlite3.Connection) -> None:
-        """The cases and sent ids of `earlier`, for the mail accounts both have. The thread and
-        the queue entry they name are rows of the other file."""
+    def _let_nothing_leave(self) -> None:
+        """Park what waited to be sent, undo what waited to be changed at the provider, and begin
+        the answering of mail anew. Inside the caller's transaction."""
         conn = self._conn()
+        for state, why in (("pending", NOT_SENT_BEFORE), ("sending", INTERRUPTED_SEND)):
+            conn.execute("UPDATE ops SET state='failed', updated_at=?, payload=json_set(payload, "
+                         "'$.last_error', ?) WHERE kind='send' AND state=?", (_now(), why, state))
+        conn.execute("UPDATE messages SET flags=server_flags WHERE id IN (SELECT json_extract("
+                     "payload, '$.message_pk') FROM ops WHERE kind='flags' AND state IN ('pending', 'sending'))")
+        # A moved mail has no number at the provider until the next sync finds it in its new
+        # folder. It goes, and its first folder is read again from there. A move that had failed
+        # left the same kind of row, so its mail is read again as well.
+        for op in conn.execute("SELECT account_id, payload FROM ops WHERE kind='move' "
+                               "AND state IN ('pending', 'sending', 'failed')").fetchall():
+            move = json.loads(op["payload"])
+            conn.execute("UPDATE folders SET last_seen_uid=MIN(last_seen_uid, ?) WHERE account_id=? AND name=?",
+                         (int(move["uid"]) - 1, op["account_id"], move["folder"]))
+            gone = [r["id"] for r in conn.execute(
+                "SELECT m.id FROM messages m JOIN folders f ON f.id=m.folder_id "
+                "WHERE m.uid IS NULL AND f.account_id=? AND f.name=?", (op["account_id"], move["dest"]))]
+            conn.executemany("DELETE FROM messages_fts WHERE rowid=?", [(pk,) for pk in gone])
+            conn.executemany("DELETE FROM messages WHERE id=?", [(pk,) for pk in gone])
+        conn.execute("UPDATE threads SET message_count=(SELECT COUNT(*) FROM messages WHERE thread_id=threads.id)")
+        conn.execute("DELETE FROM threads WHERE message_count <= 0")
+        conn.execute("UPDATE ops SET state='cancelled', updated_at=?, payload=json_remove(payload, '$.raw_b64') "
+                     "WHERE state IN ('pending', 'sending')", (_now(),))
+        for account in self.list_accounts():
+            self._answer_from_now_on(account["id"], None)
+
+    def _answer_from_now_on(self, account_pk: int, cursor: Optional[int]) -> None:
+        """Nothing that is in the store or dated before this moment is new to the answering lane
+        (`inbound.process_account`). Inside the caller's transaction."""
+        state = {**self.account_state(account_pk), "inbound_cursor": cursor,
+                 "inbound_from_ts": int(datetime.now(timezone.utc).timestamp())}
+        self._conn().execute("UPDATE accounts SET sync_state=? WHERE id=?", (json.dumps(state), account_pk))
+
+    def _add_from(self, earlier: sqlite3.Connection) -> int:
+        """The cases, sent ids and unsent mails of `earlier`, for the mail accounts both have; how
+        many unsent mails belong to an account only `earlier` has. A thread and a mail are rows of
+        the other file, so they are looked up by the mail's Message-ID."""
+        conn, left = self._conn(), 0
         mine = {a["account_id"]: a["id"] for a in self.list_accounts()}
+
+        def rows(table: str, where: str = "1") -> Iterable[Tuple[Optional[int], Dict[str, Any]]]:
+            for row in earlier.execute(f"SELECT t.*, a.account_id AS mailbox FROM {table} t "
+                                       f"JOIN accounts a ON a.id = t.account_id WHERE {where} ORDER BY t.id"):
+                row = dict(row)
+                row.pop("id")
+                row["account_id"] = mine.get(row.pop("mailbox"))
+                yield row["account_id"], row
+
+        def insert(table: str, row: Dict[str, Any]) -> sqlite3.Cursor:
+            return conn.execute(f"INSERT OR IGNORE INTO {table}({', '.join(row)}) "
+                                f"VALUES ({', '.join('?' * len(row))})", list(row.values()))
+
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            came = set()
             for table, other_file in (("cases", "thread_id"), ("sent_ids", "op_id")):
-                for row in earlier.execute(f"SELECT t.*, a.account_id AS mailbox FROM {table} t "
-                                           f"JOIN accounts a ON a.id = t.account_id ORDER BY t.id"):
-                    row = dict(row)
-                    row["account_id"] = mine.get(row.pop("mailbox"))
-                    if row["account_id"] is None:
-                        continue
-                    row.pop("id")
-                    row[other_file] = None
-                    conn.execute(f"INSERT OR IGNORE INTO {table}({', '.join(row)}) "
-                                 f"VALUES ({', '.join('?' * len(row))})", list(row.values()))
+                for account, row in rows(table):
+                    if account is not None and insert(table, {**row, other_file: None}).rowcount:
+                        came.add(account)
+            for account, row in rows("ops", "t.kind='send' AND t.state IN ('held', 'failed')"):
+                if account is None:
+                    left += 1
+                    continue
+                mail = json.loads(row["payload"])
+                own_id = str(mail.get("message_id") or "")
+                if conn.execute("SELECT 1 FROM ops WHERE kind='send' AND account_id=? AND created_at=? "
+                                "AND COALESCE(json_extract(payload, '$.message_id'), '')=?",
+                                (account, row["created_at"], own_id)).fetchone():
+                    continue                            # came with a start that was cut off
+                answers = earlier.execute("SELECT message_id FROM messages WHERE id=?",
+                                          (mail.get("reply_to_pk"),)).fetchone()
+                here = conn.execute("SELECT id, thread_id FROM messages WHERE account_id=? AND message_id=? "
+                                    "ORDER BY id DESC LIMIT 1",
+                                    (account, answers["message_id"] if answers else None)).fetchone()
+                mail.update(reply_to_pk=here["id"] if here else None, thread_id=here["thread_id"] if here else None)
+                op = insert("ops", {**row, "payload": json.dumps(mail)}).lastrowid
+                conn.execute("UPDATE sent_ids SET op_id=? WHERE account_id=? AND message_id=? AND op_id IS NULL",
+                             (op, account, own_id))
+            for account in came:
+                # Without a cursor the lane has yet to begin, and begins behind what it finds then.
+                begun = self.account_state(account).get("inbound_cursor") is not None
+                self._answer_from_now_on(account, self.max_message_pk(account) if begun else None)
+        return left
 
     # ── connection / schema ─────────────────────────────────────────────────
 

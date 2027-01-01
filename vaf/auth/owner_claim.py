@@ -95,6 +95,7 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
     if not new or not (names or recorded):
         return []
 
+    from vaf.core import account_end
     from vaf.core.path_jail import portable_name_key
     if in_use is None:
         from vaf.core.tool_dispatch import resolve_account_directory
@@ -105,7 +106,13 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
             return names
         own = str(stored.get("local_admin_scope_id") or LEGACY_LOCAL_ADMIN_SCOPE_ID).lower()
         in_use = [row["username"] for row in rows if row["user_scope_id"].lower() != own]
-    in_use = list(in_use)
+    try:
+        # A deletion that was cut off left the data under the name, and it is finished later.
+        in_use = [*in_use, *account_end.names_not_freed()]
+    except account_end.AccountEndError as e:
+        logger.warning("What is kept under the owner's former name is not looked at: %s. The next "
+                       "start tries again.", e)
+        return names
     taken = {portable_name_key(name) for name in in_use}
 
     if EARLIEST_NAME in names and EARLIEST_NAME not in recorded:
@@ -121,7 +128,7 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
         if portable_name_key(old) in taken:
             logger.warning("What is kept under the owner's former name %r stays there: another "
                            "account has that name", old)
-        elif not _claim(old, new, move_login, in_use):
+        elif not _claim(old, new, move_login, in_use, sure=old != FIRST_NAME or old in recorded):
             left.append(old)
     try:
         _write_down(names, new, left, taken)
@@ -151,15 +158,18 @@ def _no_account_yet(stored: Dict[str, Any]) -> bool:
             and not account_seal.admin_established())
 
 
-def _claim(old: str, new: str, move_login: bool, in_use: List[str]) -> bool:
-    """Every step for one name, each on its own; True when none is left."""
+def _claim(old: str, new: str, move_login: bool, in_use: List[str], *, sure: bool) -> bool:
+    """Every step for one name, each on its own; True when none is left. Without `sure` the name
+    was only looked for and nobody wrote down that the owner had it: the WhatsApp login, which
+    would be used at once, stays where it is then, and linking again makes a new one."""
     from vaf.core.channel_message_store import rename_owner
     done = True
     for what, step in (("the front office profile", lambda old, new: _front_office(old, new, in_use)),
                        ("the GitHub activity", _github_activity),
                        ("the messenger history", rename_owner),
                        ("the files", _user_folders),
-                       ("the WhatsApp login", _whatsapp if move_login else _no_whatsapp)):
+                       ("the WhatsApp login", _whatsapp_stays if not sure
+                        else _whatsapp if move_login else _no_whatsapp)):
         try:
             done = step(old, new) is not False and done
         except Exception as e:  # noqa: BLE001 - one store must not cost the others
@@ -299,6 +309,12 @@ def _whatsapp_entries(name: str) -> List[Path]:
         return [p for p in sorted(folder.iterdir()) if p.name.startswith("whatsapp")] if folder else []
     except OSError:
         return []
+
+
+def _whatsapp_stays(old: str, new: str) -> None:
+    if _whatsapp_entries(old):
+        logger.warning("The WhatsApp login under the name %r stays there and is not used, because "
+                       "nothing says that the owner had that name. Link WhatsApp again.", old)
 
 
 def _no_whatsapp(old: str, new: str) -> bool:

@@ -211,6 +211,17 @@ def test_boot_wires_every_seam_in_the_classic_order(boot_env):
     bridge.shutdown()
 
 
+def test_boot_prints_what_came_along_from_an_earlier_scope(boot_env, monkeypatch, capsys):
+    """The terminal app shows no notifications. MUTATION: call the claim without `say`."""
+    from vaf.auth import owner_data
+    from vaf.cli.tui_app.agent_bridge import boot_bridge
+    monkeypatch.setattr(owner_data, "claim_owner_data",
+                        lambda sessions, say=lambda text: None: say("Back again\n- tea") or 0)
+    boot_bridge(_events(), "vaf", None, False).shutdown()
+    printed = capsys.readouterr().out
+    assert "Back again" in printed and "- tea" in printed
+
+
 def test_boot_resumes_an_existing_session_without_creating_one(boot_env):
     from vaf.cli.tui_app.agent_bridge import boot_bridge
 

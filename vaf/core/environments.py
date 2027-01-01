@@ -518,9 +518,8 @@ class EnvironmentManager:
 
     @staticmethod
     def _hashes_of(owner: str) -> List[str]:
-        from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
-        former = former_owner_scopes() if owner == get_local_admin_scope_id() else ()
-        return [containers.scope_hash(scope) for scope in (owner, *former)]
+        from vaf.core.config import claimable_owner_scopes
+        return [containers.scope_hash(scope) for scope in (owner, *claimable_owner_scopes(owner))]
 
     def _from_row(self, row: Dict[str, str]) -> Environment:
         st = self._read_state(row["id"]) or {}

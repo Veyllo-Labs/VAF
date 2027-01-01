@@ -2946,27 +2946,15 @@ def _spawn_account_ends() -> None:
 
 
 async def _claim_for_the_owner(move_login: bool) -> None:
-    """The machine owner's chats and what is kept under the owner's former name. A repeat finds
-    nothing to do."""
-    # A data repair for chats without an owner (from before scope stamping, or
-    # saved by a lane that records none; see SessionManager.claim_unscoped):
-    # the owner rule already makes them the machine owner's, the claim writes
-    # that owner into the files.
+    """What the machine owner has under an earlier scope or name, and the chats without an owner
+    (vaf/auth/owner_data.py). A repeat finds nothing to do."""
     try:
-        from vaf.core.config import get_local_admin_scope_id
-        claimed = await asyncio.to_thread(
-            session_mgr.claim_unscoped, str(get_local_admin_scope_id()))
+        from vaf.auth.owner_data import claim_owner_data
+        claimed = await asyncio.to_thread(claim_owner_data, session_mgr, move_login=move_login)
         if claimed:
             log("WebServer", f"Claimed {claimed} legacy session(s) for the machine owner")
     except Exception as e:
-        log("WebServer", f"Legacy session claim skipped: {e}")
-    # What the owner had under the name from before the first account, when the set-up could not
-    # finish it.
-    try:
-        from vaf.auth.owner_claim import claim_names
-        await asyncio.to_thread(claim_names, move_login=move_login)
-    except Exception as e:
-        log("WebServer", f"Claim of the owner's former name skipped: {e}")
+        log("WebServer", f"Claim of the owner's earlier data skipped: {e}")
 
 
 async def _run_one_time_repairs() -> None:

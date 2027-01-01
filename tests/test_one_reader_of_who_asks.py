@@ -427,9 +427,6 @@ REVIEWED = {
     ("vaf/api/supervisor_routes.py", "fallback",
      "names.get(str(scope), '') if scope else get_local_admin_username()"):
         "whose a stored chat is: one without a scope is the owner's",
-    ("vaf/api/whatsapp_routes.py", "fallback", "wl_entry.get('vaf_username') or 'admin'"):
-        "a stored number without a name is one the owner entered; not the caller",
-    ("vaf/api/whatsapp_routes.py", "fallback", "e.get('vaf_username') or 'admin'"): "the same list",
     ("vaf/harness/web_server.py", "fallback", "payload.get('username') or 'admin'"):
         "a stored messenger reply; no code stores one (test_writing_routes_ask_whose.py)",
 }

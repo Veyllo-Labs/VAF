@@ -355,11 +355,11 @@ def test_boot_brings_along_what_the_owner_had_under_a_former_name(boot_env, monk
     """Without the WhatsApp login: a service beside this terminal may be writing into it.
     MUTATION: drop the call; pass `move_login=True` - red."""
     from vaf.cli.tui_app.agent_bridge import boot_bridge
-    from vaf.auth import owner_claim
+    from vaf.auth import owner_data
     calls = []
-    monkeypatch.setattr(owner_claim, "claim_names", lambda **k: calls.append(k))
+    monkeypatch.setattr(owner_data, "claim_names", lambda **k: calls.append(k))
     boot_bridge(_events(), "vaf", None, False).shutdown()
-    assert calls == [{}]
+    assert calls == [{"move_login": False}]
 
 
 def test_the_heartbeat_runs_while_the_bridge_lives_and_ends_with_it(boot_env):

@@ -14,11 +14,11 @@ Provides:
 import asyncio
 import os
 import threading
-from typing import List, Optional, Dict, Any, AsyncGenerator, Tuple
+from typing import List, Optional, Dict, Any, AsyncGenerator, Sequence, Tuple
 from uuid import UUID, uuid4
 from datetime import datetime
 from dataclasses import dataclass
-from sqlalchemy import Integer, select, and_, or_, func, text, delete, cast
+from sqlalchemy import Integer, select, and_, or_, func, text, delete, update, cast
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -1628,6 +1628,34 @@ async def delete_account_memories(user_scope_id: Any) -> int:
     async with get_db(user_scope_id=str(scope)) as db:
         result = await db.execute(delete(Memory).where(Memory.user_scope_id == scope))
         return result.rowcount or 0
+
+
+async def reown_memories(former: Sequence[str], user_scope_id: str) -> int:
+    """Give every memory kept under one of the scopes `former` to `user_scope_id`, its chunks with
+    it, in one transaction; how many. For the machine owner's earlier scopes
+    (vaf/auth/owner_data.py). Through the owner connection: the app role's row policy lets no
+    row change its account. A memory keeps the time it was last changed."""
+    from vaf.memory.database import get_owner_db
+    scope = UUID(str(user_scope_id))
+    old = []
+    for text_scope in former:
+        try:
+            old.append(UUID(str(text_scope)))
+        except ValueError:
+            pass                                # the column holds UUIDs: it has no memory
+    if not old:
+        return 0
+    async with get_owner_db() as db:
+        moved = (await db.execute(
+            update(Memory).where(Memory.user_scope_id.in_(old))
+            .values(user_scope_id=scope, updated_at=Memory.updated_at)
+            .execution_options(synchronize_session=False))).rowcount or 0
+        await db.execute(update(Chunk).where(Chunk.user_scope_id.in_(old)).values(user_scope_id=scope)
+                         .execution_options(synchronize_session=False))
+    if moved:
+        # Written from the memories before; the next turn writes it from all of them.
+        (Path(Config.APP_DIR) / "user_profile_cache" / f"{user_scope_id}.txt").unlink(missing_ok=True)
+    return moved
 
 
 def forget_compaction_state(session_ids: List[str]) -> None:

@@ -215,6 +215,8 @@ def normalize_subject(subject: str) -> str:
 #: that turn an op into words for a person (`MailService.chat_draft`) say "may have gone out"
 #: for it, never "failed".
 INTERRUPTED_SEND = "interrupted mid-send; not auto-retried"
+# One that waited in the store of an earlier scope (`MailStore.take_over`).
+NOT_SENT_BEFORE = "not sent: it was waiting from before the account; send it again if you still want to"
 
 # The op states nothing leaves again: the message can no longer be sent, so its bytes go with
 # the UPDATE that sets one of them. `failed` is not among them: the person can still retry it.
@@ -238,6 +240,68 @@ class MailStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = _threading.local()
         self.ensure_schema()
+
+    @classmethod
+    def take_over(cls, former: str, user_scope_id: str) -> None:
+        """The mail store of an earlier scope of the same person, as `user_scope_id`'s.
+
+        Where the present store has no account yet, everything is copied into it in one
+        transaction and the earlier file goes. Where it has one, it stays, because the provider
+        has the mails: only the cases and the ids of the sent mails come along, and the earlier
+        file is set aside in its folder.
+
+        No mail leaves through it. First, in the earlier file, a mail that waited to be sent
+        becomes a failed one, which only the person can send again, and every other waiting
+        change to the mailbox is cancelled. A draft that waits for approval goes on waiting."""
+        from vaf.core.platform import Platform
+        from vaf.core.secure_store import set_aside
+        if not (Platform.data_dir() / "scopes" / str(former) / "mail.db").is_file():
+            return
+        earlier, store = cls(former), None
+        try:
+            old = earlier._conn()
+            with old:
+                for state, why in (("pending", NOT_SENT_BEFORE), ("sending", INTERRUPTED_SEND)):
+                    old.execute("UPDATE ops SET state='failed', updated_at=?, payload=json_set(payload, "
+                                "'$.last_error', ?) WHERE kind='send' AND state=?", (_now(), why, state))
+                old.execute("UPDATE ops SET state='cancelled', updated_at=?, "
+                            "payload=json_remove(payload, '$.raw_b64') "
+                            "WHERE state IN ('pending', 'sending')", (_now(),))
+            store = cls(user_scope_id)
+            whole = not store.list_accounts()
+            if whole:
+                old.backup(store._conn())
+            else:
+                store._add_cases(old)
+            old.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            earlier.close()
+            if store is not None:
+                store.close()
+        for end in ("-wal", "-shm"):
+            Path(f"{earlier.db_path}{end}").unlink(missing_ok=True)
+        if whole:
+            earlier.db_path.unlink()
+        else:
+            set_aside(earlier.db_path, "before-account")
+
+    def _add_cases(self, earlier: sqlite3.Connection) -> None:
+        """The cases and sent ids of `earlier`, for the mail accounts both have. The thread and
+        the queue entry they name are rows of the other file."""
+        conn = self._conn()
+        mine = {a["account_id"]: a["id"] for a in self.list_accounts()}
+        with conn:
+            for table, other_file in (("cases", "thread_id"), ("sent_ids", "op_id")):
+                for row in earlier.execute(f"SELECT t.*, a.account_id AS mailbox FROM {table} t "
+                                           f"JOIN accounts a ON a.id = t.account_id ORDER BY t.id"):
+                    row = dict(row)
+                    row["account_id"] = mine.get(row.pop("mailbox"))
+                    if row["account_id"] is None:
+                        continue
+                    row.pop("id")
+                    row[other_file] = None
+                    conn.execute(f"INSERT OR IGNORE INTO {table}({', '.join(row)}) "
+                                 f"VALUES ({', '.join('?' * len(row))})", list(row.values()))
 
     # ── connection / schema ─────────────────────────────────────────────────
 

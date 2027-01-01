@@ -6,6 +6,7 @@ VAF Session Management - Save and restore conversations
 Provides persistent storage for chat sessions
 """
 import errno
+import functools
 import json
 import re
 import uuid
@@ -2939,6 +2940,37 @@ def chat_owner(session_id: str) -> Optional[str]:
     manager = get_manager()
     return _record_owner(manager, existing_session_files(manager.storage_dir, session_id,
                                                          first=True))
+
+
+def chat_goes_on_in(present: str, earlier: List[str]) -> str:
+    """The id a chat of the machine owner goes on under when ids carry the owner's name or scope:
+    `present`, unless only a chat under one of the `earlier` ids is there and it is the machine
+    owner's. Another account's chat is never the answer. Nothing is renamed."""
+    from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+    folder = default_sessions_dir()
+    try:
+        if existing_session_files(folder, present, first=True):
+            return present
+        for sid in earlier:
+            files = existing_session_files(folder, sid, first=True)
+            if files:
+                seen = files[0].stat()
+                # A chat without an owner is the machine owner's.
+                if _named_owner(files[0], seen.st_mtime_ns, seen.st_size) in (
+                        "", get_local_admin_scope_id(), *former_owner_scopes()):
+                    return sid
+    except Exception as e:  # noqa: BLE001 - a chat that cannot be read is nobody's
+        import logging
+        from vaf.core.path_jail import describe_error
+        logging.getLogger(__name__).warning("An earlier chat is not looked at: %s", describe_error(e))
+    return present
+
+
+@functools.lru_cache(maxsize=4096)
+def _named_owner(path: Path, _mtime_ns: int, _size: int) -> str:
+    # Chat lists ask this for every chat, and a chat can be long.
+    record = get_manager()._read_session_file(path)
+    return str((record.get("metadata") or {}).get("user_scope_id") or "").strip()
 
 
 def _owner_in(data: Dict[str, Any]) -> str:

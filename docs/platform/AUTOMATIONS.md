@@ -320,6 +320,25 @@ in seven languages is its own round. Task files carry the format tag `automation
 untagged files from before it are read as before, and a version that does not know the field
 keeps such a task with no next run and never fires it.
 
+## Automations from before the first account
+
+The machine owner's automations can lie under the scope from before the present account. The start
+brings them into the owner's folder (`take_over_automations` in `vaf/core/automation.py`, called by
+`owner_data.claim_owner_data`; who counts as the owner is in
+[USER_ISOLATION.md](../security/USER_ISOLATION.md#what-the-owner-has-under-an-earlier-scope)).
+Nothing runs late because of it:
+
+- A one-time automation whose time has passed comes back switched off.
+- An automation that does the same work at the same time as one the owner already has comes back
+  switched off, so nothing runs twice.
+- Every other one keeps its schedule, and the next run is the next regular time.
+- An event trigger begins at the newest message of its room.
+- A reminder whose time has passed is marked as missed, with a notification "Reminder missed". It
+  is not sent to a messenger.
+
+One notification names the automations that run again and those that are switched off. Run logs and
+deleted automations in the trash come along.
+
 ## Related
 
 - [WEB_UI.md](../web-ui/WEB_UI.md) – Settings → Automations and automation calendar UI.

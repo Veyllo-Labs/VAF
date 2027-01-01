@@ -13,6 +13,7 @@ Features:
 """
 import os
 import sys
+import hashlib
 import json
 import math
 import uuid
@@ -20,7 +21,7 @@ import subprocess
 import threading
 import time
 import copy
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Any, Callable, Tuple
@@ -1529,6 +1530,87 @@ def scoped_task_record(user_scope_id: str, task_id: str) -> Optional[Dict[str, A
     if not isinstance(data, dict) or str(data.get("id") or "").strip() != task_id:
         raise ValueError("not the task's record")
     return data
+
+
+def take_over_automations(former: str, user_scope_id: str, running: List[str], off: List[str]) -> None:
+    """The automations of an earlier scope of the same person, as `user_scope_id`'s, the trash
+    included. `running` and `off` get the names of those that run again and of those that were on
+    and come back switched off: a one-time automation whose time has passed, and one the account
+    has again already (the same work on the same schedule).
+
+    Each file on its own: the run log, the task, and then the old file goes, so a crash repeats
+    one step. An id the account gave to another task gets a new one. A file that holds no task
+    record stays where it is. What lies in the root directory and names `former` is theirs too
+    (a delete in the terminal used to put every account's task into the root trash)."""
+    from vaf.core.platform import Platform
+    base = Platform.vaf_dir() / "automations"
+    target = base / user_scope_id
+    for source in (base, base / former):
+        files = [path for path in [*_task_files(source), *_task_files(source / "trash")]
+                 if source != base or (_read_task_record(path) or {}).get("user_scope_id") == former]
+        if not files:
+            continue
+        with AutomationManager._store_lock(source), AutomationManager._store_lock(target):
+            own = [record for record in map(_read_task_record, _task_files(target)) if record]
+            for path in files:
+                _take_over_file(path, target, user_scope_id, own, running, off)
+    with suppress(OSError):
+        (base / former / "trash").rmdir()
+
+
+_SAME_WORK = ("prompt", "workflow_steps", "frequency", "time", "weekday", "day")
+
+
+def _take_over_file(path: Path, target: Path, scope: str, own: List[Dict[str, Any]],
+                    running: List[str], off: List[str]) -> None:
+    """One file of `take_over_automations`. Both stores' locks are held."""
+    from vaf.core.data_files import write_json_atomic
+
+    def work(record: Dict[str, Any]) -> Any:
+        return [record.get(key) or None for key in _SAME_WORK], _trigger_rule(record.get("trigger"))
+
+    record = _read_task_record(path)
+    if record is None:
+        return
+    trashed = path.parent.name == "trash"
+    folder = target / "trash" if trashed else target
+    folder.mkdir(parents=True, exist_ok=True)
+    record = {**record, "user_scope_id": scope, "trigger": _without_cursor(record.get("trigger"))}
+    place, n = folder / path.name, 0
+    while place.exists():
+        there = _read_task_record(place)
+        if there is not None and there.get("incarnation") == record.get("incarnation") \
+                and there.get("created_at") == record.get("created_at"):
+            # Taken over already, before a crash: what happened to it since counts.
+            _waiting_out_another_lane(path.unlink)
+            return
+        seed = f"{path.stem} {record.get('created_at')} {n}"
+        name = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8]
+        place, n = folder / f"{name}.json", n + 1
+        record["id"] = name
+    task = AutomationTask.from_dict(record)
+    if task.enabled and not trashed:
+        twin = any(work(record) == work(other) for other in own)
+        if twin or _once_is_over(task):
+            record["enabled"] = False
+        (running if record.get("enabled") is not False else off).append(task.name or task.id)
+    log, log_place = _run_log_path(path), _run_log_path(place)
+    if log.exists():
+        _waiting_out_another_lane(lambda: os.replace(log, log_place))
+    write_json_atomic(place, record, encrypt=False, indent=2)
+    own.append(record)
+    _waiting_out_another_lane(path.unlink)
+
+
+def _once_is_over(task: AutomationTask) -> bool:
+    """A one-time task that has run, or whose time has passed or cannot be told."""
+    if task.frequency != Frequency.ONCE:
+        return False
+    try:
+        due = task.calculate_next_run(after=datetime.fromisoformat(str(task.created_at)))
+    except ValueError:
+        due = None
+    return _has_fired(task) or due is None or due <= datetime.now()
 
 
 def load_run_log(task_path: Path, *, to_write: bool = False) -> List[Dict[str, Any]]:

@@ -167,6 +167,13 @@ def _visible_whitelist(request: Request, user_scope_id) -> list:
     return [e for e in entries if str(e.get("user_scope_id")) == str(user_scope_id)]
 
 
+def _entry_username(entry: Dict[str, Any]) -> str:
+    """Whose number a whitelist entry is; one without a name is its scope's account, and without a
+    scope the machine owner's."""
+    from vaf.core.config import resolve_caller_username
+    return resolve_caller_username(entry.get("vaf_username"), entry.get("user_scope_id"), allow_lookup=True)
+
+
 def _learns_from_chat(request: Request, chat_id: str) -> bool:
     """Whether the pane shows the Memory Learning counter for this chat: the owner's own
     registered number, while inbound messages reach the agent. A contact chat the agent
@@ -307,7 +314,7 @@ async def get_whatsapp_dashboard(request: Request):
         vaf_username = username
         wl_entry = whitelist_by_phone.get(key) or whitelist_by_phone.get(chat_id)
         if wl_entry:
-            vaf_username = (wl_entry.get("vaf_username") or "admin").strip()
+            vaf_username = _entry_username(wl_entry)
         stype = "owner" if key in whitelist_by_phone or chat_id in whitelist_by_phone else "contact"
         if key in sessions_by_chat:
             rec = sessions_by_chat[key]
@@ -352,7 +359,7 @@ async def get_whatsapp_dashboard(request: Request):
             continue
         chat_id = phone if phone.startswith("+") else f"+{phone}"
         if chat_id not in sessions_by_chat:
-            vaf_username = (e.get("vaf_username") or "admin").strip()
+            vaf_username = _entry_username(e)
             sessions_by_chat[chat_id] = {
                 "chat_id": chat_id,
                 "phone_number": phone,

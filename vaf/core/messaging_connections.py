@@ -258,14 +258,24 @@ def whatsapp_session_id(username: Optional[str], endpoint: str, *, fallback: str
     display (+49 170...), a JID (49170...:7@s.whatsapp.net), an unresolved @lid, or bare
     digits; the digits before "@" and ":" are the key. `fallback` stands in when there are
     none ("self" for the owner's own chat, "unknown" for an unresolved sender); with an
-    empty fallback the result is "" instead, for callers that must not name a session."""
+    empty fallback the result is "" instead, for callers that must not name a session.
+
+    The machine owner's chats from under an earlier name go on under the id they have."""
     local = (endpoint or "").split("@", 1)[0].split(":", 1)[0]
     digits = "".join(c for c in local if c.isdigit())
     key = digits or (fallback or "")
     if not key:
         return ""
     uname = (username or "admin").strip() or "admin"
-    return f"whatsapp_{uname}_{key}"
+    from vaf.core.config import former_owner_names, get_local_admin_username
+
+    def spelled(uname: str) -> str:
+        return f"whatsapp_{uname}_{key}"
+    if uname != get_local_admin_username():
+        return spelled(uname)
+    from vaf.core.session import chat_goes_on_in
+    return chat_goes_on_in(spelled(uname), [spelled(name) for name in former_owner_names()])
+
 
 _ENDPOINTS_LOCK = threading.Lock()
 _ENDPOINTS_FILE = None

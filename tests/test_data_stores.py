@@ -202,6 +202,8 @@ _SEAM_WRITERS_WITHOUT_A_ROW = {
     "vaf/core/forget_secrets.py": "rewrites a file of another store in place, keeping whether "
                                   "it was encrypted",
     "vaf/core/at_rest_migration.py": "the sweep itself",
+    "vaf/auth/owner_data.py": "rewrites files of other stores in place, keeping whether they were "
+                              "encrypted",
     "vaf/tools/browser_agent.py": "writes the store vaf/core/browser_interactive.py owns",
 }
 _SEAM_WRITE = re.compile(r"data_files\.write_(?:bytes|json|text)_atomic\(")

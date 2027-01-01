@@ -231,6 +231,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- If your automations, calendar entries, reminders or memories disappeared when you created the first
+  account, VAF brings them back at the next start and tells you which automations run again. Nothing
+  is sent late: one-time automations whose time has passed come back switched off, and a mail that was
+  still waiting is marked as not sent.
+- A WhatsApp or mail contact's chat with the agent goes on when the name of this machine's owner
+  changes. Before, the contact's next message opened a new chat.
 - After signing out yourself, the sign-in page no longer says that your session ended.
 - A sign-in during which the account is reset or changed has to be started again.
 - When VAF cannot read its keys for a moment, signing in says so and nobody has to set up 2FA again.

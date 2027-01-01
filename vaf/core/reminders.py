@@ -85,6 +85,59 @@ def _save(user_scope_id: Optional[Any], items: List[Dict[str, Any]]) -> None:
     tmp.replace(p)
 
 
+def take_over(former: str, user_scope_id: str) -> None:
+    """The reminders kept under an earlier scope of the same person, as `user_scope_id`'s. One
+    whose time has passed is not sent late, also not within the grace: it is marked missed and
+    shown as a notification. A reminder both have (the id and the moment it was made) was taken
+    over already. A file that cannot be read raises, and both stay as they are."""
+    from vaf.core.config import resolve_caller_username
+    from vaf.core.data_files import merge_entries
+    from vaf.core.secure_store import read_past_a_writer
+
+    def _entries(scope: str) -> List[Any]:
+        try:
+            items = json.loads(read_past_a_writer(_path(scope)))["reminders"]
+        except FileNotFoundError:
+            return []
+        except (KeyError, TypeError):
+            items = None
+        if not isinstance(items, list):
+            raise ValueError("no list of reminders")
+        return items
+
+    def _which(entry: Any) -> Any:
+        return (entry.get("id"), entry.get("created_at")) if isinstance(entry, dict) else None
+
+    def _passed(entry: Dict[str, Any]) -> bool:
+        try:
+            when = datetime.fromisoformat(str(entry.get("fire_at")))
+        except ValueError:
+            return True
+        return when <= _now_like(when)
+
+    if not _path(former).exists():
+        return
+    name = resolve_caller_username(None, user_scope_id, allow_lookup=True)
+    missed = []
+    with _LOCK:
+        own, came = _entries(user_scope_id), []
+        have = {_which(r) for r in own} - {None}
+        for r in _entries(former):
+            if _which(r) in have:
+                continue
+            if isinstance(r, dict):
+                r = {**r, "user_scope_id": str(user_scope_id), "username": name}
+                if r.get("status") == "pending" and _passed(r):
+                    r["status"] = "missed"
+                    missed.append(r)
+            came.append(r)
+        if came:
+            _save(user_scope_id, merge_entries(own, came))
+        _path(former).unlink()
+    for entry in missed:
+        _notify(entry, "Reminder missed")
+
+
 def _user_now(username: Optional[str]) -> datetime:
     try:
         from vaf.core.user_time import user_now

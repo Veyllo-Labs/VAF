@@ -23,7 +23,6 @@ settings cannot be read, nobody is known to be the owner and no old copy is look
 entry the owner deletes then can come back.
 """
 import contextlib
-import hashlib
 import json
 import logging
 import threading
@@ -188,42 +187,13 @@ def _is_another_file(stray: Path, path: Path) -> bool:
         return False
 
 
-def _with_new_id(entry: dict, merged: List[Any], ids: set) -> dict:
-    """`entry` under a free id made from its own content, so a merge that is repeated finds the
-    entry it already moved instead of adding it again."""
-    text = json.dumps(entry, sort_keys=True)
-    n = 0
-    while True:
-        moved = dict(entry, id=hashlib.sha256(f"{n}:{text}".encode("utf-8")).hexdigest()[:8])
-        if moved["id"] not in ids or moved in merged:
-            return moved
-        n += 1
-
-
-def _merge_entries(own: List[Any], other: List[Any]) -> List[Any]:
-    """`own` plus the entries of `other` it does not have. One that shares its id with another
-    entry is kept under a new id."""
-    merged = list(own)
-    ids = {e["id"] for e in merged if isinstance(e, dict) and isinstance(e.get("id"), str)}
-    for entry in other:
-        if entry in merged:
-            continue
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-            if entry["id"] in ids:
-                entry = _with_new_id(entry, merged, ids)
-                if entry in merged:
-                    continue
-            ids.add(entry["id"])
-        merged.append(entry)
-    return merged
-
-
 def _merge(path: Path, strays: List[Path]) -> bool:
     """Move the entries of `strays` into `path`; the caller holds the store lock. The owner's file
     is written before the other one is removed, so a crash in between repeats the merge and loses
     nothing. When either file cannot be read, or a step fails, both stay as they are. False when
     entries were taken over and their old file is still there: the next merge brings them back
     as they were, whatever happens to them until then."""
+    from vaf.core.data_files import merge_entries
     done = True
     for source in strays:
         if not _is_another_file(source, path):
@@ -233,7 +203,7 @@ def _merge(path: Path, strays: List[Path]) -> bool:
             own, other = _read_entries(path), _read_entries(source)
             if own is None or other is None:
                 continue
-            merged = _merge_entries(own, other)
+            merged = merge_entries(own, other)
             if len(merged) != len(own):
                 _save_json(path, merged)
             taken_over = bool(other)

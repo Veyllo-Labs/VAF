@@ -120,6 +120,76 @@ class CalendarStore:
             base_dir = Platform.data_dir()
         return (Path(base_dir) / "scopes" / scope / DB_NAME).exists()
 
+    @classmethod
+    def take_over(cls, former: str, user_scope_id: str) -> None:
+        """The calendar of an earlier scope of the same person, as `user_scope_id`'s: one
+        transaction, then the earlier file goes. Where both have an event (its id and when it was
+        made, or the provider's id), an account or a setting, the present one's stays.
+
+        Nothing leaves through it: a change that waited for the provider stays in VAF, a deletion
+        that waited is dropped with its event, and a reminder whose time has passed counts as
+        missed. Only the rows are read, so the earlier store is not migrated first."""
+        from vaf.core.platform import Platform
+        source = Platform.data_dir() / "scopes" / str(former) / DB_NAME
+        if not source.is_file():
+            return
+        earlier = sqlite3.connect(source, timeout=5)
+        try:
+            earlier.row_factory = sqlite3.Row
+            found = earlier.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
+            if not found or int(found["value"]) > SCHEMA_VERSION:
+                raise RuntimeError("an unknown calendar.db schema")
+            events, accounts, settings = ([dict(r) for r in earlier.execute(f"SELECT * FROM {table}")]
+                                          for table in ("events", "accounts", "settings"))
+        finally:
+            earlier.close()
+        store = cls(user_scope_id)
+        try:
+            store._add_rows(events, accounts, settings)
+        finally:
+            store.close()
+        for path in (Path(f"{source}-wal"), Path(f"{source}-shm"), source):
+            path.unlink(missing_ok=True)
+
+    def _add_rows(self, events: List[Dict[str, Any]], accounts: List[Dict[str, Any]],
+                  settings: List[Dict[str, Any]]) -> None:
+        conn = self._conn()
+
+        def insert(table: str, row: Dict[str, Any]) -> None:
+            conn.execute(f"INSERT OR IGNORE INTO {table}({', '.join(row)}) "
+                         f"VALUES ({', '.join('?' * len(row))})", list(row.values()))
+
+        now = _now()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            own = [dict(r) for r in conn.execute("SELECT * FROM events")]
+            made = {(e["id"], e["created_at"]) for e in own}
+            ids = {e["id"] for e in own}
+            mirrored = {(e["account_id"], e["external_id"]) for e in own if e["external_id"]}
+            legacy = {e["legacy_id"] for e in own if e["legacy_id"]}
+            for event in events:
+                if (event["sync_state"] == "pending_delete" or event["legacy_id"] in legacy
+                        or (event["id"], event["created_at"]) in made
+                        or (event["account_id"], event["external_id"]) in mirrored):
+                    continue
+                if event["id"] in ids:
+                    event["id"] = uuid.uuid5(uuid.NAMESPACE_OID, f"{event['id']} {event['created_at']}").hex
+                    if event["id"] in ids:
+                        continue
+                if event["sync_state"] == "pending_push":
+                    event["sync_state"] = "synced" if event["external_id"] else "local_only"
+                    if not event["external_id"]:
+                        event["account_id"] = None
+                minutes = event["reminder_minutes"]
+                if (minutes is not None and not event["reminder_fired_at"] and not event["reminder_missed_at"]
+                        and event["start_ts"] - minutes * 60 <= now):
+                    event["reminder_missed_at"] = now
+                insert("events", event)
+            for account in accounts:
+                insert("accounts", account)
+            for setting in settings:
+                insert("settings", setting)
+
     @staticmethod
     def scopes_with_store(base_dir: Optional[Path] = None) -> List[str]:
         """Every scope that has a calendar on disk, for the process-wide passes (the reminder

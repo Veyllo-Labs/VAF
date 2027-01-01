@@ -36,6 +36,7 @@ reused rather than re-invented; the key differs, so the two lanes stay separable
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -319,6 +320,33 @@ def read_json(path, default: Any = None) -> Any:
     except Exception as e:
         logger.warning("Unreadable json at %s: %s", path, e)
         return default
+
+
+def merge_entries(own: list, other: list) -> list:
+    """`own` plus the entries of `other` it does not have, compared by content. One that shares
+    its id with another entry is kept under a new id, made from its own content, so a merge that
+    is repeated finds the entry it already moved instead of adding it again."""
+    def text(entry: Any) -> str:
+        return json.dumps(entry, sort_keys=True)
+
+    merged, have = list(own), {text(e) for e in own}
+    ids = {e["id"] for e in own if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    for entry in other:
+        content = text(entry)
+        if content in have:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            n, moved = 0, entry
+            while moved["id"] in ids and text(moved) not in have:
+                moved = dict(entry, id=hashlib.sha256(f"{n}:{content}".encode("utf-8")).hexdigest()[:8])
+                n += 1
+            if text(moved) in have:
+                continue
+            entry = moved
+            ids.add(entry["id"])
+        have.add(text(entry))
+        merged.append(entry)
+    return merged
 
 
 def write_text_atomic(path, text: str, *, encrypt: Optional[bool] = None) -> None:

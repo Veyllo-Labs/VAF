@@ -1622,14 +1622,13 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
         boot_tui.info("Starting Docker services in the background (memory, sandbox, speech)...")
 
     session_mgr = SessionManager()
-    # A data repair for chats without an owner (from before scope stamping,
-    # or saved by a lane that records none; see SessionManager.claim_unscoped):
-    # the owner rule already makes them the machine owner's, the claim writes
-    # that owner into the files. Before the chat is loaded: the bridge keeps that object
-    # and saves it, and one from before the claim put the earlier owner back.
+    # What the machine owner has under an earlier scope or name, and the chats without an owner
+    # (vaf/auth/owner_data.py). Before the chat is loaded: the bridge keeps that object and saves
+    # it, and one from before the claim put the earlier owner back. Not the WhatsApp login: a
+    # service may be running beside this terminal and write into it.
     try:
-        from vaf.core.config import get_local_admin_scope_id
-        claimed = session_mgr.claim_unscoped(str(get_local_admin_scope_id()))
+        from vaf.auth.owner_data import claim_owner_data
+        claimed = claim_owner_data(session_mgr)
         if claimed:
             boot_tui.info(f"Claimed {claimed} legacy session(s) for the machine owner.")
     except Exception:
@@ -1653,14 +1652,6 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     # The queue is shared with a running service, whose chats' tasks this must not end.
     _cleanup_stale_subagent_tasks()
     session_mgr.cleanup_empty(exclude_session_id=session.id)
-
-    # The same repair for what is kept under the owner's former name. Not the WhatsApp login: a service
-    # may be running beside this terminal and write into it.
-    try:
-        from vaf.auth.owner_claim import claim_names
-        claim_names()
-    except Exception:
-        pass
 
     agent = _make_cli_agent(verbose=verbose)
 

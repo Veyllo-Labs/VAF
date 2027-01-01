@@ -34,6 +34,8 @@ Memory **retrieval** is per-user, not just writes. Both retrieval lanes - the ve
 
 Server-vs-local resolution: `run_memory_search_sync` denies (`RAG_DENY` / `SEARCH_DENIED`) for a missing scope in server mode, and floors to the local-admin scope only in single-user/local mode. See [USER_ISOLATION.md](../security/USER_ISOLATION.md) for the full isolation model.
 
+Memories the machine owner saved before the present account existed can carry an earlier scope. After a start, `reown_memories` (`vaf/memory/rag.py`) gives them and their chunks the present one, in one transaction through the owner connection and in the background. When each memory was last changed stays as it was. See [What the owner has under an earlier scope](../security/USER_ISOLATION.md#what-the-owner-has-under-an-earlier-scope).
+
 See [Session Compaction (background)](#session-compaction-background) and the `memory_save` / `memory_search` tools for implementation details. For a high-level overview of self-learning in VAF (including future extensions), see [SELF_LEARNING.md](SELF_LEARNING.md).
 
 ## Overview

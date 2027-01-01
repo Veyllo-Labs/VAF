@@ -965,7 +965,7 @@ async def _first_admin_identity(db, username: str) -> Tuple[uuid.UUID, Dict[str,
     fresh = uuid.uuid4()
     nothing = local_admin_former({"local_admin_former": {"placeholder_taken": True,
                                                          "earliest_done": True,
-                                                         "admin_store_done": True}})
+                                                         "admin_done": True}})
     stored = Config.stored_or_none()
     try:
         rows = (await db.execute(select(LocalUser.username, LocalUser.user_scope_id))).all()

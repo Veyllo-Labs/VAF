@@ -88,14 +88,25 @@ def session_for(username: str, address: str, scope: str) -> str:
     one from before that id had its hex, when that is certainly this account's chat with this
     person. The old ids were shared by whatever folds to the same text, so it counts only when
     its recorded owner is this scope and its first mail came from this address. Nothing is
-    renamed or written here."""
+    renamed or written here.
+
+    The machine owner's chats from under an earlier name or scope go on under the id they have."""
+    from vaf.core.config import (former_owner_names, former_owner_scopes, get_local_admin_scope_id,
+                                 get_local_admin_username)
     address = str(address or "").strip().lower()
-    older = f"{email_session_prefix(username)}{_folded(address) or 'unknown'}"
-    from vaf.core.session import SessionManager, default_sessions_dir, existing_session_files
-    present = email_session_id(username, address, scope)
+    from vaf.core.session import (SessionManager, chat_goes_on_in, default_sessions_dir,
+                                  existing_session_files)
+    present, names = email_session_id(username, address, scope), [username]
+    if scope == get_local_admin_scope_id() and username == get_local_admin_username():
+        names += former_owner_names()
+        present = chat_goes_on_in(present, [
+            email_session_id(name, address, whose) for whose in (scope, *former_owner_scopes())
+            for name in names])
     try:
         if existing_session_files(default_sessions_dir(), present):
             return present      # begun while the older one could not be read: it goes on there
+        ids = [f"{email_session_prefix(name)}{_folded(address) or 'unknown'}" for name in names]
+        older = next((sid for sid in ids if existing_session_files(default_sessions_dir(), sid)), ids[0])
         chat = SessionManager().load(older, restore_state=False, repoint=False)
         first = next((m.content for m in chat.messages if m.role == "user"), "")
         # A display name and a subject are the sender's own words and can carry the same shape,

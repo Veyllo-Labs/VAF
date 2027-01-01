@@ -615,10 +615,11 @@ all `*_oauth_*_client_secret`, `cloud_credentials_key`, `cloud_oauth_callback_ba
 
 `local_admin_former` (default `None`) is what VAF called the machine owner before the present
 account: `names` (what is kept by name still has to move, `vaf/auth/owner_claim.py`; empty when
-it has), `scopes` (no account had them when they were written down),
+it has), `names_done` (names that are finished; the ids of a contact's chats still contain them),
+`scopes` (no account had them when they were written down),
 `placeholder_taken`, true once an account has the placeholder scope, `earliest_done`, true once
 the folder of the owner's very first name ("Local Admin") was moved or turned out to be an
-account's, and `admin_store_done`, the same for the message history in `<data_dir>/users/admin/`.
+account's, and `admin_done`, the same for what is kept under the name `admin`.
 `former_owner_scopes()` in `vaf/core/config.py` reads it.
 
 `local_admin_scope_id` and `local_admin_former` are not sent to non-admins either: they name

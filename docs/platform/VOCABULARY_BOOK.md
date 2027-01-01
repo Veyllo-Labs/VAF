@@ -140,6 +140,7 @@ table below spells out the nudge, voice-reflex and Front Office keys.
 | `engage_guest_cmd` | Voice reflex deterministic engage command: owner-to-agent imperatives ("answer her", "talk to the other person") matched as full lists to arm guest engagement without the LLM marker (`voice_agent.engage_command_match`); ~35 langs | none (phrase lists) |
 | `speaker_recheck_confirm` | Voice reflex spoken line when a "did you mean me?" reply is affirmative but the voice did not verify: asks the owner to confirm on the screen/messenger card (`voice_agent.speaker_recheck_confirm_line`); ~35 langs | none |
 | `contact_turn_failed` | The fixed sentence a contact gets on WhatsApp, Telegram or Discord instead of the error when the agent's turn for them failed (`_turn_error_text` in `vaf/core/headless_runner.py`, see [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md#when-front-office-activates)), in the language on the contact's record, English otherwise. ONE phrasing per language on purpose: it is a fixed apology, and a rotating variant would only read as a different answer to the same failure. Polite address (German "Sie"), because the reader may be a stranger. The seven UI languages plus fr, es, ar | none |
+| `automations_back` | The one notification after a start that brought automations from before the first account back (`owner_data._tell_about_automations`). Per language three fixed texts: the title, the ones that run again, the ones that are switched off. The seven UI languages | `{names}` |
 
 ## Related documentation
 

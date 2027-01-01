@@ -2440,12 +2440,14 @@ class Room:
         if not owner:
             return None
         from vaf.core.account_names import AccountFolderUndecided
-        from vaf.core.session import get_user_projects_root
+        from vaf.core.session import former_account_folder, get_user_projects_root
         try:
             root = get_user_projects_root(owner)
         except AccountFolderUndecided:
             return None
-        return None if root is None else root / self.room_id
+        if root is None:
+            return None
+        return root.parent / (former_account_folder(owner, self.room_id) or root.name) / self.room_id
 
     def workspace_dir(self, *, create: bool = False) -> Optional[Path]:
         """The room's shared folder on the HOST machine: VAF_Projects/<uid8>/<room_id>/.

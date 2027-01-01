@@ -18,8 +18,9 @@ Whose data it is: a former name counts only while no other account has it. The s
 account directory and leaves everything alone when that does not answer, unless this installation
 never had an account (`_no_account_yet`).
 
-An owner who got another name under an earlier version has no former name on the list. Their
-Discord history in `users/admin/` is collected all the same, once (`admin_store_done`).
+An owner who got another name under an earlier version has no former name on the list. "admin" is
+looked for all the same, once: `admin_done` is set when it is finished, or when an account had that
+name, which then keeps everything, also when it is deleted later.
 
 "Local Admin" is what the owner was called before "admin". No installation wrote that down, so its
 folder is looked for, once: `earliest_done` is set when it was moved or when an account had the
@@ -30,13 +31,14 @@ The WhatsApp login moves only when the caller says that no bridge process writes
 `whatsapp_bridge.run_while_stopped`. Until then the name stays on the list. The terminal and
 `vaf setup` never say so, because a service may be running beside them.
 
-Named boundaries: the id of the agent's chat with a WhatsApp contact carries the name
-(`messaging_connections.whatsapp_session_id`), so the contact's next message opens a new chat and
-the earlier one stays in the list; the messenger history itself moves. Where the new name already
-has a file of its own, that one stays and the old one is left in the old folder. A present name
-that is no folder name on every system ("Dana B.", "Who?") keeps its files where they are, the
-name on the list and a line in the log at every start. An account named "Local Admin" that was
-deleted before `earliest_done` existed cannot be told from the owner.
+The id of the agent's chat with a WhatsApp or mail contact carries the name and stays: the chat
+goes on under it (`session.chat_goes_on_in`), for which a finished name is kept in `names_done`.
+
+Named boundaries: where the new name already has a file of its own, that one stays and the old one
+is left in the old folder. A present name that is no folder name on every system ("Dana B.",
+"Who?") keeps its files where they are, the name on the list and a line in the log at every start.
+An account named "admin" or "Local Admin" that was deleted before the first start that looks for
+these names cannot be told from the owner.
 """
 from __future__ import annotations
 
@@ -51,8 +53,8 @@ logger = logging.getLogger(__name__)
 
 #: The name before "admin".
 EARLIEST_NAME = _OWNER_LEGACY_FOLDER
-#: What the Discord lane calls the owner, whatever the owner is called.
-DISCORD_NAME = "admin"
+#: The name until the first account exists.
+FIRST_NAME = "admin"
 
 
 def claim_names(*, move_login: bool = False, in_use: Optional[Iterable[str]] = None) -> List[str]:
@@ -88,10 +90,9 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
             and (Config.APP_DIR / "users" / EARLIEST_NAME).is_dir():
         names.append(EARLIEST_NAME)
     names = [name for name in names if name != new]
-    from vaf.core.channel_message_store import has_separate_store
-    store = (not former["admin_store_done"] and new.lower() != DISCORD_NAME
-             and has_separate_store(DISCORD_NAME))
-    if not new or not (names or recorded or store):
+    if not former["admin_done"] and new != FIRST_NAME and FIRST_NAME not in names:
+        names.append(FIRST_NAME)
+    if not new or not (names or recorded):
         return []
 
     from vaf.core.path_jail import portable_name_key
@@ -122,31 +123,12 @@ def _claim_names(move_login: bool, in_use: Optional[Iterable[str]]) -> List[str]
                            "account has that name", old)
         elif not _claim(old, new, move_login, in_use):
             left.append(old)
-    if store:
-        store = _the_discord_store(new, taken, names, left)
     try:
-        _write_down(names, new, left, taken, store)
+        _write_down(names, new, left, taken)
     except Exception as e:  # noqa: BLE001 - the next start repeats it
         logger.warning("The owner's former names could not be taken off the settings: %s", e)
         return names
     return left
-
-
-def _the_discord_store(new: str, taken: Set[str], names: List[str], left: List[str]) -> bool:
-    """Whether what `users/admin/` holds of the messenger history is settled for good. An owner who
-    got another name under an earlier version has no former name on the list, but that store."""
-    from vaf.core.channel_message_store import rename_owner
-    if DISCORD_NAME in taken:
-        return True                                     # that account's, also when it is deleted later
-    if DISCORD_NAME in names:
-        return DISCORD_NAME not in left
-    try:
-        rename_owner(DISCORD_NAME, new)
-        return True
-    except Exception as e:  # noqa: BLE001 - the next start repeats it
-        logger.warning("The messenger history in users/%s could not be moved (%s). The next start "
-                       "tries again.", DISCORD_NAME, e)
-        return False
 
 
 def _note_the_earliest() -> None:
@@ -354,7 +336,7 @@ def _whatsapp(old: str, new: str) -> Optional[bool]:
     return None
 
 
-def _write_down(names: List[str], new: str, left: List[str], taken: Set[str], store: bool) -> None:
+def _write_down(names: List[str], new: str, left: List[str], taken: Set[str]) -> None:
     """The present name in the owner's whitelist entries, and the finished names off the list, in
     one config write. Nothing is written when nothing changed."""
     from vaf.core.config import Config, former_owner_scopes, get_local_admin_scope_id, local_admin_former
@@ -380,9 +362,12 @@ def _write_down(names: List[str], new: str, left: List[str], taken: Set[str], st
                                for k, v in block.items()}
         former: Dict[str, Any] = local_admin_former(config)
         still = [name for name in former["names"] if name in left or name not in names and name != new]
-        looked = former["earliest_done"] or EARLIEST_NAME in names and EARLIEST_NAME not in left
-        after = {**former, "names": still, "earliest_done": looked,
-                 "admin_store_done": former["admin_store_done"] or store}
+        finished = [name for name in names if name not in left]
+        after = {**former, "names": still,
+                 "names_done": list(dict.fromkeys([*former["names_done"], *(
+                     name for name in finished if name not in (FIRST_NAME, EARLIEST_NAME))])),
+                 "earliest_done": former["earliest_done"] or EARLIEST_NAME in finished,
+                 "admin_done": former["admin_done"] or FIRST_NAME in finished}
         if after != former:
             config["local_admin_former"] = after
             changed = True

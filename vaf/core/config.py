@@ -2462,8 +2462,8 @@ def get_local_admin_scope_id() -> str:
 
 def local_admin_former(config: dict) -> Dict[str, Any]:
     """`local_admin_former` out of a settings dict, whatever is stored there:
-    `{"names": [str], "scopes": [str], "placeholder_taken": bool, "earliest_done": bool,
-    "admin_store_done": bool}`."""
+    `{"names": [str], "names_done": [str], "scopes": [str], "placeholder_taken": bool,
+    "earliest_done": bool, "admin_done": bool}`."""
     raw = config.get("local_admin_former")
     raw = raw if isinstance(raw, dict) else {}
 
@@ -2477,10 +2477,19 @@ def local_admin_former(config: dict) -> Dict[str, Any]:
         from vaf.core.whatsapp_auth import is_one_folder_name
         return is_one_folder_name(value.replace("-", "").lower()[:8])
 
-    return {"names": _texts("names"), "scopes": [s for s in _texts("scopes") if _is_scope(s)],
+    return {"names": _texts("names"), "names_done": _texts("names_done"), "scopes": [s for s in _texts("scopes") if _is_scope(s)],
             "placeholder_taken": bool(raw.get("placeholder_taken")),
             "earliest_done": bool(raw.get("earliest_done")),
-            "admin_store_done": bool(raw.get("admin_store_done"))}
+            "admin_done": bool(raw.get("admin_done"))}
+
+
+def former_owner_names() -> Tuple[str, ...]:
+    """What the machine owner was called before the present name, for finding a chat whose id
+    carries it (`session.chat_goes_on_in`, which asks whose the chat is). The two names before
+    the first account are always among them, because an earlier version wrote no name down."""
+    former = local_admin_former({"local_admin_former": Config.get("local_admin_former")})
+    names = [*former["names"], *former["names_done"], "admin", "Local Admin"]
+    return tuple(n for n in dict.fromkeys(names) if n != get_local_admin_username())
 
 
 def former_owner_scopes() -> Tuple[str, ...]:

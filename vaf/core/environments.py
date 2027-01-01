@@ -510,6 +510,18 @@ class EnvironmentManager:
                 rows.append(dict(zip(("container", "state", "id", "owner", "kind", "network"), parts)))
         return rows
 
+    def _rows_of(self, owner_scope: Any, *, strict: bool = False) -> List[Dict[str, str]]:
+        """One person's environment containers. Docker cannot change a label, so the machine
+        owner's from under an earlier scope still carry that one and are asked for as well."""
+        return [row for owner_hash in self._hashes_of(resolve_owner(owner_scope))
+                for row in self._docker_rows(owner_hash, strict=strict)]
+
+    @staticmethod
+    def _hashes_of(owner: str) -> List[str]:
+        from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+        former = former_owner_scopes() if owner == get_local_admin_scope_id() else ()
+        return [containers.scope_hash(scope) for scope in (owner, *former)]
+
     def _from_row(self, row: Dict[str, str]) -> Environment:
         st = self._read_state(row["id"]) or {}
         env = Environment(
@@ -528,8 +540,8 @@ class EnvironmentManager:
     def list(self, owner_scope: Any = None, *, everyone: bool = False) -> List[Environment]:
         """One person's environments, or with `everyone` all of them (the admin's view;
         the caller decides who may ask for it)."""
-        owner_hash = None if everyone else containers.scope_hash(resolve_owner(owner_scope))
-        return [self._from_row(r) for r in self._docker_rows(owner_hash)]
+        rows = self._docker_rows() if everyone else self._rows_of(owner_scope)
+        return [self._from_row(r) for r in rows]
 
     def summary(self) -> Dict[str, Any]:
         """The machine's sandbox at a glance, for a status surface: how many environments
@@ -547,10 +559,10 @@ class EnvironmentManager:
         env_id = str(env_id or "").strip()
         if not _ID_RE.match(env_id):
             raise EnvironmentRefused(f"no environment {env_id!r}")
-        owner_hash = containers.scope_hash(resolve_owner(owner_scope))
         # Strict: a docker that does not answer raises EnvironmentsUnlisted instead of
         # reading as "no such environment", which sent people looking for a wrong id.
-        for row in self._docker_rows(None if admin else owner_hash, strict=True):
+        rows = self._docker_rows(strict=True) if admin else self._rows_of(owner_scope, strict=True)
+        for row in rows:
             if row["id"] == env_id:
                 return self._from_row(row)
         raise EnvironmentRefused(f"no environment {env_id!r}")
@@ -634,7 +646,7 @@ class EnvironmentManager:
             raise EnvironmentRefused(f"memory must be between {MIN_MEMORY_MB} and "
                                      f"{setting('memory_max_mb')} MB")
         owner_hash = containers.scope_hash(owner_scope)
-        mine = [r for r in self._docker_rows(owner_hash) if r["kind"] in KINDS]
+        mine = [r for r in self._rows_of(owner_scope) if r["kind"] in KINDS]
         if len(mine) >= int(setting("max_per_user")):
             raise EnvironmentRefused(f"you have {len(mine)} environments, the limit is "
                                      f"{setting('max_per_user')}: delete one first")
@@ -1254,7 +1266,7 @@ class EnvironmentManager:
         if not isinstance(state, dict) or state.get("kind") not in KINDS:
             return None
         owner = str(state.get("owner") or "")
-        if not admin and owner != containers.scope_hash(resolve_owner(owner_scope)):
+        if not admin and owner not in self._hashes_of(resolve_owner(owner_scope)):
             return None
         container, volume, net = self._names(env_id, owner, str(state.get("project_path") or ""))
         return Environment(id=env_id, kind=state["kind"], network=str(state.get("network") or ""),
@@ -2474,11 +2486,11 @@ class EnvironmentManager:
         """An account's access was taken away: stop its environments now (the work in
         them ends with them)."""
         try:
-            owner_hash = containers.scope_hash(resolve_owner(owner_scope))
+            rows = self._rows_of(owner_scope)
         except EnvironmentRefused:
             return 0
         stopped = 0
-        for row in self._docker_rows(owner_hash):
+        for row in rows:
             if row["state"] == "running":
                 containers.docker(["stop", "-t", "5", row["container"]], timeout=60)
                 stopped += 1

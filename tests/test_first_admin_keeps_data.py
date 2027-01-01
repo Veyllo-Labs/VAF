@@ -333,8 +333,9 @@ def test_what_was_there_before_the_account_is_there_after_it(h, store, name):
     assert str(user.user_scope_id) == get_local_admin_scope_id() == PLACEHOLDER
     assert get_local_admin_username() == name
     assert found() == ["tea"]
-    assert local_admin_former(Config.load()) == {"names": [], "scopes": [], "placeholder_taken": True,
-                                                 "earliest_done": False, "admin_store_done": False}
+    assert local_admin_former(Config.load()) == {"names": [], "names_done": [], "scopes": [],
+                                                 "placeholder_taken": True, "earliest_done": False,
+                                                 "admin_done": True}
     before = _files()
     assert _start() == [] and _files() == before, "a second run changed something"
 
@@ -453,8 +454,8 @@ def test_accounts_that_cannot_be_read_give_a_new_scope(h):
     import asyncio
     scope, former, names = asyncio.run(user_admin._first_admin_identity(Broken(), "dana"))
     assert str(scope) != PLACEHOLDER and names == set()
-    assert former == {"names": [], "scopes": [], "placeholder_taken": True, "earliest_done": True,
-                      "admin_store_done": True}
+    assert former == {"names": [], "names_done": [], "scopes": [], "placeholder_taken": True,
+                      "earliest_done": True, "admin_done": True}
 
 
 def test_unreadable_settings_give_a_new_scope(h):
@@ -606,7 +607,8 @@ def test_the_separate_discord_store_is_collected_without_a_former_name(h, name):
     although the owner's store has it; leave the rows in the old store."""
     aside = _separate_discord_store(h, name=name)
     copies = [p.name for p in (aside / "held_files").iterdir()]
-    assert _start() == []
+    # A name that is no folder name everywhere cannot take the other files over.
+    assert _start() == ([] if name == "dana" else ["admin"])
     assert _discord_found() == ["tea"] and _waiting(name) == {"mine": None, "milk": b"the file"}
     assert [p.name for p in (Platform.data_dir() / "held_files").iterdir()] == copies
     assert not list((aside / "held_files").glob("*"))
@@ -618,7 +620,7 @@ def test_the_separate_discord_store_is_collected_without_a_former_name(h, name):
         assert [old.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                 for t in ("channel_messages", "chat_marks", "held_sends")] == [0, 0, 0]
     old.close()
-    assert local_admin_former(Config.load())["admin_store_done"]
+    assert local_admin_former(Config.load())["admin_done"] is (name == "dana")
 
 
 @pytest.mark.parametrize("stop", ["after the files", "after the rows"])
@@ -726,7 +728,7 @@ def test_a_send_changed_after_a_stop_does_not_come_twice(h, monkeypatch):
     shutil.rmtree(aside)
     os.replace(kept, aside)
     former = Config.get("local_admin_former")
-    Config.set("local_admin_former", {**former, "admin_store_done": False})
+    Config.set("local_admin_former", {**former, "admin_done": False})
     assert _start() == []
     assert _waiting() == {"mine": None, "tea": b"the file"}
 

@@ -342,7 +342,13 @@ into it: `former_account_folder` finds it for `get_session_workspace_dir`, for
 `get_session_attachments_dir`, for the coder and for the workflow engine. Named
 boundary: the sandbox browser's copy of the workspace, the Data Explorer and the
 clean-up of a workflow's scratch files look below the present scope's folder
-only.
+only. The chats are the first step of the claim for everything the owner has under an earlier scope
+([USER_ISOLATION.md](../security/USER_ISOLATION.md#what-the-owner-has-under-an-earlier-scope)).
+
+**A contact's chat keeps its id when the owner's name changes.** The ids of the WhatsApp and mail
+chats contain the account's name. `chat_goes_on_in(present, earlier)` answers the chat under the
+present id when there is one, else the one under an earlier id whose record names the machine owner,
+else the present id. A chat of another account, or one that cannot be read, is never the answer.
 
 **A chat file holds the chat its name says.** `load` and every listing refuse a
 file whose `id` is missing or another one (`SessionIdMismatch`): a file copied or

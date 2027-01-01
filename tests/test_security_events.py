@@ -242,13 +242,16 @@ def test_the_detail_cannot_pose_as_fields_either(tmp_path, monkeypatch):
 
 def test_changed_lists_are_kept_whole_and_one_by_one(tmp_path, monkeypatch):
     """An administrator takes many tools away and gives one back seconds later: two events, every
-    name in both. Text from outside stays short. MUTATIONS: cut the detail like every other; throttle
-    the kind - red."""
+    name in both. Text from outside stays short. What is cut says so, or a name that is missing reads as
+    one nobody touched. MUTATIONS: cut the detail like every other; throttle the kind; cut without the
+    mark; mark what fits - red."""
     _fresh(tmp_path, monkeypatch)
     names = ", ".join(f"tool_number_{i}" for i in range(100))
-    for detail in (names, "tool_number_7"):
+    for detail in (names, "tool_number_7", "y" * 4000, "y" * 4001):
         se.log_security_event("account_tools_changed", username="alice", detail=detail)
     se.log_security_event("login_failed", username="alice", detail="x" * 5000)
     from datetime import datetime
     events = se.read_security_events(datetime.now().strftime("%Y-%m-%d"))
-    assert [e["detail"] for e in events] == [names, "tool_number_7", "x" * 200]
+    mark = " ... (shortened)"
+    assert [e["detail"] for e in events] == [names, "tool_number_7", "y" * 4000,
+                                             "y" * (4000 - len(mark)) + mark, "x" * (200 - len(mark)) + mark]

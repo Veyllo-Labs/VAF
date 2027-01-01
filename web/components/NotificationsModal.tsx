@@ -2293,6 +2293,22 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
             <span style={{ color: C.textStrong, fontFamily: 'monospace', fontSize: 11 }}>{value}</span>
           </div>
         );
+        // One line, cut at the edge. What an administrator took from an account or gave it is the event
+        // itself, so those names stand whole, below the label.
+        const eventRow = (ev: NonNullable<typeof secEvents>[number], i: number) => {
+          const whole = ev.kind === 'account_tools_changed';
+          return (
+            <div key={`${ev.ts}-${i}`} style={{ display: 'flex', alignItems: 'baseline', gap: whole ? '2px 8px' : 8, flexWrap: whole ? 'wrap' : 'nowrap', padding: '5px 0', borderBottom: `1px solid ${C.borderFaint}` }}>
+              <span style={{ fontFamily: 'monospace', fontSize: 10, color: C.textFaint, flexShrink: 0 }}>{(ev.ts || '').slice(11, 19)}</span>
+              <span style={{ fontSize: 11.5, color: C.textStrong, fontWeight: 600, ...(whole ? { flex: 1, minWidth: 0 } : { flexShrink: 0 }) }}>{evKindLabel(ev.kind)}</span>
+              <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: C.textMid, ...(whole
+                ? { flex: '1 1 100%', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }
+                : { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }) }}>
+                {[ev.ip, ev.username, ev.path, ev.detail].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+          );
+        };
         return (
           <div
             style={{ position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}
@@ -2576,15 +2592,7 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
                       ) : secEvents.length === 0 ? (
                         <div style={{ fontSize: 11, color: C.textDim, padding: '6px 0' }}>{t('ovNoEventsToday')}</div>
                       ) : (
-                        [...secEvents].reverse().map((ev, i) => (
-                          <div key={`${ev.ts}-${i}`} style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '5px 0', borderBottom: `1px solid ${C.borderFaint}` }}>
-                            <span style={{ fontFamily: 'monospace', fontSize: 10, color: C.textFaint, flexShrink: 0 }}>{(ev.ts || '').slice(11, 19)}</span>
-                            <span style={{ fontSize: 11.5, color: C.textStrong, fontWeight: 600, flexShrink: 0 }}>{evKindLabel(ev.kind)}</span>
-                            <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: C.textMid, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {[ev.ip, ev.username, ev.path, ev.detail].filter(Boolean).join(' · ')}
-                            </span>
-                          </div>
-                        ))
+                        [...secEvents].reverse().map(eventRow)
                       )}
                       <button
                         type="button"
@@ -2615,15 +2623,7 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
                     ) : secEvents.length === 0 ? (
                       <div style={{ fontSize: 11, color: C.textDim, padding: '6px 0' }}>{t('ovNoEventsToday')}</div>
                     ) : (
-                      [...secEvents].reverse().map((ev, i) => (
-                        <div key={`${ev.ts}-${i}`} style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '5px 0', borderBottom: `1px solid ${C.borderFaint}` }}>
-                          <span style={{ fontFamily: 'monospace', fontSize: 10, color: C.textFaint, flexShrink: 0 }}>{(ev.ts || '').slice(11, 19)}</span>
-                          <span style={{ fontSize: 11.5, color: C.textStrong, fontWeight: 600, flexShrink: 0 }}>{evKindLabel(ev.kind)}</span>
-                          <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: C.textMid, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {[ev.ip, ev.username, ev.path, ev.detail].filter(Boolean).join(' · ')}
-                          </span>
-                        </div>
-                      ))
+                      [...secEvents].reverse().map(eventRow)
                     )}
                     <button
                       type="button"

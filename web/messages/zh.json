@@ -690,7 +690,7 @@
     "ovEvBackupCodeUsed": "使用了备用代码",
     "ovEvSecondFactorChanged": "2FA 或备用代码已更改",
     "ovEvAccountDeleted": "账户已删除",
-    "ovEvAccountTools": "账户的工具/工作流已更改",
+    "ovEvAccountTools": "账户的权限已更改",
     "ovEvProgramToken": "已创建程序令牌",
     "ovEvBackupRestored": "已从备份恢复",
     "ovEvBackupRestoreFailed": "从备份恢复未完成",

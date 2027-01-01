@@ -234,7 +234,7 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admin)):
+async def create_user(data: UserCreate, admin: Dict[str, Any] = Depends(require_admin)):
     """Create a new user account (admin only). Whoever it is for replaces the password at the first
     sign-in, typed here or generated: the administrator knows it."""
     try:
@@ -265,6 +265,8 @@ async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admi
                 # The code travels with the sentence, so the user editor can say a refused
                 # password (`password_too_short`, `password_common`) in the admin's language.
                 return _refusal(e)
+            user_admin.log_permissions_change(str(user.username), None, user.permissions,
+                                              str(admin.get("username") or "") or "an administrator")
 
             return {
                 "id": str(user.id),
@@ -473,8 +475,8 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
             )
 
             await db.commit()
-            user_admin.log_lists_change(name, old_permissions, permissions,
-                                        str(admin.get("username") or "") or "an administrator")
+            user_admin.log_permissions_change(name, old_permissions, permissions,
+                                              str(admin.get("username") or "") or "an administrator")
             if data.is_active is False and was_active:
                 # A deactivated account's tokens end with it; a reactivation revives none.
                 from vaf.auth.sessions import end_account_sessions

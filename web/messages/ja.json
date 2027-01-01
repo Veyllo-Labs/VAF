@@ -690,7 +690,7 @@
     "ovEvBackupCodeUsed": "バックアップコードの使用",
     "ovEvSecondFactorChanged": "2FAまたはバックアップコードの変更",
     "ovEvAccountDeleted": "アカウントを削除しました",
-    "ovEvAccountTools": "アカウントのツール/ワークフローを変更しました",
+    "ovEvAccountTools": "アカウントの権限を変更しました",
     "ovEvProgramToken": "プログラム用トークンが作成されました",
     "ovEvBackupRestored": "バックアップから復元されました",
     "ovEvBackupRestoreFailed": "バックアップからの復元が完了しませんでした",

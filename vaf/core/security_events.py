@@ -85,7 +85,8 @@ SECURITY_EVENT_KINDS: dict[str, str] = {
                              "reset in a terminal. Never a code",
     "account_deleted": "An admin deleted an account. `username` the account, `detail` what became "
                        "of its data and who deleted it",
-    "account_tools_changed": "Which tools or workflows an account may use was changed by an "
+    "account_tools_changed": "Which tools or workflows an account may use, or whether its agent "
+                             "runs tools without asking, was changed by an "
                              "administrator, in Settings or in a terminal on this machine (`vaf "
                              "users tools`). `username` the account, `detail` who changed it and the "
                              "names added and removed, or that a limit came or went. Nothing is "
@@ -221,6 +222,7 @@ _NEVER_THROTTLED = frozenset({"backup_restored", "backup_restore_failed",
 # administrator took from an account are the event itself.
 _DETAIL_CHARS = 200
 _LONG_DETAIL = {"account_tools_changed": 4000}
+_CUT = " ... (shortened)"
 _lock = threading.Lock()
 
 
@@ -293,7 +295,8 @@ def log_security_event(kind: str, *, ip: str = "", username: str = "",
             if path:
                 entry["path"] = str(path)[:200]
             if detail:
-                entry["detail"] = str(detail)[:_LONG_DETAIL.get(kind, _DETAIL_CHARS)]
+                text, most = str(detail), _LONG_DETAIL.get(kind, _DETAIL_CHARS)
+                entry["detail"] = text if len(text) <= most else text[:most - len(_CUT)] + _CUT
 
             with (log_dir / f"security_events_{day}.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")

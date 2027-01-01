@@ -163,3 +163,15 @@ def test_the_design_doc_table_lists_every_kind():
     doc = DESIGN_DOC.read_text(encoding="utf-8")
     missing = sorted(k for k in SECURITY_EVENT_KINDS if f"`{k}`" not in doc)
     assert not missing, f"docs/security/SECURITY_DASHBOARD.md does not document: {missing}"
+
+
+def test_the_window_shows_the_changed_names_whole_in_both_lists():
+    """Every other detail is one line, cut at the edge. The names an administrator took from an account
+    are the event. MUTATIONS: one of the lists with rows of its own; cut this kind too - red."""
+    page = (REPO / "web" / "components" / "NotificationsModal.tsx").read_text(encoding="utf-8")
+    assert page.count("[...secEvents].reverse().map(eventRow)") == 2 and page.count("secEvents].reverse()") == 2
+    row = page[page.index("const eventRow = "):]
+    row = row[:row.index("\n        };\n")]
+    assert "const whole = ev.kind === 'account_tools_changed';" in row
+    assert "...(whole\n                ? { flex: '1 1 100%', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }" in row
+    assert "flexWrap: whole ? 'wrap' : 'nowrap'" in row

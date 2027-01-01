@@ -690,7 +690,7 @@
     "ovEvBackupCodeUsed": "Signed in or confirmed with a backup code",
     "ovEvSecondFactorChanged": "2FA or backup codes changed",
     "ovEvAccountDeleted": "Account deleted",
-    "ovEvAccountTools": "Account's tools/workflows changed",
+    "ovEvAccountTools": "Account's permissions changed",
     "ovEvProgramToken": "Token for programs created",
     "ovEvBackupRestored": "Backup restored",
     "ovEvBackupRestoreFailed": "Backup restore not completed",

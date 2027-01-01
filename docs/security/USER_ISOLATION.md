@@ -998,7 +998,8 @@ confirmation-gated tools for THIS user without asking. It is resolved through th
 same registered-resolver lane, fails CLOSED (an unreachable DB grants nothing),
 can only skip the human question - `admin_only`, the account allowlist and an
 authorizer's `ask()` are decided earlier and are never widened - and every use
-is announced as a `gate_bypassed` event.
+is announced as a `gate_bypassed` event. Switching it is a line in the security log
+(`account_tools_changed`).
 
 Pinned semantics: no ACTIVE account with the scope (deleted, deactivated) means NOTHING is
 allowed - a missing row used to read as "no restriction", so a deleted account's live turn

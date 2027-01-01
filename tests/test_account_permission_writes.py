@@ -32,6 +32,7 @@ import ast
 import itertools
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.orm import Session
@@ -154,6 +155,9 @@ def test_every_field_subset_over_every_start_record(h, start):
      "workflows removed wf-b, added wf-c"),
     ({"tools": ["host_bash"], "workflows": []},
      "tools removed read_file; workflows no longer limited (before: wf-a, wf-b)"),
+    ({"confirmation_bypass": False}, "running tools without asking no longer allowed"),
+    ({"tools": ["read_file"], "confirmation_bypass": False},
+     "tools removed host_bash; running tools without asking no longer allowed"),
 ])
 def test_a_changed_list_is_one_security_event(h, sent, said):
     """MUTATION: no call in update_user; drop the removed or the added names; name the caller as the
@@ -167,7 +171,7 @@ def test_a_changed_list_is_one_security_event(h, sent, said):
 
 @pytest.mark.parametrize("sent", [
     {"tools": ["host_bash", "read_file"], "workflows": ["wf-b", "wf-a"]},
-    {"email": "x@example.com", "confirmation_bypass": False}, {"tools": None}])
+    {"email": "x@example.com", "confirmation_bypass": True}, {"tools": None}])
 def test_lists_that_stay_the_same_are_no_event(h, sent):
     """The dialog sends both lists with every save. MUTATION: log every save - red."""
     alice_id, _ = h.add_user("alice", "alice-password-1", no_second_factor=True)
@@ -186,6 +190,47 @@ def test_a_first_limit_says_there_was_none_and_a_refused_change_says_nothing(h):
     (event,) = h.kinds("account_tools_changed")
     assert event["detail"].endswith(
         "tools limited to bash (no limit before); workflows limited to nothing (no limit before)")
+
+
+def test_the_hands_off_switch_is_an_event_each_way(h):
+    """MUTATION: log only one of the two - red."""
+    alice_id, _ = h.add_user("alice", "alice-password-1", no_second_factor=True)
+    url, admin = f"/api/users/{alice_id}", h.client(None)
+    for wanted in (True, True, False, False):
+        assert admin.put(url, json={"confirmation_bypass": wanted}).status_code == 200
+    assert [e["detail"].split(": ", 1)[1] for e in h.kinds("account_tools_changed")] == [
+        "running tools without asking allowed", "running tools without asking no longer allowed"]
+
+
+def test_an_account_made_with_lists_says_which(h, monkeypatch):
+    """One without a limit is no event. MUTATIONS: no call in create_user; the words for a changed
+    account - red."""
+    from vaf.auth import user_admin
+    from vaf.core.config import get_local_admin_username
+
+    async def made(db, **given):
+        return SimpleNamespace(id=1, username=given["username"], permissions=given["permissions"])
+    monkeypatch.setattr(user_admin, "create_local_user", made)
+    admin = h.client(None)
+    for name, more in (("bob", {}), ("carol", {"tools": ["read_file", "bash"], "workflows": ["!none"]})):
+        assert admin.post("/api/users", json={"username": name, **more}).status_code == 201
+    assert h.kinds("account_tools_changed") == [{"username": "carol", "detail":
+        f"by {get_local_admin_username()}: new account, tools limited to bash, read_file; workflows limited to nothing"}]
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda p: {"confirmation_bypass": True}, "running tools without asking allowed"),
+    (lambda p: p["tools"].remove("host_bash") or {"tools": p["tools"]}, "tools removed host_bash")])
+def test_the_terminals_way_says_it_too_and_a_list_changed_in_place_as_well(h, change, said):
+    """`change` may hand back the very list it was given. MUTATIONS: no call in set_allowed_lists; hand
+    out the stored lists themselves, so before and after are one - red."""
+    from vaf.auth.user_admin import set_allowed_lists
+    h.add_user("alice", "alice-password-1", no_second_factor=True)
+    _set_record(h, "alice", {**START_RECORDS["all"], "confirmation_bypass": False})
+    alice_id = h.user("alice").id
+    h.run_db(lambda db: set_allowed_lists(db, alice_id, change))
+    _assert_sealed(h, "alice")
+    assert [e["detail"] for e in h.kinds("account_tools_changed")] == [f"by a terminal on this machine: {said}"]
 
 
 # ── the class, statically ───────────────────────────────────────────────────

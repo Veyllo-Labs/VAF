@@ -68,6 +68,7 @@ comes first.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import threading
 import uuid
@@ -674,10 +675,11 @@ LIST_CHANGED_MEANWHILE = ("What this account may use was changed by somebody els
                           "Nothing was changed now. Look at the lists again and repeat the change.")
 
 
-def log_lists_change(username: str, before: Any, after: Any, by: str) -> None:
+def log_permissions_change(username: str, before: Any, after: Any, by: str) -> None:
     """One security event when two stored permissions of an account allow different tools or
-    workflows, none when they allow the same. Both ways to store them end here: `set_allowed_lists`
-    and the web route."""
+    workflows, or one lets the agent run tools without asking and the other does not; none when they
+    mean the same. Every way to store them ends here: `set_allowed_lists` and the web routes.
+    `before` is None for an account that was just created."""
     from vaf.auth.permissions import _entries_from_permissions, same_list
     from vaf.core.security_events import log_security_event
 
@@ -688,7 +690,9 @@ def log_lists_change(username: str, before: Any, after: Any, by: str) -> None:
         if same_list(key, before, after):
             continue
         old, new = _entries_from_permissions(before, key), _entries_from_permissions(after, key)
-        if old is None:
+        if before is None:
+            said.append(f"{key} limited to {names(new)}")
+        elif old is None:
             said.append(f"{key} limited to {names(new)} (no limit before)")
         elif new is None:
             said.append(f"{key} no longer limited (before: {names(old)})")
@@ -696,8 +700,13 @@ def log_lists_change(username: str, before: Any, after: Any, by: str) -> None:
             said.append(f"{key} " + ", ".join(
                 f"{word} {names(which)}" for word, which in (("removed", old - new), ("added", new - old))
                 if which))
+    was, now = (isinstance(p, dict) and p.get("confirmation_bypass") is True for p in (before, after))
+    if was is not now:
+        said.append(f"running tools without asking {'allowed' if now else 'no longer allowed'}")
     if said:
-        log_security_event("account_tools_changed", username=username, detail=f"by {by}: " + "; ".join(said))
+        new_account = "new account, " if before is None else ""
+        log_security_event("account_tools_changed", username=username,
+                           detail=f"by {by}: {new_account}" + "; ".join(said))
 
 
 async def set_allowed_lists(db, user_id, change: Callable[[Any], Dict[str, List[str]]]) -> Dict[str, Any]:
@@ -715,13 +724,14 @@ async def set_allowed_lists(db, user_id, change: Callable[[Any], Dict[str, List[
         raise UserAdminError("record_changed", account_seal.REFUSAL_EDIT, 409)
     if is_admin_identity(user.role, str(user.user_scope_id)):
         raise UserAdminError("never_limited", ADMIN_IS_NEVER_LIMITED)
-    # A copy, never the loaded dict: the seal reads the old value from the attribute's history.
+    # Never the loaded dict, nor a list in it: the seal reads the old value from the attribute's
+    # history, and the event compares with what was stored before `change` ran.
     before, name = dict(user.permissions or {}), str(user.username)
-    user.permissions = {**before, **change(user.permissions)}
+    user.permissions = {**before, **change(copy.deepcopy(user.permissions))}
     user.updated_at = utc_now_naive()
     after = dict(user.permissions)
     await db.commit()
-    log_lists_change(name, before, after, "a terminal on this machine")
+    log_permissions_change(name, before, after, "a terminal on this machine")
     return after
 
 

@@ -687,8 +687,8 @@ def test_the_store_finds_a_sender_regardless_of_the_decision_and_enrols_a_new_on
 
 def test_the_bridges_read_the_decision_and_enrol_who_the_open_door_let_in():
     wa = (REPO / "vaf" / "api" / "whatsapp_bridge.py").read_text(encoding="utf-8")
-    assert "access=access," in wa and "contact_access(" in wa
-    assert 'find_contact_by_channel("whatsapp", chat_id, username, user_scope_id)' in wa
+    assert "access=access," in wa
+    assert 'access = sender_access("whatsapp", chat_id, username, user_scope_id)' in wa
     assert 'policy_reason == "front_office_open"' in wa and "enrol_front_office_contact(" in wa
     # And the enrolment asks the DOOR, not the flag the reason came from: with
     # `inbound_to_agent` off this bridge hands nothing to the agent, so nobody is admitted

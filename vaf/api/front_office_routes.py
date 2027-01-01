@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from vaf.api.user_routes import require_admin
@@ -129,7 +130,10 @@ def _knowledge_dirs(caller: Dict[str, Any]) -> List[Path]:
     return [folder / "front_office" / "knowledge" for folder in profile_folders(caller["username"])]
 
 
-_NO_FOLDER = "This account's name cannot be used as a folder name, so this cannot be saved here."
+def _no_folder() -> JSONResponse:
+    return JSONResponse(status_code=409, content={
+        "detail": "This account's name cannot be used as a folder name, so this cannot be saved here.",
+        "code": "no_own_folder"})
 
 
 def _safe_filename(name: str) -> str:
@@ -347,8 +351,8 @@ async def put_front_office_profile(body: FrontOfficeProfileUpdate, request: Requ
         raise HTTPException(status_code=400, detail="Nothing to change")
     try:
         profile = save_front_office_profile(caller["username"], **changes)
-    except NoOwnFolder as exc:
-        raise HTTPException(status_code=409, detail=_NO_FOLDER) from exc
+    except NoOwnFolder:
+        return _no_folder()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"profile": profile}
@@ -383,8 +387,8 @@ async def add_front_office_knowledge(body: KnowledgeUpload, request: Request) ->
         raise HTTPException(status_code=409, detail="This document is being learned right now")
     try:
         folder = _knowledge_dir(caller)
-    except NoOwnFolder as exc:
-        raise HTTPException(status_code=409, detail=_NO_FOLDER) from exc
+    except NoOwnFolder:
+        return _no_folder()
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name
     if target.exists():

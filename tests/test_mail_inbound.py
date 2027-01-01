@@ -943,6 +943,20 @@ def test_an_older_chat_goes_on_only_for_its_owner_and_its_first_sender(world, mo
     assert {p.name: p.read_bytes() for p in (tmp_path / "sessions").iterdir() if p.is_file()} == before
 
 
+def test_a_chat_begun_since_goes_on_when_the_older_one_can_be_read_again(world, monkeypatch, tmp_path):
+    """Else the same person is answered in two chats by turns. MUTATION: look for the older chat
+    first - red."""
+    from vaf.core import session
+    _older_chat(monkeypatch, tmp_path, SCOPE, [_mail_from("a.b@y.de")])
+    present = inbound.email_session_id("alice", "a.b@y.de", SCOPE)
+    assert inbound.session_for("alice", "a.b@y.de", SCOPE) == "email_alice_a_b_y_de"
+    manager = session.SessionManager()
+    chat = manager.load_or_new(present, user_scope_id=SCOPE, repoint=False)
+    chat.add_message("user", _mail_from("a.b@y.de"))
+    manager.save(chat, sync_state=False)
+    assert inbound.session_for("alice", "a.b@y.de", SCOPE) == present
+
+
 def test_a_mail_goes_on_in_the_chat_it_began_in(world, monkeypatch, tmp_path):
     """The whole lane, with a chat from before. MUTATION: `_enqueue_turn` asks `email_session_id`
     itself - red."""

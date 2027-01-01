@@ -17,6 +17,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, Headphones, Inbox, Loader2, Mail, MessageCircle, Phone, Plus, Trash2, Users, X } from 'lucide-react';
 import { useTranslations } from 'next-intl';
+import { codedText, knowsCode } from '@/lib/apiRefusal';
 import { cn } from '@/lib/utils';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -86,6 +87,7 @@ const CHANNEL_ROWS: Array<{ id: string; label: string; icon: React.ElementType; 
 export default function FrontOfficeDashboard({ isOpen, onClose, onOpenContacts, onOpenInbox, onChanged }: FrontOfficeDashboardProps) {
     const t = useTranslations('settings.frontOffice');
     const tcm = useTranslations('common');
+    const tNames = useTranslations('accountNames');
     const [data, setData] = useState<FrontOfficeState | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
@@ -139,7 +141,11 @@ export default function FrontOfficeDashboard({ isOpen, onClose, onOpenContacts, 
                 credentials: 'include',
                 body: JSON.stringify(body),
             });
-            if (!res.ok) throw new Error(String(res.status));
+            if (!res.ok) {
+                const refused = await res.json().catch(() => null);
+                setError(knowsCode(tNames, refused?.code) ? codedText(tNames, refused, t('saveFailed')) : t('saveFailed'));
+                return null;
+            }
             setError(null);
             return await res.json();
         } catch {

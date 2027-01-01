@@ -4382,12 +4382,12 @@ else:
 ```
 
 It returns the name without spaces around it and in composed Unicode form, the form to store.
-`refused.code` is one of these; `refused.params` holds the numbers a sentence needs:
+`refused.code` is one of these; `refused.params` holds what a sentence of your own needs:
 
 | `code` | Why |
 |---|---|
 | `username_invalid` | shorter or longer than `params["min"]` and `params["max"]` (2 and 50) characters |
-| `username_characters` | no letter or digit; a character file names do not allow, such as `/` or `:`; one nobody can see; a dot at the beginning or end; a name Windows reserves, such as `CON`; `scope_` at the beginning |
+| `username_characters` | no letter or digit; a character file names do not allow, such as `/` or `:`; one nobody can see; a dot at the beginning or end; a name Windows reserves, such as `CON`; `scope_` at the beginning. `params["reason"]` says which: `letters` (none), `sign`, `ends` (the dot or `scope_`), `windows` |
 | `username_reserved` | "admin", the machine owner's name, or the name of a kept folder |
 | `username_taken` | another account's, or that of an ended one whose data is kept, or one that differs from it only in capitals, accents, dots, spaces or other signs |
 
@@ -5265,7 +5265,7 @@ Stable public surface (safe to build on):
 - `vaf.check_account_name(name, accounts, *, first_admin=False)` / `vaf.AccountNameRefused` with
   `.code`, `.message` and `.params` - what a new account may be called. The promise: no two names
   it accepted, each asked beside the ones before, open one folder on Linux, Windows or macOS. New
-  codes may join. See "What a new account may be called" above.
+  codes and reasons may join. See "What a new account may be called" above.
 - `vaf.mark_trusted_dir` / `vaf.set_tool_policy` / `vaf.list_standing_grants` /
   `vaf.revoke_standing_grants` - standing grants, per account, and their read and
   undo. See "Headless safety: tool confirmation" above.

@@ -14,9 +14,17 @@ new name of that kind is refused, but accounts from before can stand side by sid
 `own_folder` and `readable_folder` say where such an account's file is written and read: in the
 folder of its own name, and an older file under the reduced form only while that form is this
 account's alone. Whose a shared file is cannot be told from the file, so the account whose name
-IS the reduced form keeps it, and nobody else reads it. No file is moved here.
+IS the reduced form keeps it, and nobody else reads it. No file is moved here. When an account
+ends, its own folder goes with that file; a shared one that is nobody's by its name stays and is
+marked (`SHARED_MARK`), so that no name that is left becomes its reader (`account_end.py`).
 
 NAMED BOUNDARIES:
+- While the account directory answers nothing, only the recorded ends and the folders can tell
+  that somebody else has the form. A folder that holds nothing but these two files then counts
+  as the older one of whoever asks: an account whose name is the form, and which has never had a
+  chat or an identity stored, can have its instructions read by a name with more signs until
+  the directory answers again. Remembering the last answer would not help the first call of a
+  process, which is when a store is not up yet.
 - The rule on invisible characters holds for new names only. `path_jail.portable_entry_name`
   keeps them, because `config.account_name_for_scope` asks it about accounts that exist: a
   stricter answer there would take the folder of their scheduled work away.
@@ -50,10 +58,17 @@ _TOO_CLOSE = ("This user name is too close to the name of another account, or of
               "some files. Choose another user name.")
 
 
+# What is wrong with the characters of a name: nothing in it that could be read out; a dot at an
+# end or ``scope_`` at the beginning; a sign no folder name has or nobody can see; a name or a
+# short form that Windows keeps for itself.
+REASONS = ("letters", "ends", "sign", "windows")
+
+
 class AccountNameRefused(ValueError):
     """A new account may not have this name. ``code`` is ``username_invalid`` (its length,
-    ``params`` has ``min`` and ``max``), ``username_characters``, ``username_reserved`` or
-    ``username_taken``; ``message`` is an English sentence for the person who chose the name."""
+    ``params`` has ``min`` and ``max``), ``username_characters`` (``params`` has ``reason``, one of
+    `REASONS`), ``username_reserved`` or ``username_taken``; ``message`` is an English sentence for
+    the person who chose the name."""
 
     def __init__(self, code: str, message: str, params: Optional[Dict[str, Any]] = None):
         super().__init__(message)
@@ -71,6 +86,11 @@ def reduced_name(name: str, *, lower: bool = False) -> str:
     """The name without everything but letters, digits, `_` and `-`; "" when nothing is left."""
     form = "".join(c for c in str(name or "").strip() if c.isalnum() or c in "_-")
     return form.lower() if lower else form
+
+
+def reduced_forms(name: str) -> Set[str]:
+    """The folder names the two stores made of an account name."""
+    return {form for form in (reduced_name(name), reduced_name(name, lower=True)) if form}
 
 
 # ── A new name ────────────────────────────────────────────────────────────────
@@ -125,10 +145,11 @@ def check_name_shape(name: str, *, first_admin: bool = False) -> str:
     if not recorded:
         why = _why_unusable(cleaned)
         if why:
+            reason, said = why
             raise AccountNameRefused(
                 "username_characters",
-                f"This user name cannot be used, because VAF creates folders with it: it {why}. "
-                "Choose another user name.")
+                f"This user name cannot be used, because VAF creates folders with it: it {said}. "
+                "Choose another user name.", {"reason": reason})
     return cleaned
 
 
@@ -139,30 +160,32 @@ def _portable(name: str) -> bool:
         return False
 
 
-def _why_unusable(name: str) -> str:
-    """What is wrong with the characters of a name, or "". `portable_entry_name` decides about
-    every folder rule; the cause is only looked for once it said no."""
+def _why_unusable(name: str) -> Optional[Tuple[str, str]]:
+    """What is wrong with the characters of a name, one of `REASONS` and the words for it, or
+    None. `portable_entry_name` decides about every folder rule; the cause is only looked for
+    once it said no."""
     from vaf.core.terminal_text import unseen
     if any("\ud800" <= ch <= "\udfff" for ch in name):
-        return "contains half a character"
+        return "sign", "contains half a character"
     if any(unseen(ch) for ch in name):
-        return "must not contain a character nobody can see"
+        return "sign", "must not contain a character nobody can see"
     if not any(ch.isalnum() for ch in name):
-        return "needs at least one letter or digit"
+        return "letters", "needs at least one letter or digit"
     if portable_name_key(name).startswith("scope_"):
-        return "must not begin with scope_"
+        return "ends", "must not begin with scope_"
     if _portable(name):
-        return ""
+        return None
     if name.startswith(".") or name.endswith("."):
-        return "must not begin or end with a dot"
+        return "ends", "must not begin or end with a dot"
     sign = next((ch for ch in name if not unicodedata.combining(ch)
                  and not _portable(f"a{ch}b")), None)
     if sign is not None:
-        return (f"must not contain {sign}" if sign.isprintable()
-                else "must not contain a control character")
+        return "sign", (f"must not contain {sign}" if sign.isprintable()
+                        else "must not contain a control character")
     if re.search(r"~[0-9]", name):
-        return "must not contain ~ followed by a digit, the short form Windows gives long names"
-    return "is a name that Windows reserves"
+        return "windows", ("must not contain ~ followed by a digit, the short form Windows gives "
+                           "long names")
+    return "windows", "is a name that Windows reserves"
 
 
 def refuse_a_name_in_use(name: str, standing: list, entries: list) -> None:
@@ -198,25 +221,32 @@ def refuse_a_name_in_use(name: str, standing: list, entries: list) -> None:
 
 
 def _form_keys(name: str) -> Set[str]:
-    return {portable_name_key(form) for form in (reduced_name(name), reduced_name(name, lower=True))
-            if form}
+    return {portable_name_key(form) for form in reduced_forms(name)}
 
 
 # ── Whose file it is ──────────────────────────────────────────────────────────
 
 _told: Set[str] = set()
 
+# An empty file in a reduced folder that two accounts could have written into, one of which ended.
+SHARED_MARK = "of-more-than-one-account"
+# What a file manager leaves in a folder it was shown, which says nothing about whose it is.
+_LEFT_BY_THE_SYSTEM = frozenset({".ds_store", "thumbs.db", "desktop.ini", ".directory"})
 
-def own_folder(root: Path, name: str, *, lower: bool = False) -> Path:
-    """The folder under ``root`` where this account's file is written, or `NoOwnFolder`. The
+
+def own_folder(root: Path, name: str, file: str = "", *, lower: bool = False) -> Path:
+    """The folder under ``root`` where this account's ``file`` is written, or `NoOwnFolder`. The
     folder of the reduced form for a name that needs no reducing, else the one of the name
     itself; where that is no folder name on every system, the reduced one while it is this
-    account's alone. ``lower``: the store has always written the reduced form in small letters."""
+    account's alone. ``lower``: the store has always written the reduced form in small letters,
+    and a name that differs in nothing else goes on there, unless its file already lies under the
+    name itself."""
     name = str(name or "").strip()
     form = reduced_name(name, lower=lower)
     if form and form == name:
         return root / form
-    only_the_case = form and form == name.lower()
+    only_the_case = form and form == name.lower() and not (
+        file and os.path.lexists(root / name / file))
     if _portable(name) and not (only_the_case and _only_ours(form, name)):
         return root / name
     if form and _only_ours(form, name):
@@ -253,10 +283,21 @@ def older_folder(root: Path, name: str, file: str, *, lower: bool = False,
     return None
 
 
+def doubtful_folder(root: Path, name: str, file: str, *, lower: bool = False) -> Optional[Path]:
+    """The folder of the reduced form, when ``file`` lies in it and could have been this
+    account's as well as another one's: the case in which `older_folder` answers None."""
+    name = str(name or "").strip()
+    form = reduced_name(name, lower=lower)
+    if not form or form == name or not os.path.lexists(root / form / file) or _only_ours(form, name):
+        return None
+    return root / form
+
+
 def _only_ours(form: str, name: str, *, same: Iterable[str] = (),
                accounts: Iterable[Tuple[str, str]] = ()) -> bool:
     """Whether no other name has this reduced form: no account's that stands, the machine
-    owner's present and former ones and "admin", no recorded end's, and no folder's. ``same``
+    owner's present and former ones and "admin", no recorded end's, and no folder's. A name that
+    IS the form but for capitals ("Alice") only gives way to one that is it as well. ``same``
     are other names of the same person, ``accounts`` what the caller knows beyond the directory.
     A list that cannot be read means no. A directory that does not answer leaves the folders:
     somebody whose folder is the reduced one has more in it than these two files."""
@@ -278,15 +319,18 @@ def _only_ours(form: str, name: str, *, same: Iterable[str] = (),
             mine |= {n for n, _who in meant}
     me = {who for n, who in people if n in mine}
     others = {n for n, who in people if who not in me} | (ended - mine)
-    if any(key in _form_keys(other) for other in others):
+    is_the_form = portable_name_key(name) == key
+    if any(portable_name_key(other) == key or not is_the_form and key in _form_keys(other)
+           for other in others):
         return False
     try:
-        return not any(_somebody_elses(root, key, mine) for root, _file in account_end._user_roots())
+        return not any(_somebody_elses(root, key, mine, is_the_form)
+                       for root, _file in account_end._user_roots())
     except OSError:
         return False
 
 
-def _somebody_elses(root: Path, key: str, mine: Set[str]) -> bool:
+def _somebody_elses(root: Path, key: str, mine: Set[str], is_the_form: bool) -> bool:
     """Whether `users/` holds a folder of another name with this reduced form."""
     from vaf.core.account_end import _entries
     mine = {unicodedata.normalize("NFC", name) for name in mine}
@@ -294,9 +338,11 @@ def _somebody_elses(root: Path, key: str, mine: Set[str]) -> bool:
         if unicodedata.normalize("NFC", entry) in mine or key not in _form_keys(entry):
             continue
         if portable_name_key(entry) != key:
+            if is_the_form:
+                continue
             return True
         # The reduced folder itself: only the two stores write into it.
         if any(not inner.startswith("front_office") and inner != "contacts.json"
-               for inner in _entries(root / entry)):
+               and inner.lower() not in _LEFT_BY_THE_SYSTEM for inner in _entries(root / entry)):
             return True
     return False

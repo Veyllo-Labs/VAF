@@ -1560,8 +1560,8 @@ def _is_reply_allowed(username: str, chat_jid: str, user_scope_id: Optional[str]
     if _allow_from_match(chat_id, config_phones):
         return True
     try:
-        from vaf.core.contacts_store import contact_access, find_contact_by_channel
-        access = contact_access(find_contact_by_channel("whatsapp", chat_id, uname, _scope or None))
+        from vaf.core.contacts_store import sender_access
+        access = sender_access("whatsapp", chat_id, uname, _scope or None)
     except Exception:
         access = None
     allowed, _reason = evaluate_ingress(
@@ -2269,9 +2269,8 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         access = None
         if not explicit_allow and raw:
             try:
-                from vaf.core.contacts_store import contact_access, find_contact_by_channel
-                access = contact_access(
-                    find_contact_by_channel("whatsapp", chat_id, username, user_scope_id))
+                from vaf.core.contacts_store import sender_access
+                access = sender_access("whatsapp", chat_id, username, user_scope_id)
             except Exception:
                 access = None
         if not explicit_allow and not raw:

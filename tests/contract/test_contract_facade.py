@@ -16,6 +16,7 @@ import vaf
 
 EXPORTED = [
     "AccountEndError",
+    "AccountNameRefused",
     "Agent",
     "AgentEvent",
     "AuditFinding",
@@ -75,6 +76,7 @@ EXPORTED = [
     "answer_confirmation",
     "begin_account_end",
     "build_capability_addendum",
+    "check_account_name",
     "code_audit",
     "contained_path",
     "current_work_folder",
@@ -162,6 +164,21 @@ def test_every_exported_name_resolves_lazily():
     __getattr__ does not serve would be a broken promise."""
     for name in EXPORTED:
         assert getattr(vaf, name) is not None, f"vaf.{name} did not resolve"
+
+
+def test_check_account_name_answers_the_name_to_store_or_refuses_with_a_code():
+    """What an application with its own accounts relies on: the cleaned name back, or a
+    ValueError with `code`, `message` and `params`."""
+    accounts = [("alice", "scope-1")]
+    assert vaf.check_account_name("  Jose\u0301 ", accounts) == "Jos\u00e9"
+    for name, code, params in (("x", "username_invalid", {"min": 2, "max": 50}),
+                               ("a/b", "username_characters", {"reason": "sign"}),
+                               ("al.ice", "username_taken", {})):
+        with pytest.raises(vaf.AccountNameRefused) as refused:
+            vaf.check_account_name(name, accounts)
+        assert isinstance(refused.value, ValueError)
+        assert (refused.value.code, refused.value.params) == (code, params)
+        assert refused.value.message and refused.value.message == str(refused.value)
 
 
 def test_an_unknown_name_raises_attribute_error():

@@ -46,9 +46,11 @@ NAMED BOUNDARIES:
   directory answers, `revocation.account_stands` then answers for its scope as for any unknown
   one.
 - Older `front_office.json` and `contacts.json` files lie under a reduced form of the name
-  ("al.ice" wrote into the folder "alice"). Whose such a file is cannot be told from the file:
-  while an account stands whose name has that form, it stays. It is read by the account whose
-  name is the form, or by the only one that has it, and by nobody else (`account_names.py`).
+  ("al.ice" wrote into the folder "alice"). Whose such a file is cannot be told from the file, so
+  it goes with the account whose name is the folder's. Where that is neither the ended account's
+  name nor a standing one's, and one stands that could have written it, it stays and is marked
+  (`account_names.SHARED_MARK`): nobody reads it from then on, also once the data of the ended
+  account is deleted for good. It goes when the last account that could have written it ends.
 - While no keyring answers, nobody can say whether a listed connection has a key in one that
   is out of reach. The end stays open and the list stays, so the key can be found when the
   keyring answers, unless the key was in a file and this installation has never had a keyring
@@ -71,7 +73,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
-from vaf.core.account_names import reduced_name, refuse_a_name_in_use
+from vaf.core.account_names import SHARED_MARK, reduced_forms, refuse_a_name_in_use
 from vaf.core.path_jail import PathEscape, describe_error, portable_name_key, safe_entry_name
 
 logger = logging.getLogger("vaf.core.account_end")
@@ -296,11 +298,6 @@ def _standing(accounts: Optional[Iterable[Any]], ended: str = "") -> Optional[Li
     return [owner] + former + known
 
 
-def _reduced(name: str) -> Set[str]:
-    """The other folder names two lanes make of an account name: older files lie there."""
-    return {form for form in (reduced_name(name), reduced_name(name, lower=True)) if form}
-
-
 # ── What lies under the name: the two `users` folders ─────────────────────────
 
 # Per `users` folder, the one file a lane looks up under the reduced form of the name.
@@ -335,7 +332,7 @@ class _Folders:
         self.mine = mine
         self.exact = {s.name for s in standing[1:] if s.name and s.scope} - {
             s.name for s in standing if s is standing[0] or not s.scope}
-        self.forms = {s.name: _reduced(s.name) for s in standing if s.name}
+        self.forms = {s.name: reduced_forms(s.name) for s in standing if s.name}
         self.forms.setdefault(_OWNER_LEGACY_FOLDER, set())      # a folder, not an account
         self.names = list(self.forms)
         self.owned = {portable_name_key(n): n for n in reversed(self.names)}
@@ -345,7 +342,7 @@ class _Folders:
                 self.shared.setdefault(portable_name_key(form), name)
 
     def candidates(self, root: Path, name: str) -> List[Path]:
-        keys = {portable_name_key(n) for n in {name} | _reduced(name)}
+        keys = {portable_name_key(n) for n in {name} | reduced_forms(name)}
         return [root / entry for entry in _entries(root) if portable_name_key(entry) in keys]
 
     def owner_of(self, path: Path) -> Optional[str]:
@@ -374,6 +371,11 @@ class _Folders:
                     if name in alike:
                         return name             # the file system does not say: it stays
         return None
+
+    def reads_it_itself(self, path: Path) -> bool:
+        """Whether a standing account opens this folder by its own name as it is written. "Alice"
+        and "ALICE" from before both found the folder "alice"."""
+        return any(name == path.name or _opens(path.parent / name, path) for name in self.names)
 
     def shares(self, path: Path) -> Optional[str]:
         """The standing account that looks one file up in this folder through the reduced form
@@ -481,7 +483,7 @@ def _aside(path: Path, word: str) -> Path:
 
 def _move_folder(path: Path, word: str, keep: Optional[str]) -> Optional[Path]:
     """Set one entry of `users/` aside; with `keep`, everything in it but that one file, which
-    a standing account opens under this name. None when there was nothing else in it."""
+    was another ended account's as well. None when there was nothing else in it."""
     if keep is None or _is_link(path) or not (path / keep).exists():
         return _aside(path, word)
     others = [entry for entry in _entries(path) if entry != keep]
@@ -584,15 +586,23 @@ def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str, logi
         for path in [*sorted(behind), *found]:
             what, place = f"the folder users/{path.name}", f"{label}/users/{path.name}"
             own = path in behind or portable_name_key(path.name) == key
-            sharer = folders.shares(path)
-            if folders.owner_of(path) is not None or (sharer is not None and not own):
+            theirs = folders.owner_of(path)
+            if theirs is not None or (folders.shares(path) is not None and not own):
                 if own and path.name != entry["name"] and path.name in folders.forms \
                         and not _opens(root / entry["name"], path):
                     continue                    # another name's folder, never this one's
+                if _entries(path) and not (folders.reads_it_itself(path) if own else theirs):
+                    # Nobody whose name is the folder's: what is in it becomes no one's.
+                    try:
+                        (path / SHARED_MARK).touch()
+                    except OSError as e:
+                        left.append(_left(what, _why(e)))
+                        again = True
                 if own:
                     left.append(_left(what, "another account uses this folder"))
                     in_place.add(place)
-                elif (path / shared_file).exists():
+                    continue
+                if (path / shared_file).exists():
                     left.append(_left(f"{shared_file} in users/{path.name}",
                                       "another account uses this file"))
                     in_place.add(f"{place}/{shared_file}")
@@ -617,10 +627,9 @@ def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str, logi
                     continue
                 from vaf.core.whatsapp_auth import set_aside_login_in
                 set_aside_login_in(path)
-            keep = shared_file if sharer is not None else None
             # The one file another ended account used too goes into a folder of its own.
-            steps = [(shared_file, whole), (None, whole + for_file)] if for_file and not keep \
-                else [(keep, whole)]
+            steps = [(shared_file, whole)] if for_file else []
+            steps.append((None, whole + for_file))
             try:
                 for stays, others in steps:
                     moved = _move_folder(path, word, stays)
@@ -638,10 +647,6 @@ def _set_folders_aside(entry: Dict[str, Any], folders: _Folders, word: str, logi
                 left.append(_left(what, _why(e)))
                 again = True
                 continue
-            if keep is not None and (path / shared_file).exists():
-                left.append(_left(f"{shared_file} in users/{path.name}",
-                                  "another account uses this file"))
-                in_place.add(f"{place}/{shared_file}")
     entry["folders"], entry["in_place"] = sorted(known), sorted(in_place)
     return left, again
 
@@ -661,7 +666,7 @@ def _adopt_moved(entry: Dict[str, Any], entries: List[Dict[str, Any]], word: str
     than the entry, and in nobody's record. One that stood under the exact name of another end,
     or was written down as its as well, goes into that record."""
     recorded = {f for e in entries for f in e.get("folders") or []}
-    keys = {portable_name_key(n) for n in {entry["name"]} | _reduced(entry["name"])}
+    keys = {portable_name_key(n) for n in {entry["name"]} | reduced_forms(entry["name"])}
     claims = _Claims(entry, entries)
     for index, (root, shared_file) in enumerate(_user_roots()):
         for name in _entries(root):
@@ -1588,7 +1593,7 @@ def _still_there(name: str) -> List[Dict[str, str]]:
     looked up under a reduced form of the name. A link of a standing account can keep both."""
     left = []
     for root, shared_file in _user_roots():
-        for form in _reduced(name) - {name}:
+        for form in reduced_forms(name) - {name}:
             if os.path.lexists(root / form / shared_file):
                 left.append(_left(f"users/{form}", "another account's folder is linked to it"))
         try:

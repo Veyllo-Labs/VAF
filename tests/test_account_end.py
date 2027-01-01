@@ -39,7 +39,7 @@ from vaf.auth.user_admin import UserAdminError
 from vaf.auth.user_workspace import UserWorkspace
 from vaf.core import (account_end, credential_store, data_files, data_stores, front_office_profile,
                       messaging_connections, revocation, tool_dispatch, trust, user_secrets)
-from vaf.core.account_names import AccountNameRefused, reduced_name
+from vaf.core.account_names import SHARED_MARK, AccountNameRefused, reduced_name
 from vaf.core.config import Config
 from vaf.core.path_jail import portable_name_key
 from vaf.core.platform import Platform
@@ -404,29 +404,31 @@ def test_the_folder_of_a_reduced_name_stays(world):
 
 def test_a_folder_that_is_only_a_reduced_form_is_not_taken_apart(world):
     """"al.ice" ends, "a.lice" stands, and both look one file up in "alice", which is neither's own
-    folder. MUTATION: treat the reduced form as the ended account's own folder - red."""
+    folder. Nothing in it changes; it is marked, so that it becomes nobody's. MUTATION: treat the
+    reduced form as the ended account's own folder - red."""
     world.add("al.ice")
     world.add("a.lice")
     _old_briefing(world, "alice", "whose?")
     _put(world.app_users, "alice", "somebody's")
     before = _hashes(world.app_users)
     world.delete("al.ice")
-    assert _hashes(world.app_users) == before
+    after = _hashes(world.app_users)
+    assert after.pop(f"alice/{SHARED_MARK}") and after == before
 
 
-def test_a_standing_accounts_one_file_stays_in_a_deleted_accounts_folder(world):
-    """The other way round: "alice" goes and "al.ice" stands. The one file can be either's, so it
-    stays, and nobody reads it. MUTATION: move the whole folder - red; leave the recorded ends out
-    of `_only_ours` - red."""
+def test_the_file_goes_with_the_account_whose_name_is_the_folders(world):
+    """The other way round: "alice" goes and "al.ice" stands. The file lies in her folder, so it
+    goes with it. MUTATION: leave it behind in `_set_folders_aside` - red."""
     world.add("alice")
     _put(world.app_users, "alice", "hers")
     world.add("al.ice")
     _old_briefing(world, "alice", "whose?")
     world.delete("alice")
     assert not front_office_profile.front_office_briefing("al.ice")
-    assert os.listdir(world.app_users / "alice") == ["front_office.json"]
+    assert not (world.app_users / "alice").exists()
     (kept,) = world.app_users.glob("alice.ended-*")
     assert (kept / "soul.md").read_text("utf-8") == "hers"
+    assert sorted(os.listdir(kept)) == ["front_office.json", "soul.md"]
     with pytest.raises(UserAdminError) as refused:
         world.create("alice")
     assert refused.value.code == "username_taken" and refused.value.http_status == 409
@@ -1962,8 +1964,16 @@ def _fuzz_round(seed, base, monkeypatch):
             except account_end.AccountEndError as e:
                 problems.append(f"end of {name!r}: {e}")
         # else it ended without a record
+    # A file under a reduced name goes with the account whose name is the folder's.
+    gone = {portable_name_key(n) for n, _s in ended}
+
+    def lost(name):
+        now = _opens(tmp, name)
+        return set(now) > set(before[name]) or any(
+                   now.get(at) != text for at, text in before[name].items()
+                   if at[1] == name or portable_name_key(at[1]) not in gone)
     for name, _scope in standing:
-        if _opens(tmp, name) != before[name]:
+        if lost(name):
             problems.append(f"{name!r} stands and lost something")
     if (tmp / "canary").read_text("utf-8") != "outside" or sorted(os.listdir(tmp)) != [".vaf", "canary", "data"]:
         problems.append("something outside users/ was touched")
@@ -1981,7 +1991,7 @@ def _fuzz_round(seed, base, monkeypatch):
         for (root, form, entry), text in _opens(tmp, name).items():
             problems.append(f"a new {name!r} reads {root}/users/{form}/{entry}: {text}")
         for other, _s in standing:
-            if _opens(tmp, other) != before[other]:
+            if lost(other):
                 problems.append(f"{other!r} lost something when {name!r} was freed")
     remove_tree_or_link(str(tmp))
     return problems

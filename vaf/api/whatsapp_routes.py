@@ -563,8 +563,10 @@ async def get_whatsapp_dashboard(request: Request):
     try:
         from vaf.core.messaging_connections import front_office_doors
         _doors = front_office_doors(_ingress_policy)
+        from vaf.core.contacts_store import blocked_before
+        _blocked = blocked_before(username, user_info.get("user_scope_id"))
     except Exception:
-        _doors = {}
+        _doors, _blocked = {}, {}
 
     for rec in sessions:
         cid = str(rec.get("chat_id") or "")
@@ -638,7 +640,7 @@ async def get_whatsapp_dashboard(request: Request):
                     rec["contact_name"] = (book.get("name") or "").strip() or None
                     rec["contact_access"] = contact_access(book)
                     reach = assistant_reach(book, channels=["whatsapp"],
-                                            raw_policy=_ingress_policy, doors=_doors)
+                                            raw_policy=_ingress_policy, doors=_doors, blocked=_blocked)
                     rec["assistant_answers"] = bool(reach["answers"])
                     rec["assistant_reason"] = str(reach["reason"])
             except Exception:

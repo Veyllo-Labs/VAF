@@ -26,6 +26,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 import vaf
+from test_account_data import house  # noqa: F401 - a fixture
 from test_account_end import PASSWORD, posix_only, world  # noqa: F401 - world is a fixture
 from vaf.auth import user_admin
 from vaf.auth.models import LocalUser
@@ -50,30 +51,32 @@ def _new(world, name):
     return world.h.run_db(go)
 
 
-# (name, what the sentence says about it)
+# (name, what the sentence says about it, the reason a page words itself)
 UNUSABLE = [
-    ("alice.", "begin or end with a dot"), (".alice", "begin or end with a dot"),
-    ("..", "at least one letter or digit"), ("@@@", "at least one letter or digit"),
-    ("CON", "Windows reserves"), ("con.txt", "Windows reserves"), ("Lpt1", "Windows reserves"),
-    ("a/b", "must not contain /"), ("../x", "must not begin or end with a dot"),
-    ("a\\b", "must not contain \\"), ("a:b", "must not contain :"), ("a\tb", "control character"),
-    ("ALEXAN~1", "~ followed by a digit"),
-    ("scope_1234", "begin with scope_"), ("Scope_1234", "begin with scope_"),
-    (f"a{FILLER}b", "nobody can see"), (f"zz{SELECTOR}", "nobody can see"),
-    ("a\u200bb", "nobody can see"), ("a\ud800b", "half a character"),
+    ("alice.", "begin or end with a dot", "ends"), (".alice", "begin or end with a dot", "ends"),
+    ("..", "at least one letter or digit", "letters"), ("@@@", "at least one letter or digit", "letters"),
+    ("CON", "Windows reserves", "windows"), ("con.txt", "Windows reserves", "windows"),
+    ("Lpt1", "Windows reserves", "windows"), ("a/b", "must not contain /", "sign"),
+    ("../x", "must not begin or end with a dot", "ends"), ("a\\b", "must not contain \\", "sign"),
+    ("a:b", "must not contain :", "sign"), ("a\tb", "control character", "sign"),
+    ("ALEXAN~1", "~ followed by a digit", "windows"),
+    ("scope_1234", "begin with scope_", "ends"), ("Scope_1234", "begin with scope_", "ends"),
+    (f"a{FILLER}b", "nobody can see", "sign"), (f"zz{SELECTOR}", "nobody can see", "sign"),
+    ("a\u200bb", "nobody can see", "sign"), ("a\ud800b", "half a character", "sign"),
 ]
 USABLE = ["Anna M\u00fcller", "o'neil", "a_b", "\uae40\ucca0\uc218", "\u0e41\u0e21\u0e48",
           "\u041c\u0430\u0440\u0438\u044f", "al.ice", "x (2)", "42"]
 
 
-@pytest.mark.parametrize("name,says", UNUSABLE, ids=lambda v: ascii(v))
-def test_a_name_that_is_no_folder_of_its_own_is_refused(world, name, says):
+@pytest.mark.parametrize("name,says,reason", UNUSABLE, ids=lambda v: ascii(v))
+def test_a_name_that_is_no_folder_of_its_own_is_refused(world, name, says, reason):
     """MUTATION, one check of `_why_unusable` at a time: no `portable_entry_name`, no `unseen`, no
-    letter or digit, no `scope_`, no surrogate - red."""
+    letter or digit, no `scope_`, no surrogate - red; no `reason` - the page cannot name it."""
     with pytest.raises(UserAdminError) as refused:
         world.create(name)
     assert (refused.value.code, refused.value.http_status) == ("username_characters", 400)
     assert says in refused.value.message and world.row(name) is None
+    assert refused.value.params == {"reason": reason} and reason in account_names.REASONS
 
 
 @pytest.mark.parametrize("name", USABLE)
@@ -131,9 +134,13 @@ def test_the_route_and_the_facade_say_the_same(world, name, code, status):
 
 @pytest.mark.parametrize("name,code,status", ONE_OF_EACH)
 def test_the_first_run_page_and_the_terminal_say_the_same(first, monkeypatch, capsys, name, code, status):
-    """MUTATION: `first_admin` skips the shape for every name - red."""
+    """MUTATION: `first_admin` skips the shape for every name; the page's answer drops `params` -
+    red."""
     answer = first.h.client(None).post("/api/auth/bootstrap", json={"username": name, "password": PASSWORD})
     assert (answer.status_code, answer.json()["code"]) == (status, code), answer.text
+    with pytest.raises(AccountNameRefused) as refused:
+        check_account_name(name, [], first_admin=True)
+    assert answer.json().get("params", {}) == refused.value.params
     from vaf.cli.cmd import setup as setup_cmd
 
     async def _ready(*_a, **_k):
@@ -157,6 +164,15 @@ def test_the_recorded_owner_is_set_up_again_whatever_the_name_looks_like(first):
     with pytest.raises(UserAdminError) as refused:      # for anybody else it stays refused
         first.create("c/d")
     assert refused.value.code == "username_characters"
+
+
+def test_the_first_admin_is_no_twin_of_an_account_either(world):
+    """An administrator is set up beside accounts that stand. MUTATION: drop the twin check of
+    `first_admin` - red."""
+    with pytest.raises(AccountNameRefused) as refused:
+        check_account_name("BOB", [("bob", world.scope("bob"))], first_admin=True)
+    assert refused.value.code == "username_taken"
+    assert check_account_name("b.ob", [("bob", world.scope("bob"))], first_admin=True) == "b.ob"
 
 
 COMPOSED, DECOMPOSED = "Jos\u00e9", "Jose\u0301"
@@ -277,7 +293,7 @@ def _shared_contacts(world, form, who):
 
 
 def _tree(world):
-    return {str(p.relative_to(world.home)): p.read_bytes() for p in world.home.rglob("*")
+    return {p.relative_to(world.home).as_posix(): p.read_bytes() for p in world.home.rglob("*")
             if p.is_file() and "users" in p.parts}
 
 
@@ -305,8 +321,9 @@ def test_nobody_reads_a_file_two_accounts_could_have_written(world, caplog):
     assert len(caplog.records) == 1 and "secret" not in caplog.text and "alice" in caplog.text
 
 
-def test_a_name_of_signs_never_opens_the_owners_files(world):
-    """MUTATION: fall back to the owner's name for an empty reduced form - red."""
+def test_a_name_of_signs_alone_has_a_folder_of_its_own(world):
+    """Every account has its own files, the owner's included. MUTATION: one folder for all names
+    without a letter - red."""
     world.add("@@@")
     _brief("olga", "the owner's")
     contacts_store.create_contact("Owner's friend", "olga")
@@ -327,6 +344,217 @@ def test_a_deleted_accounts_file_is_read_by_nobody(world, monkeypatch):
     monkeypatch.setattr(account_end, "_load", lambda: (_ for _ in ()).throw(
         account_end.AccountEndError("cannot be read")))
     assert _briefing("al.ice") == "", "a list that cannot be read counts as somebody else"
+
+
+def _end(world, name, data):
+    """`data` "kept": the account is deleted and its data is kept. "deleted afterwards": then that
+    data is deleted for good. "deleted at once": both in one step."""
+    scope = world.scope(name)
+    if data == "deleted at once":
+        end = account_end.begin_account_end(scope, name, delete_data=True)
+        world.drop_row(name)
+        assert end.finish()["data"] == "deleted"
+        return
+    world.delete(name)
+    if data == "deleted afterwards":
+        (entry,) = [e for e in account_end.ended_accounts() if e["name"] == name]
+        assert account_end.delete_kept_data(entry["id"])["data"] == "deleted"
+        assert entry["id"] not in [e["id"] for e in account_end.ended_accounts()]
+
+
+ENDS = ["kept", "deleted afterwards", "deleted at once"]
+# (who ends, who stays, the folder both could have written into)
+PAIRS = [("alice", "al.ice", "alice"), ("Alice", "al.ice", "Alice"), ("al ice", "al.ice", "alice"),
+         ("Anna M\u00fcller", "AnnaM\u00fcller.", "AnnaM\u00fcller")]
+
+
+@pytest.mark.parametrize("data", ENDS)
+@pytest.mark.parametrize("ends,stays,folder", PAIRS, ids=["folder's name", "with a capital", "both marked",
+                                                         "both marked, letters"])
+def test_what_a_deleted_account_wrote_is_read_by_nobody_afterwards(house, ends, stays, folder, data):
+    """Through both steps. Where the ended account's name is the folder's, the file goes with it;
+    where it is nobody's, it stays and nobody reads it. MUTATION: leave the one file behind in
+    `_set_folders_aside` - red; no `SHARED_MARK` - red once the data is gone."""
+    house.add(ends), house.add(stays)
+    _shared_profile(house, folder, "a deleted person's")
+    _shared_contacts(house, folder.lower(), "a deleted person's friend")
+    _end(house, ends, data)
+    assert _briefing(stays) == "" and _contacts(stays) == _contacts(stays, house.scope(stays)) == []
+    its_own = portable_name_key(ends) == portable_name_key(folder)
+    for root, form in ((house.app_users, folder), (house.data_users, folder.lower())):
+        assert (root / form).exists() is not its_own
+    assert front_office_profile.profile_folders(stays) == [house.app_users / stays] \
+        or not _usable(stays)
+
+
+def _usable(name):
+    return account_names._portable(name)
+
+
+@posix_only
+@pytest.mark.parametrize("data", ENDS)
+def test_of_two_case_twins_the_second_does_not_get_the_shared_contacts(house, data):  # noqa: F811
+    """Both wrote into "alice", and neither reads it while both stand. MUTATION: no mark where a
+    standing account is the folder's name but for capitals (`reads_it_itself`) - red at once and
+    afterwards."""
+    house.add("Alice"), house.add("ALICE")
+    _shared_contacts(house, "alice", "whose friend?")
+    _end(house, "ALICE", data)
+    assert _contacts("Alice") == []
+    contacts_store.create_contact("Her own", "Alice")
+    assert _contacts("Alice") == ["Her own"]
+
+
+def test_the_last_account_takes_the_shared_file_along(house):
+    """Nobody is left who could have written it, and a new account of the folder's name finds
+    nothing. MUTATION: leave a marked folder in place for ever - red."""
+    house.add("al.ice"), house.add("al ice")
+    _shared_profile(house, "alice", "whose?")
+    _end(house, "al ice", "deleted afterwards")
+    _end(house, "al.ice", "deleted afterwards")
+    assert not [p for p in house.app_users.iterdir() if "alice" in p.name]
+    house.create("alice")
+    assert _briefing("alice") == ""
+
+
+@pytest.mark.parametrize("beside", [None, "al.ice"])
+def test_a_capital_alone_does_not_cost_an_account_its_older_contacts(world, beside):
+    """They were always written in small letters. MUTATION: no `is_the_form` in `_only_ours` or
+    `_somebody_elses` - red beside "al.ice"; `only_the_case` never true in `own_folder` - the next contact goes into
+    another file, red."""
+    world.add("Alice")
+    if beside:
+        world.add(beside)
+        (world.data_users / beside).mkdir(parents=True)
+    _shared_contacts(world, "alice", "her friend")
+    assert _contacts("Alice") == ["her friend"]
+    contacts_store.create_contact("New", "Alice")
+    assert _contacts("Alice") == ["her friend", "New"]
+    assert json.loads((world.data_users / "alice" / "contacts.json").read_bytes())[1]["name"] == "New"
+    if beside:
+        assert _contacts(beside) == []
+
+
+@posix_only
+def test_what_was_written_beside_a_twin_stays_where_it_is(world):
+    """"Alice" wrote into her own folder while "ALICE" stood, and is alone now. MUTATION: no look at
+    the file in `own_folder` - the next contact goes where she does not read, red."""
+    world.add("Alice"), world.add("ALICE")
+    contacts_store.create_contact("First", "Alice")
+    world.drop_row("ALICE")
+    contacts_store.create_contact("Second", "Alice")
+    assert _contacts("Alice") == ["First", "Second"]
+
+
+def test_another_spelling_of_one_account_finds_its_contacts(world):
+    """A messenger entry can carry the name as somebody typed it. MUTATION: drop `meant` in
+    `_only_ours` - red."""
+    world.add("Alice")
+    _shared_contacts(world, "alice", "her friend")
+    assert _contacts("ALICE") == ["her friend"]
+
+
+@pytest.mark.parametrize("left", [".DS_Store", "Thumbs.db", "desktop.ini"])
+def test_what_a_file_manager_leaves_says_nothing(world, left):
+    """MUTATION: count every entry in `_somebody_elses` - her older instructions are gone, red."""
+    world.add("Anna M\u00fcller")
+    _shared_profile(world, "AnnaM\u00fcller", "be polite")
+    (world.app_users / "AnnaM\u00fcller" / left).write_bytes(b"x")
+    assert _briefing("Anna M\u00fcller") == "be polite"
+
+
+# ── somebody who was blocked stays blocked ────────────────────────────────────
+
+OPEN = {"front_office": {"open_channels": ["telegram"]}}
+BLOCKED, FRIEND = "4711", "4712"
+
+
+def _shared_block(world, form="alice"):
+    path = world.data_users / form / "contacts.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([
+        {"id": "1", "name": "Mallory", "telegram_user_id": BLOCKED, "email": "Mallory@Example.org",
+         "assistant_access": "denied"},
+        {"id": "2", "name": "Frieda", "telegram_user_id": FRIEND, "assistant_access": "allowed"}]),
+        encoding="utf-8")
+
+
+def _open_policy():
+    from vaf.core.channel_ingress_policy import set_front_office
+    return set_front_office({}, True, "telegram")
+
+
+def _admitted(name, scope, who):
+    return contacts_store.admit_front_office_sender(
+        "telegram", who, username=name, user_scope_id=scope, raw_policy=_open_policy())[:2]
+
+
+@pytest.mark.parametrize("beside", ["alice", "al ice"])
+def test_a_block_in_a_file_that_could_be_ones_own_still_holds(world, beside):
+    """Nothing else is taken from it and nothing of it is shown. MUTATION: `blocked_before` answers
+    nothing - red; take the permissions along as well - red."""
+    scope = world.add("al.ice")
+    world.add(beside)
+    _shared_block(world)
+    for who in (scope, None):
+        assert _admitted("al.ice", who, BLOCKED) == (False, "contact_denied")
+        assert contacts_store.sender_access("email", "mallory@example.org", "al.ice", who) == "denied"
+        assert contacts_store.sender_access("telegram", FRIEND, "al.ice", who) is None
+    assert contacts_store.list_contacts("al.ice", scope) == []
+    assert contacts_store.front_office_endpoints("al.ice", scope, "telegram") == set()
+    assert contacts_store.denied_endpoints("al.ice", scope, "telegram") == {BLOCKED}
+    # Blocking is hers alone, and so is the list for everybody else.
+    assert contacts_store.sender_access("telegram", BLOCKED, "bob", world.scope("bob")) is None
+
+
+def test_only_an_own_decision_lifts_an_older_block(world):
+    """A messenger writes a record for everybody who wrote, without a decision. MUTATION: any own
+    record wins - whoever wrote before is answered, red; the older block wins - nobody can be
+    allowed again, red."""
+    scope = world.add("al.ice")
+    world.add("al ice")
+    _shared_block(world)
+    row = contacts_store.create_contact("Mallory", "al.ice", user_scope_id=scope,
+                                        telegram_user_id=BLOCKED, source="telegram")
+    assert _admitted("al.ice", scope, BLOCKED) == (False, "contact_denied")
+    from vaf.api.contact_routes import _with_reach
+    (shown,) = _with_reach([dict(row)], "al.ice", scope)
+    assert (shown["assistant_answers"], shown["assistant_reason"]) == (False, "contact_denied")
+    contacts_store.update_contact(row["id"], "al.ice", user_scope_id=scope, assistant_access="allowed")
+    assert _admitted("al.ice", scope, BLOCKED) == (True, "contact_allowed")
+    assert contacts_store.denied_endpoints("al.ice", scope, "telegram") == set()
+
+
+def test_a_file_that_is_certainly_ones_own_blocks_nobody_by_itself(world):
+    """There the record is the decision: gone with the contact. MUTATION: no `doubtful_folder` in
+    `blocked_before` - whoever is deleted there stays blocked for ever, red."""
+    scope = world.add("al.ice")
+    _shared_block(world)
+    assert _admitted("al.ice", scope, BLOCKED) == (False, "contact_denied")
+    for contact in contacts_store.list_contacts("al.ice"):
+        contacts_store.delete_contact(contact["id"], "al.ice")
+    _shared_block(world)                # the file from before is still there
+    assert contacts_store.list_contacts("al.ice") == []
+    assert _admitted("al.ice", scope, BLOCKED) == (True, "front_office_open")
+
+
+def test_a_block_outlives_the_other_accounts_data(house):
+    """Nobody can tell whose it was. MUTATION: remove the shared file when one of the two ends - red."""
+    scope = house.add("al.ice")
+    house.add("al ice")
+    _shared_block(house)
+    _end(house, "al ice", "deleted afterwards")
+    assert _admitted("al.ice", scope, BLOCKED) == (False, "contact_denied")
+
+
+def test_every_bridge_asks_the_one_question_about_a_sender():
+    """The record alone does not know the older blocks. MUTATION: `contact_access` of a looked-up
+    record in one of the bridges again - red."""
+    for name, asks in (("vaf/api/whatsapp_bridge.py", 2), ("vaf/api/telegram_bridge.py", 1),
+                       ("vaf/mail/inbound.py", 1)):
+        source = (ROOT / name).read_text(encoding="utf-8")
+        assert source.count("sender_access(") == asks and "contact_access(" not in source.replace(
+            "_contact_access_for_telegram", ""), name
 
 
 def test_a_folder_with_more_in_it_is_another_accounts(world, monkeypatch):
@@ -358,7 +586,7 @@ def test_a_name_with_a_space_keeps_what_was_stored_before(world, monkeypatch, st
     contacts_store.create_contact("New", name)
     after = _tree(world)
     assert {k: v for k, v in after.items() if k in before} == before, "an older file was changed"
-    new = {unicodedata.normalize("NFC", p).replace(os.sep, "/") for p in set(after) - set(before)}
+    new = {unicodedata.normalize("NFC", p) for p in set(after) - set(before)}
     assert new == {f".vaf/users/{name}/front_office.json", f"data/users/{name}/contacts.json"}
     assert _briefing(name) == "be polite", "the save starts from what was there"
     assert _contacts(name) == ["her friend", "New"]
@@ -423,8 +651,11 @@ def test_a_name_that_leaves_no_place_is_told_so(world, monkeypatch):
     c = _front_office_client(world, monkeypatch, "a/b")
     said = c.put("/api/front-office/profile", json={"briefing": "x"})
     assert said.status_code == 409 and "cannot be used as a folder name" in said.json()["detail"], said.text
+    assert said.json()["code"] == "no_own_folder"
     said = c.post("/api/front-office/knowledge", json={"filename": "a.txt", "content_base64": "YQ=="})
-    assert said.status_code == 409 and "cannot be used as a folder name" in said.json()["detail"], said.text
+    assert (said.status_code, said.json()["code"]) == (409, "no_own_folder"), said.text
+    window = (WEB / "components/connections/FrontOfficeDashboard.tsx").read_text(encoding="utf-8")
+    assert "codedText(tNames, refused, t('saveFailed'))" in window
 
 
 # ── the pages ─────────────────────────────────────────────────────────────────
@@ -443,7 +674,8 @@ def test_every_refusal_has_a_sentence_in_every_language():
     given = set(re.findall(r"AccountNameRefused\(\s*\"(\w+)\"", source))
     assert given == CODES
     texts = {locale: _catalogue(locale)["accountNames"] for locale in LOCALES}
-    keys = CODES | {"login_leftover", "record_changed_meanwhile", "createFailed", "nameMissing"}
+    keys = CODES | {f"username_characters_{reason}" for reason in account_names.REASONS} | {
+        "no_own_folder", "login_leftover", "record_changed_meanwhile", "createFailed", "nameMissing"}
     assert len(texts) == 7
     for locale, said in texts.items():
         assert set(said) == keys and all(said.values()), locale
@@ -453,6 +685,19 @@ def test_every_refusal_has_a_sentence_in_every_language():
         assert len({said[key] for said in texts.values()}) == 7, f"{key} repeats a language"
     server = (ROOT / "vaf/auth/user_admin.py").read_text(encoding="utf-8") + (ROOT / "vaf/api/user_routes.py").read_text(encoding="utf-8")
     assert '"login_leftover"' in server and '"record_changed_meanwhile"' in server
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_the_window_says_what_is_wrong_with_the_name(monkeypatch, locale):
+    """MUTATION: show the sentence of the code alone in `codedText` - red. A reason of a newer
+    server shows that one."""
+    import test_whatsapp_setup_web as web
+    words = _catalogue(locale)["accountNames"]
+    monkeypatch.setattr(web, "_words", lambda _locale: words)
+    for reason in (*account_names.REASONS, "of a newer server", None, ["x"]):
+        body = {"detail": "x", "code": "username_characters", "params": {"reason": reason}}
+        key = f"username_characters_{reason}" if reason in account_names.REASONS else "username_characters"
+        assert web._shown(locale, body) == words[key]
 
 
 def test_both_pages_word_a_refused_name_themselves():
@@ -617,3 +862,35 @@ def test_fuzz_nobody_reads_another_accounts_file(world):
                     wrong.append((draw, names, reader, seen))
         own += sum(_briefing(w) == f"mark of {w}" for w in wrote)
     assert wrong == [] and own > draws, wrong[:5]
+
+
+def test_fuzz_an_end_opens_nobody_anything(house):
+    """Accounts from before with one folder between them; they end one after the other, each with
+    its data kept, deleted for good afterwards, or at once. After every step whoever stands reads
+    what they read before or less. MUTATION: no `SHARED_MARK` in `_set_folders_aside` - red."""
+    rng, wrong, closed = random.Random(464), [], 0
+    groups = [("alice", ["alice", "Alice", "ALICE", "al.ice", "al ice", "a.lice", "alice."]),
+              ("AnnaM\u00fcller", ["Anna M\u00fcller", "AnnaM\u00fcller", "Anna.M\u00fcller", "annam\u00fcller",
+                                  "AnnaM\u00fcller."])]
+    for draw in range(max(DRAWS // 15, 20)):
+        folder, pool = rng.choice(groups)
+        names = [f"{n}{draw}." if n.endswith(".") else f"{n}{draw}"
+                 for n in rng.sample(pool, rng.randint(2, 4))]
+        for name in names:
+            house.add(name)
+        _shared_profile(house, f"{folder}{draw}", "whose?")
+        _shared_contacts(house, f"{folder}{draw}".lower(), "whose friend?")
+        reads = {n: (_briefing(n), _contacts(n)) for n in names}
+        while len(names) > 1:
+            ends = names.pop(rng.randrange(len(names)))
+            how = rng.choice(ENDS)
+            _end(house, ends, how)
+            for name in names:
+                now = (_briefing(name), _contacts(name))
+                if any(b and b != a for a, b in zip(reads[name], now)):
+                    wrong.append((draw, ends, how, name, now))
+                closed += now == ("", [])
+                reads[name] = now
+        for name in names:
+            house.drop_row(name)
+    assert wrong == [] and closed, wrong[:5]

@@ -798,7 +798,7 @@ What a new channel still needs, because it differs per channel:
    supports them) and their rows in [TOOLS_CATALOG.md](../agents/TOOLS_CATALOG.md).
 4. Its ingress: the bridge hands `evaluate_ingress` the two things only it knows,
    `explicit_match` (the owner's own paired endpoint) and `access` (the sender's state in
-   the contact book, `contacts_store.contact_access`: `"allowed"`, `"denied"` or `None`).
+   the contact book, `contacts_store.sender_access`: `"allowed"`, `"denied"` or `None`).
    The channel's switch is read from the policy, whose closed door the registry already
    provides. Mail adds `case_reply`, the anchor the agent minted into its own outgoing
    Message-ID, which is the one door that survives a closed channel.

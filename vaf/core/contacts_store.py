@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from vaf.core.account_names import own_folder, readable_folder, reduced_name
+from vaf.core.account_names import doubtful_folder, own_folder, readable_folder, reduced_name
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username
 from vaf.core.platform import Platform
 from vaf.core.channels import CHAT_CHANNELS
@@ -57,7 +57,7 @@ def _contacts_path(username: Optional[str] = None, user_scope_id: Optional[str] 
         return scope_dir / "contacts.json"
     if is_local_admin_caller(username, None):
         return data_dir / "contacts.json"
-    return own_folder(data_dir / "users", username, lower=True) / "contacts.json"
+    return own_folder(data_dir / "users", username, "contacts.json", lower=True) / "contacts.json"
 
 
 def _contacts_paths(username: Optional[str] = None, user_scope_id: Optional[str] = None) -> Iterator[Path]:
@@ -1622,6 +1622,18 @@ def find_contact_by_channel(
     Keys are the ones contact_endpoints builds (`+<digits>` for WhatsApp, the
     numeric id for Telegram), so a JID or a formatted number is normalised first."""
     chan = (channel or "").strip().lower()
+    key = _endpoint_key(chan, value, user_scope_id)
+    if not key:
+        return None
+    with _LOCK:
+        for c in _load_all(username, user_scope_id):
+            if key in (contact_endpoints(c).get(chan) or []):
+                return _contact_ensure_channels(dict(c))
+    return None
+
+
+def _endpoint_key(chan: str, value: str, user_scope_id: Optional[str]) -> Optional[str]:
+    """The key `contact_endpoints` builds for this address on one channel, or None."""
     raw = str(value or "").strip()
     if not chan or not raw:
         return None
@@ -1639,19 +1651,51 @@ def find_contact_by_channel(
             if not mapped:
                 return None
             raw = mapped
-        key = whatsapp_store_key(raw.split("@")[0] if "@" in raw else raw)
-    elif chan == "email":
-        # contact_endpoints lowercases mail addresses; the sender's spelling must not decide.
-        key = raw.lower()
-    else:
-        key = raw
-    if not key:
-        return None
-    with _LOCK:
-        for c in _load_all(username, user_scope_id):
-            if key in (contact_endpoints(c).get(chan) or []):
-                return _contact_ensure_channels(dict(c))
-    return None
+        return whatsapp_store_key(raw.split("@")[0] if "@" in raw else raw)
+    # contact_endpoints lowercases mail addresses; the sender's spelling must not decide.
+    return raw.lower() if chan == "email" else raw
+
+
+def blocked_before(username: Optional[str] = None,
+                   user_scope_id: Optional[str] = None) -> Dict[str, Set[str]]:
+    """Per channel the addresses that an older contact file of this name blocks, when that file
+    could have been this account's as well as another one's (`account_names.doubtful_folder`).
+
+    Such a file is read by neither for anything else. But whoever blocked a person there must
+    not find them answered: of the two mistakes, answering somebody who was blocked is the one
+    the person cannot take back. An own decision about the same person always wins
+    (`sender_access`), so they can be allowed again. Empty for everybody whose name gives no
+    such file."""
+    name = (username or "").strip()
+    folder = Platform.data_dir() / "users" / reduced_name(name, lower=True)
+    if not name or folder.name == "users":
+        return {}
+    blocked = [c for c in _load_path(folder / "contacts.json") if contact_access(c) == ACCESS_DENIED]
+    if not blocked or doubtful_folder(folder.parent, name, "contacts.json", lower=True) is None:
+        return {}
+    out: Dict[str, Set[str]] = {}
+    for c in blocked:
+        for chan, keys in contact_endpoints(c).items():
+            out.setdefault(chan, set()).update(keys)
+    return out
+
+
+def sender_access(channel: str, value: str, username: Optional[str] = None,
+                  user_scope_id: Optional[str] = None,
+                  contact: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """What was decided about whoever writes from this address: `contact_access` of their
+    record, and while nobody has decided there, a block from before (`blocked_before`). A record
+    alone does not lift such a block, because the channel syncs create records nobody has
+    decided about. Every door that lets a sender in asks here. ``contact`` is the record when the
+    caller has looked it up already."""
+    if contact is None:
+        contact = find_contact_by_channel(channel, value, username, user_scope_id)
+    decided = contact_access(contact)
+    if decided:
+        return decided
+    chan = (channel or "").strip().lower()
+    key = _endpoint_key(chan, value, user_scope_id)
+    return ACCESS_DENIED if key and key in blocked_before(username, user_scope_id).get(chan, ()) else None
 
 
 def enrol_front_office_contact(
@@ -1709,7 +1753,7 @@ def admit_front_office_sender(
     """The admission of one sender on a Front Office channel, the same for every bridge.
 
     One record lookup answers both halves of the question: WHO this is, and what the owner
-    decided about them (`contact_access`: allowed, denied, or nobody decided). The policy
+    decided about them (`sender_access`: allowed, denied, or nobody decided). The policy
     then says whether the message reaches the agent, and a stranger the open channel let in
     is enrolled, once, with NO decision on the record: the channel is what answers them, and
     the record exists so the owner can decide later. Enrolling them as "allowed" would hand
@@ -1725,7 +1769,8 @@ def admit_front_office_sender(
     key = str(value or "").strip()
     rec = find_contact_by_channel(chan, key, username, user_scope_id) if key else None
     allowed, reason = evaluate_ingress(
-        chan, raw_policy, explicit_match=bool(explicit_match), access=contact_access(rec))
+        chan, raw_policy, explicit_match=bool(explicit_match),
+        access=sender_access(chan, key, username, user_scope_id, rec))
     if not allowed:
         return False, reason, None
     if reason == "front_office_open" and rec is None:
@@ -1761,6 +1806,7 @@ def assistant_reach(
     channels: Optional[Iterable[str]] = None,
     raw_policy: Any = None,
     doors: Optional[Dict[str, bool]] = None,
+    blocked: Optional[Dict[str, Set[str]]] = None,
 ) -> Dict[str, Any]:
     """May the agent answer this person right now, and why:
     `{"answers": bool, "reason": str, "channels": [...]}`.
@@ -1781,12 +1827,13 @@ def assistant_reach(
     by default it is every Front Office channel this contact has an address on. A contact with
     no such address is still asked, with no door, so a blocked person reads as blocked rather
     than as a shut channel. `doors` is `messaging_connections.front_office_doors()`, handed in
-    by a caller listing many people so the doors are read once instead of once per person.
+    by a caller listing many people so the doors are read once instead of once per person;
+    `blocked` is `blocked_before()` of the account the contact belongs to, read once too.
     """
     from vaf.core.channel_ingress_policy import FRONT_OFFICE_CHANNELS, evaluate_ingress
+    endpoints = contact_endpoints(contact)
     access = contact_access(contact)
     if channels is None:
-        endpoints = contact_endpoints(contact)
         lanes = [ch for ch in FRONT_OFFICE_CHANNELS if endpoints.get(ch)]
     else:
         lanes = [str(ch or "").strip().lower() for ch in channels if str(ch or "").strip()]
@@ -1795,6 +1842,8 @@ def assistant_reach(
         doors = front_office_doors(raw_policy)
     answers, reason = False, "not_paired"
     for lane in (lanes or [""]):
+        if not access and set(endpoints.get(lane) or ()) & set((blocked or {}).get(lane, ())):
+            access = ACCESS_DENIED
         ok, why = evaluate_ingress(lane, raw_policy, explicit_match=False, access=access,
                                    door_open=bool(doors.get(lane, False)))
         reason = why
@@ -1818,4 +1867,5 @@ def denied_endpoints(
     chan = (channel or "").strip().lower()
     for c in get_contacts_denied_assistant(username, user_scope_id=user_scope_id):
         out.update(contact_endpoints(c).get(chan) or [])
-    return out
+    before = blocked_before(username, user_scope_id).get(chan, set()) - out
+    return out | (before - front_office_endpoints(username, user_scope_id, chan) if before else set())

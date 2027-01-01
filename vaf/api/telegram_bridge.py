@@ -315,11 +315,10 @@ def _contact_access_for_telegram(telegram_user_id: str, entry: Dict[str, Any]) -
     itself rather than from the fact that a lookup returned an entry: the entry is built from
     the allowed set, so it cannot see a denial that arrived afterwards."""
     try:
-        from vaf.core.contacts_store import contact_access, find_contact_by_channel
-        rec = find_contact_by_channel("telegram", str(telegram_user_id or ""),
-                                      (entry or {}).get("vaf_username") or "admin",
-                                      (entry or {}).get("user_scope_id"))
-        return contact_access(rec)
+        from vaf.core.contacts_store import sender_access
+        return sender_access("telegram", str(telegram_user_id or ""),
+                             (entry or {}).get("vaf_username") or "admin",
+                             (entry or {}).get("user_scope_id"))
     except Exception:
         return None
 

@@ -91,8 +91,11 @@ def session_for(username: str, address: str, scope: str) -> str:
     renamed or written here."""
     address = str(address or "").strip().lower()
     older = f"{email_session_prefix(username)}{_folded(address) or 'unknown'}"
-    from vaf.core.session import SessionManager
+    from vaf.core.session import SessionManager, default_sessions_dir, existing_session_files
+    present = email_session_id(username, address, scope)
     try:
+        if existing_session_files(default_sessions_dir(), present):
+            return present      # begun while the older one could not be read: it goes on there
         chat = SessionManager().load(older, restore_state=False, repoint=False)
         first = next((m.content for m in chat.messages if m.role == "user"), "")
         # A display name and a subject are the sender's own words and can carry the same shape,
@@ -104,7 +107,7 @@ def session_for(username: str, address: str, scope: str) -> str:
         pass
     except Exception as e:  # noqa: BLE001 - a chat that cannot be read is nobody's
         logger.warning("an older mail chat could not be read, a new one begins: %s", describe_error(e))
-    return email_session_id(username, address, scope)
+    return present
 
 
 def _lane_open(mail_policy: Dict[str, Any], scope: str = "") -> bool:
@@ -203,7 +206,7 @@ def process_account(scope: str, account_id: str, *, now: Optional[datetime] = No
 def _judge(svc: Any, apk: int, account: Dict[str, Any], username: str, scope: str, row: Dict[str, Any],
            raw_policy: Any, mail_policy: Dict[str, Any], moment: datetime, enqueue: Optional[Any]) -> str:
     from vaf.core.config import Config
-    from vaf.core.contacts_store import contact_access, contact_endpoints, find_contact_by_channel
+    from vaf.core.contacts_store import contact_endpoints, find_contact_by_channel, sender_access
     from vaf.core.log_helper import log_channel_inbound
     from vaf.mail import cases
     from vaf.mail.parser import parse_message
@@ -233,7 +236,7 @@ def _judge(svc: Any, apk: int, account: Dict[str, Any], username: str, scope: st
     contact = find_contact_by_channel("email", sender, username, scope) if sender else None
     # The owner's own decision about this person, or None when nobody has decided. Reading the
     # old bool here is what made every contact the mail sync ever created an opt-out.
-    access = contact_access(contact)
+    access = sender_access("email", sender, username, scope, contact)
     other_addresses = list((contact_endpoints(contact).get("email") or [])) if contact else []
     attribution = cases.attribute(
         svc.store, apk, user_scope_id=scope, account_id=account_id, parsed=parsed,

@@ -66,17 +66,20 @@ export function knowsCode(t: CodeTranslator, code: unknown): code is string {
  * What a coded answer (`{"detail" | "error", "code", "params"}`) shows, in the person's
  * language: the catalogue's sentence for the code. A code the page does not know, an answer of
  * an older server without one, or one that lacks a value the sentence needs shows the server's
- * sentence, and an answer without any sentence the fallback; never a key.
+ * sentence, and an answer without any sentence the fallback; never a key. Where `params.reason`
+ * says more exactly what is wrong and the catalogue has `<code>_<reason>`, that one is shown.
  */
 export function codedText(t: CodeTranslator, body: unknown, fallback: string): string {
     const answer = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const params = answer.params as { accounts?: unknown } | null | undefined;
+    const params = answer.params as { accounts?: unknown; reason?: unknown } | null | undefined;
+    const exact = `${answer.code}_${params?.reason}`;
     if (answer.code === 'accounts_not_started') {
         const lines = accountLines(t, params?.accounts, fallback);
         if (lines.length) return lines.join('\n');
     } else if (knowsCode(t, answer.code)) {
-        const values = valuesFor(String(t.raw(answer.code)), params);
-        if (values) return t(answer.code, values);
+        const key = knowsCode(t, exact) ? exact : answer.code;
+        const values = valuesFor(String(t.raw(key)), params);
+        if (values) return t(key, values);
     }
     for (const text of [answer.detail, answer.error, answer.message]) {
         if (typeof text === 'string' && text.trim()) return text;

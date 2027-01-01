@@ -1390,6 +1390,40 @@ def new_session_for_task(task) -> Session:
     return session
 
 
+def question_metadata(task) -> dict:
+    """What a person's stored message carries beside its text, whichever lane stores it."""
+    meta = getattr(task, "metadata", None) or {}
+    out: dict = {}
+    if meta.get("images"):
+        # base_description: filled in place by chat_step's one-time vision pass - persist it so
+        # follow-up turns / reloads stay grounded without re-running (costly) vision per turn.
+        out["images"] = [
+            {
+                "name": _im.get("name", "image"),
+                "mime_type": _im.get("mime_type", "image/jpeg"),
+                # Prefer the on-disk path (keeps session.json lean); fall back to inline
+                # base64 only when no file was written.
+                **({"path": _im["path"]} if _im.get("path") else {"data": _im.get("data", "")}),
+                **({"base_description": _im["base_description"]} if _im.get("base_description") else {}),
+            }
+            for _im in meta["images"]
+        ]
+    # The turn's id: the live record keeps the prompt until the turn leaves the queue, and a
+    # view built in between recognises the stored copy by it.
+    if getattr(task, "turn_id", None):
+        out[TURN_ID_KEY] = str(task.turn_id)
+    # When the person asked: the message is stored only at the turn's end, and a view that orders
+    # by time (the Veyllo App room) must not put the question after what arrived while it ran.
+    if getattr(task, "created_at", None):
+        out[ASKED_AT_KEY] = float(task.created_at)
+    # The originating channel message id (when the bridge supplied one): a later inbound
+    # edit/delete event finds exactly this message by it, and the room shows the line as
+    # the person's own whatever it begins with.
+    if meta.get("channel_message_id"):
+        out["channel_message_id"] = str(meta["channel_message_id"])
+    return out
+
+
 class ChatDeletedMeanwhile(RuntimeError):
     """The chat of a turn was deleted or archived after the turn was asked for."""
 
@@ -1447,9 +1481,10 @@ def _chat_lock(session_id):
     return _append_lock(str(session_id or "").strip())
 
 
-def _refused_kind(task) -> "str | None":
-    """The kind a refused turn's question is stored with, as the turn's own save would give
-    it: the wake's kind for a wake, the app agent's for its request, none for a person's."""
+def question_kind(task) -> "str | None":
+    """The kind a turn's question is stored with outside the turn's own save, as that one would
+    give it: the wake's kind for a wake, the app agent's for its request, the voice call's for
+    what it passed on, none for what a person wrote."""
     from vaf.core.task_queue import wake_kind
     meta = getattr(task, "metadata", None) or {}
     wake = wake_kind(meta)
@@ -1458,7 +1493,7 @@ def _refused_kind(task) -> "str | None":
     if meta.get("app_agent_ask"):
         from vaf.core.agent_origin import APP_AGENT_KIND
         return APP_AGENT_KIND
-    return None
+    return "voice_delegation" if meta.get("origin_channel") == "voice_call" else None
 
 
 #: What the Veyllo App shows when a turn is refused for want of a model. Fixed and short: the
@@ -1516,24 +1551,12 @@ def refuse_turn_without_backend(task, why: str, session_mgr, text: "str | None" 
                 session = new_session_for_task(task)
             text = str(text if text is not None else getattr(task, "input_text", "") or "").strip()
             if text:
-                # With its turn id, like every stored question: the live record keeps the prompt
-                # until the turn leaves the queue and recognises the stored copy by it. And
-                # when it was asked, like the turn-end store. The metadata only when there is a
-                # turn id, so the question and the refusal are stored whatever add_message a
-                # session object offers.
-                _tid = getattr(task, "turn_id", None)
-                _qmeta = {TURN_ID_KEY: str(_tid)} if _tid else {}
-                if _tid and getattr(task, "created_at", None):
-                    _qmeta[ASKED_AT_KEY] = float(task.created_at)
-                # The person's message id, as the turn's own store keeps it: the line is then
-                # theirs in the room whatever it begins with.
-                _chan_msg_id = ((getattr(task, "metadata", None) or {})
-                                .get("channel_message_id"))
-                if _chan_msg_id:
-                    _qmeta["channel_message_id"] = str(_chan_msg_id)
+                # Metadata and kind only when there are some, so the question and the refusal are
+                # stored whatever add_message a session object offers.
+                _qmeta, _qkind = question_metadata(task), question_kind(task)
                 session.add_message(role="user", content=text,
                                     **({"metadata": _qmeta} if _qmeta else {}),
-                                    **({"kind": _refused_kind(task)} if _refused_kind(task) else {}))
+                                    **({"kind": _qkind} if _qkind else {}))
             session.add_message(role="assistant", content=why)
             session_mgr.save(session, sync_state=False)
     except Exception as e:
@@ -3748,39 +3771,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 session.add_message(role="system", content=str(_draft_note))
 
                             if last_user_msg != _user_input.strip():
-                                _img_meta = None
-                                if _task_images:
-                                    # base_description: filled in place by chat_step's one-time
-                                    # vision pass — persist it so follow-up turns / reloads stay
-                                    # grounded without re-running (costly) vision per turn.
-                                    _img_meta = {"images": [
-                                        {
-                                            "name": _im.get("name", "image"),
-                                            "mime_type": _im.get("mime_type", "image/jpeg"),
-                                            # Prefer the on-disk path (keeps session.json lean); fall
-                                            # back to inline base64 only when no file was written.
-                                            **({"path": _im["path"]} if _im.get("path") else {"data": _im.get("data", "")}),
-                                            **({"base_description": _im["base_description"]} if _im.get("base_description") else {}),
-                                        }
-                                        for _im in _task_images
-                                    ]}
-                                # Tag the turn with the originating channel message id (when the
-                                # bridge supplied one) so a later inbound edit/delete event can find
-                                # and patch exactly this turn. Purely additive; ignored elsewhere.
-                                _user_meta = dict(_img_meta) if _img_meta else {}
-                                # The turn's id on the person's message too: the live record keeps
-                                # the prompt until the turn leaves the queue, and a view built in
-                                # between recognises the stored copy by it.
-                                if getattr(task, "turn_id", None):
-                                    _user_meta[TURN_ID_KEY] = str(task.turn_id)
-                                # When the person asked: the message is stored only now, at the
-                                # turn's end, and a view that orders by time (the Veyllo App room)
-                                # must not put the question after what arrived while it ran.
-                                if getattr(task, "created_at", None):
-                                    _user_meta[ASKED_AT_KEY] = float(task.created_at)
-                                _chan_msg_id = (task.metadata or {}).get("channel_message_id")
-                                if _chan_msg_id:
-                                    _user_meta["channel_message_id"] = str(_chan_msg_id)
+                                _user_meta = question_metadata(task)
                                 # Voice-call delegations keep their origin across
                                 # reloads: kind drives the red-bordered
                                 # "voice agent" bubble in the Web UI (same

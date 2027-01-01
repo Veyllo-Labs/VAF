@@ -52,6 +52,94 @@ def test_a_copy_deleted_from_the_archive_stops_no_answer(world, monkeypatch, tq,
     assert len(manager.list_deleted(OWNER_SCOPE)) == 1
 
 
+@pytest.mark.parametrize("why", ["in use", "the disk"])
+@pytest.mark.parametrize("how", ["delete", "archive"])
+def test_a_refused_deletion_changes_nothing(world, monkeypatch, tq, how, why):  # noqa: F811
+    """A second message waits. The chat is byte for byte as before, and each question is in it once,
+    with its answer. MUTATIONS: store the words before the lock of the deleted chats; drop
+    `_as_it_was`."""
+    import contextlib
+    from pathlib import Path
+    from vaf.core import deleted_chats
+    from vaf.core.session import ChatNotRemoved
+    file = SessionManager().storage_dir / f"{OWNER_SESSION}.json"
+    seen = []
+
+    @contextlib.contextmanager
+    def busy(*_a, **_k):
+        yield False
+    real = Path.replace
+
+    def refuse(self, target):
+        if self == file and "sessions" in str(target):
+            raise PermissionError(13, "refused")
+        return real(self, target)
+
+    def gone():
+        _add(tq, "And about the wind")
+        before = file.read_bytes(), file.stat().st_mtime_ns
+        with monkeypatch.context() as m:
+            m.setattr(*((deleted_chats, "_lock", busy) if why == "in use" else (Path, "replace", refuse)))
+            try:
+                seen.append(getattr(SessionManager(), how)(OWNER_SESSION))
+            except ChatNotRemoved:
+                seen.append(False)
+        assert (file.read_bytes(), file.stat().st_mtime_ns) == before
+    agent = world.make()
+    serve(agent, monkeypatch, LANES[0], [["The sea ", gone, "is wide."], ["The wind blows."]])
+    _add(tq, "Tell me about the sea")
+    _run_loop(monkeypatch, agent, [], None, _Provider(), web=_Web(), queue=tq)
+    assert seen == [False]
+    chat = SessionManager().load(OWNER_SESSION, restore_state=False, repoint=False)
+    said = [m.content for m in chat.messages if m.role in ("user", "assistant")]
+    assert said[-4:] == ["Tell me about the sea", "The sea is wide.", "And about the wind", "The wind blows."]
+    assert len([m for m in chat.messages if m.role == "user"]) == 3
+
+
+def test_the_old_answer_does_not_reach_a_newer_chat(world, monkeypatch, tq):  # noqa: F811
+    """A tool writes a file under the id after the deletion, before the answer ends. MUTATION: let
+    `deleted_after` say no while a file has the id."""
+    def gone():
+        manager = SessionManager()
+        assert manager.delete(OWNER_SESSION)
+        manager.save(manager.load_or_new(OWNER_SESSION, user_scope_id=OWNER_SCOPE, repoint=False))
+    manager = _turn(world, monkeypatch, tq, gone)
+    assert manager.load(OWNER_SESSION, restore_state=False, repoint=False).messages == []
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["a stored chat", "its first turn"])
+def test_only_the_owners_words_go_with_the_chat(world, tq, stored):  # noqa: F811
+    """Another account has a turn under the same id. MUTATION: store every waiting message."""
+    from types import SimpleNamespace
+    manager = SessionManager()
+    if not stored:
+        manager.delete(OWNER_SESSION, for_good=True)
+    _add(tq, "Tell me about the sea")
+    _add(tq, "a stranger's words", identity=SimpleNamespace(
+        scope="cafe1234-0000-4000-8000-0000000000bb", username="bob", role="user"))
+    assert manager.delete(OWNER_SESSION)
+    [row] = manager.list_deleted(OWNER_SCOPE)
+    chat = manager.load(manager.restore_deleted(row["entry"], OWNER_SCOPE), restore_state=False, repoint=False)
+    words = [m.content for m in chat.messages if m.role == "user"]
+    assert words[-1] == "Tell me about the sea" and "a stranger's words" not in words
+
+
+def test_pictures_and_the_kind_of_a_message_go_with_it(world, tq):  # noqa: F811
+    """Also of a message that is one picture and no word. MUTATIONS: store the text alone; take
+    messages with text alone; drop the kind."""
+    picture = {"name": "a.png", "mime_type": "image/png", "path": "/home/user/a.png"}
+    for text, more in (("What is this?", {"images": [picture]}), ("", {"images": [picture]}),
+                       ("Write it down", {"origin_channel": "voice_call"})):
+        _add(tq, text).metadata.update(more)
+    manager = SessionManager()
+    assert manager.delete(OWNER_SESSION)
+    [row] = manager.list_deleted(OWNER_SCOPE)
+    chat = manager.load(manager.restore_deleted(row["entry"], OWNER_SCOPE), restore_state=False, repoint=False)
+    last = [m for m in chat.messages if m.role == "user"][-3:]
+    assert [(m.content, (m.metadata or {}).get("images"), m.kind) for m in last] == [
+        ("What is this?", [picture], None), ("", [picture], None), ("Write it down", None, "voice_delegation")]
+
+
 @pytest.mark.parametrize("how", ["delete", "archive"])
 @pytest.mark.parametrize("first", [True, False], ids=["its first turn", "a later turn"])
 def test_what_the_person_wrote_goes_with_the_chat(world, monkeypatch, tq, first, how):  # noqa: F811

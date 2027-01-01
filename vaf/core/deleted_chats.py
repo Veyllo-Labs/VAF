@@ -25,10 +25,11 @@ where they are, and so do what it memorised and the backups. Attachments stay as
 chat, in the list, archived or deleted, uses the folder, and while nobody can say which folder it is;
 the log says so.
 
-One at a time: whatever moves an entry holds the lock of the trash, in every process, and a chat is
-moved only while none of its turns is being saved. Who cannot have a lock in time changes nothing and
-says "try again" (`session.ChatNotRemoved`, `DeletedChatError`); the clean-up leaves the rest to its
-next run. An entry the disk refuses is left out and named in the log, and never stops the others.
+One at a time: whatever moves an entry holds the lock of the trash, in every process, and a chat
+leaves the list or comes back only under its own lock, taken first, so never between the load and
+the save of one of its turns. Who cannot have a lock in time changes nothing and says "try again"
+(`session.ChatNotRemoved`, `DeletedChatError`); the clean-up leaves the rest to its next run. An
+entry the disk refuses is left out and named in the log, and never stops the others.
 
 Nothing goes for good because something could not be read:
 - Settings that cannot be read, or a value that is no whole number from 0 up: chats are kept and the
@@ -38,21 +39,24 @@ Nothing goes for good because something could not be read:
   The clean-up leaves an unreadable entry; its person can still remove it, and an administrator those
   that name nobody (`delete_unreadable`), by their number alone. Only 0, which is the administrator's
   word, empties everything.
-- A shorter time nobody saved: settings that broke are written anew with the default. The clean-up
-  goes by the longer time until an administrator saves one (`setting_changed`), so a shorter number
-  written into the file by hand counts only after that as well.
+- A shorter time nobody saved: settings that broke are written anew with the default. Everything here
+  and the settings page go by the longer time (`keep_days`) until an administrator saves one
+  (`setting_changed`), so a shorter number written into the file by hand counts only after that as well.
 - A clock that jumped (`_clock_holds`): the clean-up waits until the clock has run on for a day.
 - The database is away: the chat goes, its index entries expire by themselves.
 
 NAMED BOUNDARIES: what this process deleted for good is known to this process only, so a turn that
-runs in another one can store its chat again. What stayed for another chat's sake is named in the log
-alone, because the removal ends after the answer. A chat whose id is taken comes back under a new id,
-and its attachment index does not follow; the files do. Backups are not changed. Not on the facade:
-an application cannot delete a chat through it, so there is nothing to bring back.
+runs in another one can store its chat again. The chat's own lock is this process's as well: a chat
+a terminal brings back while the service stores a first message under its id can be lost. What
+stayed for another chat's sake is named in the log alone, because the removal ends after the answer.
+A chat whose id is taken comes back under a new id, and its attachment index does not follow; the
+files do. Backups are not changed. Not on the facade: an application cannot delete a chat through
+it, so there is nothing to bring back.
 """
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -63,7 +67,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 logger = logging.getLogger("vaf.core.deleted_chats")
 
@@ -109,11 +113,22 @@ class _Entry(NamedTuple):
 
 # ── the setting ───────────────────────────────────────────────────────────────
 
-def keep_days() -> Optional[int]:
+def keep_days(manager=None, settings: Optional[Dict[str, Any]] = None) -> Optional[int]:
     """For how many days a deleted chat can be brought back; 0 for not at all, None when the
-    settings cannot be read or hold something else there (nothing is removed then)."""
+    settings cannot be read or hold something else there (nothing is removed then). The one answer
+    for the list, the way back, every date, the settings page and the clean-up: what the settings
+    say, or the longer time an administrator saved last. A file that broke is written anew with the
+    default, and that is nobody's word for a shorter time."""
+    days = _days_in_settings(settings)
+    if manager is None:
+        from vaf.core.session import SessionManager
+        manager = SessionManager()
+    return None if days is None else max(days, _read_clock(manager)[2] or 0)
+
+
+def _days_in_settings(stored: Optional[Dict[str, Any]] = None) -> Optional[int]:
     from vaf.core.config import Config
-    stored = Config.stored_or_none()
+    stored = Config.stored_or_none() if stored is None else stored
     if stored is None:
         return None
     value = stored.get(SETTING, DEFAULT_DAYS)
@@ -270,13 +285,25 @@ def _lock(manager, timeout: float = 30):
 
 
 @contextlib.contextmanager
-def moving(manager) -> Iterator[None]:
-    """While a chat goes to the archive: nobody brings the one of its name there back meanwhile."""
+def moving(manager, wait: float = 2) -> Iterator[None]:
+    """While a chat leaves the list or the archive. Inside the chat's own lock, never around it."""
     from vaf.core.session import ChatNotRemoved
-    with _lock(manager, timeout=2) as held:
+    with _lock(manager, timeout=wait) as held:
         if not held:
             raise ChatNotRemoved("The deleted chats are in use. Try again in a moment.")
         yield
+
+
+@contextlib.contextmanager
+def _coming_back(manager, session_id: str) -> Iterator[None]:
+    """While a chat goes back into the list: a turn that found no file there has stored its own
+    first, and the chat then gets another id instead of being written over."""
+    from vaf.core.session import ChatNotRemoved, _not_while_saving
+    try:
+        with _not_while_saving(session_id), moving(manager):
+            yield
+    except ChatNotRemoved as e:
+        raise DeletedChatError(str(e)) from None
 
 
 # ── what this process deleted ─────────────────────────────────────────────────
@@ -335,15 +362,14 @@ def kept_unreadable(session_id: str) -> bool:
 
 
 def deleted_after(manager, session_id: str, when: Any) -> bool:
-    """Whether this chat was deleted after `when` (wall clock) and there is none of its id in the
-    list: what a turn asks before it stores. A copy deleted from the archive does not count. A time
-    that lies ahead says nothing, because the clock was set back: a message too many is stored
-    rather than one lost. Never raises."""
-    from vaf.core.session import existing_session_files
+    """Whether this chat was deleted after `when` (wall clock): what a turn asks before it stores.
+    A chat that has the id by now is another one and does not get the old answer. A copy deleted
+    from the archive does not count. A time that lies ahead says nothing, because the clock was set
+    back: a message too many is stored rather than one lost. Never raises."""
     try:
         asked = float(when or 0)
         now = time.time()
-        if asked <= 0 or existing_session_files(manager.storage_dir, session_id, first=True):
+        if asked <= 0:
             return False
         with _deleted_guard:
             here = _deleted_here.get(session_id)
@@ -388,17 +414,11 @@ def _write_clock(manager, seen: Optional[float], jumped: Optional[float],
          "days": _read_clock(manager)[2] if days is None else days}).encode("utf-8"))
 
 
-def _days_to_go_by(manager, days: int) -> int:
-    """`days` from the settings, or the longer time an administrator saved last: a file that broke
-    is written anew with the default, and that is nobody's word for a shorter time."""
+def _note_days(manager, days: int) -> None:
+    """Keep the time that counts now. The caller holds the lock of the trash."""
     seen, jumped, saved = _read_clock(manager)
-    if saved is not None and days < saved:
-        logger.warning("Deleted chats are kept for %d days and not for %d: no administrator saved the "
-                       "shorter time. Save another number in the settings to change it.", saved, days)
-        return saved
     if days != saved:
         _write_clock(manager, seen, jumped, days)
-    return days
 
 
 def _clock_holds(manager, now: float, entries: List[_Entry]) -> bool:
@@ -439,31 +459,35 @@ def _iso(at: float) -> Optional[str]:
 def put_away(manager, paths: List[Path], owner: Optional[str], *, for_good: bool,
              from_archive: bool = False) -> _Entry:
     """Move a chat's file(s) into an entry of its owner's. `for_good`: into one that only waits to
-    be finished (`finish`). Raises `ChatNotRemoved` when the trash is in use or the disk refuses;
-    the chat then is where it was."""
+    be finished (`finish`). The caller holds the lock (`moving`). Raises `ChatNotRemoved` when the
+    disk refuses; the chat then is where it was."""
     from vaf.core.session import ChatNotRemoved, _make_private_dir
     folder = _folder(manager, owner)
+    name, at = _now_name(manager, _GONE if for_good else "")
+    target = folder / name
     moved: List[Path] = []
-    with moving(manager):
-        try:
-            for place in (_root(manager), folder):
-                _make_private_dir(place)
-            name, at = _now_name(manager, _GONE if for_good else "")
-            target = folder / name
-            target.mkdir(mode=0o700)
-            if from_archive:
-                (target / _FROM_ARCHIVE).touch(0o600)
-            # The plain file last: it is the one that counts, and until it moves the chat is in
-            # the list.
-            for src in reversed(paths):
-                src.replace(target / src.name)
-                moved.append(src)
-        except OSError as e:
-            for src in moved:
-                (target / src.name).replace(src)
-            raise ChatNotRemoved(f"The chat could not be deleted: {_why(e)}") from e
+    try:
+        for place in (_root(manager), folder):
+            _make_private_dir(place)
+        target.mkdir(mode=0o700)
+        if from_archive:
+            (target / _FROM_ARCHIVE).touch(0o600)
+        # The plain file last: it is the one that counts, and until it moves the chat is in
+        # the list.
+        for src in reversed(paths):
+            src.replace(target / src.name)
+            moved.append(src)
+    except OSError as e:
         for src in moved:
-            _forget_values(target / src.name)
+            try:
+                (target / src.name).replace(src)
+            except OSError as stuck:
+                logger.warning("An older file of a chat that was not deleted stays in %s: %s",
+                               target, _why(stuck))
+        _drop_empty(target)
+        raise ChatNotRemoved(f"The chat could not be deleted: {_why(e)}") from e
+    for src in moved:
+        _forget_values(target / src.name)
     return _Entry(target, at, for_good)
 
 
@@ -532,9 +556,10 @@ def list_deleted(manager, user_scope_id: Optional[str]) -> List[Dict[str, Any]]:
     """This account's deleted chats, newest first, each file read once. One whose time is over is
     left out. One that cannot be read has `readable` False, its id as its name and no `until`: it
     cannot come back now, nobody can say when it goes, and its person can still remove it."""
-    days, now = keep_days(), time.time()
+    days, now = keep_days(manager), time.time()
     if days == 0:
         return []
+    kept = (DEFAULT_DAYS if days is None else days) * _DAY
     folder = _folder(manager, str(user_scope_id or ""))
     rows: List[Dict[str, Any]] = []
     for entry, path in _with_chats(_entries(folder)):
@@ -547,7 +572,7 @@ def list_deleted(manager, user_scope_id: Optional[str]) -> List[Dict[str, Any]]:
             "entry": entry.name, "id": _id_of(path),
             "name": str((data or {}).get("name") or _id_of(path)),
             "deleted_at": _iso(entry.at),
-            "until": None if data is None else _iso(entry.at + shown_days() * _DAY),
+            "until": None if data is None else _iso(entry.at + kept),
             "message_count": len((data or {}).get("messages") or []), "readable": data is not None})
     return rows
 
@@ -568,13 +593,13 @@ def restore_deleted(manager, entry: str, user_scope_id: Optional[str]) -> Option
     """Put one of this account's deleted chats back into the list, at its old place, and return
     its id; None when there is none of that name (any more). Raises `DeletedChatError` when it is
     there and cannot come back now."""
-    days = keep_days()
-    with _lock(manager, timeout=10) as held:
-        if not held:
-            raise DeletedChatError("The deleted chats are being cleaned up. Try again in a moment.")
-        found = _own(manager, entry, user_scope_id)
-        path = _chat_file(found.path) if found else None
-        if path is None or days == 0:
+    days = keep_days(manager)
+    found = _own(manager, entry, user_scope_id)
+    path = _chat_file(found.path) if found else None
+    if path is None or days == 0:
+        return None
+    with _coming_back(manager, _id_of(path)):
+        if not path.exists():
             return None
         data = _record(manager, path)
         if data is None:
@@ -595,13 +620,13 @@ def restore_archived(manager, session_id: str, user_scope_id: Optional[str]) -> 
     when there is none. Raises `DeletedChatError` like `restore_deleted`."""
     from vaf.core.session import InvalidSessionId, existing_session_files
     folder = manager.archive_dir(user_scope_id)
-    with _lock(manager, timeout=10) as held:
-        if not held:
-            raise DeletedChatError("The deleted chats are being cleaned up. Try again in a moment.")
-        try:
-            found = existing_session_files(folder, session_id, first=True)
-        except InvalidSessionId:
+    try:
+        if not existing_session_files(folder, session_id, first=True):
             return None
+    except InvalidSessionId:
+        return None
+    with _coming_back(manager, session_id):
+        found = existing_session_files(folder, session_id, first=True)
         if not found:
             return None
         data = _record(manager, found[0])
@@ -679,9 +704,24 @@ def _earlier_folders(meta: Dict[str, Any]) -> List[str]:
     return found
 
 
-def _under_a_new_id(manager, path: Path, data: Dict[str, Any], came_from: str) -> str:
-    """The id is made from where the chat came from, so a second try after a stop finds the first
-    one's chat. It says by its form that the chat's attachments lie in an earlier chat's folder."""
+def give_way(manager, folder: Path, session_id: str) -> None:
+    """Before a chat goes to the archive folder: an older one of its id there stays beside it, under
+    a new id. Raises `ChatNotRemoved` when that one cannot be read, because it would be lost. The
+    caller holds the lock (`moving`)."""
+    from vaf.core.session import ChatNotRemoved, existing_session_files
+    for path in existing_session_files(folder, session_id):
+        data = _record(manager, path)
+        if data is None:
+            raise ChatNotRemoved("The archive holds an older chat of this id that cannot be read now.")
+        _under_a_new_id(manager, path, data, f"archive/{path.name}/{path.stat().st_mtime_ns}", folder)
+        path.unlink()
+
+
+def _under_a_new_id(manager, path: Path, data: Dict[str, Any], came_from: str,
+                    folder: Optional[Path] = None) -> str:
+    """The chat once more under a new id, in the list or, with `folder`, in an archive. The id is
+    made from where the chat came from, so a second try after a stop finds the first one's chat. It
+    says by its form that the chat's attachments lie in an earlier chat's folder."""
     from vaf.core import data_files
     from vaf.core.at_rest_migration import _keep_mtime
     from vaf.core.channels import CHAT_CHANNELS
@@ -701,11 +741,12 @@ def _under_a_new_id(manager, path: Path, data: Dict[str, Any], came_from: str) -
         digest = hashlib.sha256(f"{came_from}/{turn}".encode("utf-8", "surrogatepass")).hexdigest()
         new_id = (f"{SESSION_COLOURS[int(digest[:4], 16) % len(SESSION_COLOURS)]}"
                   f"{int(digest[4:12], 16) % 1_000_000:06d}-{digest[12:22]}")
-        there = existing_session_files(manager.storage_dir, new_id, first=True)
+        there = existing_session_files(folder or manager.storage_dir, new_id, first=True)
         if there:
             other = _record(manager, there[0])
             if other and (other.get("metadata") or {}).get(CAME_FROM) == came_from:
-                _came_back(new_id)
+                if folder is None:
+                    _came_back(new_id)
                 return new_id
             continue
         payload = json.dumps({**data, "id": new_id, "metadata": meta}, indent=2,
@@ -716,8 +757,9 @@ def _under_a_new_id(manager, path: Path, data: Dict[str, Any], came_from: str) -
         else:
             data_files.write_bytes_atomic(part, payload)
         _keep_mtime(part, before)
-        if _place(part, manager.storage_dir / f"{new_id}.json"):
-            _came_back(new_id)
+        if _place(part, (folder or manager.storage_dir) / f"{new_id}.json"):
+            if folder is None:
+                _came_back(new_id)
             return new_id
         os.unlink(part)
     raise DeletedChatError("No free id was found for the chat.")
@@ -791,8 +833,13 @@ def unreadable(manager) -> List[_Entry]:
 
 
 def delete_unreadable(manager) -> int:
-    """Remove them for good; how many. For an administrator, who learns no more than the number."""
-    return _delete(manager, unreadable(manager), lambda data: data is None)
+    """Remove them for good; how many. For an administrator, who learns no more than the number.
+    Raises `DeletedChatError` while VAF has no key to read them with: they can come back."""
+    from vaf.core.at_rest_migration import _locked_by_key
+    entries = unreadable(manager)
+    if any(_locked_by_key(path) for _entry, path in _with_chats(entries)):
+        raise DeletedChatError("VAF cannot reach its key now. These chats may be readable again with it.")
+    return _delete(manager, entries, lambda data: data is None)
 
 
 def finish(manager, entries: Optional[List[_Entry]] = None) -> None:
@@ -801,10 +848,12 @@ def finish(manager, entries: Optional[List[_Entry]] = None) -> None:
     cannot be removed stays begun, offered to nobody, and the next clean-up tries again."""
     index = True
     begun = entries if entries is not None else [e for e in _all(manager) if e.gone]
-    copies = _CopiesBeforeShortening()
+    # The folder is read once for all the chats that go together.
+    from vaf.core.context import archived_histories
+    copies = functools.lru_cache(maxsize=None)(lambda: list(archived_histories()))
     if begun:
         with contextlib.suppress(Exception):
-            copies.read()               # many and long ones: before the lock, for which others wait
+            copies()                    # many and long ones: before the lock, for which others wait
     for n, entry in enumerate(begun):
         if n:
             time.sleep(0.01)            # a person who deletes a chat now waits for the lock
@@ -834,28 +883,16 @@ def _why(e: BaseException) -> str:
     return why(e)
 
 
-class _CopiesBeforeShortening:
-    """The copies the context keeps of a chat from before it was shortened; the folder is read once
-    for all the chats that go together."""
-
-    def __init__(self):
-        self.found: Optional[List[Tuple[Path, Any, Any]]] = None
-
-    def read(self) -> List[Tuple[Path, Any, Any]]:
-        from vaf.core.context import archived_histories
-        if self.found is None:
-            self.found = list(archived_histories())
-        return self.found
-
-    def remove(self, session_id: str, owner: str) -> None:
-        """Those of this chat and this owner, or of this chat alone when they name no owner."""
-        from vaf.core.cost import _scope_key
-        for path, chat, scope in self.read():
-            if chat == session_id and (not scope or _scope_key(scope) == _scope_key(owner)):
-                path.unlink(missing_ok=True)
+def _clear_copies(copies: List[Tuple[Path, Any, Any]], session_id: str, owner: str) -> None:
+    """Those the context kept of this chat and this owner from before it was shortened, or of this
+    chat alone when they name no owner."""
+    from vaf.core.cost import _scope_key
+    for path, chat, scope in copies:
+        if chat == session_id and (not scope or _scope_key(scope) == _scope_key(owner)):
+            path.unlink(missing_ok=True)
 
 
-def _clear_outside(manager, path: Path, copies: _CopiesBeforeShortening
+def _clear_outside(manager, path: Path, copies: Callable[[], List[Tuple[Path, Any, Any]]]
                    ) -> Tuple[List[str], Optional[Tuple[str, str]], bool]:
     """Remove what belongs to this chat alone outside its file. Returns what stays and why, (id,
     owner) when its attachment index is to go as well, and whether a step failed and is to be
@@ -879,10 +916,12 @@ def _clear_outside(manager, path: Path, copies: _CopiesBeforeShortening
             left.append(f"its attachments, which are tried again ({_why(e)})")
             again = True
     if others.has(session_id):
-        return left, None, again            # the id is another chat's as well, and so is what follows
+        left.append("its working memory and the copies from before it was shortened, because another "
+                    "chat has its id")
+        return left, None, again
     for what, step in (("working memory", lambda: _clear_memory(session_id)),
                        ("copies from before it was shortened",
-                        lambda: copies.remove(session_id, owner))):
+                        lambda: _clear_copies(copies(), session_id, owner))):
         try:
             step()
         except Exception as e:                                            # noqa: BLE001
@@ -1027,7 +1066,7 @@ def purge(manager, now: Optional[float] = None) -> int:
     The module's text says when it removes nothing. Every run can be repeated."""
     now = time.time() if now is None else now
     entries = _all(manager)
-    days = keep_days()
+    days = keep_days(manager)
     marked = unread = 0
     if days is None:
         if entries:
@@ -1036,7 +1075,10 @@ def purge(manager, now: Optional[float] = None) -> int:
         with _lock(manager) as held:
             if not held:
                 return 0
-            days = _days_to_go_by(manager, days)
+            if days != _days_in_settings():
+                logger.warning("Deleted chats are kept for %d days, longer than the settings file says: "
+                               "no administrator saved the shorter time.", days)
+            _note_days(manager, days)
             goes = days == 0 or _clock_holds(manager, now, entries)
         for entry in entries if goes else ():
             try:
@@ -1121,13 +1163,24 @@ def claim(manager, claim_file) -> int:
 
 
 def setting_changed(*_change: Any) -> None:
-    """The days an administrator saved: a shorter time takes effect at once. The chats are off every
-    list with the first step; what belongs to them goes in the background, so the save is answered.
-    The thread is no daemon: a command in a terminal ends when it is done."""
-    days = keep_days()
-    if days is not None:
-        threading.Thread(target=_purge_quietly, args=(days,), name="deleted-chats-purge",
-                         daemon=False).start()
+    """An administrator saved the days, the same number again included: a shorter time takes effect
+    at once. The removal goes on in the background, so the save is answered. The thread is no daemon:
+    a command in a terminal ends when it is done."""
+    from vaf.core.session import SessionManager
+    if _days_in_settings() is not None:
+        manager = SessionManager()
+        threading.Thread(target=_purge_quietly, args=(_saved_days_count(manager, 2),),
+                         name="deleted-chats-purge", daemon=False).start()
+
+
+def _saved_days_count(manager, wait: float) -> bool:
+    """Note what the settings say now as an administrator's word; False without the lock. Read
+    under it, so of two saves the later one counts, whichever gets here first."""
+    with _lock(manager, timeout=wait) as held:
+        days = _days_in_settings()
+        if held and days is not None:
+            _note_days(manager, days)
+        return held
 
 
 def purge_at_start() -> None:
@@ -1135,14 +1188,13 @@ def purge_at_start() -> None:
     threading.Thread(target=_purge_quietly, name="deleted-chats-purge", daemon=True).start()
 
 
-def _purge_quietly(saved: Optional[int] = None) -> None:
+def _purge_quietly(noted: bool = True) -> None:
     from vaf.core.session import SessionManager
     try:
         manager = SessionManager()
-        if saved is not None:
-            with _lock(manager):            # without it as well: it is the administrator's word
-                seen, jumped, _days = _read_clock(manager)
-                _write_clock(manager, seen, jumped, saved)
+        for _try in range(10):
+            if noted or (noted := _saved_days_count(manager, 30)):
+                break
         purge(manager)
     except Exception as e:                                                # noqa: BLE001
         logger.warning("The deleted chats were not cleaned up: %s", _why(e))

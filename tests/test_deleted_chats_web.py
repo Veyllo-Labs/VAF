@@ -7,6 +7,7 @@
 The store itself is in test_deleted_chats.py. Every test names the mutation that turns it red."""
 import json
 import threading
+import time
 
 import pytest
 from fastapi import FastAPI
@@ -150,6 +151,30 @@ def test_a_chat_that_cannot_go_now_says_so(monkeypatch, archive):
     assert (said["type"], said["deleted"], said["needsConfirm"], said["code"]) == (
         "session_delete_result", False, False, "busy")
     assert "Try again" in said["error"] and said["recoverable_until"] is None
+    assert list(manager.storage_dir.glob(f"{CHAT}.json"))
+
+
+@pytest.mark.parametrize("archive", [True, False])
+@pytest.mark.parametrize("busy", ["the chat", "the deleted chats"])
+def test_a_deletion_does_not_hold_up_the_server(monkeypatch, archive, busy):
+    """Everybody's messages are read by the same loop, so it waits a moment and no longer.
+    MUTATION: drop `wait` in the handler."""
+    import vaf.core.session as session_module
+    manager = _chat()
+    took = []
+    name = "archive" if archive else "delete"
+    real = getattr(SessionManager, name)
+
+    def timed(*a, **k):
+        start = time.monotonic()
+        try:
+            return real(*a, **k)
+        finally:
+            took.append(time.monotonic() - start)
+    monkeypatch.setattr(SessionManager, name, timed)
+    with session_module._append_lock(CHAT) if busy == "the chat" else deleted_chats._lock(manager):
+        [said] = drafts._ws(monkeypatch, ALICE, [{"confirmed": True, "archive": archive}])
+    assert said["code"] == "busy" and len(took) == 1 and took[0] < 1
     assert list(manager.storage_dir.glob(f"{CHAT}.json"))
 
 

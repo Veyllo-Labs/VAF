@@ -1834,6 +1834,12 @@ class Config:
         if "inference_profile" in config:
             from vaf.core import inference_profile
             config = {**config, "inference_profile": inference_profile.current(config)}
+        if "deleted_chats_keep_days" in config:
+            # What counts, which can be longer than the file says; a value nobody can read stays.
+            from vaf.core.deleted_chats import keep_days
+            days = keep_days(settings=config)
+            if days is not None:
+                config = {**config, "deleted_chats_keep_days": days}
         # Reading replies aloud is each account's own choice: everybody, an admin too, gets their
         # own effective value under the one name the pages read and save, and never the map.
         own_scope = str(user_scope_id or "").strip()
@@ -2101,7 +2107,17 @@ class Config:
         merged = cls._without_blocks_that_lost_their_login(merged, with_login)
         from vaf.core.channel_pairing import note_discord_admin_change
         note_discord_admin_change(before, merged, username)
+        if "deleted_chats_keep_days" in body:  # not there any more unless an admin sent it
+            cls._days_said_again(before, merged)
         return before, merged
+
+    @staticmethod
+    def _days_said_again(before: dict, after: dict) -> None:
+        """An administrator named the number that is there already. `save` tells nobody, and it
+        still is their word (`deleted_chats.keep_days`)."""
+        if before.get("deleted_chats_keep_days") == after.get("deleted_chats_keep_days"):
+            from vaf.core.deleted_chats import setting_changed
+            setting_changed()
 
     @classmethod
     def _without_blocks_that_lost_their_login(cls, merged: dict, with_login: frozenset) -> dict:
@@ -2237,8 +2253,11 @@ class Config:
         with cls._locked():
             cls._refuse_if_unreadable()     # load() would answer the last good read, an older one
             config = cls.load()
+            before = dict(config)
             config[key] = value
             cls.save(config)
+        if key == "deleted_chats_keep_days":
+            cls._days_said_again(before, config)
     
     @classmethod
     def set_api_key(cls, provider: str, api_key: str):

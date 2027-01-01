@@ -58,12 +58,12 @@ class ChatNotRemoved(RuntimeError):
 
 
 @contextlib.contextmanager
-def _not_while_saving(session_id: str) -> Iterator[None]:
+def _not_while_saving(session_id: str, wait: float = 2) -> Iterator[None]:
     """Hold off a turn that is between its load and its save of this chat, so it does not write the
-    chat back where it was just removed. A save that takes longer than two seconds is not waited
+    chat back where it was just removed. A save that takes longer than `wait` seconds is not waited
     for: then the removal is refused, and nothing was changed."""
     lock = _append_lock(session_id)
-    if not lock.acquire(timeout=2):
+    if not lock.acquire(timeout=wait):
         raise ChatNotRemoved("The chat is being saved. Try again in a moment.")
     try:
         yield
@@ -1654,7 +1654,7 @@ class SessionManager:
             return None
         return folder if folder.parent == self.storage_dir / "archive" else None
 
-    def archive(self, session_id: str, user_scope_id: str = None) -> bool:
+    def archive(self, session_id: str, user_scope_id: str = None, *, wait: float = 2) -> bool:
         """Keep a chat out of the sidebar but available to the agent's memory.
 
         Deliberately a MOVE of the session file, not a new export format: the
@@ -1668,7 +1668,8 @@ class SessionManager:
         too). The chat lands in the archive of the owner its record names: an
         administrator may archive somebody else's chat, and filed under the
         administrator neither of the two would see it again. `user_scope_id`
-        decides only for a record that cannot be read. Raises `ChatNotRemoved` like `delete`.
+        decides only for a record that cannot be read. An older chat of the same id that lies
+        there stays, under a new id. Raises `ChatNotRemoved` like `delete`.
         """
         try:
             check_session_id(session_id)
@@ -1676,24 +1677,28 @@ class SessionManager:
             return False
         from vaf.core import deleted_chats
         moved = False
-        with _not_while_saving(session_id), deleted_chats.moving(self):
-            self._keep_what_was_asked(session_id)
-            paths = existing_session_files(self.storage_dir, session_id)
-            owner = _record_owner(self, paths)
-            target_dir = (None if owner is None else self._owner_archive_dir(owner)) \
-                or self.archive_dir(user_scope_id)
-            for src in paths:
-                try:
+        try:
+            with _not_while_saving(session_id, wait), \
+                    self._leaving_the_list(session_id, turns_under_way(session_id), wait):
+                paths = existing_session_files(self.storage_dir, session_id)
+                owner = _record_owner(self, paths)
+                target_dir = (None if owner is None else self._owner_archive_dir(owner)) \
+                    or self.archive_dir(user_scope_id)
+                if paths:
                     _make_private_dir(target_dir)
+                    deleted_chats.give_way(self, target_dir, session_id)
+                for src in paths:
                     src.replace(target_dir / src.name)
                     moved = True
-                except Exception:
-                    import logging
-                    logging.getLogger(__name__).warning(
-                        "Could not archive session %s", session_id, exc_info=True)
-                    return False
-            if moved:
-                deleted_chats.note(session_id)      # a turn still writing does not store it again
+                if moved:
+                    deleted_chats.note(session_id)      # a turn still writing does not store it again
+        except ChatNotRemoved:
+            raise
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Could not archive session %s", session_id, exc_info=True)
+            return False
         return moved
 
     def restore_archived(self, session_id: str, user_scope_id: str = None) -> Optional[str]:
@@ -1843,23 +1848,23 @@ class SessionManager:
         another account's scope, and a deleter that skipped the same check would
         let a caller remove what it is not allowed to see.
         """
+        from vaf.core import deleted_chats
         from vaf.core.cost import _scope_key
 
-        try:
-            paths = existing_session_files(self.archive_dir(user_scope_id), session_id)
-        except InvalidSessionId:
-            return False
         want = _scope_key(user_scope_id)
         mine, owner = [], None
         try:
-            for path in paths:
-                data = self._read_session_file(path)
-                if _scope_key((data.get("metadata") or {}).get("user_scope_id")) == want:
-                    mine.append(path)
-                    owner = _owner_in(data)
-            if not mine:
-                return False
-            finish = self._put_away(session_id, mine, owner, for_good, from_archive=True)
+            with deleted_chats.moving(self):
+                for path in existing_session_files(self.archive_dir(user_scope_id), session_id):
+                    data = self._read_session_file(path)
+                    if _scope_key((data.get("metadata") or {}).get("user_scope_id")) == want:
+                        mine.append(path)
+                        owner = _owner_in(data)
+                if not mine:
+                    return False
+                finish = self._put_away(session_id, mine, owner, for_good, from_archive=True)
+        except InvalidSessionId:
+            return False
         except ChatNotRemoved:
             raise
         except Exception:
@@ -1877,9 +1882,10 @@ class SessionManager:
         """Move a chat's files to its owner's deleted chats. With `for_good`, or when the
         installation keeps none, the answer is the function that removes what belongs to the chat
         and then the chat; it opens the memory database, and the clean-up calls it when nobody
-        does. A setting that cannot be read keeps the chat."""
+        does. A setting that cannot be read keeps the chat. The caller holds the lock of the
+        deleted chats (`deleted_chats.moving`)."""
         from vaf.core import deleted_chats
-        gone = for_good or deleted_chats.keep_days() == 0
+        gone = for_good or deleted_chats.keep_days(self) == 0
         entry = deleted_chats.put_away(self, paths, owner, for_good=gone, from_archive=from_archive)
         unread = owner is None and not gone
         deleted_chats.note(session_id, None if gone or unread else entry.at, unread=unread,
@@ -1906,7 +1912,7 @@ class SessionManager:
 
     def delete(self, session_id: str,
                later: Optional[Callable[[Callable[[], None]], Any]] = None, *,
-               for_good: bool = False) -> bool:
+               for_good: bool = False, wait: float = 2) -> bool:
         """Delete a session: it leaves the list, and its person can bring it back for as long as
         the installation keeps deleted chats (`vaf/core/deleted_chats.py`; how long is
         `deleted_chats.recoverable_until`). Gone at once with `for_good`, when the installation
@@ -1916,7 +1922,7 @@ class SessionManager:
         the person wrote is stored now and goes with the chat.
 
         Raises `ChatNotRemoved`, with nothing changed, when the chat or the deleted chats are in
-        use or the disk refuses.
+        use, each for longer than `wait` seconds, or the disk refuses.
 
         Also removes the session's workspace folder (VAF_Projects/<uid8>/<sid>/)
         if it exists but is EMPTY (no visible files/folders - e.g. the WebUI
@@ -1940,24 +1946,30 @@ class SessionManager:
             # Before the workspace steps: they derive a folder from the id by dropping
             # characters, so "../escape" would reach the workspace of a chat named "escape".
             return False
+        from vaf.core import deleted_chats
         deleted = False
 
-        with _not_while_saving(session_id):
-            asked = self._keep_what_was_asked(session_id)
-            _cleanup_empty_session_workspace(session_id)
-            _preserve_workspace_title(self, session_id)
+        with _not_while_saving(session_id, wait):
+            turns = turns_under_way(session_id)
             paths = existing_session_files(self.storage_dir, session_id)
             owner, untouched = self._owner_and_untouched(paths)
-            steps = [partial(_discard_waiting_drafts, session_id, owner, time.time())]
-            if untouched and not asked:
-                from vaf.core import deleted_chats
-                for filepath in paths:
-                    filepath.unlink()
-                deleted_chats.note(session_id)
-                deleted = True
-            elif paths:
-                steps.append(self._put_away(session_id, paths, owner, for_good))
-                deleted = True
+            steps = []
+            empty = untouched and not turns
+            with (self._leaving_the_list(session_id, turns, wait) if turns or (paths and not empty)
+                  else contextlib.nullcontext()):
+                _cleanup_empty_session_workspace(session_id)
+                _preserve_workspace_title(self, session_id)
+                if empty:
+                    for filepath in paths:
+                        filepath.unlink()
+                    deleted_chats.note(session_id)
+                    deleted = True
+                elif moving := existing_session_files(self.storage_dir, session_id):
+                    if not paths:                       # its first turn: stored just now
+                        owner = _record_owner(self, moving)
+                    steps.append(self._put_away(session_id, moving, owner, for_good))
+                    deleted = True
+            steps.insert(0, partial(_discard_waiting_drafts, session_id, owner, time.time()))
         for step in steps if deleted else ():
             if step is not None:
                 later(step) if later else step()
@@ -1967,36 +1979,69 @@ class SessionManager:
 
         return deleted
     
-    def _keep_what_was_asked(self, session_id: str) -> bool:
-        """Before a chat leaves the list: store what its person wrote and no turn has stored yet,
-        also in a chat that has no file so far. Whether a turn is under way at all. The caller
-        holds the chat's lock. Without the words only the exchange that ran is missing, so a
+    @contextlib.contextmanager
+    def _leaving_the_list(self, session_id: str, turns: List[Any], wait: float) -> Iterator[None]:
+        """While a chat is moved away, under the lock of the deleted chats; the caller holds the
+        chat's own. What the person wrote in these `turns`, which no turn has stored yet, is stored
+        first and goes with the chat (`_keep_what_was_asked`). When the chat cannot go it is as
+        before, and the turns store their own exchange. Raises `ChatNotRemoved`."""
+        from vaf.core import deleted_chats
+        with deleted_chats.moving(self, wait):
+            was = {path: (path.read_bytes(), path.stat())
+                   for path in existing_session_files(self.storage_dir, session_id)} if turns else {}
+            if turns:
+                self._keep_what_was_asked(session_id, turns)
+            try:
+                yield
+            except Exception:
+                if turns:
+                    self._as_it_was(session_id, was)
+                raise
+
+    def _as_it_was(self, session_id: str, was: Dict[Path, Tuple[bytes, Any]]) -> None:
+        from vaf.core.at_rest_migration import _keep_mtime
+        from vaf.core.secure_store import atomic_write_bytes
+        try:
+            for path in existing_session_files(self.storage_dir, session_id):
+                if path in was:
+                    atomic_write_bytes(path, was[path][0])
+                    _keep_mtime(path, was[path][1])
+                else:
+                    path.unlink()
+        except OSError:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Session %s keeps what was asked just now, and its turn stores it again", session_id, exc_info=True)
+
+    def _keep_what_was_asked(self, session_id: str, turns: List[Any]) -> None:
+        """Store the messages of these turns, with what came with them, in the chat, also when it
+        has no file so far; only those of the chat's owner, because another account can have a turn
+        under an id without a file. Without the words only the exchange that ran is missing, so a
         failure is logged and the chat goes as it is."""
+        from vaf.core.headless_runner import new_session_for_task, question_kind, question_metadata
         from vaf.core.task_queue import wake_kind
-        turns = turns_under_way(session_id)
-        words = [t for t in turns if str(t.input_text or "").strip()
-                 and wake_kind(t.metadata) is None and not (t.metadata or {}).get("app_agent_ask")]
+        words = [t for t in turns if str(t.input_text or "").strip() or (t.metadata or {}).get("images")]
+        words = [t for t in words if wake_kind(t.metadata) is None
+                 and not (t.metadata or {}).get("app_agent_ask")]
         if not words:
-            return bool(turns)
+            return
         try:
             stored = existing_session_files(self.storage_dir, session_id, first=True)
-            if stored:
-                session = Session.from_dict(self._read_session_file(stored[0]))
-            else:
-                from vaf.core.headless_runner import new_session_for_task
-                session = new_session_for_task(words[0])
+            session = (Session.from_dict(self._read_session_file(stored[0])) if stored
+                       else new_session_for_task(words[0]))
+            owner = _owner_in({"metadata": session.metadata})
             there = {(getattr(m, "metadata", None) or {}).get(TURN_ID_KEY) for m in session.messages}
-            new = [t for t in words if str(t.turn_id) not in there]
+            new = [t for t in words if str(t.turn_id) not in there
+                   and _owner_in({"metadata": t.metadata}) == owner]
             for task in new:
-                session.add_message("user", str(task.input_text).strip(), metadata={
-                    TURN_ID_KEY: str(task.turn_id), ASKED_AT_KEY: float(task.created_at)})
+                session.add_message("user", str(task.input_text or "").strip(),
+                                    metadata=question_metadata(task), kind=question_kind(task))
             if new:
                 self.save(session, sync_state=False)
         except Exception:
             import logging
             logging.getLogger(__name__).warning(
                 "What was just asked in session %s could not be stored with it", session_id, exc_info=True)
-        return True
 
     def _owner_and_untouched(self, paths: List[Path]) -> Tuple[Optional[str], bool]:
         """Whose the chat is and whether nobody put anything into it; (None, False) for a record
@@ -3835,8 +3880,8 @@ def delete_session(
         console.print(f"[green]✓ Deleted session: {session_id}[/green]")
         until = deleted_chats.recoverable_until(session_id)
         if until:
-            console.print(f"It can be brought back until {_local_day(until)}. 'vaf session deleted' "
-                          "shows its entry, 'vaf session restore <entry>' brings it back.", markup=False)
+            console.print(f"It can be brought back until {_local_day(until)}: "
+                          f"vaf session restore {session_id}", markup=False)
         else:
             console.print("It cannot be read, so VAF keeps it and cannot say when it can come back."
                           if deleted_chats.kept_unreadable(session_id) else "It is gone for good.")
@@ -3874,6 +3919,7 @@ def deleted_sessions_command():
         return
     for row in rows:                # lines and no table: one cut the days off at 80 columns
         console.print(" ".join(row["name"].split())[:70], markup=False, highlight=False)
+        console.print(f"  id {row['id']}", markup=False, highlight=False)
         console.print(f"  entry {row['entry']}", markup=False, highlight=False)
         count = row["message_count"]
         console.print(f"  deleted {_local_day(row['deleted_at'])}, " + (
@@ -3884,7 +3930,8 @@ def deleted_sessions_command():
 
 @session_app.command("restore")
 def restore_session_command(
-    entry: str = typer.Argument(..., help="The entry from `vaf session deleted`")
+    entry: str = typer.Argument(..., help="The entry from `vaf session deleted`, or the session's id for "
+                                     "the one deleted last")
 ):
     """Bring one of your deleted sessions back into the list."""
     from vaf.core.deleted_chats import DeletedChatError
@@ -3892,7 +3939,9 @@ def restore_session_command(
 
     console = TerminalConsole()
     try:
-        session_id = get_manager().restore_deleted(entry, _machine_owner())
+        manager, owner = get_manager(), _machine_owner()
+        named = next((r["entry"] for r in manager.list_deleted(owner) if r["id"] == entry), entry)
+        session_id = manager.restore_deleted(named, owner)
     except (DeletedChatError, OSError) as e:
         console.print(f"[red]✗ {escape_markup(str(e))}[/red]")
         raise typer.Exit(1)
@@ -3924,7 +3973,7 @@ def purge_sessions_command(
         return
     if not force and not typer.confirm(
             "Delete all your deleted sessions for good?" if everything
-            else f"Delete {count} that cannot be read for good? Nobody can say whose they are."
+            else f"Delete {count} unreadable deleted session(s) for good? Nobody can say whose they are."
             if unreadable else f"Delete {entry} for good?"):
         console.print("[yellow]Cancelled.[/yellow]")
         return

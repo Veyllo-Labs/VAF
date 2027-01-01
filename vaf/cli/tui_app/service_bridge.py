@@ -500,16 +500,15 @@ class ThinkSplit:
 
 
 def deleted_note(session_id, until: Any) -> str:
-    """What is said of a deleted chat; `until` is `recoverable_until`, None when nobody can say
-    that it comes back."""
+    """What is said of a deleted chat, with the whole id where it can come back. `until` is
+    `recoverable_until`, None when nobody can say that it comes back."""
     from datetime import datetime
     said = f"session {str(session_id)[:12]} deleted"
     try:
         day = datetime.fromisoformat(until).astimezone().strftime("%Y-%m-%d") if until else ""
     except (TypeError, ValueError, OverflowError, OSError):
         day = ""
-    return (f"{said}; `vaf session deleted` shows its entry and `vaf session restore` brings it back "
-            f"until {day}") if day else said
+    return f"{said}; `vaf session restore {session_id}` brings it back until {day}" if day else said
 
 
 def _mark_prefix_len(text: str, mark: str) -> int:

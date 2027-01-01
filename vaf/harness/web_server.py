@@ -7840,18 +7840,21 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     #
                     # A failed archive keeps the chat among the deleted ones, whatever else the
                     # frame says: the person asked for a copy.
+                    #
+                    # Everybody's messages wait meanwhile, so a chat that is in use is waited for
+                    # only a moment (`wait`), and the answer then says "busy".
                     from vaf.core.deleted_chats import recoverable_until
                     gone = False
                     afterwards = []
                     refused = {}
                     try:
                         if bool(cmd.get("archive")):
-                            if not session_mgr.archive(sid, user_scope_id=user_scope_id):
-                                gone = session_mgr.delete(sid, later=afterwards.append)
+                            if not session_mgr.archive(sid, user_scope_id=user_scope_id, wait=0.2):
+                                gone = session_mgr.delete(sid, later=afterwards.append, wait=0.2)
                             else:
                                 gone = True          # the move IS the removal
                         else:
-                            gone = session_mgr.delete(sid, later=afterwards.append,
+                            gone = session_mgr.delete(sid, later=afterwards.append, wait=0.2,
                                                       for_good=cmd.get("for_good") is True)
                     except ChatNotRemoved as e:
                         refused = {"error": str(e), "code": "busy"}

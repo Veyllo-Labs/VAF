@@ -129,7 +129,7 @@ def _push_session_update(self, session_id: str, data: dict):
 - **New ids:** a non-admin can start a chat only under an id the server hands out (a minted `<colour><6 digits>` or their own default chat); any other id with no file yet is refused, so nobody claims a channel chat's id, another account's default chat or a variant of an existing id before its first message. An id that is not one plain file name is refused for everyone. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **Reading session CONTENT uses the strict rule, not the list rule.** `SessionManager.iter_owned_sessions()` / `list_owned()` require the caller's scope and the session's scope to both be non-empty and equal, so a no-scope session belongs to nobody and an admin is not widened. `SessionManager.search()` runs on that walker and takes a mandatory `user_scope_id`; it previously globbed the whole store unscoped, and its only caller is `vaf session search`, which now passes the machine owner's scope. Cross Chat Hint uses the same walker. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **A deleted chat takes its waiting drafts along.** `SessionManager.delete` and `delete_archived` discard what the chat wrote and still waits for the person's decision (a held mail, a parked messenger call with the kept copy of its file), after the record is gone and for the account the record names, on every surface (`outbound_hold.discard_chat_drafts`). A draft on its way is left alone, a record that cannot be read discards nothing, and no failure there keeps the chat. `archive` keeps the drafts; `vaf outbox list` lists them. A chat that is brought back does not get its discarded drafts back. The hourly cleanup of old thinking chats keeps a chat with an open draft (`has_waiting_drafts`), because nobody asked for that delete and a discard cannot be undone; a store it cannot read counts as holding one. A caller on an event loop passes `delete(..., later=...)`: the record is removed at once, and the step that discards the drafts is handed to it to run in a thread, so nothing can change the chat between the check and the removal. It discards what was written up to the removal; a new chat under the same id keeps its own drafts.
-- **What counts as a still-existing chat:** the file is present in the sessions directory (deletion moves it out of there, see [Deleted chats](#deleted-chats); there is no paused state). There IS an archived state, and it is a MOVE rather than a flag: `SessionManager.archive` relocates the file to `<sessions>/archive/<scope>/` of the owner its record names (an administrator who archives another account's chat files it for that account; the start moves chats that were filed under the caller before), so an archived chat leaves every listing that globs the sessions directory while staying a fully readable session - which is what lets the memory lane retrieve from it (`iter_owned_sessions` reads the caller's own archive alongside the live chats). `list_archived` is the listing for it, and it re-checks the owner recorded inside each file, so isolation does not rest on the directory alone. `restore_archived` puts one back into the list. `delete_archived` moves it to the deleted chats and repeats that check before the move rather than trusting the path - a deleter that skipped it could remove what the listing refuses to show, `metadata.hidden_from_list` is not set, and - for surfaces that show chats - it is neither a channel session nor a thinking run (`list_ui`). Cross Chat Hint keeps channel sessions as sources but drops those whose endpoint belongs to a known contact.
+- **What counts as a still-existing chat:** the file is present in the sessions directory (deletion moves it out of there, see [Deleted chats](#deleted-chats); there is no paused state). There IS an archived state, and it is a MOVE rather than a flag: `SessionManager.archive` relocates the file to `<sessions>/archive/<scope>/` of the owner its record names, where an older chat of the same id stays beside it under a new id (`deleted_chats.give_way`; one that cannot be read refuses the move) (an administrator who archives another account's chat files it for that account; the start moves chats that were filed under the caller before), so an archived chat leaves every listing that globs the sessions directory while staying a fully readable session - which is what lets the memory lane retrieve from it (`iter_owned_sessions` reads the caller's own archive alongside the live chats). `list_archived` is the listing for it, and it re-checks the owner recorded inside each file, so isolation does not rest on the directory alone. `restore_archived` puts one back into the list. `delete_archived` moves it to the deleted chats and repeats that check before the move rather than trusting the path - a deleter that skipped it could remove what the listing refuses to show, `metadata.hidden_from_list` is not set, and - for surfaces that show chats - it is neither a channel session nor a thinking run (`list_ui`). Cross Chat Hint keeps channel sessions as sources but drops those whose endpoint belongs to a known contact.
 
 ### 6. Initial Session Bootstrap
 
@@ -503,13 +503,15 @@ the archive window of the web page, with `vaf session restore`, or over the rout
   every function answers for one account alone. An administrator has no view of other accounts' deleted
   chats. A foreign and a missing entry get the same answer.
 - **How long.** `deleted_chats_keep_days` (30; 0 keeps none; at most 365), set by an administrator. An
-  entry past it is not offered any more, and the clean-up removes it: the garbage collector at the
+  entry past it is not offered any more, and the clean-up removes it. One function answers
+  (`deleted_chats.keep_days`) for the list, the way back, every date, the settings page and the
+  clean-up. It runs with the garbage collector at the
   service's start and every `gc_interval_hours`, with `gc_enabled` off too; the start of `vaf run` and
   of the terminal app; and a change of the setting at once.
 - **Gone at once:** with `for_good`, with 0 days, a chat nobody put anything into, and what VAF cleans
   up by itself (old thinking runs, empty chats).
 - **Bringing back** (`restore_deleted`, `restore_archived`) keeps the file, its time and so its place in
-  the list, and never writes over a chat. When another chat has the id by now, the chat gets a new one,
+  the list, and never writes over a chat: it waits for a turn that is storing the same id. When another chat has the id by now, the chat gets a new one,
   keeps its name and its files, and a messenger's chat becomes an ordinary one. Its attachment index
   does not follow the new id. Its waiting drafts stay discarded and its working memory can have aged out.
 - **For good** first renames the entry (`.gone`), which takes it off every list, and then removes the
@@ -522,12 +524,15 @@ the archive window of the web page, with `vaf session restore`, or over the rout
   accounts have used.
 - **A turn that runs while its chat is deleted or archived** stores nothing (`deleted_after`, asked by the
   runner before its save). What the person wrote, running or waiting, is stored first and goes with the
-  chat, also when the chat has no file yet, and such a chat is never an empty one. A message sent
-  afterwards starts a new chat under the id. A copy deleted from the archive stops nothing: a chat of
+  chat with its pictures, also when the chat has no file yet, and such a chat is never an empty one.
+  Only the owner's messages are. A message sent afterwards starts a new chat under the id, and the old
+  answer does not get into it, whoever wrote a file there meanwhile. A copy deleted from the archive stops nothing: a chat of
   that id in the list is another one.
-- **One at a time.** A chat leaves the list only while none of its turns is being saved, and whatever moves
-  a deleted chat holds the lock `trash/.lock`, in every process. Who cannot have both within two
-  seconds (ten for what already is among the deleted ones) changes nothing and says so: `ChatNotRemoved`
+- **One at a time.** A chat leaves the list and comes back only while none of its turns is being saved
+  (the chat's own lock, taken first), and whatever moves a deleted chat holds the lock `trash/.lock`, in
+  every process. Who cannot have each within two seconds (0.2 for the message `delete_session`, which is
+  handled on the server's event loop; ten for removing what already is among the deleted ones) changes
+  nothing, also not in the chat's file, and says so: `ChatNotRemoved`
   or `DeletedChatError` in the code, `code: "busy"` over the message, 409 over the routes, exit code 1 in
   the terminal. The same request can work in a moment.
 
@@ -539,7 +544,8 @@ the archive window of the web page, with `vaf session restore`, or over the rout
 | A chat cannot be read when it is deleted | it is kept under `trash/_unreadable`, no day is promised, and it moves to its owner's deleted chats once it can be read. Until then it is on nobody's list: an administrator sees their number beside the setting and can remove them (`vaf session purge --unreadable`), and deleting an account names them under what is left |
 | An expired chat cannot be read | it stays until it can be, or until its owner removes it; only 0 days empties everything |
 | The disk refuses one entry | it is left out, with a line in the log, and the others go; the next clean-up tries it again |
-| The settings say a shorter time than an administrator saved last (a broken file is written anew with the defaults) | the clean-up goes by the longer time until an administrator saves one. A shorter number written into the file by hand counts only then as well |
+| The settings say a shorter time than an administrator saved last (a broken file is written anew with the defaults) | everything goes by the longer time, and the settings page shows it, until an administrator saves one; the number that is in the file already counts too. A shorter number written into the file by hand counts only then as well |
+| VAF has no key to read with | the chats that name nobody cannot be removed either, because they may be readable again with it |
 | The clock jumped by more than a week ahead or an hour back, or nothing says what it was | the clean-up waits until the clock has run on for a day |
 | The clock was in the past when the chat was deleted | the entry gets the time of the last clean-up, not the past one |
 | The database does not answer | the chat goes, and the index of its attachments expires by itself |
@@ -555,7 +561,8 @@ installation would go (`count`), and `GET` and `DELETE /api/archive/unreadable` 
 nobody can read and remove them (`count`, `removed`), without names, ids or owners.
 
 Named boundaries: what one process deleted for good or archived is known to that process only, so a turn in
-another one can store its chat again. What had to stay is named in the log alone, because the removal ends
+another one can store its chat again. The chat's own lock holds inside one process as well: a chat a
+terminal brings back in the moment in which the service stores a first message under its id can be lost. What had to stay is named in the log alone, because the removal ends
 after the answer. An unreadable chat that goes leaves its attachments, which nobody can tell apart. Backups
 are not changed. The facade cannot delete a chat, so it
 cannot bring one back either.

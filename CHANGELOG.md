@@ -18,10 +18,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   installation. WhatsApp `running` is the asking account's own connection, for an administrator too:
   it was `true` as soon as anybody's ran. Telegram is `false` for an ordinary account that is not on
   the bot itself; an administrator still sees the shared bot. The fields and `protocolVersion` stay.
-- **`delete_session` and `DELETE /api/archive/chats/{id}` keep the chat for 30 days.** Affected: an
-  interface or script of your own that uses one of them and promises removal. Send `for_good: true`, or
-  `?for_good=true`. Deleting or archiving a chat over the message now also stops what runs in it,
-  sub-agents included, and a chat with a message that waits for its answer is asked about first.
+- **`delete_session` and `DELETE /api/archive/chats/{id}` keep the chat for the time the installation
+  sets (30 days unless changed).** Affected: an interface or script of your own that uses one of them
+  and promises removal. Send `for_good: true`, or `?for_good=true`. The `delete_session` message now
+  also stops what runs in the chat, sub-agents included, whether it deletes or archives. Without
+  `"confirmed": true`, a chat whose answer is still pending gets `needsConfirm`.
 - **`vaf.open_for_write` saves below `Documents/VAF_Projects` only in ordinary folders.** Affected:
   an application built on VAF that calls it without `expect_folder` or `dir_fd` for a file in a
   project or chat folder that is a link, or behind a link that leads out of a chat's folder. It
@@ -111,8 +112,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Archive > Deleted, or with `vaf session deleted` and `vaf session restore`. Archived chats can go back
   into the list as well. Only you see your deleted chats. An administrator sets the days or switches it
   off under Settings > Advanced. To delete a chat at once, tick "Delete for good now"; its attachments go
-  with it, the files the agent made and what it memorised stay. With "Keep a copy" ticked, as
-  preselected, the chat goes to the archive and stays there. An answer that is still being written when
+  with it, the files the agent made and what it memorised stay. With "Move it to the archive" ticked,
+  as preselected, the chat goes to the archive and stays there. An answer that is still being written when
   you delete its chat no longer brings the chat back.
 - For interfaces of your own: `GET /api/archive/deleted`, `POST /api/archive/deleted/{entry}/restore`,
   `POST /api/archive/chats/{id}/restore`, `DELETE /api/archive/deleted` and
@@ -269,6 +270,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - A mail account added again with other server data no longer shows as verified before the new data
   was tested.
+- **A chat that is archived a second time keeps its older part in the archive.** This is for chats that
+  go on after they were archived, like those of a messenger; the newer part used to replace the older one.
 - If your automations, calendar entries, reminders or memories disappeared when you created the first
   account, VAF brings them back at the next start and tells you which automations run again. Nothing
   is sent late. One-time automations whose time has passed, and automations you have created again

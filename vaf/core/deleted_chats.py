@@ -1083,9 +1083,7 @@ def purge(manager, now: Optional[float] = None) -> int:
             with _lock(manager) as held:
                 if not held:
                     return marked
-                # Asked again for every chat: a longer time saved meanwhile counts at once.
-                days = keep_days(manager)
-                if days is None:
+                if keep_days(manager) != days:      # saved meanwhile, and a save cleans up itself
                     break
                 found = _purge_one(manager, entry, now, days)
         except OSError as e:

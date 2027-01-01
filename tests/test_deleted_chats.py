@@ -670,7 +670,7 @@ def test_a_chat_that_cannot_be_read_is_kept(place, caplog):
 @pytest.mark.parametrize("turn", [1, 2, 3])
 def test_a_longer_time_saved_while_the_clean_up_runs_counts(place, monkeypatch, turn):
     """An administrator saves 365 days just before the clean-up gets the lock for the `turn`-th
-    time (first for itself, then for each chat). MUTATION: read the days once for all chats."""
+    time (first for itself, then for each chat). MUTATION: go on without asking again."""
     for sid in (CHAT, "red654321"):
         place.chat(sid)
         place.manager.delete(sid)

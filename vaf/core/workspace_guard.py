@@ -105,14 +105,17 @@ def is_vaf_checkout(root) -> bool:
     installers' folder) and not the folder a pip install put the package into, which holds
     other people's files as well: with ``pip install --target`` an application's own, whose
     ``requirements.txt`` and ``web/package.json`` lie where VAF's do. So the web sources have to
-    be VAF's by the name in their ``package.json``."""
+    be VAF's by the name in their ``package.json``. One that is there and cannot be read counts as
+    VAF's: whose it is stays open, and the answer protects code."""
     root = Path(root)
     if not all((root / part).is_file() for part in ("vaf/version.py", "requirements.txt")):
         return False
     try:
         return b'"vaf-web-ui"' in (root / "web" / "package.json").read_bytes()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError:
+        return True
 
 
 def in_vaf_code(path, *, holds: bool = False) -> bool:

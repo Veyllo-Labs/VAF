@@ -344,6 +344,50 @@ def test_a_pip_install_protects_the_package_and_not_the_folder_it_lies_in(lab, p
         f.write(b"mine")
 
 
+def _unreadable(monkeypatch, path, error=PermissionError):
+    """Reading this one file fails. By hand, because the superuser and Windows read past a mode."""
+    real = Path.read_bytes
+
+    def read(self):
+        if self == path.resolve():
+            raise error(13, "no", str(self))
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", read)
+
+
+def test_web_sources_that_cannot_be_read_count_as_vafs(lab, program, monkeypatch):
+    """MUTATION: answer no for every OSError in is_vaf_checkout - red."""
+    _unreadable(monkeypatch, program / "web" / "package.json")
+    assert workspace_guard.is_vaf_checkout(program.resolve())
+    with pytest.raises(WriteRefused, match="VAF's own code"):
+        open_for_write(program / "notes.txt", "wb")
+
+
+def test_web_sources_that_are_not_there_do_not(program):
+    """MUTATION: answer yes for a missing file, or for one below something that is no folder - red."""
+    (program / "web" / "package.json").unlink()
+    assert not workspace_guard.is_vaf_checkout(program)
+    for part in sorted((program / "web").rglob("*"), reverse=True):
+        part.unlink() if part.is_file() else part.rmdir()
+    (program / "web").rmdir()
+    (program / "web").write_text("no folder", encoding="utf-8")
+    assert not workspace_guard.is_vaf_checkout(program)
+
+
+def test_a_folder_vaf_does_not_run_from_stays_the_persons(lab, program, monkeypatch):
+    """Also a copy of VAF's sources whose web/package.json cannot be read: the question is only
+    asked of the folder VAF runs from. MUTATION: ask is_vaf_checkout about the written path - red."""
+    copy = lab.work / "copy"
+    for part in ("vaf/version.py", "requirements.txt", "web/package.json"):
+        (copy / part).parent.mkdir(parents=True, exist_ok=True)
+        (copy / part).write_text("x", encoding="utf-8")
+    _unreadable(monkeypatch, copy / "web" / "package.json")
+    assert workspace_guard.is_vaf_checkout(copy.resolve())
+    assert not workspace_guard.in_vaf_code(copy / "mine.txt")
+    with open_for_write(copy / "mine.txt", "wb") as f:
+        f.write(b"x")
+
+
 def test_a_persons_undo_in_their_own_project_still_writes_there(lab):
     """`undo` in a terminal puts a person's own files back into their own project. MUTATION: ask
     is_vaf_state and holds_vaf_state in JudgedRoot - red."""

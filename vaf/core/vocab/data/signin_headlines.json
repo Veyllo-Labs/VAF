@@ -3,42 +3,49 @@
     "Neue Anmeldung bei {username}",
     "Falsche Passwörter: {username}",
     "Passwort bekannt: {username}",
-    "Falsche 2FA-Codes: {username}"
+    "Falsche 2FA-Codes: {username}",
+    "Backup-Code verwendet: {username}"
   ],
   "en": [
     "New sign-in to {username}",
     "Password guessing: {username}",
     "Password known: {username}",
-    "Wrong 2FA codes: {username}"
+    "Wrong 2FA codes: {username}",
+    "Backup code used: {username}"
   ],
   "ja": [
     "{username}に新しいログイン",
     "{username}のパスワード推測",
     "{username}のパスワード漏えい",
-    "{username}の2FAコード誤り"
+    "{username}の2FAコード誤り",
+    "{username}のバックアップコード使用"
   ],
   "ko": [
     "{username} 새 로그인",
     "{username} 비밀번호 추측",
     "{username} 비밀번호 노출",
-    "{username} 2FA 코드 오류"
+    "{username} 2FA 코드 오류",
+    "{username} 백업 코드 사용"
   ],
   "th": [
     "ลงชื่อเข้าใช้ใหม่: {username}",
     "มีการเดารหัสผ่าน: {username}",
     "รหัสผ่านรั่วไหล: {username}",
-    "รหัส 2FA ผิด: {username}"
+    "รหัส 2FA ผิด: {username}",
+    "ใช้รหัสสำรอง: {username}"
   ],
   "tr": [
     "{username} için yeni giriş",
     "Parola tahmini: {username}",
     "Parola biliniyor: {username}",
-    "Yanlış 2FA kodları: {username}"
+    "Yanlış 2FA kodları: {username}",
+    "Yedek kod kullanıldı: {username}"
   ],
   "zh": [
     "{username} 有新的登录",
     "有人在猜 {username} 的密码",
     "{username} 的密码已泄露",
-    "{username} 的 2FA 验证码错误"
+    "{username} 的 2FA 验证码错误",
+    "{username} 使用了备用代码"
   ]
 }

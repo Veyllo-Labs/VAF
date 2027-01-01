@@ -134,6 +134,17 @@ def refuse_agent_command() -> bool:
     return True
 
 
+def _note_a_temporary_password(stored: str) -> None:
+    """Another administrator set the owner's password. Said and not refused: a new one needs the
+    database, and the door has to open while that is down."""
+    if not owner_password.is_temporary(stored):
+        return
+    from vaf.core.config import get_local_admin_username
+    name = get_local_admin_username().encode("ascii", "replace").decode("ascii")
+    print("VAF: an administrator set this password. Choose your own: "
+          f"vaf users reset-password {name}", file=sys.stderr)
+
+
 def require_admin_password(*, force: bool = False) -> bool:
     """Ask for the admin password once per process. True = may proceed.
 
@@ -179,6 +190,7 @@ def require_admin_password(*, force: bool = False) -> bool:
             return False
         if entered and verify_password(stored, entered):
             _unlocked = True
+            _note_a_temporary_password(stored)
             return True
         print(f"Wrong password. {remaining - 1} attempt(s) left.", file=sys.stderr)
 

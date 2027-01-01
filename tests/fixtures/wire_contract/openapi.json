@@ -274,6 +274,29 @@
     "title": "ChangePasswordRequest",
     "type": "object"
    },
+   "ChoosePasswordRequest": {
+    "properties": {
+     "backup_codes": {
+      "default": false,
+      "title": "Backup Codes",
+      "type": "boolean"
+     },
+     "new_password": {
+      "title": "New Password",
+      "type": "string"
+     },
+     "temp_token": {
+      "title": "Temp Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "temp_token",
+     "new_password"
+    ],
+    "title": "ChoosePasswordRequest",
+    "type": "object"
+   },
    "CodeBody": {
     "properties": {
      "code": {
@@ -1472,6 +1495,17 @@
     "title": "OlderMessagesRequest",
     "type": "object"
    },
+   "OwnCodeRequest": {
+    "properties": {
+     "code": {
+      "default": "",
+      "title": "Code",
+      "type": "string"
+     }
+    },
+    "title": "OwnCodeRequest",
+    "type": "object"
+   },
    "PairingBody": {
     "properties": {
      "mode": {
@@ -1695,6 +1729,22 @@
      "vpn_only"
     ],
     "title": "RemoteAccessUpdate",
+    "type": "object"
+   },
+   "ReplaceSecondFactorRequest": {
+    "properties": {
+     "code": {
+      "default": "",
+      "title": "Code",
+      "type": "string"
+     },
+     "current_password": {
+      "default": "",
+      "title": "Current Password",
+      "type": "string"
+     }
+    },
+    "title": "ReplaceSecondFactorRequest",
     "type": "object"
    },
    "RoomLine": {
@@ -2711,6 +2761,11 @@
    },
    "Verify2FARequest": {
     "properties": {
+     "backup_codes": {
+      "default": false,
+      "title": "Backup Codes",
+      "type": "boolean"
+     },
      "code": {
       "title": "Code",
       "type": "string"
@@ -4018,6 +4073,43 @@
     ]
    }
   },
+  "/api/auth/backup-codes": {
+   "post": {
+    "operationId": "new_backup_codes_api_auth_backup_codes_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OwnCodeRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "New Backup Codes",
+    "tags": [
+     "auth"
+    ]
+   }
+  },
   "/api/auth/bootstrap": {
    "post": {
     "operationId": "bootstrap_api_auth_bootstrap_post",
@@ -4087,6 +4179,43 @@
      }
     },
     "summary": "Change Password",
+    "tags": [
+     "auth"
+    ]
+   }
+  },
+  "/api/auth/choose-password": {
+   "post": {
+    "operationId": "choose_password_api_auth_choose_password_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ChoosePasswordRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Choose Password",
     "tags": [
      "auth"
     ]
@@ -4199,6 +4328,61 @@
      }
     },
     "summary": "Needs Setup",
+    "tags": [
+     "auth"
+    ]
+   }
+  },
+  "/api/auth/second-factor": {
+   "get": {
+    "operationId": "own_second_factor_api_auth_second_factor_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    },
+    "summary": "Own Second Factor",
+    "tags": [
+     "auth"
+    ]
+   }
+  },
+  "/api/auth/second-factor/replace": {
+   "post": {
+    "operationId": "replace_second_factor_api_auth_second_factor_replace_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReplaceSecondFactorRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "summary": "Replace Second Factor",
     "tags": [
      "auth"
     ]

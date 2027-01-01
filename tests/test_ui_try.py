@@ -200,6 +200,18 @@ def test_the_page_is_served_and_the_accounts_sign_in(running):
         assert (me["username"], me["role"]) == ("carol", "user")
 
 
+def test_dave_chooses_a_password_first(running):
+    """So that an interface can be tried against the step. MUTATION: leave out his mark - red."""
+    with httpx.Client(base_url=running.base, timeout=30) as browser:
+        due = browser.post("/api/auth/login", json={"username": "dave", "password": "dave"})
+        assert (due.status_code, due.json()["code"]) == (403, "password_change_required"), due.text
+        assert browser.get("/api/auth/me").status_code == 401
+        done = browser.post("/api/auth/choose-password", json={
+            "temp_token": due.json()["temp_token"], "new_password": "a password of his own"})
+        assert done.status_code == 200, done.text
+        assert browser.get("/api/auth/me").json()["username"] == "dave"
+
+
 def test_the_sign_in_page_is_the_test_servers_own(running):
     """Beside a folder without one. VAF's page would move the browser to `localhost` and take the
     place of the person's sign-in there. MUTATION: lend VAF's own page - red."""

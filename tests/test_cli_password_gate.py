@@ -188,6 +188,27 @@ def test_the_right_password_opens_it_once(monkeypatch, stored_hash):
     assert len(asked) == 1, "one prompt per process, not per call"
 
 
+def test_a_temporary_password_opens_the_door_with_a_note(monkeypatch, stored_hash, capsys):
+    """Another administrator set it. Said once the password was right, on stderr, and never a
+    refusal: a new password needs the database, which may be down. A later password has another
+    fingerprint and no note. MUTATIONS: refuse at the door; compare nothing - red."""
+    from vaf.auth.crypto import password_fingerprint
+    from vaf.core import data_keyring
+    kept = {owner_password.TEMPORARY_KEY: password_fingerprint(stored_hash)}
+    monkeypatch.setattr(data_keyring, "peek_data_secret", lambda key, *_a, **_k: kept.get(key, ""))
+    monkeypatch.setattr(gate, "is_interactive", lambda: True)
+    monkeypatch.setattr(gate.getpass, "getpass", lambda _p: "correct horse")
+    assert gate.require_admin_password() is True
+    said = capsys.readouterr()
+    assert "an administrator set this password" in said.err and "vaf users reset-password" in said.err
+    assert said.out == ""
+    for other in ("", password_fingerprint("another hash")):
+        kept[owner_password.TEMPORARY_KEY] = other
+        monkeypatch.setattr(gate, "_unlocked", False)
+        assert gate.require_admin_password() is True
+        assert capsys.readouterr().err == ""
+
+
 def test_three_wrong_attempts_refuse(monkeypatch, stored_hash):
     attempts = []
     monkeypatch.setattr(gate, "is_interactive", lambda: True)

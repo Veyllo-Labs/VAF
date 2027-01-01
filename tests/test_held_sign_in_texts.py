@@ -33,14 +33,17 @@ def test_every_sign_in_door_says_a_hold_in_the_readers_language():
 
 def test_a_code_answer_is_named_for_what_it_is():
     """Held, the step ran out, used once already, or wrong."""
-    for code, key in (("sign_in_expired", "signInExpired"), ("code_spent", "codeSpent")):
+    for code, key in (("sign_in_expired", "signInExpired"), ("code_spent", "codeSpent"),
+                      ("backup_code_spent", "backupCodeSpent")):
         assert re.search(rf"data\?\.code === '{code}'\) return tAuth\('{key}'\)", LOGIN), code
 
 
 def test_a_session_that_ended_elsewhere_is_named_on_the_login_page():
     """The page gate renders the app only for an unexpired cookie, so a refusal there always
-    means the session ended. MUTATION: redirect without the reason, or drop the notice - red."""
-    assert APP.count("/login?reason=ended`);") == 2
+    means the session ended, unless this browser signed itself out (tests/test_own_sign_out_web.py).
+    MUTATION: redirect to a bare `/login`, or drop the notice - red."""
+    assert APP.count("window.location.replace(`${window.location.origin}${signInAddress()}`);") == 2
+    assert "/login?reason=ended" not in APP
     assert "get('reason') === 'ended'" in LOGIN
     assert "{tAuth('sessionEnded')}" in LOGIN
 

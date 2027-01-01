@@ -15,7 +15,9 @@ forgot the password still has. The terminal door alone is not used here on purpo
 opens for a caller without a terminal, and it asks for exactly the password that is gone.
 The reset sets a new password, makes the second factor be set up again at the next login,
 and re-seals the record as it stands now; a record that was changed outside VAF is shown
-and asked about first. Every reset is the security event `password_changed`.
+and asked about first. Whoever is not this machine's owner replaces that password at the next
+sign-in, because somebody else typed it here; `--keep` leaves it in force. Every reset is the
+security events `password_changed` and `second_factor_changed`.
 
 `sessions NAME` lists the account's live sessions (browsers, this computer, tokens for
 programs) and `sign-out NAME` ends every one of them, both behind the terminal door; the
@@ -59,7 +61,7 @@ def _group():
 def _accounts() -> list:
     from sqlalchemy import select
 
-    from vaf.auth import account_seal
+    from vaf.auth import account_seal, sign_in_state
     from vaf.auth.database import get_auth_db
     from vaf.auth.models import LocalUser
 
@@ -67,7 +69,8 @@ def _accounts() -> list:
         async with get_auth_db() as db:
             users = (await db.execute(select(LocalUser).order_by(LocalUser.username))).scalars().all()
             return [{"username": u.username, "role": u.role, "active": bool(u.is_active),
-                     "twofa": bool(u.totp_secret) and not u.requires_2fa_setup,
+                     "twofa": sign_in_state.factor_is_set_up(u),
+                     "codes": sign_in_state.codes_left(u), "due": sign_in_state.must_change(u),
                      "sealed": account_seal.is_sealed(u)} for u in users]
 
     return asyncio.run(_load())
@@ -89,7 +92,9 @@ def list_users():
         return
     for r in rows:
         state = "" if r["active"] else "  (deactivated)"
-        twofa = "2FA on" if r["twofa"] else "2FA not set up"
+        codes = f"{r['codes']} backup code" + ("" if r["codes"] == 1 else "s") + " left"
+        twofa = f"2FA on, {codes}" if r["twofa"] else "2FA not set up"
+        twofa += ", must choose a new password" if r["due"] else ""
         record = "" if r["sealed"] else "  RECORD CHANGED OUTSIDE VAF"
         print(f"{r['username']}: {r['role']}, {twofa}{state}{record}")
 
@@ -210,6 +215,9 @@ def reset_password(
     recovery_key: bool = typer.Option(False, "--recovery-key",
                                       help="Prove it with the recovery key from VAF-BackThisUp.md "
                                            "instead of the admin password"),
+    keep: bool = typer.Option(False, "--keep",
+                              help="The password you type stays. Without it, everybody but this "
+                                   "machine's owner chooses a new one at the next sign-in"),
 ):
     """A new password for an account; its second factor is set up again at the next login."""
     proof = _proof(recovery_key)
@@ -239,8 +247,8 @@ def reset_password(
         _no_account(username)
         raise typer.Exit(1)
     if not seen["sealed"]:
-        UI.warning(f"This account's record was changed outside VAF (its role reads "
-                   f"{seen['role']!r} now). Resetting it accepts the record as it stands.")
+        UI.warning(f"This account's record was changed outside VAF. {_what_it_is_now(seen)} "
+                   "Resetting it accepts the record as it stands.")
         if not _confirmed("Reset it anyway?"):
             UI.info("Cancelled.")
             raise typer.Exit(0)
@@ -260,8 +268,8 @@ def reset_password(
                 return None
             # `seen` is the record as shown (and, changed outside VAF, as confirmed): the
             # reset refuses one that changed while the password was typed.
-            await reset_password_from_terminal(db, user, password, seen=seen)
-            return str(user.id)
+            return str(user.id), await reset_password_from_terminal(
+                db, user, password, seen=seen, keep=keep)
 
     # Two loops with every prompt between them, on purpose. The database engine follows the
     # running loop (vaf/memory/database.py), so a second asyncio.run is safe. A prompt INSIDE a
@@ -283,21 +291,40 @@ def reset_password(
     if not done:
         _no_account(username, any_more=True)
         raise typer.Exit(1)
+    user_id, after = done
     try:
         from vaf.core.security_events import log_security_event
-        log_security_event("password_changed", username=username,
-                           detail=f"reset in a terminal on this machine ({proof})")
+        for kind in ("password_changed", "second_factor_changed"):
+            log_security_event(kind, username=username,
+                               detail=f"reset in a terminal on this machine ({proof})")
     except Exception:
         pass
-    why_not = _close_open_connections(done)
+    why_not = _close_open_connections(user_id)
+    chooses = (f" {_ascii(username)} chooses a password of their own at the next sign-in."
+               if after["must_change"] else "")
     if why_not is None:
         UI.success(f"New password set for {username}. Every device signed in to it is signed out, "
-                   "and the second factor is set up again at the next login.")
+                   f"and the second factor is set up again at the next login.{chooses}")
     else:
         UI.success(f"New password set for {username}. Its sessions ended, and the second factor is "
-                   "set up again at the next login.")
+                   f"set up again at the next login.{chooses}")
         UI.warning(f"VAF did not confirm that the account's open connections were closed ({why_not}). "
                    "A device with a chat still open keeps it until VAF restarts: restart VAF now.")
+    if after["copied"] is False:
+        UI.warning("The terminal could not store the new password for itself, so vaf in a terminal "
+                   "still asks for the old one. Sign in once in the web interface, or run this "
+                   "command again.")
+
+
+def _what_it_is_now(seen: dict) -> str:
+    """Which account a person is about to accept as it stands. The scope makes it the owner's,
+    whatever the role says, so that comes first."""
+    if seen["owner"]:
+        return ("As it stands now, it is the account of this machine's owner: whoever signs in with "
+                "it sees the owner's chats and files and may change every setting.")
+    if seen["admin"]:
+        return f"As it stands now, it is an administrator (role {seen['role']!r})."
+    return f"As it stands now, its role is {seen['role']!r}."
 
 
 def _close_open_connections(user_id: str):

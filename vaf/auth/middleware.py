@@ -46,6 +46,9 @@ AUTH_EXEMPT_PATHS: set[str] = {
     "/api/auth/bootstrap",
     "/api/auth/login",
     "/api/auth/verify-2fa",
+    # The step between a password somebody else set and the first session with it. It checks the
+    # token of that step itself and is rate-limited.
+    "/api/auth/choose-password",
     "/api/auth/setup-2fa",
     # First-run only: the onboarding wizard live-tests a Veyllo key BEFORE /bootstrap, so no token
     # can exist yet. The endpoint gates itself (403 once an admin exists) and is rate-limited, so

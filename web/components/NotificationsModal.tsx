@@ -1443,6 +1443,8 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
       case 'login_new_address': return t('ovEvLoginNewAddress');
       case 'account_seal_broken': return t('ovEvAccountSeal');
       case 'password_changed': return t('ovEvPasswordChanged');
+      case 'backup_code_used': return t('ovEvBackupCodeUsed');
+      case 'second_factor_changed': return t('ovEvSecondFactorChanged');
       case 'account_deleted': return t('ovEvAccountDeleted');
       case 'program_token_created': return t('ovEvProgramToken');
       case 'backup_restored': return t('ovEvBackupRestored');

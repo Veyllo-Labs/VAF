@@ -361,7 +361,10 @@ def test_the_sign_in_page_never_leaves_through_the_client_router():
     in full. MUTATION: back to router.push('/') - red."""
     source = (ROOT / "web" / "app" / "login" / "page.tsx").read_text(encoding="utf-8")
     assert "router.push(" not in source
-    assert source.count("window.location.replace(`${window.location.origin}/`)") == 4
+    # Once for a browser that is signed in already, once in `enter`, where every sign-in ends.
+    assert source.count("window.location.replace(`${window.location.origin}/`)") == 2
+    assert "window.location.replace(`${window.location.origin}/`)" in source.split("const enter = (", 1)[1][:600]
+    assert source.count("enter(data);") == 4        # the code, the setup's code, the password, the new one
 
 
 # ── criterion 5: the backend's paths stay the backend's ───────────────────────────

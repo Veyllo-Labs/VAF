@@ -72,7 +72,7 @@ def held(route, answer, met):
             assert token.endswith("?"), f"{route} no longer answers {field}: {sorted(said)}"
 
 
-def test_the_sign_in_routes_answer_what_is_promised(world):
+def test_the_sign_in_routes_answer_what_is_promised(world, monkeypatch):
     """The first account, the second step, both sign-ins, the account and the way out. Every
     declared field and code is met at least once. MUTATIONS: rename `temp_token` in the answer of
     login; leave `protocolVersion` out of needs-setup; answer `sign_in_expired` under another
@@ -83,7 +83,9 @@ def test_the_sign_in_routes_answer_what_is_promised(world):
     bearer = {"Authorization": f"Bearer {step['temp_token']}"}
     secret = ask(client, "POST /api/auth/setup-2fa", headers=bearer).json()["secret"]
     code = pyotp.TOTP(secret).now()
-    assert ask(client, "POST /api/auth/verify-2fa", code=code, temp_token=step["temp_token"]).json()["ok"] is True
+    enrolled = ask(client, "POST /api/auth/verify-2fa", code=code, temp_token=step["temp_token"],
+                   backup_codes=True).json()
+    assert enrolled["ok"] is True and len(enrolled["backup_codes"]) == 10
     assert ask(client, "GET /api/auth/needs-setup").json()["needs_setup"] is False
     ask(client, "GET /api/auth/me")
     ask(client, "POST /api/auth/logout")
@@ -95,10 +97,34 @@ def test_the_sign_in_routes_answer_what_is_promised(world):
     assert second["requires_2fa"] is True and second["needs_2fa_setup"] is False
     ask(again, "POST /api/auth/verify-2fa", 400, code=code, temp_token=second["temp_token"])
     ask(again, "POST /api/auth/verify-2fa", 401, code=code, temp_token="no token at all")
+    paper = enrolled["backup_codes"][0]
+    ask(again, "POST /api/auth/verify-2fa", code=paper, temp_token=second["temp_token"])
+    ask(again, "POST /api/auth/verify-2fa", 400, code=paper, temp_token=second["temp_token"])
 
     world.harness.add_user("alice", PASSWORD, no_second_factor=True)
     signed_in = ask(world.harness.client(None), "POST /api/auth/login", username="alice", password=PASSWORD)
     assert signed_in.json()["user"]["username"] == "alice"
+
+    # A password an administrator set is replaced before the first session, without a second factor
+    # right after the password, with one after its code.
+    desk = world.harness.client(None)
+    temporary = desk.post(f"/api/users/{world.harness.user('alice').id}/reset-password").json()["temporary_password"]
+    new = world.harness.client(None)
+    due = ask(new, "POST /api/auth/login", 403, username="alice", password=temporary).json()
+    choose = "POST /api/auth/choose-password"
+    ask(new, choose, 401, temp_token="no token at all", new_password="a whole new password")
+    for refused in (temporary, "short", "password1234"):
+        ask(new, choose, 400, temp_token=due["temp_token"], new_password=refused)
+    assert ask(new, choose, temp_token=due["temp_token"], new_password="a whole new password").json()["ok"] is True
+    temporary = desk.post(f"/api/users/{world.harness.user('carol').id}/reset-password").json()["temporary_password"]
+    second = ask(new, "POST /api/auth/login", username="carol", password=temporary).json()
+    due = ask(new, "POST /api/auth/verify-2fa", 403, code=auth_harness.code_at(secret, 1),
+              temp_token=second["temp_token"]).json()
+    from vaf.auth import sign_in_state
+    monkeypatch.setattr(sign_in_state, "codes_left", lambda user: 0)     # all ten are used
+    made = ask(new, choose, temp_token=due["temp_token"], new_password="a whole new password",
+               backup_codes=True).json()
+    assert len(made["backup_codes"]) == 10
 
     promised = {(route, name) for route, row in HTTP_ROUTES.items() if "/api/auth/" in route
                 for name in (*row["answers"], *row["codes"])}
@@ -111,7 +137,8 @@ def test_the_bodies_take_exactly_what_the_table_says():
     from vaf.api import auth_routes
     for route, model in (("login", auth_routes.LoginRequest),
                          ("verify-2fa", auth_routes.Verify2FARequest),
-                         ("bootstrap", auth_routes.BootstrapRequest)):
+                         ("bootstrap", auth_routes.BootstrapRequest),
+                         ("choose-password", auth_routes.ChoosePasswordRequest)):
         sends = HTTP_ROUTES[f"POST /api/auth/{route}"]["sends"]
         fields = model.model_fields
         assert set(sends) <= set(fields), route

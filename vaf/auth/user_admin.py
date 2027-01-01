@@ -76,7 +76,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from sqlalchemy import and_, or_, select
 
-from vaf.auth import owner_password
+from vaf.auth import owner_password, sign_in_state
 from vaf.auth.crypto import hash_password, hash_password_async
 from vaf.auth.models import LocalUser
 from vaf.core.account_names import AccountNameRefused, check_account_name, check_name_shape
@@ -263,10 +263,13 @@ async def create_local_user(
     requires_2fa_setup: bool = True,
     first_admin: bool = False,
     user_scope_id: Optional[uuid.UUID] = None,
+    must_change_password: bool = False,
 ) -> LocalUser:
     """Insert one account. Validation, hashing and the keyring mirror included. Its scope is a
     random one unless `create_first_admin` names it (`user_scope_id`). Every rule on its name is
     `account_names.check_account_name`'s; ``first_admin`` is only passed by `create_first_admin`.
+    ``must_change_password``: somebody else chose the password, so the person replaces it at the
+    first sign-in (`sign_in_state`).
 
     Any account but the first admin starts empty: what an earlier account left under its name
     is set aside before the row exists (`account_end.free_the_name`), so nothing resolves the
@@ -301,6 +304,7 @@ async def create_local_user(
     )
     if permissions is not None:
         user.permissions = permissions
+    sign_in_state.set_must_change(user, must_change_password)
     if user_scope_id is not None:
         user.user_scope_id = user_scope_id
     if first_admin:
@@ -323,7 +327,8 @@ async def create_local_user(
 
     # Only the machine owner's password opens the terminal door; a second admin
     # must not silently take that slot over.
-    owner_password.mirror_if_owner(password_hash, username=cleaned)
+    owner_password.mirror_if_owner(password_hash, username=cleaned,
+                                   temporary=sign_in_state.must_change(user))
 
     return user
 
@@ -661,14 +666,14 @@ async def forget_connection(entry: str, *, by: str = "") -> Dict[str, Any]:
     return await retry_account_ends()
 
 
-def apply_terminal_reset(user: LocalUser, new_password: str) -> None:
-    """The fields a terminal reset sets: a new password, and the second factor set up again at
-    the next login (the old one may be on a phone the owner no longer has, or the attacker's)."""
+def apply_terminal_reset(user: LocalUser, new_password: str, *, must_change: bool = False) -> None:
+    """The fields a terminal reset sets: a new password, whether its person replaces it at the next
+    sign-in, and the second factor set up again there (the old one may be on a phone the owner no
+    longer has, or the attacker's)."""
     validate_password(new_password)
     user.password_hash = hash_password(new_password)
-    user.totp_secret = None
-    user.totp_nonce = None
-    user.requires_2fa_setup = True
+    sign_in_state.forget_second_factor(user)
+    sign_in_state.set_must_change(user, must_change)
 
 
 async def find_user(db, username: str) -> Optional[LocalUser]:
@@ -683,50 +688,107 @@ async def find_user(db, username: str) -> Optional[LocalUser]:
     return found[0] if found else None
 
 
-async def change_own_password(db, user: LocalUser, current_password: str, new_password: str,
-                              code: str = "", *, ip: str = "") -> None:
-    """An account changes its own password (Settings, Account): the current password, and the
-    second factor's code when one is set up, so a session left open on someone else's screen
-    is not enough. The code is checked like at sign-in (vaf/auth/second_factor.py: counted in
-    the account's window, spent once). The row must still verify (vaf/auth/account_seal.py);
-    the write re-seals it. The owner's account also refreshes the terminal door's hash copy.
-
-    The passwords are judged and hashed first, because Argon2 is slow; then the row is read again
-    under its lock, and the change is refused when the password is no longer the one that was
-    checked. The code comes last, so no refusal costs the person their code."""
-    from vaf.auth import account_seal, second_factor
+async def _check_own_password(user: LocalUser, current_password: str, where: str) -> None:
+    """The first half of a change an account makes to its own sign-in: the record still verifies
+    and the current password is right, so a session left open on someone else's screen is not
+    enough. Not under the row's lock: Argon2 is slow."""
+    from vaf.auth import account_seal
     from vaf.auth.crypto import verify_password_async
-    if not account_seal.check(user, where="change own password"):
+    if not account_seal.check(user, where=where):
         raise UserAdminError("record_changed", account_seal.REFUSAL_LOGIN, 403)
     if not await verify_password_async(user.password_hash, current_password or ""):
         raise UserAdminError("wrong_password", "The current password is not right", 401)
-    # The new password is judged BEFORE the code: checking the code spends it, so a refusal
-    # for the new password afterwards cost the person their code for the next half minute.
-    # The current password is verified, so this order tells nobody anything new.
+
+
+async def _own_row_for_change(db, user: LocalUser, code: str, *, ip: str, where: str,
+                              not_done: str) -> LocalUser:
+    """The second half: the row read again under its lock, refused when the password is no longer
+    the one that was checked, and the second factor's code when one is set up, from the app or a
+    backup code (vaf/auth/second_factor.py: counted in the account's window, spent once). The code
+    comes last, so no refusal costs the person their code. The caller changes the row and commits."""
+    from vaf.auth import account_seal, second_factor
+    checked = user.password_hash
+    sign_in_state.load_key()
+    user = await account_seal.row_for_update(db, LocalUser.id == user.id)
+    if user is None or not account_seal.check(user, where=where) or user.password_hash != checked:
+        raise UserAdminError("record_changed_meanwhile", "This account was changed at the same "
+                             f"moment, so {not_done}. Try again.", 409)
+    if not sign_in_state.factor_is_set_up(user):
+        return user
+    reason = second_factor.check_second_factor(user, code, ip=ip, where=where, backup=True)
+    if reason == second_factor.THROTTLED:
+        raise UserAdminError("throttled", "Too many wrong 2FA codes. Try again later.", 429)
+    if reason == second_factor.UNREADABLE:
+        raise UserAdminError("twofa_unreadable", "The 2FA secret cannot be read on this machine", 400)
+    if reason == second_factor.SPENT:
+        raise UserAdminError("code_spent", "This code was already used. Wait for the next code "
+                             "in your authenticator app.", 400)
+    if reason == second_factor.BACKUP_SPENT:
+        raise UserAdminError("backup_code_spent", BACKUP_CODE_SPENT, 400)
+    if reason is not None:
+        raise UserAdminError("wrong_code", "The 2FA code is not right", 400)
+    return user
+
+
+BACKUP_CODE_SPENT = "This backup code was already used. Take another one."
+
+
+async def judged_new_password(user: LocalUser, new_password: str) -> str:
+    """The hash of an account's new password once it passed: the rule for every new one, and not
+    the password the account has now."""
+    from vaf.auth.crypto import verify_password_async
     validate_password(new_password)
     if await verify_password_async(user.password_hash, new_password):
         raise UserAdminError("same_password", "The new password is the current one", 400)
-    checked, new_hash = user.password_hash, await hash_password_async(new_password)
-    user = await account_seal.row_for_update(db, LocalUser.id == user.id)
-    if user is None or not account_seal.check(user, where="change own password") \
-            or user.password_hash != checked:
-        raise UserAdminError("record_changed_meanwhile", "This account was changed at the same "
-                             "moment, so your password was not changed. Try again.", 409)
-    if user.totp_secret and user.totp_nonce and not user.requires_2fa_setup:
-        reason = second_factor.check_second_factor(user, code, ip=ip, where="change-password")
-        if reason == second_factor.THROTTLED:
-            raise UserAdminError("throttled", "Too many wrong 2FA codes. Try again later.", 429)
-        if reason == second_factor.UNREADABLE:
-            raise UserAdminError("twofa_unreadable", "The 2FA secret cannot be read on this machine", 400)
-        if reason == second_factor.SPENT:
-            raise UserAdminError("code_spent", "This code was already used. Wait for the next code "
-                                 "in your authenticator app.", 400)
-        if reason is not None:
-            raise UserAdminError("wrong_code", "The 2FA code is not right", 400)
+    return await hash_password_async(new_password)
+
+
+async def change_own_password(db, user: LocalUser, current_password: str, new_password: str,
+                              code: str = "", *, ip: str = "") -> None:
+    """An account changes its own password (Settings, Account): the current password, and the
+    second factor's code when one is set up. The row must still verify
+    (vaf/auth/account_seal.py); the write re-seals it. The owner's account also refreshes the
+    terminal door's hash copy.
+
+    The passwords are judged and hashed before the row is locked, and the new one before the code:
+    checking the code spends it. The current password is verified first, so this order tells nobody
+    anything new."""
+    from vaf.auth import second_factor
+    where = "change-password"
+    await _check_own_password(user, current_password, where)
+    new_hash = await judged_new_password(user, new_password)
+    user = await _own_row_for_change(db, user, code, ip=ip, where=where,
+                                     not_done="your password was not changed")
+    had_factor = sign_in_state.factor_is_set_up(user)
     user.password_hash = new_hash
+    sign_in_state.set_must_change(user, False)
     await db.commit()
     owner_password.mirror_if_owner(user.password_hash, username=user.username,
                                    user_scope_id=user.user_scope_id)
+    if had_factor:
+        second_factor.backup_code_accepted(user, code, ip=ip, where=where)
+
+
+async def replace_second_factor(db, user: LocalUser, current_password: str, code: str, *,
+                                ip: str = "") -> None:
+    """An account moves to a new authenticator app (Settings, Account): the current password and a
+    code, from the app or a backup code. The second factor, its backup codes and every session of
+    the account end in one commit; the next sign-in shows the QR code. Until then the password alone
+    leads there, as after an administrator's reset."""
+    from vaf.auth import second_factor
+    from vaf.auth.sessions import end_account_sessions
+    where = "new authenticator app"
+    await _check_own_password(user, current_password, where)
+    user = await _own_row_for_change(db, user, code, ip=ip, where=where,
+                                     not_done="nothing was changed")
+    if not sign_in_state.factor_is_set_up(user):
+        raise UserAdminError("twofa_not_set_up", "2FA is not set up for this account yet; the next "
+                             "sign-in does it.", 400)
+    left = sign_in_state.codes_left(user)
+    sign_in_state.forget_second_factor(user)
+    await end_account_sessions(db, user.id, commit=False)
+    await db.commit()
+    second_factor.backup_code_accepted(user, code, ip=ip, where=where, left=left)
 
 
 RECORD_CHANGED_MEANWHILE = ("The account record changed while you typed; nothing was changed. "
@@ -735,20 +797,32 @@ RECORD_CHANGED_MEANWHILE = ("The account record changed while you typed; nothing
 
 def terminal_reset_view(user: LocalUser) -> Dict[str, Any]:
     """What the terminal showed before it asked for the new password: every sealed column in
-    the seal's canonical form, the seal itself and its verdict, and the role it names on
-    screen. `reset_password_from_terminal` refuses a row that no longer matches it, so a
+    the seal's canonical form, the seal itself and its verdict, and what it names on screen: the
+    role, and whether the account is an administrator or the machine owner's (the scope says that,
+    whatever the role). `reset_password_from_terminal` refuses a row that no longer matches it, so a
     change made while the password is typed is not re-sealed unseen. The canonical form, not
     the raw values: Python's `==` calls `1` and `true` equal, and a permission set from `1`
     (no right) to `true` (the right) on a confirmed record was sealed as confirmed."""
     from vaf.auth import account_seal
+    from vaf.core.config import is_admin_identity
+    scope = str(getattr(user, "user_scope_id", "") or "")
     return {"record": account_seal.canonical(account_seal.values_of(user)),
             "seal": getattr(user, "seal", None),
             "sealed": account_seal.is_sealed(user),
+            "owner": _is_the_owners(user),
+            "admin": is_admin_identity(getattr(user, "role", ""), scope),
             "role": str(getattr(user, "role", "") or "")}
 
 
+def _is_the_owners(user: LocalUser) -> bool:
+    """Whether the account is the one of this machine's owner, whatever its role says."""
+    return owner_password.is_local_admin_account(
+        username=str(getattr(user, "username", "") or ""),
+        user_scope_id=str(getattr(user, "user_scope_id", "") or ""))
+
+
 async def reset_password_from_terminal(db, user: LocalUser, new_password: str, *,
-                                       seen: Dict[str, Any]) -> None:
+                                       seen: Dict[str, Any], keep: bool = False) -> Dict[str, Any]:
     """The way back in when the admin's password is gone (`vaf users reset-password`).
 
     Only the terminal calls it, after its own proof (a person at the terminal with the admin
@@ -767,6 +841,11 @@ async def reset_password_from_terminal(db, user: LocalUser, new_password: str, *
     The new password, the cleared second factor, the seal and the end of every session are
     ONE commit: committed separately, a failure between them left the password reset while
     the old sessions stayed active, and the command reported that nothing was reset.
+
+    Whoever is not the machine's owner replaces the password at the next sign-in, because the
+    person at this terminal knows it. `keep` leaves it in force, for somebody resetting their own.
+    Returns `must_change`, and `copied`: whether the terminal knows the owner's new password (None
+    for another account).
     """
     from sqlalchemy.exc import InvalidRequestError
 
@@ -785,11 +864,12 @@ async def reset_password_from_terminal(db, user: LocalUser, new_password: str, *
     # The running service sees it within its session cache's few seconds; a socket it has open
     # stays until it reconnects or the service restarts (vaf/auth/sessions.py).
     with account_seal.trusted_rewrite():
-        apply_terminal_reset(user, new_password)
+        apply_terminal_reset(user, new_password, must_change=not keep and not _is_the_owners(user))
         await end_account_sessions(db, user.id, commit=False)
         await db.commit()
-    owner_password.mirror_if_owner(user.password_hash, username=user.username,
-                                   user_scope_id=user.user_scope_id)
+    return {"must_change": sign_in_state.must_change(user),
+            "copied": owner_password.mirror_if_owner(
+                user.password_hash, username=user.username, user_scope_id=user.user_scope_id)}
 
 
 # ── the first-run setup code ───────────────────────────────────────────────────
@@ -800,13 +880,7 @@ async def reset_password_from_terminal(db, user: LocalUser, new_password: str, *
 # bridges. So a browser that is not on this machine must bring a code that only a terminal on
 # the machine can show (`vaf setup code`). The desktop window and `vaf setup` never need it.
 SETUP_CODE_NAME = "first_run_setup_code"
-# Crockford's base32: no I, L, O or U, so a code read off a screen is typed back right.
-_SETUP_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _SETUP_CODE_LENGTH = 16          # 80 bits
-
-
-def _setup_code_shape(raw: str) -> str:
-    return "-".join(raw[i:i + 4] for i in range(0, len(raw), 4))
 
 
 def first_run_setup_code() -> str:
@@ -814,21 +888,19 @@ def first_run_setup_code() -> str:
     XXXX-XXXX-XXXX-XXXX. Minted once into the data keyring (never config.json) and shown
     again on every call; "" once this installation has had an admin. Raises RuntimeError when
     the keyring cannot be read."""
-    import secrets as _secrets
-
     from vaf.auth import account_seal
     from vaf.core.data_keyring import peek_data_secret, set_data_secret
     stored = peek_data_secret(SETUP_CODE_NAME)
     if account_seal.admin_established():
         return ""
     if not stored:
-        stored = "".join(_secrets.choice(_SETUP_CODE_ALPHABET) for _ in range(_SETUP_CODE_LENGTH))
+        stored = sign_in_state.new_code(_SETUP_CODE_LENGTH)
         set_data_secret(SETUP_CODE_NAME, stored)
-    return _setup_code_shape(stored)
+    return sign_in_state.shaped(stored)
 
 
 def setup_code_matches(candidate: str) -> bool:
-    """Whether `candidate` is the stored setup code: case, dashes and spaces do not matter,
+    """Whether `candidate` is the stored setup code, however it was typed (`sign_in_state.typed`),
     compared in constant time. False when no code was ever shown (nobody ran `vaf setup code`)
     or the keyring cannot be read."""
     import hmac
@@ -839,8 +911,7 @@ def setup_code_matches(candidate: str) -> bool:
         return False
     if not stored:
         return False
-    given = "".join(ch for ch in str(candidate or "").upper() if not ch.isspace() and ch != "-")
-    return hmac.compare_digest(given.encode("utf-8"), stored.encode("utf-8"))
+    return hmac.compare_digest(sign_in_state.typed(candidate).encode("utf-8"), stored.encode("utf-8"))
 
 
 def _retire_setup_code() -> None:

@@ -412,7 +412,7 @@ name the snapshot's digest.
   back), a removed routing key, a removed or changed value type (a narrowing included) or a field
   of a shape that may now be missing is reported by the generator as `BREAKING:`; a field that may
   no longer be missing is not. The step-list speaker words (below) are not part of the digest.
-  The same number covers the nine HTTP routes [BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md) names,
+  The same number covers the ten HTTP routes [BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md) names,
   declared beside the messages as `HTTP_ROUTES` (what a client sends, what it reads, the codes it
   decides by) and carried in the snapshot as `http_routes`; `GET /api/version` and
   `GET /api/auth/needs-setup` answer it too, for a client that has no `/ws` yet. For them a new field

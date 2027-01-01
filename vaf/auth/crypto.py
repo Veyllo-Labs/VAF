@@ -141,15 +141,18 @@ def create_access_token(
     is_2fa_verified: bool = False,
     password_version: Optional[str] = None,
     this_machine: bool = False,
+    claims: Optional[dict[str, Any]] = None,
 ) -> str:
     """Create JWT access token. `password_version` (`password_fingerprint`) is set on a token
     from before the second factor, binding it to the password it was minted with.
-    `this_machine` marks a sign-in completed on this machine (`THIS_MACHINE_CLAIM`)."""
+    `this_machine` marks a sign-in completed on this machine (`THIS_MACHINE_CLAIM`). `claims`: more
+    of them, for the token of one step; none of the names above can be set that way."""
     if expires_hours is None:
         expires_hours = float(Config.get("local_network_jwt_expiry_hours", 720))
     now = datetime.now(timezone.utc)
     exp = now + timedelta(hours=expires_hours)
     payload = {
+        **(claims or {}),
         "sub": user_id,
         "username": username,
         "role": role,

@@ -10,7 +10,7 @@ import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 
 /**
  * The caller changes their OWN password (POST /api/auth/change-password, vaf/auth/user_admin.py
- * change_own_password): the current password, and the 2FA code when 2FA is set up, so a session
+ * change_own_password): the current password, and the 2FA code (or a backup code) when 2FA is set up, so a session
  * left open on someone else's screen is not enough. The fields are emptied after a change, and
  * nothing on the page keeps a password any longer than the typing does. A forgotten password is
  * not handled here: an admin resets an account, and the admin's own in a terminal.
@@ -18,6 +18,7 @@ import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 export default function AccountSection() {
     const t = useTranslations('account');
     const tCommon = useTranslations('common');
+    const tAuth = useTranslations('auth');
     const locale = useLocale();
     const apiBase = typeof window !== 'undefined' ? (document.location.origin || '') : '';
     const [current, setCurrent] = useState('');
@@ -56,6 +57,7 @@ export default function AccountSection() {
                     twofa_unreadable: t('errTwofaUnreadable'),
                     throttled: t('errThrottled', { when }),
                     code_spent: t('errCodeSpent'),
+                    backup_code_spent: tAuth('backupCodeSpent'),
                     password_too_short: t('tooShort', { n: MIN_PASSWORD_LEN }),
                     password_common: t('errCommonPassword'),
                 };
@@ -99,8 +101,8 @@ export default function AccountSection() {
                 </div>
                 <div>
                     <label className={label} htmlFor="acct-code">{t('code')}</label>
-                    <input id="acct-code" value={code} onChange={e => setCode(e.target.value)} inputMode="numeric"
-                        autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono w-40`} />
+                    <input id="acct-code" value={code} onChange={e => setCode(e.target.value)} inputMode="text"
+                        autoComplete="one-time-code" placeholder="123456" className={`${field} font-mono max-w-[13rem]`} />
                     <p className="text-xs text-gray-500 mt-1">{t('codeHint')}</p>
                 </div>
                 <div>

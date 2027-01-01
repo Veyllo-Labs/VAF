@@ -88,6 +88,7 @@ import VAFWorkflowRuntime from '@/components/workflows/VAFWorkflowRuntime';
 import CopyOnRightClick from '@/components/CopyOnRightClick';
 import BrowserLiveTile from '@/components/BrowserLiveTile';
 import type { VAFWorkflow } from '@/components/workflows/stores/workflowStore';
+import { signInAddress } from '@/lib/ownSignOut';
 import { useWorkflowStore, forgetWorkflowState } from '@/components/workflows/stores/workflowStore';
 import { WorkflowChatElement } from '@/components/workflows/WorkflowChatElement';
 
@@ -2860,11 +2861,12 @@ function VAFDashboardContent() {
                         // The page gate (vaf/harness/ui_bundle.py) serves this page only for a
                         // standing session, so a refusal here means its session ended (signed out on
                         // another device, a password change, a reset, too long unused): the
-                        // login page says so (?reason=ended) instead of appearing without a word.
+                        // login page says so (signInAddress) instead of appearing without a word,
+                        // except in the minute after a sign-out in this browser.
                         // Hard navigation: router.replace('/login') can fail to leave the dashboard
                         // shell when using the integrated HTTPS proxy (e.g. https://localhost:8443).
                         forgetWorkflowState();
-                        window.location.replace(`${window.location.origin}/login?reason=ended`);
+                        window.location.replace(`${window.location.origin}${signInAddress()}`);
                     } else {
                         router.replace('/login');
                     }
@@ -8791,9 +8793,10 @@ function VAFDashboardContent() {
                         if (res.status === 401 || res.status === 403) {
                             setIsAuthenticated(false);
                             // The socket was refused and the cookie no longer works: the
-                            // session ended, and the login page says so.
+                            // session ended, and the login page says so unless this
+                            // browser signed itself out.
                             forgetWorkflowState();
-                            window.location.replace(`${window.location.origin}/login?reason=ended`);
+                            window.location.replace(`${window.location.origin}${signInAddress()}`);
                             return;
                         }
                         scheduleReconnect();

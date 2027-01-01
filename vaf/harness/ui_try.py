@@ -69,8 +69,9 @@ FOLDER_PREFIX = "vaf-ui-try-"
 NEEDED_PACKAGES = ("fastapi", "uvicorn", "websockets", "sqlalchemy", "pgvector")
 START_SECONDS = 180
 
-# Name -> password. alice and bob sign in with the password alone, carol sets up the second step.
-USERS = {"alice": "alice", "bob": "bob", "carol": "carol"}
+# Name -> password. alice and bob sign in with the password alone, carol sets up the second step,
+# and dave has a password somebody else set, which he replaces first.
+USERS = {"alice": "alice", "bob": "bob", "carol": "carol", "dave": "dave"}
 
 # The first word of a message -> what the agent then does. Every other message is answered at
 # once with "Answer to: <message>", which also ends every turn here but `story` and `fail`.
@@ -576,15 +577,17 @@ def accounts_in_memory() -> tuple:
 def _open_accounts() -> None:
     from sqlalchemy.orm import Session
 
-    from vaf.auth import account_seal
+    from vaf.auth import account_seal, sign_in_state
     from vaf.auth.crypto import hash_password
     from vaf.auth.database import use_auth_store
     from vaf.auth.models import LocalUser
     engine, store = accounts_in_memory()
     with Session(engine) as session:
         for name, password in USERS.items():
-            session.add(LocalUser(username=name, password_hash=hash_password(password),
-                                  role="user", is_active=True, requires_2fa_setup=name == "carol"))
+            user = LocalUser(username=name, password_hash=hash_password(password),
+                             role="user", is_active=True, requires_2fa_setup=name == "carol")
+            sign_in_state.set_must_change(user, name == "dave")
+            session.add(user)
         session.commit()
     use_auth_store(store)
     # The first setup is over here, although no account is an admin.

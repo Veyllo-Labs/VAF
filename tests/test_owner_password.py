@@ -55,7 +55,21 @@ def test_a_keyring_that_fails_costs_nothing(owner, monkeypatch):
     def _fails(*a):
         raise RuntimeError("no keyring")
     monkeypatch.setattr("vaf.core.data_keyring.set_data_secret", _fails)
-    owner_password.mirror_if_owner("a hash", username="alice")
+    assert owner_password.mirror_if_owner("a hash", username="alice", temporary=True) is False
+
+
+def test_the_caller_hears_whether_the_terminal_knows_the_password(owner, monkeypatch, caplog):
+    """True, False when the key store refused (and the log says so), None for an account whose
+    password the terminal does not ask for. MUTATION: answer None again - red."""
+    assert owner_password.mirror_if_owner("a hash", username="alice") is True
+    assert owner_password.mirror_if_owner("a hash", username="bob") is None
+
+    def _fails(*a):
+        raise RuntimeError("no keyring")
+    monkeypatch.setattr("vaf.core.data_keyring.set_data_secret", _fails)
+    with caplog.at_level("WARNING"):
+        assert owner_password.mirror_if_owner("a hash", username="alice") is False
+    assert "could not be stored" in caplog.text and "a hash" not in caplog.text
 
 
 def test_a_copy_an_earlier_version_stored_opens_the_door(monkeypatch):
@@ -144,5 +158,8 @@ def test_the_copy_waits_for_the_commit(owner, monkeypatch, change, fails):
         assert owner == [] and _row().password_hash == before
         return
     change(h, user_id)
-    assert owner == [("admin_password_hash", _row().password_hash)]
+    assert [c for c in owner if c[0] != owner_password.TEMPORARY_KEY] == [
+        ("admin_password_hash", _row().password_hash)]
     assert _row().password_hash != before
+    # Another administrator's reset is marked as a temporary password, the owner's own are not.
+    assert (owner_password.TEMPORARY_KEY in dict(owner)) == (change is _admin_reset)

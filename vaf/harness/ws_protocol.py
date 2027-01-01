@@ -637,11 +637,16 @@ HTTP_ROUTES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
         "POST /api/auth/login": (
             {"username": "str", "password": "str"},
             {"user": "dict?", "requires_2fa": "bool?", "needs_2fa_setup": "bool?",
-             "temp_token": "str?"}, ()),
+             "temp_token": "str?"}, ("password_change_required",)),
         "POST /api/auth/setup-2fa": ({}, {"qr_code_base64": "str", "secret": "str"}, ()),
         "POST /api/auth/verify-2fa": (
-            {"code": "str", "temp_token": "str"}, {"ok": "bool"},
-            ("code_spent", "sign_in_expired")),
+            {"code": "str", "temp_token": "str", "backup_codes": "bool?"},
+            {"ok": "bool", "backup_codes": "list?"},
+            ("backup_code_spent", "code_spent", "password_change_required", "sign_in_expired")),
+        "POST /api/auth/choose-password": (
+            {"temp_token": "str", "new_password": "str", "backup_codes": "bool?"},
+            {"ok": "bool", "backup_codes": "list?"},
+            ("password_common", "password_too_short", "same_password", "sign_in_expired")),
         "GET /api/auth/needs-setup": (
             {}, {"needs_setup": "bool", "setup_code_required": "bool?", "protocolVersion": "int"},
             ()),

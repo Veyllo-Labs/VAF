@@ -101,7 +101,10 @@ def test_one_way_to_complete_a_sign_in():
     opened = [fn for fn in functions if calls(fn, "open_session")]
     assert sorted(opened) == ["_complete_sign_in", "bootstrap"], opened
     assert len(calls("_complete_sign_in", "open_session")) == 1
-    assert calls("verify_2fa", "_complete_sign_in") and calls("_sign_in", "_complete_sign_in")
+    # One way in: it asks whether the password is still to be replaced, then completes the sign-in.
+    assert [fn for fn in functions if calls(fn, "_complete_sign_in")] == ["_finish_sign_in"]
+    assert sorted(fn for fn in functions if calls(fn, "_finish_sign_in")) == [
+        "_sign_in", "choose_password", "verify_2fa"]
     assert sorted(fn for fn in functions if calls(fn, "_set_auth_cookie")) == [
         "_complete_sign_in", "bootstrap"]
 
@@ -216,4 +219,4 @@ def test_only_a_refusal_means_the_session_ended():
     check = check[:check.index(".catch(")]
     branch = check.index("} else if (res.status !== 401 && res.status !== 403) {")
     assert "setAuthError('error');" in check[branch:check.index("} else {", branch + 10)]
-    assert check.index("/login?reason=ended") > branch
+    assert check.index("signInAddress()}") > branch

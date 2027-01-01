@@ -1,0 +1,23 @@
+{
+  "de": [
+    "Für {username} wurde ein Backup-Code verwendet. Übrig: {left}. Wenn du das nicht warst, ändere das Passwort und erstelle neue Codes unter Einstellungen, Konto."
+  ],
+  "en": [
+    "A backup code was used for {username}. {left} left. If this was not you, change the password and make new codes in Settings, Account."
+  ],
+  "ja": [
+    "{username}でバックアップコードが使われました。残り{left}個です。心当たりがない場合は、設定のアカウントでパスワードを変更し、新しいコードを作成してください。"
+  ],
+  "ko": [
+    "{username} 계정에서 백업 코드를 사용했습니다. {left}개 남았습니다. 본인이 아니라면 설정의 계정에서 비밀번호를 바꾸고 새 코드를 만드세요."
+  ],
+  "th": [
+    "มีการใช้รหัสสำรองของ {username} เหลือ {left} รหัส หากไม่ใช่คุณ ให้เปลี่ยนรหัสผ่านและสร้างรหัสใหม่ในการตั้งค่า บัญชี"
+  ],
+  "tr": [
+    "{username} için bir yedek kod kullanıldı. Kalan: {left}. Bu sen değilsen Ayarlar, Hesap altında parolayı değiştir ve yeni kodlar oluştur."
+  ],
+  "zh": [
+    "{username} 使用了一个备用代码，剩余 {left} 个。如果不是你本人，请在“设置”中的“账号”里修改密码并生成新代码。"
+  ]
+}

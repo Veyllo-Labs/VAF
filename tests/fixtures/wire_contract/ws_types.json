@@ -309,6 +309,23 @@
     "username": "str"
    }
   },
+  "POST /api/auth/choose-password": {
+   "answers": {
+    "backup_codes": "list?",
+    "ok": "bool"
+   },
+   "codes": [
+    "password_common",
+    "password_too_short",
+    "same_password",
+    "sign_in_expired"
+   ],
+   "sends": {
+    "backup_codes": "bool?",
+    "new_password": "str",
+    "temp_token": "str"
+   }
+  },
   "POST /api/auth/login": {
    "answers": {
     "needs_2fa_setup": "bool?",
@@ -316,7 +333,9 @@
     "temp_token": "str?",
     "user": "dict?"
    },
-   "codes": [],
+   "codes": [
+    "password_change_required"
+   ],
    "sends": {
     "password": "str",
     "username": "str"
@@ -337,13 +356,17 @@
   },
   "POST /api/auth/verify-2fa": {
    "answers": {
+    "backup_codes": "list?",
     "ok": "bool"
    },
    "codes": [
+    "backup_code_spent",
     "code_spent",
+    "password_change_required",
     "sign_in_expired"
    ],
    "sends": {
+    "backup_codes": "bool?",
     "code": "str",
     "temp_token": "str"
    }

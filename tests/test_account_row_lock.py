@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 import auth_harness
 from auth_harness import PROXY_PEER, Harness, code_at
-from vaf.auth import account_seal, crypto, user_admin
+from vaf.auth import account_seal, crypto, sign_in_state, user_admin
 from vaf.auth.models import LocalUser, UserSession
 from vaf.core.platform import Platform
 
@@ -156,6 +156,10 @@ def _signing_in(h) -> dict:
     return {"step": step, "secret": secret, "cipher": cipher}
 
 
+def _codes(permissions) -> list:
+    return (permissions or {}).get("sign_in", {}).get("backup_codes", {}).get("codes", [])
+
+
 # Every writer of a sealed column: its request, and what it leaves in the row by column.
 WRITERS = {
     "edit": (lambda w, u: ("PUT", f"/api/users/{u}", {"tools": ["read_file"]}, {}),
@@ -168,8 +172,10 @@ WRITERS = {
                    lambda w: {"totp_secret": lambda v: v is not None and v != w["cipher"],
                               "requires_2fa_setup": lambda v: v is True}),
     "confirm 2FA": (lambda w, u: ("POST", "/api/auth/verify-2fa",
-                                  {"temp_token": w["step"], "code": code_at(w["secret"])}, {}),
+                                  {"temp_token": w["step"], "code": code_at(w["secret"]),
+                                   "backup_codes": True}, {}),
                     lambda w: {"requires_2fa_setup": lambda v: v is False,
+                               "permissions": lambda v: len(_codes(v)) == 10,
                                "last_login": lambda v: v is not None}),
     "sign in": (lambda w, u: ("POST", "/api/auth/login", {"username": "alice", "password": OLD}, {}),
                 lambda w: {"last_login": lambda v: v is not None}),
@@ -201,7 +207,7 @@ async def _send(h, writer, w, name=""):
 async def _ask(h, name, method, path, body, headers):
     import httpx
     _who.set(name)
-    if path.startswith("/api/auth/") and not path.endswith("change-password"):
+    if path.startswith("/api/auth/") and not path.endswith(_HERE):
         headers = {**headers, "X-Forwarded-For": "192.168.1.60"}
     transport = httpx.ASGITransport(app=h.http, client=PROXY_PEER)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
@@ -243,8 +249,13 @@ def test_two_writers_at_once_leave_both_changes_and_the_seal(h, first, second):
     assert two.status_code == REFUSED.get((first, second), 200), (second, two.text)
     row = h.user("alice")
     assert account_seal.is_sealed(row) and h.kinds("account_seal_broken") == []
-    expected = {**WRITERS[first][1](w), **(WRITERS[second][1](w) if two.status_code == 200 else {})}
-    left = {column: getattr(row, column) for column, holds in expected.items()
+    mine, others = WRITERS[first][1](w), WRITERS[second][1](w) if two.status_code == 200 else {}
+    # The later one stands where both set a column, except `permissions`, which holds the tools of
+    # one and the codes of the other; codes end with their second factor.
+    kept = {c: holds for c, holds in mine.items() if c == "permissions" or c not in others}
+    if (first, second) == ("confirm 2FA", "reset 2FA"):
+        del kept["permissions"]
+    left = {column: getattr(row, column) for column, holds in (*kept.items(), *others.items())
             if not holds(getattr(row, column))}
     assert left == {}, "a change of the two is lost"
 
@@ -289,7 +300,102 @@ def test_a_refused_change_of_the_own_password_spends_no_code(h):
     assert refused == "record_changed_meanwhile"
     c = h.client("192.168.1.61", app=h.http)
     step = Harness.login(c, "alice", temporary).json()["temp_token"]
-    assert Harness.verify(c, step, code).status_code == 200
+    # The code is taken; what comes next is a password of her own instead of the temporary one.
+    assert Harness.verify(c, step, code).json()["code"] == "password_change_required"
+
+
+# ── an account with a second factor and backup codes ──────────────────────────
+
+def _enrolled(h) -> dict:
+    """Alice with a second factor, her ten codes, the token between her password and her code, and
+    the token of the step after an administrator's reset of her password."""
+    secret = pyotp.random_base32()
+    cipher, nonce = crypto.encrypt_totp_secret(secret)
+    _changed(h, totp_secret=cipher, totp_nonce=nonce, requires_2fa_setup=False)
+    with Session(h.engine) as s:
+        user = s.query(LocalUser).one()
+        codes = sign_in_state.make_codes(user)
+        s.commit()
+    step = Harness.login(h.client("192.168.1.62", app=h.http), "alice", OLD).json()["temp_token"]
+    return {"secret": secret, "codes": codes, "step": step}
+
+
+def _due(h) -> dict:
+    """The same after a reset: she has to choose a password, `chooses` is the token of that step."""
+    w = _enrolled(h)
+    with Session(h.engine) as s:
+        sign_in_state.set_must_change(s.query(LocalUser).one(), True)
+        s.commit()
+    answer = Harness.verify(h.client("192.168.1.63", app=h.http), w["step"], code_at(w["secret"]))
+    return {**w, "chooses": answer.json()["temp_token"]}
+
+
+OWN = {
+    "sign in with a code": lambda w, u: ("POST", "/api/auth/verify-2fa",
+                                         {"temp_token": w["step"], "code": w["codes"][0]}, {}),
+    "own password with a code": lambda w, u: ("POST", "/api/auth/change-password", {
+        "current_password": OLD, "new_password": NEW, "code": w["codes"][0]}, {}),
+    "new app with a code": lambda w, u: ("POST", "/api/auth/second-factor/replace", {
+        "current_password": OLD, "code": w["codes"][0]}, {}),
+    "new codes": lambda w, u: ("POST", "/api/auth/backup-codes", {"code": code_at(w["secret"])}, {}),
+    "choose": lambda w, u: ("POST", "/api/auth/choose-password", {
+        "temp_token": w["chooses"], "new_password": NEW, "backup_codes": True}, {}),
+}
+_HERE = ("change-password", "second-factor/replace", "backup-codes")    # no sign-in: this machine
+
+
+def _own(h, writer, w):
+    return lambda name: _ask(h, name, *(OWN.get(writer) or WRITERS[writer][0])(w, h.id))
+
+
+@pytest.mark.parametrize("second, refused", [("sign in with a code", 400),
+                                             ("own password with a code", 400),
+                                             ("new app with a code", 400)])
+def test_of_two_requests_with_one_backup_code_one_succeeds(h, second, refused):
+    """The second one waits for the row and reads the code as used. MUTATIONS: a plain select in
+    `/verify-2fa`, or in the shared half of the own changes; leave the used mark out - red."""
+    w = _enrolled(h)
+    one, two = asyncio.run(_both(h, _own(h, "sign in with a code", w), _own(h, second, w)))
+    assert (one.status_code, two.status_code) == (200, refused), (one.text, two.text)
+    assert two.json()["code"] == "backup_code_spent"
+    row = h.user("alice")
+    assert account_seal.is_sealed(row) and sign_in_state.codes_left(row) == 9
+    assert crypto.verify_password(row.password_hash, OLD) and sign_in_state.factor_is_set_up(row)
+
+
+def test_new_codes_made_at_the_moment_of_a_sign_in_end_the_old_one(h):
+    """MUTATION: keep what was read before the lock - red (the used old codes come back)."""
+    w = _enrolled(h)
+    one, two = asyncio.run(_both(h, _own(h, "new codes", w), _own(h, "sign in with a code", w)))
+    assert (one.status_code, two.status_code) == (200, 401), two.text
+    assert sign_in_state.codes_left(h.user("alice")) == 10
+
+
+@pytest.mark.parametrize("first", ["choose", "reset password", "reset 2FA"])
+def test_a_password_is_chosen_once_and_not_after_a_reset(h, first):
+    """MUTATION: drop the second comparison with the password, under the lock - red."""
+    w = _due(h)
+    one, two = asyncio.run(_both(h, _own(h, first, w), _own(h, "choose", w)))
+    assert one.status_code == 200, one.text
+    assert (two.status_code, two.json()["code"]) == (401, "sign_in_expired"), two.text
+    row = h.user("alice")
+    assert account_seal.is_sealed(row) and sign_in_state.must_change(row) is (first != "choose")
+    assert crypto.verify_password(row.password_hash, {
+        "choose": NEW, "reset password": one.json().get("temporary_password"), "reset 2FA": OLD}[first])
+
+
+@pytest.mark.parametrize("writer", sorted(OWN))
+def test_nor_while_codes_or_a_chosen_password_are_stored(h, monkeypatch, writer):
+    """The key of the codes is read before the lock. MUTATION: drop `load_key` from one of the four
+    routes - red."""
+    w = (_due if writer == "choose" else _enrolled)(h)
+    if writer == "choose":                  # none left, so the step makes new ones
+        with Session(h.engine) as s:
+            user = s.query(LocalUser).one()
+            for code in w["codes"]:
+                sign_in_state.use_code(user, code)
+            s.commit()
+    assert "key" in _nothing_slow(h, monkeypatch, OWN[writer](w, h.id))
 
 
 @pytest.mark.parametrize("writer", sorted(WRITERS))
@@ -297,8 +403,15 @@ def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
     """No Argon2 and no keyring: everybody else's write to this account waits for the lock, and a
     keyring may wait for a person. MUTATION: hash the new password after the locked read (reset,
     own password), or ask the keyring before the commit (sign-in) - red."""
+    seen = _nothing_slow(h, monkeypatch, WRITERS[writer][0](_signing_in(h), h.id))
+    if "password" in writer or writer == "sign in":
+        assert "mirror" in seen and {"hash", "verify"} & set(seen)
+
+
+def _nothing_slow(h, monkeypatch, request) -> list:
+    """Sends it; what slow things it did, none of them with the row locked."""
     from vaf.auth import owner_password
-    w = _signing_in(h)
+    from vaf.core import data_keyring
     h.shim.rows = _Rows()
     seen, slow = [], []
 
@@ -320,12 +433,14 @@ def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
     monkeypatch.setitem(sys.modules, "keyring", SimpleNamespace(**{
         name: _watch("keyring", lambda *_a, **_k: None)
         for name in ("get_password", "set_password", "delete_password")}))
-    answer = asyncio.run(_send(h, writer, w))
+    # As in a process that has not read the key of the codes yet.
+    monkeypatch.setattr(data_keyring, "get_data_key", _watch("key", lambda _n, k=sign_in_state._key_cache: k))
+    monkeypatch.setattr(sign_in_state, "_key_cache", None)
+    answer = asyncio.run(_ask(h, "", *request))
     assert answer.status_code == 200, answer.text
     assert slow == []
-    if "password" in writer or writer == "sign in":
-        assert "mirror" in seen and {"hash", "verify"} & set(seen)
-    assert [s for s in h.shim.rows.statements if s.rstrip().endswith("FOR UPDATE")], writer
+    assert [s for s in h.shim.rows.statements if s.rstrip().endswith("FOR UPDATE")], request
+    return seen
 
 
 ENDS = {"demote": lambda u: ("PUT", f"/api/users/{u}", {"role": "user"}, {}),
@@ -479,10 +594,15 @@ def test_a_session_that_had_the_row_already_reads_it_again(h):
 
 # ── every writer, also the next one ───────────────────────────────────────────
 
-# `create_local_user` writes a row nobody else can know yet; the terminal's reset reads the row
-# again under the lock (`refresh(with_for_update=True)`) in its caller, before it hands it over.
-_WITHOUT_A_LOCK = {"create_local_user", "apply_terminal_reset"}
-_LOCKS = ("row_for_update", "row_and_admins_for_update", "with_for_update")
+# `create_local_user` and the test server's `_open_accounts` write a row nobody else can know yet. The
+# others are handed a row their caller holds: the terminal's reset (`refresh(with_for_update=True)`),
+# the check of a code and the codes of a sign-in (the sign-in routes and `_own_row_for_change`).
+_WITHOUT_A_LOCK = {"create_local_user", "apply_terminal_reset", "_open_accounts",
+                   "check_second_factor", "_first_backup_codes"}
+# Writing the sign-in state writes `permissions`, and so does letting a backup code in.
+_STATE_WRITERS = {"use_code", "make_codes", "set_must_change", "forget_second_factor", "_first_backup_codes"}
+_LOCKS = ("row_for_update", "row_and_admins_for_update", "with_for_update",
+          "_own_row_for_change")
 
 
 def _unlocked_writers(source: str):
@@ -496,6 +616,9 @@ def _unlocked_writers(source: str):
         writes = any(isinstance(t, ast.Attribute) and t.attr in account_seal.SEALED_COLUMNS
                      and not (isinstance(t.value, ast.Name) and t.value.id == "self")
                      for t in targets)
+        writes = writes or any(
+            getattr(n.func, "attr", getattr(n.func, "id", "")) in _STATE_WRITERS
+            or any(k.arg == "backup" for k in n.keywords) for n in inner if isinstance(n, ast.Call))
         names = {getattr(n, "attr", getattr(n, "id", getattr(n, "arg", None))) for n in inner}
         if writes and not names & set(_LOCKS):
             yield node.name
@@ -505,7 +628,10 @@ def test_the_scan_sees_a_writer_without_the_lock():
     assert list(_unlocked_writers(
         "async def bad(db, user):\n    user.role = 'admin'\n"
         "async def good(db):\n    user = await row_for_update(db)\n    user.role = 'admin'\n"
-        "def reads(user):\n    role = user.role\n")) == ["bad"]
+        "def reads(user):\n    role = user.role\n"
+        "async def codes(db, user):\n    sign_in_state.make_codes(user)\n"
+        "async def lets_in(db, user):\n    check_second_factor(user, '1', backup=True)\n")) == [
+            "bad", "codes", "lets_in"]
 
 
 def test_every_writer_of_a_sealed_column_locks_the_row():
@@ -513,7 +639,7 @@ def test_every_writer_of_a_sealed_column_locks_the_row():
     found = {}
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         source = path.read_bytes().decode("utf-8")
-        if "LocalUser" in source:
+        if "LocalUser" in source or "sign_in_state" in source:
             for name in _unlocked_writers(source):
                 found.setdefault(name, path.relative_to(ROOT).as_posix())
     assert set(found) == _WITHOUT_A_LOCK, json.dumps(found, indent=1)

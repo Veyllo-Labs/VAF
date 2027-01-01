@@ -49,12 +49,17 @@ _PAGE = """<!DOCTYPE html>
     <input id="code" inputmode="numeric" autocomplete="one-time-code"></label>
   <button>Go on</button>
 </form>
+<form id="own" hidden>
+  <p>This password was set by an administrator. Choose your own first, 12 characters or more.</p>
+  <label>New password <input id="chosen" type="password" autocomplete="new-password"></label>
+  <button>Save and go on</button>
+</form>
 <p id="problem" role="alert"></p>
 <script>
 "use strict";
 const accounts = ACCOUNTS;
 const $ = (id) => document.getElementById(id);
-let step = "";                  // the token of the second step
+let step = "";                  // the token of the step after the password
 const say = (words) => { $("problem").textContent = words; };
 
 async function ask(path, body, token) {
@@ -69,6 +74,7 @@ async function signIn(username, password) {
   say("");
   const { status, said } = await ask("login", { username, password });
   if (said.user) return location.assign("/");
+  if (said.code === "password_change_required") return chooseOwn(said);
   if (!said.requires_2fa) {
     return say(status === 429 ? "Too many tries. Wait a moment." : "Wrong name or password.");
   }
@@ -84,9 +90,17 @@ async function signIn(username, password) {
   $("code").focus();
 }
 
+function chooseOwn(said) {
+  step = said.temp_token;
+  $("intro").hidden = $("accounts").hidden = $("password").hidden = $("second").hidden = true;
+  $("own").hidden = false;
+  $("chosen").focus();
+}
+
 for (const [name, password] of Object.entries(accounts)) {
   const button = document.createElement("button");
-  button.textContent = name + (name === "carol" ? " (with a second step)" : "");
+  button.textContent = name + ({ carol: " (with a second step)",
+    dave: " (chooses a password of his own first)" }[name] || "");
   button.onclick = () => signIn(name, password);
   $("accounts").append(button);
 }
@@ -99,9 +113,19 @@ $("second").onsubmit = async (event) => {
   say("");
   const { said } = await ask("verify-2fa", { code: $("code").value.trim(), temp_token: step });
   if (said.ok) return location.assign("/");
+  if (said.code === "password_change_required") return chooseOwn(said);
   if (said.code === "sign_in_expired") return location.reload();
   say(said.code === "code_spent" ? "These digits were used already. Wait for the next ones."
     : "Wrong digits.");
+};
+$("own").onsubmit = async (event) => {
+  event.preventDefault();
+  say("");
+  const { said } = await ask("choose-password",
+    { temp_token: step, new_password: $("chosen").value });
+  if (said.ok) return location.assign("/");
+  if (said.code === "sign_in_expired") return location.reload();
+  say(said.detail || "That did not work.");
 };
 </script>
 </html>

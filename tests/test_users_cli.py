@@ -34,7 +34,8 @@ def world(monkeypatch):
     state = {"user": SimpleNamespace(username="alice", role="admin", seal="x",
                                      id="11111111-0000-4000-8000-0000000000a1"),
              "resets": [], "events": [], "answers": [], "sealed": True, "closed": [],
-             "close_answer": None}
+             "close_answer": None,
+             "after": {"must_change": False, "copied": None}}
 
     @contextlib.asynccontextmanager
     async def _db():
@@ -43,9 +44,10 @@ def world(monkeypatch):
     async def _find(_db, name):
         return state["user"] if name.lower() == "alice" else None
 
-    async def _reset(_db, user, password, *, seen):
+    async def _reset(_db, user, password, *, seen, keep=False):
         state["resets"].append((user.username, password))
-        state["seen"] = seen
+        state["seen"], state["keep"] = seen, keep
+        return state["after"]
 
     monkeypatch.setattr(database, "get_auth_db", _db)
     monkeypatch.setattr(user_admin, "find_user", _find)
@@ -119,6 +121,89 @@ def test_without_a_recorded_password_the_admin_password_route_points_to_the_key(
     assert r.exit_code == 1 and "--recovery-key" in r.output and world["resets"] == []
 
 
+@pytest.mark.parametrize("after, said", [
+    ({"must_change": True, "copied": None}, ["alice chooses a password of their own at the next sign-in."]),
+    ({"must_change": False, "copied": True}, []),
+    ({"must_change": False, "copied": False}, ["The terminal could not store the new password for itself"]),
+], ids=["another account", "the owner", "the owner, not copied"])
+def test_a_reset_says_what_it_left(world, after, said):
+    """Whoever types the password is usually not the person it is for, and a terminal that keeps
+    the old one is no reason to fail: the password is set. MUTATION: drop either sentence - red."""
+    every = ["chooses a password of their own", "could not store the new password"]
+    world["after"] = after
+    world["answers"] = ["the-real-key", "new-password-123", "new-password-123"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    out = " ".join(r.output.split())
+    assert r.exit_code == 0 and world["keep"] is False, r.output
+    assert all(text in out for text in said) and sum(text in out for text in every) == len(said), out
+    assert {e[0] for e in world["events"]} == {"password_changed", "second_factor_changed"}
+
+
+def test_keep_is_handed_on(world):
+    world["answers"] = ["the-real-key", "new-password-123", "new-password-123"]
+    assert _run(["reset-password", "alice", "--recovery-key", "--keep"]).exit_code == 0
+    assert world["keep"] is True
+
+
+@pytest.mark.parametrize("owner, role, words", [
+    (True, "user", "it is the account of this machine's owner"),
+    (False, "admin", "it is an administrator (role 'admin')."),
+    (False, "user", "its role is 'user'."),
+])
+def test_a_changed_record_is_named_for_what_it_opens(world, monkeypatch, owner, role, words):
+    """The scope makes an account the owner's, whatever its role says. MUTATION: decide by the
+    role only - red."""
+    from vaf.auth import owner_password
+    monkeypatch.setattr(owner_password, "is_local_admin_account", lambda **_k: owner)
+    world["sealed"], world["user"].role = False, role
+    world["answers"] = ["the-real-key"]
+    r = _run(["reset-password", "alice", "--recovery-key"], input_text="n\n")
+    out = " ".join(r.output.split())
+    assert words in out and "accepts the record as it stands" in out, out
+
+
+@pytest.mark.parametrize("owner", [True, False])
+@pytest.mark.parametrize("keep", [True, False])
+def test_the_terminal_marks_everybody_but_the_owner(monkeypatch, owner, keep):
+    """On the real store. MUTATION: mark the owner, or ignore `keep` - red."""
+    from auth_harness import Harness
+    from vaf.auth import owner_password, sign_in_state, user_admin
+    h = Harness(monkeypatch)
+    monkeypatch.setattr(owner_password, "is_local_admin_account", lambda **_k: owner)
+    monkeypatch.setattr(owner_password, "mirror_admin_password_hash", lambda _hash: False)
+    h.add_user("alice", "alice-password-1", totp=True)
+
+    async def _reset(db):
+        user = await user_admin.find_user(db, "alice")
+        return await user_admin.reset_password_from_terminal(
+            db, user, "alice-password-2", seen=user_admin.terminal_reset_view(user), keep=keep)
+    due = not owner and not keep
+    assert h.run_db(_reset) == {"must_change": due, "copied": False if owner else None}
+    assert sign_in_state.must_change(h.user("alice")) is due
+
+
+def test_the_list_says_how_many_codes_are_left_and_what_is_due(monkeypatch):
+    from auth_harness import Harness
+    from sqlalchemy.orm import Session
+    from vaf.auth import sign_in_state
+    from vaf.auth.models import LocalUser
+    h = Harness(monkeypatch)
+    monkeypatch.setattr("vaf.cli.gate.require_admin_password", lambda *_a, **_k: True)
+    for name in ("alice", "bob"):
+        h.add_user(name, "a-password-123", totp=name == "alice")
+    with Session(h.engine) as s:
+        alice, bob = s.query(LocalUser).order_by(LocalUser.username).all()
+        codes = sign_in_state.make_codes(alice)
+        sign_in_state.set_must_change(bob, True)
+        s.commit()
+        for left, words in ((7, "7 backup codes left"), (1, "1 backup code left")):
+            while sign_in_state.codes_left(alice) > left:
+                sign_in_state.use_code(alice, codes.pop())
+            s.commit()
+            out = " ".join(_run(["list"]).output.split())
+            assert f"2FA on, {words}" in out and "2FA not set up, must choose a new password" in out, out
+
+
 def test_a_record_changed_outside_vaf_is_shown_and_asked_about(world):
     """Resetting accepts the record as it stands (its role included): the person sees that
     first. A "no" is a choice, not a failure: `Cancelled.` and exit 0, like `vaf backup
@@ -153,9 +238,10 @@ def test_the_reset_runs_two_loops_on_the_real_engine_path(world, monkeypatch):
         await db.execute("SELECT the account")
         return world["user"] if name.lower() == "alice" else None
 
-    async def _reset(db, user, password, *, seen):
+    async def _reset(db, user, password, *, seen, keep=False):
         await db.execute("UPDATE the account")
         world["resets"].append((user.username, password))
+        return world["after"]
 
     monkeypatch.setattr(user_admin, "find_user", _find)
     monkeypatch.setattr(user_admin, "reset_password_from_terminal", _reset)
@@ -515,17 +601,21 @@ def test_every_refusal_of_the_own_change_is_said_in_the_readers_language():
 
     from vaf.auth import user_admin
     raised = set()
-    for fn in (user_admin.change_own_password, user_admin.validate_password):
+    for fn in (user_admin.change_own_password, user_admin.validate_password,
+               user_admin.judged_new_password, user_admin._check_own_password,
+               user_admin._own_row_for_change):
         raised |= set(re.findall(r'UserAdminError\(\s*"(\w+)"', inspect.getsource(fn)))
-    assert {"wrong_password", "wrong_code", "password_too_short"} <= raised   # the scan works
+    assert {"wrong_password", "wrong_code", "backup_code_spent", "password_too_short"} <= raised   # the scan works
 
     root = Path(__file__).resolve().parents[1]
     page = (root / "web/components/settings/AccountSection.tsx").read_text(encoding="utf-8")
     known = page.split("const known", 1)[1].split("};", 1)[0]
-    mapped = dict(re.findall(r"(\w+): t\('(\w+)'", known))
+    mapped = {code: (area or "account", key) for code, area, key
+              in re.findall(r"(\w+): t(Auth)?\('(\w+)'", known)}
     assert raised <= set(mapped), sorted(raised - set(mapped))
-    catalogue = json.loads((root / "web/messages/en.json").read_text(encoding="utf-8"))["account"]
-    assert set(mapped.values()) <= set(catalogue), sorted(set(mapped.values()) - set(catalogue))
+    messages = json.loads((root / "web/messages/en.json").read_text(encoding="utf-8"))
+    for area, key in mapped.values():
+        assert key in messages[area.lower()], (area, key)
 
 
 

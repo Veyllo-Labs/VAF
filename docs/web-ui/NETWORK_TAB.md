@@ -104,11 +104,11 @@ The Login Portal is the entry point for other devices on the network. It simulat
 *   **Trigger:** Occurs immediately after the first successful password entry for a new device/user.
 *   **UI:**
     *   **QR Code:** Generated securely for Time-based One-Time Password (TOTP).
-    *   **Backup Codes:** A set of one-time recovery codes displayed *once*.
+    *   **Backup Codes:** Ten codes, displayed *once*. Each replaces the code from the app one time; Settings, Account makes new ones.
 *   **Why:** In a shared office LAN, password sniffing is a risk. 2FA ensures that even if a password is compromised, physical access (smartphone) is required to log in.
 
 #### **Step 3: 2FA Verification (Subsequent Logins)**
-*   **UI:** Input field for the 6-digit TOTP code.
+*   **UI:** Input field for the 6-digit TOTP code, with a switch to a backup code.
 *   **Logic:** Verifies the code against the server's time window.
 
 #### **Step 4: User Dashboard**
@@ -209,7 +209,7 @@ The goal is a security model suitable for a local application.
 1.  **Admin** opens Settings on their PC, enables "Local Network", creates a user `colleague`.
 2.  **Colleague** installs VAF's certificate authority on their iPad (fingerprint compared with the one the admin reads in section A3) and opens `https://<LAN-IP>:8443` (TLS via the integrated HTTPS proxy).
 3.  **Colleague** logs in with temp password.
-4.  **Colleague** is forced to scan a QR code with their iPhone.
-5.  **Colleague** enters the code and gains access to the specific Tools/Memories allowed by the Admin.
+4.  **Colleague** is forced to scan a QR code with their iPhone and enters the code.
+5.  **Colleague** chooses a password of their own, saves the backup codes and gains access to the specific Tools/Memories allowed by the Admin.
 
 This ensures that VAF can be used securely in team environments without exposing the full system to everyone on the WiFi.

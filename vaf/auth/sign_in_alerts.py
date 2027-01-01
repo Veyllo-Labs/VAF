@@ -5,7 +5,7 @@
 
 WHY. The security log records failures and closures, and an admin sees it in the Logs window
 when they look. Nobody looked at the moment it mattered: a sign-in from a device the owner
-does not know, or somebody guessing at an account, was found days later if at all. Three
+does not know, or somebody guessing at an account, was found days later if at all. Four
 moments are now said at once, on the account's main messenger and in its notifications:
 
 - `new_address`: a completed sign-in from an address that completed none for this account
@@ -22,9 +22,11 @@ moments are now said at once, on the account's main messenger and in its notific
   signed-in session uses (a token for programs, an admin's step-up) it means a session of the
   account is guessing the code, and it says that instead. To the account and to the local
   admin.
+- `backup_code_used`: a backup code took the place of the app's code, with how many are left. To
+  the account only: it knows whether it was the one at its sheet of codes.
 
-Each fires once per closure or per new address by construction (the closure's first refusal,
-the window's closing failure, the first sign-in from an address). The texts come from the
+Each fires once per closure, per new address or per code by construction (the closure's first
+refusal, the window's closing failure, the first sign-in from an address, a code works once). The texts come from the
 vocabulary book (`vaf/core/vocab/data/signin_*.json`), in the language of the person they go
 to, in a neutral voice that fits the account and the admin alike.
 
@@ -54,11 +56,12 @@ HEADLINES = "signin_headlines"
 DEVICE = "signin_device"
 PASSWORD_GUESSING = "signin_password_guessing"
 SECOND_FACTOR_GUESSING = "signin_second_factor_guessing"
+BACKUP_CODE = "signin_backup_code"
 _HEADLINE_OF = {NEW_ADDRESS: 0, PASSWORD_GUESSING: 1, SECOND_FACTOR_GUESSING: 2,
-                SESSION_CODE_GUESSING: 3}
+                SESSION_CODE_GUESSING: 3, BACKUP_CODE: 4}
 # The doors that ask for the code right after a correct password (`check_second_factor`'s
-# `where`): the sign-in passes none, the password change "change-password".
-_AFTER_PASSWORD = frozenset({"", "change-password"})
+# `where`): the sign-in passes none, the other two ask for the current password first.
+_AFTER_PASSWORD = frozenset({"", "change-password", "new authenticator app"})
 
 
 def _spawn(fn: Callable[[], None]) -> None:
@@ -141,6 +144,13 @@ def new_address(user, ip: str, user_agent: str) -> None:
     device = device_parts(user_agent)
     _spawn(lambda: _deliver(scope, username, NEW_ADDRESS, "info", device=device,
                             username=username, address=ip))
+
+
+def backup_code_used(user, left: int) -> None:
+    """One of the account's backup codes was used; `left` are still good."""
+    scope, username = str(getattr(user, "user_scope_id", "") or ""), str(getattr(user, "username", "") or "")
+    if scope:
+        _spawn(lambda: _deliver(scope, username, BACKUP_CODE, "info", username=username, left=left))
 
 
 def _accounts_of(name: str) -> List[Tuple[str, str]]:

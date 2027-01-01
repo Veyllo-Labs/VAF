@@ -12,7 +12,7 @@ import threading
 import pyotp
 import pytest
 
-from auth_harness import Harness, wrong_code
+from auth_harness import Harness, code_at, wrong_code
 
 
 @pytest.fixture
@@ -164,12 +164,12 @@ def test_texts_follow_the_language_and_survive_a_failing_messenger(h, sent, monk
     from vaf.core import vocab
     data = Path(__file__).resolve().parents[1] / "vaf" / "core" / "vocab" / "data"
     for key in ("signin_new_address", "signin_password_guessing", "signin_second_factor_guessing",
-                "signin_device"):
+                "signin_device", "signin_backup_code"):
         phrases = json.loads((data / f"{key}.json").read_text(encoding="utf-8"))
         assert {"en", "de", "ja", "ko", "th", "tr", "zh"} <= set(phrases), key
         for lang, texts in phrases.items():
             for text in texts:
-                text.format(username="u", device="d", address="a", minutes=15, browser="b", os="o")
+                text.format(username="u", device="d", address="a", minutes=15, browser="b", os="o", left=3)
     monkeypatch.setattr(vocab, "resolve_user_language", lambda scope=None, username=None: "de")
     from vaf.auth.sign_in_alerts import _device_words
     assert _device_words("de", "Firefox", "Linux") == "Firefox unter Linux"
@@ -192,6 +192,28 @@ def test_texts_follow_the_language_and_survive_a_failing_messenger(h, sent, monk
     assert sent["notification"][0][1].startswith("Neue Anmeldung bei alice.")
     assert sent["notification"][0][2] == "Neue Anmeldung bei alice"
     assert "Chrome unter Android von 192.168.93.1" in sent["notification"][0][1]
+
+
+def test_a_used_backup_code_is_said_to_the_account_with_what_is_left(h, sent):
+    """To the account only, after the code was taken, and a refused one says nothing. MUTATION:
+    send it before the commit, or for every code - red."""
+    from vaf.auth import sign_in_state
+    _id, secret = h.add_user("alice", "alice-password-1", totp=True)
+    c = h.client("192.168.94.1")
+
+    def _with(code):
+        return h.verify(c, h.login(c, "alice", "alice-password-1").json()["temp_token"], code, backup_codes=True)
+    codes = _with(code_at(secret)).json()["backup_codes"]
+    _run(h)
+    sent["messenger"].clear()
+    sent["notification"].clear()
+    assert _with(codes[0]).status_code == 200 and _run(h) == 1
+    scope = str(h.user("alice").user_scope_id)
+    assert [s for s, _ in sent["messenger"]] == [scope]
+    assert sent["messenger"][0][1].startswith("A backup code was used for alice. 9 left.")
+    assert sent["notification"][0][2] == "Backup code used: alice"
+    assert codes[0] not in repr(sent) and sign_in_state.codes_left(h.user("alice")) == 9
+    assert _with(codes[0]).status_code == 400 and _run(h) == 0
 
 
 def test_no_delivery_runs_on_the_calling_thread(monkeypatch):
@@ -247,7 +269,7 @@ def test_titles_are_headlines_in_every_language(h, sent, monkeypatch):
     heads = json.loads((data / "signin_headlines.json").read_text(encoding="utf-8"))
     assert {"en", "de", "ja", "ko", "th", "tr", "zh"} <= set(heads)
     for lang, forms in heads.items():
-        assert len(forms) == 4, lang
+        assert len(forms) == 5, lang
         for form in forms:
             assert len(form.format(username="alice")) <= 32, (lang, form)
     monkeypatch.setattr(vocab, "resolve_user_language", lambda scope=None, username=None: "th")

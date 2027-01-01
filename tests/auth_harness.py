@@ -46,6 +46,8 @@ class Harness:
         monkeypatch.setattr(crypto, "_get_jwt_secret", lambda: JWT_SECRET)
         monkeypatch.setattr(account_seal, "_key_cache", b"k" * 32)
         monkeypatch.setattr(account_seal, "_enforced_cache", True)
+        from vaf.auth import sign_in_state
+        monkeypatch.setattr(sign_in_state, "_key_cache", b"b" * 32)
         # The terminal door's hash copy lives in the keyring; never touched from a test.
         from vaf.auth import owner_password
         monkeypatch.setattr(owner_password, "mirror_admin_password_hash", lambda *_a, **_k: None)
@@ -157,8 +159,8 @@ class Harness:
         return c.post("/api/auth/login", json={"username": username, "password": password})
 
     @staticmethod
-    def verify(c, temp_token: str, code: str):
-        return c.post("/api/auth/verify-2fa", json={"temp_token": temp_token, "code": code})
+    def verify(c, temp_token: str, code: str, **more):
+        return c.post("/api/auth/verify-2fa", json={"temp_token": temp_token, "code": code, **more})
 
     def sign_in(self, c, username: str, password: str, secret: Optional[str]) -> str:
         """A completed sign-in; returns the access token, read from the HttpOnly cookie the

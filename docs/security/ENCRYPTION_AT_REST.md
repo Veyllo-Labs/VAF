@@ -81,6 +81,10 @@ THE MASTER KEY, per platform (secure_store_kek_backend = "auto"):
         +-- account_seal_key             seals the account rows in Postgres, so a row changed
         |                                in the database alone grants nothing
         |                                (vaf/auth/account_seal.py)
+        +-- backup_code_key              keys the hashes of the 2FA backup codes in the
+        |                                account rows (vaf/auth/sign_in_state.py)
+        +-- admin_password_temporary     fingerprint of admin_password_hash while an
+        |                                administrator's temporary password is in force
         +-- account_seal_adopted         the existing accounts were sealed once
         +-- admin_established            this installation has had an admin (the web
         |                                setup stays closed)

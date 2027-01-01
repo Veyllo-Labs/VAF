@@ -43,21 +43,18 @@ messages and requests on this page: any other message gets an `error` with `unav
 1. Open the address it prints, `http://127.0.0.1:8010`, and not `localhost`: a browser keeps one sign-in
    per name, so yours at `localhost:8001` stays. (If you use your VAF at `127.0.0.1`, that one ends.)
 2. Choose an account. `carol` asks for the second step: an authenticator app takes the key the page shows,
-   a new one at each start, and gives you six digits. A `login.html` in your folder is used instead.
+   new at each start, and gives you six digits. `dave` needs a new password first. Your own `login.html` is used.
 3. Write one of the words it lists: you get a tool, a question, a file, a long answer you can stop, or a
    failure. Type `drop` in the terminal, and the connection breaks.
 
 ## Sign in
 
-You build nothing. Whoever is not signed in and opens a page of yours is sent to `/login`. That is VAF's own
-sign-in page, with the second step and the first setup. Afterwards VAF opens `/`. Everybody has to sign in,
-also in a browser on the machine VAF runs on.
+You build nothing. Whoever is not signed in is sent to `/login`, VAF's own sign-in page with the second step and
+the first setup, and then to `/`. Everybody has to sign in, also in a browser on the machine VAF runs on.
 
-- **You must check before you connect:** `GET /api/auth/me` answers 200 with `{id, username, role}`
-  for a signed-in browser, and 401 otherwise. On 401 go to `/login`. No answer, or any other one,
-  means that VAF is not ready: try again in a moment.
-- To sign out, send `POST /api/auth/logout` and then go to `/login`.
-- The browser keeps the sign-in in a cookie that scripts cannot read, and sends it along by itself.
+- **You must check before you connect:** `GET /api/auth/me` answers 200 with `{id, username, role}` for a
+  signed-in browser. On 401 go to `/login`. Anything else means that VAF is not ready: try again in a moment.
+- To sign out, send `POST /api/auth/logout`, then go to `/login`. Scripts cannot read the sign-in's cookie.
 
 ### If you want a sign-in page of your own
 
@@ -69,19 +66,23 @@ Put a `login.html` into the folder. VAF then shows yours. First check `protocolV
 | `POST /api/auth/login` | `{username, password}` | `{user}`: signed in. Or `{requires_2fa: true, needs_2fa_setup, temp_token}`: one more step, within 15 minutes |
 | `POST /api/auth/setup-2fa`, only when `needs_2fa_setup` is true | no body, the header `Authorization: Bearer <temp_token>` | `{qr_code_base64, secret}`: a PNG picture in base64 and the same key as text, for an authenticator app |
 | `POST /api/auth/verify-2fa` | `{code, temp_token}` | `{ok: true}`: signed in |
+| `POST /api/auth/choose-password`, only after `password_change_required` | `{temp_token, new_password}` | `{ok: true}`: signed in |
 
+The code may be a backup code with letters, like `K7QM-2XRD-9HTV`. Can your page show new ones? Then send
+`backup_codes: true` with the last two requests: an account without any gets a list `backup_codes`, only once.
 When it fails, look at the status first and then at `code` in the answer:
 
 - 401 with `code: "sign_in_expired"`: the step took too long. Start again with the password.
-- 401 without a `code`: wrong name, wrong password, or wrong six digits.
-- 400 with `code: "code_spent"`: these six digits were used already. Wait for the next ones.
+- 401 without a `code`: wrong name, wrong password, or a wrong code.
+- 400 with `code: "code_spent"`: wait for the next six digits. `backup_code_spent`: take another backup code.
+- 403 with `code: "password_change_required"`: an administrator set this password. Ask for a new one and send it
+  with this answer's `temp_token`. 400 then: `password_too_short` (under 12), `password_common`, `same_password`.
 - 429: too many tries. The header `Retry-After` says how many seconds to wait.
 
-A new VAF has no account yet, and with your own page the first setup is yours too. If VAF is set up
-already, you need none of this. `GET /api/auth/needs-setup` also answers `{needs_setup, setup_code_required}`.
-When `needs_setup` is true, `POST /api/auth/bootstrap` with `{username, password}` makes the first account,
-and with `setup_code` too when `setup_code_required` is true (`vaf setup code` shows it on VAF's machine).
-You get `{temp_token, user}`; go on with `setup-2fa`.
+With your own page the first setup of a new VAF is yours too. `GET /api/auth/needs-setup` also answers
+`{needs_setup, setup_code_required}`. When `needs_setup` is true, `POST /api/auth/bootstrap` with
+`{username, password}` makes the first account, and with `setup_code` too when `setup_code_required` is true
+(`vaf setup code` shows it on VAF's machine). You get `{temp_token, user}`; go on with `setup-2fa`.
 
 ## Connect
 
@@ -278,8 +279,7 @@ elsewhere loads by itself, and a page the agent read could use its address to se
 
 ## Working with a build tool
 
-Any tool works that writes plain files with an `index.html`: Vite, Astro, a static export of Next.js.
-Let it write into the folder VAF serves and reload the page.
+Any tool works that writes plain files with an `index.html` (Vite, Astro, a static Next.js export) into that folder.
 
 - A development server with live reload needs `VAF_WEB_UI_DEV_ORIGIN`:
   [the steps](web-ui/WEB_UI.md#a-development-server-for-a-page-of-your-own). **It must listen on this machine

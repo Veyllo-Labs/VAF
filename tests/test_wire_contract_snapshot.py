@@ -1372,7 +1372,7 @@ def test_the_snapshot_carries_the_promised_http_routes(built):
     from vaf.harness.ws_protocol import HTTP_ROUTES
     expected = {route: {"sends": dict(row["sends"]), "answers": dict(row["answers"]),
                         "codes": sorted(row["codes"])} for route, row in HTTP_ROUTES.items()}
-    assert len(expected) == 9
+    assert len(expected) == 10
     for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
         assert source["http_routes"] == expected
     for route, row in expected.items():

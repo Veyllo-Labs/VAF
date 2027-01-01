@@ -182,7 +182,8 @@ def test_the_words_of_the_sign_in_part_are_the_servers():
         assert {*row["sends"], *row["answers"], *row["codes"]} <= words, route
     # What the reader sends, against the request models.
     bodies = {"/api/auth/login": auth_routes.LoginRequest,
-              "/api/auth/verify-2fa": auth_routes.Verify2FARequest}
+              "/api/auth/verify-2fa": auth_routes.Verify2FARequest,
+              "/api/auth/choose-password": auth_routes.ChoosePasswordRequest}
     for row in _table(_section("### If you want a sign-in page of your own")):
         path = re.search(r"(/api/[\w/-]+)", row[0]).group(1)
         if path in bodies:
@@ -198,6 +199,7 @@ def test_the_words_of_the_sign_in_part_are_the_servers():
     source = inspect.getsource(auth_routes) + inspect.getsource(rate_limit)
     for word in ("requires_2fa", "needs_2fa_setup", "temp_token", "qr_code_base64", "secret",
                  "needs_setup", "setup_code_required", "sign_in_expired", "code_spent",
+                 "backup_code_spent", "password_change_required",
                  "Retry-After"):
         assert re.search(rf"[`{{ ,\"]{word}[`}}:,\"]", text), f"the page does not say {word}"
         assert f'"{word}"' in source, f"the server does not say {word}"

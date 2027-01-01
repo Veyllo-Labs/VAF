@@ -32,7 +32,7 @@ from vaf import describe_error
 from vaf.auth.models import LocalUser, UserRole, utc_now_naive
 from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
-from vaf.auth import account_seal, owner_password, user_admin
+from vaf.auth import account_seal, owner_password, sign_in_state, user_admin
 from vaf.auth.caller import UNLINKED_SIGN_IN, caller_is_admin, request_account  # noqa: F401
 from vaf.auth.user_admin import count_other_active_admins, refuse_dangerous_user_change
 from vaf.core.config import get_local_admin_scope_id, is_admin_identity
@@ -182,6 +182,8 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
                     "is_active": user.is_active,
                     "online": _is_online(user),
                     "requires_2fa_setup": user.requires_2fa_setup,
+                    # An administrator set the password; the person replaces it at the next sign-in.
+                    "must_change_password": sign_in_state.must_change(user),
                     # Whether DELETE with data=delete is possible: never for the machine owner's.
                     "data_can_be_deleted": can_be_deleted(user.user_scope_id),
                     "sealed": account_seal.is_sealed(user),
@@ -200,7 +202,8 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admin)):
-    """Create a new user account (admin only)."""
+    """Create a new user account (admin only). Whoever it is for replaces the password at the first
+    sign-in, typed here or generated: the administrator knows it."""
     try:
         async with get_auth_db() as db:
             # Generate password if not provided
@@ -223,6 +226,7 @@ async def create_user(data: UserCreate, _: Dict[str, Any] = Depends(require_admi
                         "workflows": data.workflows,
                         "memory_enabled": data.create_db,
                     },
+                    must_change_password=True,
                 )
             except UserAdminError as e:
                 # The code travels with the sentence, so the user editor can say a refused
@@ -309,6 +313,7 @@ async def get_user(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
                 "role": user.role,
                 "is_active": user.is_active,
                 "requires_2fa_setup": user.requires_2fa_setup,
+                "must_change_password": sign_in_state.must_change(user),
                 "tools": user.permissions.get("tools", []) if user.permissions else [],
                 "workflows": user.permissions.get("workflows", []) if user.permissions else [],
                 "confirmation_bypass": bool(user.permissions.get("confirmation_bypass")) if user.permissions else False,
@@ -490,7 +495,8 @@ async def sign_out_everywhere(user_id: str, _: Dict[str, Any] = Depends(require_
 @router.post("/{user_id}/reset-password")
 async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
     """Reset a user's password to a freshly generated temporary one (admin only). Returns the temporary
-    password ONCE so the admin can hand it over; it is hashed (Argon2) before storage. A password
+    password ONCE so the admin can hand it over; it is hashed (Argon2) before storage, and the person
+    replaces it at the next sign-in (`password_change_required`, vaf/api/auth_routes.py). A password
     changed meanwhile, by a second reset or by the account itself, stays (409, code
     ``record_changed_meanwhile``): of two resets at once only one password can work, and nobody
     is handed the other."""
@@ -516,10 +522,11 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
                     "This account was changed at the same moment, so nothing was reset. Try again.",
                     409))
             user.password_hash = new_hash
+            sign_in_state.set_must_change(user, True)
             user.updated_at = utc_now_naive()
             await db.commit()
             owner_password.mirror_if_owner(user.password_hash, username=user.username,
-                                           user_scope_id=user.user_scope_id)
+                                           user_scope_id=user.user_scope_id, temporary=True)
             await _end_every_session(db, user)
             try:
                 from vaf.core.security_events import log_security_event
@@ -581,7 +588,7 @@ async def revoke_user_grants(user_id: str, data: GrantRevokeRequest,
 
 @router.post("/{user_id}/reset-2fa")
 async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
-    """Clear a user's 2FA (admin only): removes the stored TOTP secret and forces a fresh 2FA setup on
+    """Clear a user's 2FA (admin only): removes the stored TOTP secret and the backup codes and forces a fresh 2FA setup on
     the user's next login."""
     try:
         async with get_auth_db() as db:
@@ -589,12 +596,16 @@ async def reset_2fa(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
             if not user:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
             _refuse_unsealed(user, "/api/users reset-2fa")
-            user.totp_secret = None
-            user.totp_nonce = None
-            user.requires_2fa_setup = True
+            sign_in_state.forget_second_factor(user)
             user.updated_at = utc_now_naive()
             await db.commit()
             await _end_every_session(db, user)
+            try:
+                from vaf.core.security_events import log_security_event
+                log_security_event("second_factor_changed", username=str(user.username or ""),
+                                   detail="reset by an administrator")
+            except Exception:
+                pass
             return {"message": "2FA reset; the user will set it up again on next login"}
     except HTTPException:
         raise

@@ -20,13 +20,19 @@ import { getApiBase } from '@/lib/utils';
 import { retryAfterSeconds, retryWhen } from '@/lib/retryAfter';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { codedText, knowsCode } from '@/lib/apiRefusal';
+import { clearOwnSignOut } from '@/lib/ownSignOut';
 import { AgentAvatar } from '@/components/AgentAvatar';
+import BackupCodes from '@/components/BackupCodes';
 import { useLocaleStore } from '@/lib/localeStore';
 import { veylloDashboardUrl } from '@/lib/veyllo';
 import { StepCircle, StepConnector } from '@/components/connections/SetupWizardShell';
 import { useThemeStore } from '@/lib/themeStore';
 import { languages } from '@/lib/languages';
 import EngineChoice, { type EngineId } from '@/components/settings/EngineChoice';
+
+// What the only administrator types when phone and backup codes are gone. Not translated: it is a
+// command, and its NAME stands for the account.
+const RESET_COMMAND = 'vaf users reset-password NAME';
 
 // On the 2FA step, the agent "wakes up" (materialises + the eye opens) where the logo would be, then
 // settles into the patient `waiting` loop. `lite` keeps it leak-safe (no border-radius morph).
@@ -56,7 +62,7 @@ const STEP_LABEL_COLUMNS = ['col-start-1', 'col-start-3', 'col-start-5', 'col-st
 export default function LoginPage() {
     const router = useRouter();
     // Default to login; only show wizard when API explicitly says needs_setup: true (no admin yet)
-    const [step, setStep] = useState<'login' | '2fa' | 'language' | 'theme' | 'phone_notice' | 'create_admin' | 'agent_name' | 'soul_wizard' | 'veyllo_api' | 'setup_2fa'>('login');
+    const [step, setStep] = useState<'login' | '2fa' | 'new_password' | 'backup_codes' | 'language' | 'theme' | 'phone_notice' | 'create_admin' | 'agent_name' | 'soul_wizard' | 'veyllo_api' | 'setup_2fa'>('login');
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
@@ -67,6 +73,10 @@ export default function LoginPage() {
     const [dbStarting, setDbStarting] = useState(false);
     const [tempToken, setTempToken] = useState<string | null>(null);
     const [twoFACode, setTwoFACode] = useState('');
+    // The code field takes one of the saved backup codes instead of the app's six digits.
+    const [withBackupCode, setWithBackupCode] = useState(false);
+    const [backupCodes, setBackupCodes] = useState<string[]>([]);
+    const [newPasswordError, setNewPasswordError] = useState<string | null>(null);
     const [qrCodeBase64, setQrCodeBase64] = useState<string | null>(null);
     const [twoFASecret, setTwoFASecret] = useState<string | null>(null);
     const [secretCopied, setSecretCopied] = useState(false);
@@ -118,6 +128,7 @@ export default function LoginPage() {
     // The login and boot surfaces are their own namespace: they render before a
     // language has been chosen and long after onboarding is over.
     const tAuth = useTranslations('auth');
+    const tAccount = useTranslations('account');
     const tNames = useTranslations('accountNames');
     const tCommon = useTranslations('common');
     const locale = useLocale();
@@ -130,8 +141,44 @@ export default function LoginPage() {
         if (res.status === 429) return heldText(res);
         if (data?.code === 'sign_in_expired') return tAuth('signInExpired');
         if (data?.code === 'code_spent') return tAuth('codeSpent');
+        if (data?.code === 'backup_code_spent') return tAuth('backupCodeSpent');
         if (res.status === 401) return tAuth('invalidCode');
         return (data?.detail as string) || tAuth('invalidCode');
+    };
+    // The sign-in is complete and the cookie is set. Backup codes come once, in that answer, so
+    // they are shown before the page leaves. A full load, not the client router: `/` may be an
+    // interface of someone else's (vaf server ui set).
+    const enter = (data: { backup_codes?: unknown }) => {
+        clearOwnSignOut();
+        const codes = Array.isArray(data?.backup_codes) ? data.backup_codes.map(String) : [];
+        if (codes.length === 0) {
+            window.location.replace(`${window.location.origin}/`);
+            return;
+        }
+        setBackupCodes(codes);
+        setStep('backup_codes');
+        setIsLoading(false);
+    };
+    // The password is one an administrator set: the sign-in goes on only after a new one, and the
+    // refusal carries the token for that step. False for every other refusal.
+    const askedForNewPassword = (data: { code?: string; temp_token?: string }) => {
+        if (data?.code !== 'password_change_required' || !data.temp_token) return false;
+        setTempToken(data.temp_token);
+        setPassword('');
+        setConfirmPassword('');
+        setShowPassword(false);
+        setNewPasswordError(null);
+        setStep('new_password');
+        setIsLoading(false);
+        return true;
+    };
+    const backToLogin = () => {
+        setStep('login');
+        setTwoFACode('');
+        setTwoFAError(null);
+        setWithBackupCode(false);
+        setPassword('');
+        setConfirmPassword('');
     };
     // Set when another window sent us here because the session ended (?reason=ended).
     const [endedNotice, setEndedNotice] = useState(false);
@@ -558,7 +605,7 @@ export default function LoginPage() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'include',
-                body: JSON.stringify({ code: twoFACode.trim().replace(/\s/g, ''), temp_token: tempToken }),
+                body: JSON.stringify({ code: twoFACode.trim().replace(/\s/g, ''), temp_token: tempToken, backup_codes: true }),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
@@ -573,7 +620,7 @@ export default function LoginPage() {
                 sessionStorage.removeItem('vaf_onboarding_vllm');
                 sessionStorage.removeItem('vaf_onboarding_engine');
             }
-            window.location.replace(`${window.location.origin}/`);
+            enter(data);
             return;
         } catch {
             setTwoFAError(tAuth('networkError'));
@@ -594,6 +641,7 @@ export default function LoginPage() {
                 body: JSON.stringify({ username: username.trim(), password, remember_me: rememberMe }),
             });
             const data = await res.json().catch(() => ({}));
+            if (askedForNewPassword(data)) return;
             if (!res.ok) {
                 setLoginError(res.status === 429 ? heldText(res) : ((data?.detail as string) || tAuth('loginFailed')));
                 setIsLoading(false);
@@ -602,6 +650,7 @@ export default function LoginPage() {
             if (data.requires_2fa) {
                 setTempToken(data.temp_token || null);
                 setQrCodeBase64(null); // Clear any previous QR code first
+                setWithBackupCode(false);
                 setStep('2fa');
                 // Only fetch QR code if user needs to SET UP 2FA (first time)
                 // If 2FA is already configured, just show code input field
@@ -625,9 +674,7 @@ export default function LoginPage() {
                     setQrCodeBase64(null);
                 }
             } else {
-                // Signed in: the cookie is set, nothing to keep here. A full load, not the
-                // client router: `/` may be an interface of someone else's (vaf server ui set).
-                window.location.replace(`${window.location.origin}/`);
+                enter(data);
                 return;
             }
         } catch {
@@ -650,17 +697,60 @@ export default function LoginPage() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'include',
-                body: JSON.stringify({ code: twoFACode.trim().replace(/\s/g, ''), temp_token: tempToken }),
+                body: JSON.stringify({ code: twoFACode.trim().replace(/\s/g, ''), temp_token: tempToken, backup_codes: true }),
             });
             const data = await res.json().catch(() => ({}));
+            if (askedForNewPassword(data)) return;
             if (!res.ok) {
                 setTwoFAError(codeErrorText(res, data));
                 setIsLoading(false);
                 return;
             }
-            window.location.replace(`${window.location.origin}/`);
+            enter(data);
+            return;
         } catch {
             setTwoFAError(tAuth('networkError'));
+            setBackendUnreachable(true);
+        }
+        setIsLoading(false);
+    };
+
+    // POST /api/auth/choose-password: the step between a password an administrator set and the
+    // first session. The answer is the one of a completed sign-in.
+    const handleChoosePassword = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (password.length < MIN_PASSWORD_LEN) {
+            setNewPasswordError(tAccount('tooShort', { n: MIN_PASSWORD_LEN }));
+            return;
+        }
+        if (password !== confirmPassword) {
+            setNewPasswordError(tAccount('mismatch'));
+            return;
+        }
+        setIsLoading(true);
+        setNewPasswordError(null);
+        try {
+            const res = await fetch(`${getApiBase()}/api/auth/choose-password`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ temp_token: tempToken, new_password: password, backup_codes: true }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+                enter(data);
+                return;
+            }
+            const known: Record<string, string> = {
+                sign_in_expired: tAuth('signInExpired'),
+                same_password: tAccount('errSamePassword'),
+                password_too_short: tAccount('tooShort', { n: MIN_PASSWORD_LEN }),
+                password_common: tAccount('errCommonPassword'),
+            };
+            setNewPasswordError(res.status === 429 ? heldText(res)
+                : known[String(data?.code || '')] || (data?.detail as string) || tAccount('failed'));
+        } catch {
+            setNewPasswordError(tAuth('networkError'));
             setBackendUnreachable(true);
         }
         setIsLoading(false);
@@ -677,11 +767,11 @@ export default function LoginPage() {
         step === 'create_admin' ? 1 : step === 'agent_name' ? 2 : step === 'soul_wizard' ? 3 : step === 'veyllo_api' ? 4 : step === 'setup_2fa' ? 5 : 0;
     const showOnboardingProgress = onboardingCurrentStep >= 1;
     // First-run setup borrows this page's header, so the subtitle has to name which of the
-    // two the visitor is actually in: 'login' and '2fa' are the sign-in lane, every other
-    // step belongs to the wizard. Only the wizard half is translated, because the sign-in
+    // two the visitor is actually in: 'login', '2fa', 'new_password' and 'backup_codes' are the
+    // sign-in lane, every other step belongs to the wizard. Only the wizard half is translated, because the sign-in
     // card below it is English throughout - a lone German subtitle over an English form
     // reads worse than the honest mismatch.
-    const isSetupStep = step !== 'login' && step !== '2fa';
+    const isSetupStep = !['login', '2fa', 'new_password', 'backup_codes'].includes(step);
 
     // WebKit/WKWebView (the macOS desktop window) fix for the "double-play" step
     // animation. framer-motion v10 runs opacity/transform via the WAAPI
@@ -698,6 +788,11 @@ export default function LoginPage() {
         exit: { opacity: 0, y: -20 },
         onUpdate: () => {},
     };
+
+    const codeTooShort = withBackupCode
+        ? twoFACode.replace(/[^0-9a-z]/gi, '').length < 12 : twoFACode.length < 6;
+    // The sentence around the command, which is shown as code and never broken over two lines.
+    const noCodeHelp = tAuth('noCodeHelp', { command: RESET_COMMAND }).split(RESET_COMMAND);
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
@@ -1182,22 +1277,46 @@ export default function LoginPage() {
                                 )}
                                 <form onSubmit={handle2FAComplete} className="space-y-5">
                                     <div className="space-y-1.5">
-                                        <label className="text-sm font-medium text-gray-700 ml-1">{tAuth('authenticatorCode')}</label>
-                                        <input
-                                            type="text"
-                                            value={twoFACode}
-                                            onChange={(e) => { setTwoFACode(e.target.value.replace(/\D/g, '').slice(0, 6)); setTwoFAError(null); }}
-                                            className="w-full px-4 py-3 bg-white border border-gray-200 rounded-xl text-gray-900 font-mono text-center text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
-                                            placeholder="000000"
-                                            maxLength={6}
-                                        />
+                                        <label htmlFor="sign-in-code" className="text-sm font-medium text-gray-700 ml-1">{withBackupCode ? tAuth('backupCode') : tAuth('authenticatorCode')}</label>
+                                        {withBackupCode ? (
+                                            <>
+                                                <input
+                                                    key="backup"
+                                                    id="sign-in-code"
+                                                    type="text"
+                                                    value={twoFACode}
+                                                    onChange={(e) => { setTwoFACode(e.target.value.toUpperCase().slice(0, 40)); setTwoFAError(null); }}
+                                                    className="w-full px-4 py-3 bg-white border border-gray-200 rounded-xl text-gray-900 font-mono text-center text-lg tracking-wide focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
+                                                    placeholder="XXXX-XXXX-XXXX"
+                                                    autoComplete="off"
+                                                    autoCapitalize="characters"
+                                                    spellCheck={false}
+                                                    aria-describedby="sign-in-code-hint"
+                                                    autoFocus
+                                                />
+                                                <p id="sign-in-code-hint" className="text-xs text-gray-500 ml-1">{tAuth('backupCodeHint')}</p>
+                                            </>
+                                        ) : (
+                                            <input
+                                                key="app"
+                                                id="sign-in-code"
+                                                type="text"
+                                                value={twoFACode}
+                                                onChange={(e) => { setTwoFACode(e.target.value.replace(/\D/g, '').slice(0, 6)); setTwoFAError(null); }}
+                                                className="w-full px-4 py-3 bg-white border border-gray-200 rounded-xl text-gray-900 font-mono text-center text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500"
+                                                placeholder="000000"
+                                                maxLength={6}
+                                                autoComplete="one-time-code"
+                                                inputMode="numeric"
+                                            />
+                                        )}
                                     </div>
                                     {twoFAError && (
                                         <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{twoFAError}</p>
                                     )}
                                     <button
                                         type="submit"
-                                        disabled={twoFACode.length < 6 || isLoading}
+                                        disabled={codeTooShort || isLoading}
                                         className="w-full bg-gray-900 hover:bg-black text-white font-medium py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                     >
                                         {isLoading ? (
@@ -1207,14 +1326,110 @@ export default function LoginPage() {
                                         )}
                                     </button>
                                 </form>
+                                {/* No backup codes while the app is being set up: there are none yet. */}
+                                {!qrCodeBase64 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setWithBackupCode(!withBackupCode); setTwoFACode(''); setTwoFAError(null); }}
+                                        className="mt-4 w-full min-h-[44px] text-sm font-medium text-gray-700 hover:text-gray-900 hover:underline"
+                                    >
+                                        {withBackupCode ? tAuth('useAppCode') : tAuth('useBackupCode')}
+                                    </button>
+                                )}
+                                {withBackupCode && (
+                                    <p className="mt-2 text-xs text-gray-500">
+                                        {noCodeHelp[0]}<code className="font-mono text-gray-700 whitespace-nowrap">{RESET_COMMAND}</code>{noCodeHelp[1]}
+                                    </p>
+                                )}
                                 <button
                                     type="button"
-                                    onClick={() => { setStep('login'); setTwoFACode(''); setTwoFAError(null); }}
-                                    className="mt-4 w-full text-sm text-gray-500 hover:text-gray-900"
+                                    onClick={backToLogin}
+                                    className="mt-1 w-full min-h-[44px] text-sm text-gray-500 hover:text-gray-900"
                                 >
                                     {tAuth('backToLogin')}
                                 </button>
                             </div>
+                        </div>
+                    </motion.div>
+                )}
+
+                {!checkingSetup && step === 'new_password' && (
+                    <motion.div key="new_password" {...stepAnim} className="w-full max-w-md">
+                        <div className="bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden">
+                            <div className="p-8">
+                                <h2 className="text-lg font-semibold text-gray-900 mb-1">{tAuth('choosePasswordTitle')}</h2>
+                                <p className="text-sm text-gray-500 mb-6">{tAuth('choosePasswordIntro')}</p>
+                                <form onSubmit={handleChoosePassword} className="space-y-5">
+                                    {/* Tells a password manager whose new password this is. */}
+                                    <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
+                                    <div className="space-y-1.5">
+                                        <label htmlFor="choose-new" className="text-sm font-medium text-gray-700 ml-1">{tAccount('new')}</label>
+                                        <div className="relative">
+                                            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5" />
+                                            <input
+                                                id="choose-new"
+                                                type={showPassword ? 'text' : 'password'}
+                                                value={password}
+                                                onChange={(e) => { setPassword(e.target.value); setNewPasswordError(null); }}
+                                                className="w-full pl-11 pr-11 py-3 bg-white border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500 transition-all"
+                                                autoComplete="new-password"
+                                                autoFocus
+                                            />
+                                            <button
+                                                type="button"
+                                                aria-label={showPassword ? tAuth('hidePassword') : tAuth('showPassword')}
+                                                onClick={() => setShowPassword(!showPassword)}
+                                                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                                            >
+                                                {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <label htmlFor="choose-repeat" className="text-sm font-medium text-gray-700 ml-1">{tAccount('repeat')}</label>
+                                        <div className="relative">
+                                            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5" />
+                                            <input
+                                                id="choose-repeat"
+                                                type={showPassword ? 'text' : 'password'}
+                                                value={confirmPassword}
+                                                onChange={(e) => { setConfirmPassword(e.target.value); setNewPasswordError(null); }}
+                                                className="w-full pl-11 pr-4 py-3 bg-white border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-gray-500 transition-all"
+                                                autoComplete="new-password"
+                                            />
+                                        </div>
+                                    </div>
+                                    {newPasswordError && (
+                                        <p role="alert" className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{newPasswordError}</p>
+                                    )}
+                                    <button
+                                        type="submit"
+                                        disabled={!password || !confirmPassword || isLoading}
+                                        className="w-full min-h-[44px] bg-gray-900 hover:bg-black text-white font-medium py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
+                                    >
+                                        {isLoading ? (
+                                            <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                        ) : (
+                                            <>{tAuth('savePassword')} <ArrowRight size={18} /></>
+                                        )}
+                                    </button>
+                                </form>
+                                <button
+                                    type="button"
+                                    onClick={backToLogin}
+                                    className="mt-3 w-full min-h-[44px] text-sm text-gray-500 hover:text-gray-900"
+                                >
+                                    {tAuth('backToLogin')}
+                                </button>
+                            </div>
+                        </div>
+                    </motion.div>
+                )}
+
+                {!checkingSetup && step === 'backup_codes' && (
+                    <motion.div key="backup_codes" {...stepAnim} className="w-full max-w-md">
+                        <div className="bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden p-8 max-sm:p-5">
+                            <BackupCodes codes={backupCodes} onDone={() => enter({})} />
                         </div>
                     </motion.div>
                 )}

@@ -113,7 +113,11 @@ def test_admin_resets_end_every_session(h):
     r = admin.post(f"/api/users/{user_id}/reset-password")
     assert r.status_code == 200, r.text
     assert _probe(h, a) == 401 and _probe(h, b) == 401
-    c = h.sign_in(h.client("192.168.11.3"), "alice", r.json()["temporary_password"], None)
+    phone = h.client("192.168.11.3")
+    due = h.login(phone, "alice", r.json()["temporary_password"]).json()["temp_token"]
+    done = phone.post("/api/auth/choose-password",
+                      json={"temp_token": due, "new_password": "a password of her own"})
+    c = done.cookies.get("vaf_token")
     assert _probe(h, c) == 200
     assert admin.post(f"/api/users/{user_id}/reset-2fa").status_code == 200
     assert _probe(h, c) == 401

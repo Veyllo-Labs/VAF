@@ -41,6 +41,8 @@ import SecretsSection from './settings/SecretsSection';
 import SshSection from './settings/SshSection';
 import FtpSection from './settings/FtpSection';
 import AccountSection from './settings/AccountSection';
+import SecondFactorSection from './settings/SecondFactorSection';
+import { clearOwnSignOut, markOwnSignOut } from '@/lib/ownSignOut';
 import SessionsSection from './settings/SessionsSection';
 import { MIN_PASSWORD_LEN } from '@/lib/passwordPolicy';
 import { codedText } from '@/lib/apiRefusal';
@@ -1807,7 +1809,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     /** `status` is PRESENCE (a live WebSocket), `accountActive` is the is_active ACCOUNT flag.
      *  They are separate fields because they were once one, and the edit dialog then wrote
      *  presence back as the account state - saving an offline user deactivated them. */
-    const [users, setUsers] = useState<Array<{ id: number; username: string; email?: string; role: string; lastActive: string; status: string; accountActive: boolean; tools: string[]; workflows: string[]; access: string; confirmation_bypass?: boolean }>>([]);
+    const [users, setUsers] = useState<Array<{ id: number; username: string; email?: string; role: string; lastActive: string; status: string; accountActive: boolean; tools: string[]; workflows: string[]; access: string; confirmation_bypass?: boolean; must_change_password?: boolean }>>([]);
     // Starts true: the user table is only drawn on the tab whose first render starts the load,
     // and a first frame reading "no users yet" before that would flash a false empty state.
     const [usersLoading, setUsersLoading] = useState(true);
@@ -2491,8 +2493,12 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         setLogoutBarProgress(0);
         setIsLoggingOut(true);
         const base = apiBase || (typeof window !== 'undefined' ? '' : 'http://localhost:8001');
+        // Before the request: the server closes the sockets, and a tab can notice before the answer
+        // arrives here. The sign-in page then does not say that the session ended.
+        markOwnSignOut();
         fetch(`${base}/api/auth/logout`, { method: 'POST', credentials: 'include' })
-            .then(() => {
+            .then((res) => {
+                if (!res.ok) clearOwnSignOut();
                 setTimeout(() => {
                     setIsLoggingOut(false);
                     setLogoutBarProgress(0);
@@ -2500,6 +2506,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 }, 1500);
             })
             .catch(() => {
+                clearOwnSignOut();
                 setIsLoggingOut(false);
                 setLogoutBarProgress(0);
                 onLogout?.();
@@ -2917,11 +2924,14 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     const handleResetPassword = async () => {
         if (!editingUser) return;
         if (!confirm(tModals('editUser.confirmResetPassword'))) return;
+        const target = editingUser.id;
         try {
-            const res = await fetch(`/api/users/${editingUser.id}/reset-password`, { method: 'POST' });
+            const res = await fetch(`/api/users/${target}/reset-password`, { method: 'POST' });
             if (res.ok) {
                 const data = await res.json();
                 setPwResetTemp(data.temporary_password || null);
+                setEditingUser((u: any) => (u && u.id === target ? { ...u, must_change_password: true } : u));
+                loadUsers();
             } else {
                 const err = await res.json().catch(() => ({}));
                 alert(passwordRefusal(err) || codedText(tNames, err, tModals('editUser.resetPasswordFailed')));
@@ -6169,7 +6179,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                             </div>
                         )}
 
-                        {activeTab === 'account' && <><AccountSection /><SessionsSection /><StandingGrantsSection endpoint="/api/security/grants" own sectionId={slugifySection(tGrants('title'))} /></>}
+                        {activeTab === 'account' && <><AccountSection /><SecondFactorSection /><SessionsSection /><StandingGrantsSection endpoint="/api/security/grants" own sectionId={slugifySection(tGrants('title'))} /></>}
                         {activeTab === 'about' && (
                             <div className="space-y-6 pb-8">
                                 <div className="text-center py-6">
@@ -8529,7 +8539,12 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             <div className="p-2 bg-yellow-50 text-yellow-600 rounded-lg">
                                                 <Lock size={16} />
                                             </div>
-                                            <span className="text-sm font-medium text-gray-700">{tModals('editUser.password')}</span>
+                                            <div>
+                                                <span className="text-sm font-medium text-gray-700">{tModals('editUser.password')}</span>
+                                                {editingUser.must_change_password && (
+                                                    <p className="text-xs text-gray-500 mt-0.5">{tModals('editUser.passwordChangeDue')}</p>
+                                                )}
+                                            </div>
                                         </div>
                                         {pwResetTemp ? (
                                             <span className="text-xs font-mono text-gray-800 bg-gray-100 px-2 py-1 rounded select-all" title={tModals('editUser.tempPasswordHint')}>{pwResetTemp}</span>

@@ -1141,7 +1141,8 @@ def _print_try(server_side, server) -> None:
     page.add_row("  Address", f"[bold]{server.base}[/bold]")
     page.add_row("  Sign in", "alice / alice, or bob / bob\n"
                               "carol / carol asks for a second step: six digits from an authenticator "
-                              "app, which gets its key while you sign in")
+                              "app, which gets its key while you sign in\n"
+                              "dave / dave chooses a new password first")
     page.add_row("  Write", "a message that starts with one of these words:")
     page.add_row("", words)
     page.add_row("", "Any other message is answered at once.")

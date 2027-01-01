@@ -168,6 +168,9 @@ Scan the displayed QR code with an authenticator app (e.g. Google Authenticator,
 and enter the 6-digit code. When you confirm, the wizard commits everything from the
 previous steps (admin account, Soul, any Veyllo key) and logs you in.
 
+Then it shows ten **backup codes**, only this once. Save them: if you lose your phone, each one signs
+you in one time. **Settings → Account** makes new ones later.
+
 > **2FA is the last step and is required.** The earlier steps are saved when 2FA is verified.
 
 ## What about the model / provider?

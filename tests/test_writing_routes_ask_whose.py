@@ -50,6 +50,7 @@ ROUTES = {
     "POST /api/auth/login": "the name and the password are the account",
     "POST /api/auth/setup-2fa": "the token of the sign-in step names the account",
     "POST /api/auth/verify-2fa": "the token of the sign-in step names the account",
+    "POST /api/auth/choose-password": "the token of the sign-in step names the account",
     "POST /api/auth/logout": "ends the session of the token it is given",
 }
 

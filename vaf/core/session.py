@@ -19,6 +19,8 @@ from functools import partial
 from typing import Callable, Dict, Any, Iterator, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict, fields
 
+from vaf.core.account_names import (ACCOUNT_FOLDER, AccountFolderUndecided, account_key,
+                                    account_key_or_whole)
 from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS, CHAT_SESSION_PREFIXES
 from vaf.core.path_jail import (PathEscape, contained_path, folder_below, is_rooted,
                                 real_folder, remove_below, replace_below, safe_entry_name)
@@ -912,7 +914,6 @@ DEFAULT_CHAT = "web-default-"
 def default_session_id(user_scope_id: Optional[str]) -> str:
     """The chat a web connection falls back to when it names none: one per account,
     ``web-default-`` plus the name made from its id (`account_names.account_key`)."""
-    from vaf.core.account_names import account_key_or_whole
     scope = str(user_scope_id or "").strip()
     return DEFAULT_CHAT + (account_key_or_whole(scope) if scope else "default")
 
@@ -2772,7 +2773,6 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     if not folder:
         return None
 
-    from vaf.core.account_names import AccountFolderUndecided, account_key
     from vaf.core.platform import Platform
     root = Platform.documents_dir() / "VAF_Projects"
     candidates = []
@@ -3019,7 +3019,6 @@ def get_user_projects_root(user_scope_id: Optional[str]) -> Optional[Path]:
     the whole id where another account has those. Returns None without a user_scope_id (no
     per-user root); raises `AccountFolderUndecided` while nobody can say whose the short name is,
     so no caller falls back to a folder that is not the account's."""
-    from vaf.core.account_names import account_key
     from vaf.core.platform import Platform
     if not str(user_scope_id or "").strip(" -"):
         return None
@@ -3036,7 +3035,6 @@ def former_account_folder(user_scope_id: Optional[str], chat_folder: str) -> Opt
     `get_session_attachments_dir`, the coder and the workflow engine. While the earlier folder
     exists it is the answer, also when there is one under the present scope, so the chat never
     changes its folder in between."""
-    from vaf.core.account_names import account_key
     from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
     from vaf.core.platform import Platform
     if not chat_folder or str(user_scope_id or "") != get_local_admin_scope_id():
@@ -3140,7 +3138,6 @@ def own_folder_for_write(folder) -> Optional[str]:
     is 8 or 32 hex digits is read as an account's: nothing on the disk tells the two apart, and
     the account's reading is the stricter one."""
     import os
-    from vaf.core.account_names import ACCOUNT_FOLDER
     from vaf.core.path_jail import _within
     from vaf.core.platform import Platform
     projects = Platform.documents_dir() / "VAF_Projects"
@@ -3227,7 +3224,6 @@ def get_session_attachments_dir(
     Returns None without a usable session_id, and while nobody can say which folder is the
     account's (`account_names.account_key`); with create=True the folder is created, and None
     is the answer as well when it cannot be, or when it or the chat's folder is a link."""
-    from vaf.core.account_names import AccountFolderUndecided
     folder = chat_folder_name(session_id)
     if not folder:
         return None
@@ -3386,7 +3382,6 @@ def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
     writes an attachment. Never raises."""
     import os
     from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
-    from vaf.core.account_names import AccountFolderUndecided, account_key
     from vaf.core.platform import Platform
     try:
         projects = Platform.documents_dir() / "VAF_Projects"

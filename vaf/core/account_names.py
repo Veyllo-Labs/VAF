@@ -72,7 +72,7 @@ NAMED BOUNDARIES of that name:
 - A UUID of version 4 is taken for a random one. An application that builds such ids itself so that
   they begin alike has them told apart by chats, by the directory and by the file like any other.
   While the directory or a chat cannot be read and nothing readable names the other account, the
-  first of them that asks can open the folder; that is not recorded and ends with the next look
+  first of them that asks in a process can open the folder; that is not recorded and ends with the next look
   after everything can be read. What an account without a user name stored in ``scope_`` with the
   short name in that time goes to whoever has the short name then.
 - The attachments of a machine owner whose id is stored in another spelling than `_Id`'s were kept
@@ -673,6 +673,8 @@ def _look(path: Path, me: _Id, claim: bool, held: bool) -> Tuple[Optional[str], 
         return (me.short if there[me.short] == me.id else me.long), True
     used = _in_use(me.short)
     evidence = _gather() if there is None or used else None
+    if evidence is not None and evidence.unreadable and not evidence.out_of_reach:
+        _say_what_is_unread(evidence)
     found: Dict[str, str] = {}
     if evidence is not None:
         found = {short: who for short in evidence.people if short not in holders
@@ -709,6 +711,19 @@ def _given_to_another(path: Path, me: _Id) -> bool:
     """Whether this process gave the short name to another account without recording it."""
     return any(file == str(path) and who != me.id and taken and name == me.short
                for (file, who, taken), (_until, _beside, name) in list(_for_now.items()))
+
+
+_said_unread: Set[str] = set()
+
+
+def _say_what_is_unread(evidence: _Evidence) -> None:
+    """Once per process and file: no folder in use is recorded while a chat cannot be read, so each
+    new process reads all chats again."""
+    first = str(evidence.unreadable[0])
+    if first not in _said_unread:
+        _said_unread.add(first)
+        logger.warning("%s. Until they can be read, or are moved out of the sessions folder, every new "
+                       "VAF process reads all chats once more to see whose folder is whose.", evidence.why())
 
 
 def _undecided(me: _Id, why: str) -> Tuple[None, bool]:

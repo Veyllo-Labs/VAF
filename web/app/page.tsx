@@ -3824,7 +3824,9 @@ function VAFDashboardContent() {
     const [workspaceSearch, setWorkspaceSearch] = useState('');
     // Why the server cannot open the account's folder now (503). The files are there, so it stands
     // where "none yet" would, or above what was listed before, until an answer comes.
+    // The folder view and the index ask different routes, so each keeps its own.
     const [workspaceUnavailable, setWorkspaceUnavailable] = useState('');
+    const [workspaceIndexUnavailable, setWorkspaceIndexUnavailable] = useState('');
     const [workspaceSearchHits, setWorkspaceSearchHits] = useState<Record<string, {
         files: Array<{ path: string; kind: string; snippet?: string }>; truncated: boolean;
     }> | null>(null);
@@ -4020,10 +4022,10 @@ function VAFDashboardContent() {
         try {
             const res = await fetch(`${getApiBase()}/api/workspaces`, { credentials: 'include' });
             if (res.status === 503)
-                setWorkspaceUnavailable(apiRefusalText(false, await res.json().catch(() => null), '') || '');
+                setWorkspaceIndexUnavailable(apiRefusalText(false, await res.json().catch(() => null), '') || '');
             if (!res.ok) return;
             const data = await res.json();
-            setWorkspaceUnavailable('');
+            setWorkspaceIndexUnavailable('');
             setAllWorkspaces(Array.isArray(data?.workspaces) ? data.workspaces : []);
         } catch { /* backend unreachable - keep current */ }
     }, []);
@@ -13349,7 +13351,7 @@ function VAFDashboardContent() {
                             <div className="vaf-scroll relative min-h-0 flex-1 overflow-y-auto px-4 py-3">
                                 <div className="flex items-center justify-between px-3 pb-1">
                                     <span className="text-[11px] text-gray-300">
-                                        {workspaceUnavailable && allWorkspaces.length === 0 ? null : workspaceSearch.trim()
+                                        {workspaceIndexUnavailable && allWorkspaces.length === 0 ? null : workspaceSearch.trim()
                                             ? tWorkspace('workspacesShown', { shown: visibleWorkspaces.length, count: allWorkspaces.length })
                                             : tWorkspace('workspaces', { count: allWorkspaces.length })}
                                     </span>
@@ -13366,8 +13368,8 @@ function VAFDashboardContent() {
                                         <div className="text-gray-400">{tWorkspace('legendNote')}</div>
                                     </div>
                                 )}
-                                {workspaceUnavailable && (
-                                    <p role="alert" className={cn('mx-auto flex max-w-xl items-center justify-center px-3 text-center text-sm text-gray-700', allWorkspaces.length === 0 ? 'min-h-48' : 'py-4')}>{workspaceUnavailable}</p>
+                                {workspaceIndexUnavailable && (
+                                    <p role="alert" className={cn('mx-auto flex max-w-xl items-center justify-center px-3 text-center text-sm text-gray-700', allWorkspaces.length === 0 ? 'min-h-48' : 'py-4')}>{workspaceIndexUnavailable}</p>
                                 )}
                                 <div className="grid content-start gap-1 p-2 [grid-template-columns:repeat(auto-fill,minmax(150px,1fr))]">
                                     {visibleWorkspaces.map(w => (
@@ -13425,7 +13427,7 @@ function VAFDashboardContent() {
                                             {workspaceSearching ? tWorkspace('searching') : tWorkspace('noMatches', { query: workspaceSearch.trim() })}
                                         </div>
                                     )}
-                                    {allWorkspaces.length === 0 && !workspaceUnavailable && (
+                                    {allWorkspaces.length === 0 && !workspaceIndexUnavailable && (
                                         <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-400 dark:text-gray-300">{tWorkspace('noWorkspaces')}</div>
                                     )}
                                 </div>

@@ -932,7 +932,7 @@ def default_session_id(user_scope_id: Optional[str]) -> str:
     def files(part: str) -> List[Path]:
         return existing_session_files(base, DEFAULT_CHAT + part, first=True)
     return DEFAULT_CHAT + own_part(scope, lambda part: bool(files(part)),
-                                   lambda part: chat_is_of(files(part)[0], scope))
+                                   lambda part: any(chat_is_of(f, scope) for f in files(part)))
 
 
 def _may_name_new(session_id: str, user_scope_id: Optional[str]) -> bool:

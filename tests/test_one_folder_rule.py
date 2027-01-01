@@ -430,6 +430,28 @@ def test_undecided_while_it_cannot_be_read(world, what, caplog):
     assert account_key(timed) == timed[:8] and jail_allows(shared, user_scope_id=timed)
 
 
+def test_a_chat_that_cannot_be_read_is_named_once(world, caplog, monkeypatch):
+    """Nobody is refused with a random id, so the log is where it shows. MUTATIONS: say it at every
+    look; say nothing - red each."""
+    monkeypatch.setattr(account_names, "_said_unread", set())
+    world.folder(RANDOM[0][:8])
+    torn = _unreadable_chat(world)
+    for _ in range(2):
+        assert account_key(RANDOM[0]) == RANDOM[0][:8]
+        account_names._for_now.clear()
+    said = [r.getMessage() for r in caplog.records if "reads all chats" in r.getMessage()]
+    assert len(said) == 1 and torn.stem in said[0]
+
+
+def test_a_default_chat_that_goes_between_two_looks(world, monkeypatch):
+    """MUTATION: take the first file of the second look - red, an IndexError."""
+    looks = iter([["there"], []])
+    monkeypatch.setattr(session_mod, "existing_session_files", lambda *a, **kw: next(looks, []))
+    monkeypatch.setattr(session_mod, "own_part",
+                        lambda scope, there, mine: "a" if there("a") and mine("a") else "b")
+    assert session_mod.default_session_id(RANDOM[0]) == session_mod.DEFAULT_CHAT + "b"
+
+
 def test_a_name_without_a_folder_needs_no_look(world):
     """Nothing lies under it, so it can show nobody anything."""
     assert account_key(SMALL[0]) == SMALL[0][:8]        # the file exists from here on

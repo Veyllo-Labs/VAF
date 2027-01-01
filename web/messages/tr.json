@@ -3228,7 +3228,7 @@
       "authorizedTools": "İzin verilen araçlar",
       "activeWorkflows": "İzin verilen iş akışları",
       "adminUnlimited": "Yöneticiler tüm araçları ve iş akışlarını kullanabilir.",
-      "notInEffect": "Bu hesabın kaydı VAF dışında değiştirildi. Burada yazanlar, bir yönetici, hesabı bu bilgisayardaki bir terminalde sıfırlayana kadar geçerli değildir: vaf users reset-password.",
+      "notInEffect": "Bu hesabın kaydı VAF dışında değiştirildi. Burada yazanlar, bir yönetici, hesabı VAF'ın çalıştığı bilgisayardaki bir terminalde sıfırlayana kadar geçerli değildir: vaf users reset-password NAME",
       "editUser": "Kullanıcıyı düzenle"
     },
     "networkMap": {

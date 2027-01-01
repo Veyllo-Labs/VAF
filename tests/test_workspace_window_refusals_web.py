@@ -58,7 +58,7 @@ const env = {
   ...Object.fromEntries(["setIsWorkspaceModalOpen", "setWorkspaceView", "setWorkspaceSearch",
     "setWorkspaceSearchHits", "setWorkspaceSearching", "setShowWorkspaceLegend", "setWorkspaceNavHist",
     "setWorkspaceMenu", "setWorkspaceNewFolder", "setWorkspaceDragOver"].map(n => [n, () => {}])),
-  setAllWorkspaces: set('list'), setWorkspaceUnavailable: set('why'), setWorkspaceInfo: set('info'), setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
+  setAllWorkspaces: set('list'), setWorkspaceUnavailable: set('why'), setWorkspaceIndexUnavailable: set('whyIndex'), setWorkspaceInfo: set('info'), setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
   setDownloadToast: set('toast'), setWorkspaceUploading: set('busy'), setWorkspaceDeleting: set('busy'),
   refreshWorkspace: async () => { refreshes.push('folder'); },
   refreshAllWorkspaces: async () => { refreshes.push('index'); },
@@ -165,7 +165,7 @@ def test_a_list_that_cannot_be_made_now_says_why(answer, why, listed):
     """The one shown stays, and an answer ends it. MUTATIONS: only look at `res.ok`; keep the reason
     after an answer - red each."""
     out = _run("refreshAllWorkspaces", [], [answer])
-    assert out.get("why") == why and out["notice"] == ["old"] and out.get("list") == listed
+    assert out.get("whyIndex") == why and "why" not in out and out["notice"] == ["old"] and out.get("list") == listed
 
 
 @pytest.mark.parametrize("answer, why", [
@@ -174,15 +174,15 @@ def test_a_list_that_cannot_be_made_now_says_why(answer, why, listed):
 def test_the_chats_own_folder_says_why_too(answer, why):
     """MUTATIONS: go on as for any other failure; keep the reason after an answer - red each."""
     out = _run("refreshWorkspace", ["green123456", ""], [answer])
-    assert out.get("why") == why and len(out["calls"]) == 1 and ("info" in out) is not bool(why)
+    assert out.get("why") == why and "whyIndex" not in out and len(out["calls"]) == 1 and ("info" in out) is not bool(why)
 
 
 def test_the_reason_stands_where_nothing_yet_would():
     src = _page()
     index = src[src.index("{workspaceView === 'index' && (\n                            <div className=\"vaf-scroll"):]
-    assert index.index("{workspaceUnavailable && (") < index.index("{visibleWorkspaces.map(")
-    assert "{allWorkspaces.length === 0 && !workspaceUnavailable && (" in index
-    assert "{workspaceUnavailable && allWorkspaces.length === 0 ? null : " in index
+    assert index.index("{workspaceIndexUnavailable && (") < index.index("{visibleWorkspaces.map(")
+    assert "{allWorkspaces.length === 0 && !workspaceIndexUnavailable && (" in index
+    assert "{workspaceIndexUnavailable && allWorkspaces.length === 0 ? null : " in index
     assert "{workspaceView === 'folder' && workspaceUnavailable && (" in src
 
 

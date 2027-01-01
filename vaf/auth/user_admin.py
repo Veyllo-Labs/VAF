@@ -161,6 +161,10 @@ def _name_refusal(e: Exception) -> UserAdminError:
         "server to check the folder permissions.", 500)
 
 
+ADMIN_IS_NEVER_LIMITED = ("An administrator may use every tool and workflow; a list does not apply "
+                          "to this account.")
+
+
 class _NamesHeld:
     """`account_end.names_held` around steps that alternate between the disk and the event loop's
     database session. The lock belongs to a thread, so one thread takes it, runs every disk step
@@ -664,6 +668,29 @@ async def forget_connection(entry: str, *, by: str = "") -> Dict[str, Any]:
         raise _kept_refusal(e) from e
     logger.warning("A deleted account's connection entry was removed by %s", by or "an admin")
     return await retry_account_ends()
+
+
+async def set_allowed_lists(db, user_id, change: Callable[[Any], Dict[str, List[str]]]) -> Dict[str, Any]:
+    """Which tools and workflows an account may use, set in its sealed row without a running VAF
+    (`vaf users tools`). `change` gets the stored permissions as they are under the row's lock and
+    answers the new lists, by their key. A record changed outside VAF is refused, like in the web
+    route, and so is an administrator, who is never limited. Returns the stored permissions."""
+    from vaf.auth import account_seal
+    from vaf.auth.models import utc_now_naive
+    from vaf.core.config import is_admin_identity
+    user = await account_seal.row_for_update(db, LocalUser.id == user_id)
+    if user is None:
+        raise UserAdminError("account_gone", "The account no longer exists; nothing was changed.", 404)
+    if not account_seal.check(user, where="vaf users tools"):
+        raise UserAdminError("record_changed", account_seal.REFUSAL_EDIT, 409)
+    if is_admin_identity(user.role, str(user.user_scope_id)):
+        raise UserAdminError("never_limited", ADMIN_IS_NEVER_LIMITED)
+    # A copy, never the loaded dict: the seal reads the old value from the attribute's history.
+    user.permissions = {**(user.permissions or {}), **change(user.permissions)}
+    user.updated_at = utc_now_naive()
+    after = dict(user.permissions)
+    await db.commit()
+    return after
 
 
 def apply_terminal_reset(user: LocalUser, new_password: str, *, must_change: bool = False) -> None:

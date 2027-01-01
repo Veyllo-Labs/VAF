@@ -2601,27 +2601,14 @@ def _scan_tool_modules() -> List[dict]:
     Tries to find Tool classes without full Agent initialization.
     """
     try:
-        import pkgutil
-        import importlib
-        import inspect
-        from vaf import BaseTool
-        from vaf.core.tool_contract import tool_list_entry
-        import vaf.tools
-        
+        from vaf.core.tool_contract import scan_tool_classes, tool_list_entry
+
         tools = []
-        package_path = os.path.dirname(vaf.tools.__file__)
-        excluded_mods = {"__init__", "base"}
-        
-        for _, name, _ in pkgutil.iter_modules([package_path]):
-            if name in excluded_mods or name.startswith("_"):
-                continue
-            try:
-                module = importlib.import_module(f"vaf.tools.{name}")
-                for _, obj in inspect.getmembers(module):
-                    if inspect.isclass(obj) and issubclass(obj, BaseTool) and obj is not BaseTool:
-                        tools.append(tool_list_entry(getattr(obj, "name", name), obj,
-                                                     default_description="Python tool"))
-            except Exception:
+        for name, obj in scan_tool_classes():
+            if obj is not None:
+                tools.append(tool_list_entry(getattr(obj, "name", name), obj,
+                                             default_description="Python tool"))
+            else:
                 # Fallback to module name if import fails
                 tools.append({
                     "name": name,

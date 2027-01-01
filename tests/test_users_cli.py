@@ -1347,3 +1347,199 @@ def test_the_kept_list_is_behind_the_terminal_door(ends, monkeypatch):
     monkeypatch.setattr("vaf.cli.gate.require_admin_password", lambda: False)
     r = _run(["kept"])
     assert r.exit_code == 1 and "zoe" not in r.output
+
+
+# ── which tools and workflows an account may use ──────────────────────────────────────
+
+@pytest.fixture
+def limits(store, monkeypatch):
+    """`store` with one account and a VAF that runs (`serve`) or not; its route is the real one's
+    answer, and what reached it is recorded."""
+    import requests
+
+    from vaf.auth import user_admin
+    monkeypatch.setattr("vaf.cli.gate.require_admin_password", lambda: True)
+    monkeypatch.setattr(users_cmd, "_known_tools", lambda: {"read_file", "write_file", "web_search", "bash"})
+    monkeypatch.setattr(users_cmd, "_known_workflows", lambda: {"deep_research", "release_notes"})
+    monkeypatch.setattr("vaf.core.mcp_registry.registered_server_names", lambda: ["files"])
+    store.add_user("alice", "alice-password-1", no_second_factor=True)
+    store.sent, store.answer, store.here = [], None, 0
+
+    def _request(self, method, url, timeout=None, json=None):
+        assert self.trust_env is False
+        store.sent.append((method, url.split("/api/")[1], json))
+        if isinstance(store.answer, tuple):
+            status, body = store.answer
+            return SimpleNamespace(status_code=status, json=lambda: body)
+        if store.answer:
+            raise store.answer
+        raise requests.exceptions.ConnectionError("refused") from ConnectionRefusedError(111, "refused")
+    monkeypatch.setattr(requests.Session, "request", _request)
+    real = user_admin.set_allowed_lists
+
+    async def _counted(*args):
+        store.here += 1
+        return await real(*args)
+    monkeypatch.setattr(user_admin, "set_allowed_lists", _counted)
+
+    def run(*args, answers=("the-real-key",)):
+        store.answers = list(answers)
+        changes = any(a.startswith("--") for a in args)
+        return _run(["tools", "alice", *args, *(["--recovery-key"] if changes else [])])
+    store.run = run
+    return store
+
+
+def _permissions(h):
+    from vaf.auth import account_seal
+    user = h.user("alice")
+    assert account_seal.is_sealed(user)
+    return {k: v for k, v in (user.permissions or {}).items() if k in ("tools", "workflows")}
+
+
+@pytest.mark.parametrize("args, stored", [
+    (["--only", "read_file, bash"], {"tools": ["read_file", "bash"]}),
+    (["--only", "mcp_files_open"], {"tools": ["mcp_files_open"]}),
+    (["--none"], {"tools": ["!none"]}),
+    (["--no-limit"], {"tools": []}),
+    (["--workflows-only", "deep_research"], {"workflows": ["deep_research"]}),
+    (["--workflows-none"], {"workflows": ["!none"]}),
+    (["--workflows-no-limit"], {"workflows": []}),
+    (["--none", "--workflows-only", "deep_research"],
+     {"tools": ["!none"], "workflows": ["deep_research"]}),
+])
+@pytest.mark.parametrize("running", [True, False])
+def test_every_way_to_set_a_limit(limits, args, stored, running):
+    """A running VAF gets it, and only without one the command writes the sealed row itself.
+    MUTATION: write both ways - red."""
+    limits.answer = (200, {"message": "User updated successfully"}) if running else None
+    r = limits.run(*args)
+    assert r.exit_code == 0, r.output
+    user_id = str(limits.user("alice").id)
+    assert limits.sent == [("PUT", f"users/{user_id}", stored)]
+    assert limits.here == (0 if running else 1)
+    assert _permissions(limits) == ({} if running else stored)
+    assert r.output.isascii() and "alice may use:" in r.output
+
+
+def test_tools_are_added_and_taken_away(limits):
+    """Taking the last one away leaves nothing allowed, not everything. MUTATION: store `[]` for the
+    last one - red."""
+    assert limits.run("--only", "read_file,write_file").exit_code == 0
+    assert limits.run("--allow", "bash", "--remove", "write_file").exit_code == 0
+    assert _permissions(limits)["tools"] == ["bash", "read_file"]
+    r = limits.run("--remove", "bash,read_file")
+    assert _permissions(limits)["tools"] == ["!none"] and "tools: nothing" in r.output
+    assert limits.run("--allow", "web_search").exit_code == 0
+    assert _permissions(limits)["tools"] == ["web_search"]
+    shown = limits.run()
+    assert "tools: 1: web_search" in shown.output and "workflows: no limit" in shown.output
+
+
+def test_a_tool_that_is_gone_can_be_taken_away(limits):
+    """A name from an uploaded tool that was deleted since. MUTATION: refuse every unknown name - red."""
+    from vaf.auth import user_admin
+    limits.run_db(lambda db: user_admin.set_allowed_lists(
+        db, limits.user("alice").id, lambda _p: {"tools": ["old_tool", "bash"]}))
+    assert limits.run("--remove", "old_tool").exit_code == 0
+    assert _permissions(limits)["tools"] == ["bash"]
+
+
+@pytest.mark.parametrize("args, text", [
+    (["--allow", "bash"], "set one with --only"), (["--remove", "bash"], "set one with --only"),
+    (["--only", "read_fil"], "Did you mean read_file?"), (["--only", "xyzzy"], "no tool named 'xyzzy'"),
+    (["--only", "mcp_other_open"], "no tool named"), (["--remove", "xyzzy"], "no tool named"),
+    (["--workflows-only", "deep_reserch"], "Did you mean deep_research?"),
+    (["--only", " , "], "names nothing"), (["--none", "--no-limit"], "Choose one"),
+    (["--allow", "bash", "--only", "bash"], "Choose one"),
+    (["--allow", "bash", "--remove", "bash"], "in --allow and in --remove"),
+    (["--workflows-none", "--workflows-no-limit"], "Choose one")])
+def test_what_cannot_be_meant_changes_nothing(limits, args, text):
+    """MUTATION: accept an unknown name, or --allow without a limit - red."""
+    r = limits.run(*args)
+    assert r.exit_code == 1 and text in _said(r), r.output
+    assert limits.sent == [] and limits.here == 0 and _permissions(limits) == {}
+
+
+@pytest.mark.parametrize("who", ["the agent", "a script", "a guess"])
+def test_only_a_person_with_the_proof_changes_a_limit(limits, monkeypatch, who):
+    """MUTATION: skip `_proof` - red."""
+    import vaf.cli.gate as gate
+    if who == "the agent":
+        from vaf.core.processes import AGENT_COMMAND_ENV
+        monkeypatch.setenv(AGENT_COMMAND_ENV, "1")
+    elif who == "a script":
+        monkeypatch.setattr(gate, "is_interactive", lambda: False)
+    r = limits.run("--only", "bash", answers=["guessed" if who == "a guess" else "the-real-key"])
+    assert r.exit_code == 1 and limits.sent == [] and limits.here == 0 and _permissions(limits) == {}
+
+
+def test_showing_is_behind_the_terminal_door(limits, monkeypatch):
+    monkeypatch.setattr("vaf.cli.gate.require_admin_password", lambda: False)
+    r = limits.run()
+    assert r.exit_code == 1 and "no limit" not in r.output
+
+
+@pytest.mark.parametrize("answer, text", [
+    ((403, {"detail": "Only an admin can do this."}), "Only an admin"),
+    ((500, None), "not known whether the change was stored"),
+    ((200, {"data": "kept"}), "not known whether the change was stored"),
+    ("slow", "not known whether the change was stored"), ("hung", "Nothing was changed")])
+def test_a_vaf_that_refuses_is_not_gone_round(limits, answer, text):
+    """MUTATION: write the row after any answer but a stored one - red."""
+    import requests
+    limits.answer = {"slow": requests.exceptions.ReadTimeout("x"),
+                     "hung": requests.exceptions.ConnectTimeout("x")}.get(answer, answer) \
+        if isinstance(answer, str) else answer
+    r = limits.run("--only", "bash")
+    assert r.exit_code == 1 and text in _said(r), r.output
+    assert limits.here == 0 and _permissions(limits) == {}
+
+
+@pytest.mark.parametrize("what", ["an administrator", "changed outside"])
+def test_an_account_a_limit_does_not_fit(limits, what):
+    """Refused before the running VAF is asked, and by the function that writes the row as well.
+    MUTATION: drop either check - red."""
+    from vaf.auth import user_admin
+    if what == "an administrator":
+        limits.add_user("carol", "carol-password-1", role="admin", no_second_factor=True)
+        limits.answers = ["the-real-key"]
+        r = _run(["tools", "carol", "--only", "bash", "--recovery-key"])
+        user, text = limits.user("carol"), "may use every tool and workflow"
+        assert text in _said(_run(["tools", "carol"]))
+    else:
+        _outside(limits, "UPDATE local_users SET role = 'guest' WHERE username = 'alice'")
+        r, user, text = limits.run("--only", "bash"), limits.user("alice"), "changed outside VAF"
+    assert r.exit_code == 1 and text in _said(r) and limits.sent == [] and limits.here == 0, r.output
+    with pytest.raises(user_admin.UserAdminError):
+        limits.run_db(lambda db: user_admin.set_allowed_lists(db, user.id, lambda _p: {"tools": ["bash"]}))
+
+
+def test_an_unknown_account_has_no_limits(limits):
+    limits.answers = ["the-real-key"]
+    r = _run(["tools", "zoe", "--none", "--recovery-key"])
+    assert r.exit_code == 1 and "No account named" in _said(r) and limits.sent == []
+
+
+def test_the_names_a_limit_can_hold():
+    """Every tool the main registry or the coding agent offers, without building an agent.
+    MUTATION: leave the modules of `vaf.tools` out - red."""
+    from vaf.tools.coder import CODER_ONLY_TOOL_NAMES
+    known = users_cmd._known_tools()
+    assert {*CODER_ONLY_TOOL_NAMES, "read_file", "host_bash", "ssh", "memory_save"} <= known
+    assert "" not in known and users_cmd._known_workflows()
+
+
+def test_a_running_vaf_stops_what_lost_its_right(monkeypatch):
+    """The route the command uses is the one of the settings. MUTATION: no `stop` for a narrowed
+    list - red."""
+    import vaf
+    from auth_harness import Harness
+    h = Harness(monkeypatch)
+    h.add_user("alice", "alice-password-1", no_second_factor=True)
+    stopped = []
+    monkeypatch.setitem(vars(vaf), "stop_account_work", stopped.append)
+    user = h.user("alice")
+    r = h.client(None).put(f"/api/users/{user.id}", json={"tools": ["!none"]})
+    assert r.status_code == 200 and isinstance(r.json()["message"], str)
+    assert stopped == [str(user.user_scope_id)]

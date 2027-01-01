@@ -377,6 +377,13 @@ Rejections from the layers above are recorded in an always-on security event log
   and a terminal on the machine does the same with `vaf users sessions NAME` and
   `vaf users sign-out NAME` (behind the terminal door; the command asks the running VAF to
   close the open chats, as after a reset).
+- **What an account may use** is set in the user editor, or in a terminal on the machine with
+  `vaf users tools NAME`. Without an option it shows the allowed tools and workflows. `--allow A,B`
+  and `--remove A,B` change the list of tools, `--only A,B` replaces it, `--none` allows nothing and
+  `--no-limit` everything; `--workflows-only`, `--workflows-none` and `--workflows-no-limit` do the
+  same for the workflows. A change asks for the admin password (or `--recovery-key`) and applies to a
+  running VAF at once; without one it applies at the next start. A name that is no tool or no saved
+  workflow is refused, and so is an administrator, who is never limited by the two lists.
 - **Deleting an account** is an administrator's, in the user table or in a terminal on the machine
   with `vaf users delete NAME`. It asks whether the data is kept (chosen beforehand) or deleted for
   good (`--delete-data`, and the name typed). `vaf users kept` lists what deleted accounts left,

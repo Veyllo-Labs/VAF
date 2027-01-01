@@ -278,6 +278,28 @@ def resolve_tool_contract(tool_name: str, tool: Any | None) -> ToolContract:
     )
 
 
+def scan_tool_classes():
+    """``(module name, tool class)`` for every tool class the modules of `vaf.tools` hold, without
+    building an agent. A module that could not be imported yields ``(name, None)``."""
+    import importlib
+    import inspect
+    import pkgutil
+
+    import vaf.tools
+    from vaf.tools.base import BaseTool
+    for _, name, _ in pkgutil.iter_modules(list(vaf.tools.__path__)):
+        if name == "base" or name.startswith("_"):
+            continue
+        try:
+            members = inspect.getmembers(importlib.import_module(f"vaf.tools.{name}"), inspect.isclass)
+        except Exception:
+            yield name, None
+            continue
+        for _, obj in members:
+            if issubclass(obj, BaseTool) and obj is not BaseTool:
+                yield name, obj
+
+
 def tool_list_entry(name: str, tool: Any, *,
                     default_description: str = "No description") -> dict:
     """How a tool appears in a tool LIST (the web's `tools_list`, the account pickers): name,

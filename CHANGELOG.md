@@ -131,6 +131,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf.delete_kept_data` deletes kept data later (`docs/EMBEDDING.md`).
 - `vaf automation trash` and `vaf automation restore` bring back deleted automations. One deleted in
   the terminal is now in its owner's trash.
+- `vaf users tools NAME` shows and changes in a terminal which tools and workflows an account may use.
 
 ### Changed
 

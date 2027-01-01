@@ -38,6 +38,11 @@ it can stop the account's turns and sockets; without one this command calls the 
 itself (vaf/auth/user_admin.py). Any other failure changes nothing, except that an answer that
 never came leaves open what happened, and the text says that.
 
+`tools NAME` shows which tools and workflows an account may use, and changes it with an option:
+what Settings, Users, "Edit user" does. Showing opens like the list, changing needs a person at the
+terminal and the admin password. A running VAF stores it through its own route, because only it can
+stop work that lost its right; a VAF that runs and refuses or does not answer is never gone round.
+
 Output is ASCII only: a Windows console in cp1252 cannot print more.
 """
 import asyncio
@@ -581,37 +586,46 @@ class _Refused(Exception):
     """The running VAF said no, or nobody knows what it did. The text is for the person."""
 
 
-def _ask_service(method: str, path: str, **params) -> Optional[dict]:
-    """The running VAF's answer to one call, over the lane of `_close_open_connections`; None when
-    no VAF runs (a refused connection and nothing else, so a VAF that is slow is never taken for
-    one that is not there). The removal of a large project folder takes its time, so the wait for
-    the answer is long; the wait for the connection is not."""
+def _call_service(method: str, path: str, unknown, *, timeout: float, **sent):
+    """One call to the running VAF over the lane of `_close_open_connections`: its status and its
+    answer, or None when no VAF runs (a refused connection and nothing else, so a VAF that is slow
+    is never taken for one that is not there). A refusal it gives a reason for is `_Refused`;
+    `unknown(why)` is the error for no answer at all."""
     import requests
 
     from vaf.core.parent_relay import internal_api_base
     try:
         with requests.Session() as session:
             session.trust_env = False
-            r = session.request(method, f"{internal_api_base()}{path}", params=params,
-                                timeout=(10, 1800))
+            r = session.request(method, f"{internal_api_base()}{path}", timeout=(10, timeout), **sent)
     except requests.RequestException as e:
         if _refused(e):
             return None
         if isinstance(e, requests.ConnectTimeout):
             raise _Refused("VAF is running but does not answer. Nothing was changed; restart VAF "
                            "and run the command again.") from e
-        raise _unknown(f"VAF gave no answer ({type(e).__name__})") from e
+        raise unknown(f"VAF gave no answer ({type(e).__name__})") from e
     try:
         body = r.json()
     except ValueError:
         body = None
     body = body if isinstance(body, dict) else {}
-    if r.status_code == 200 and body.get("data") in ("kept", "deleted", "partly_deleted") \
-            and isinstance(body.get("left"), list):
-        return body
     if r.status_code != 200 and isinstance(body.get("detail"), str) and body["detail"]:
         raise _Refused(body["detail"])
-    raise _unknown(f"VAF's answer says nothing (status {r.status_code})")
+    return r.status_code, body
+
+
+def _ask_service(method: str, path: str, **params) -> Optional[dict]:
+    """The running VAF's answer to a deletion, None when no VAF runs. The removal of a large project
+    folder takes its time, so the wait for the answer is long; the wait for the connection is not."""
+    answer = _call_service(method, path, _unknown, timeout=1800, params=params)
+    if answer is None:
+        return None
+    status, body = answer
+    if status == 200 and body.get("data") in ("kept", "deleted", "partly_deleted") \
+            and isinstance(body.get("left"), list):
+        return body
+    raise _unknown(f"VAF's answer says nothing (status {status})")
 
 
 def _unknown(why: str) -> _Refused:
@@ -747,6 +761,201 @@ def delete_user(
         _no_account(username, any_more=True)
         raise typer.Exit(1)
     _say_what_happened(name, report)
+
+
+# ── which tools and workflows an account may use ─────────────────────────────────────
+
+def _known_tools() -> set:
+    """Every tool name a limit can hold: VAF's own with the coding agent's, the uploaded ones and
+    those of installed packages. The tools of an MCP server are only known once it runs, so for
+    them `_refuse_unknown_names` asks for the name of the server."""
+    from importlib.metadata import entry_points
+
+    from vaf.core.custom_tools_registry import get_all_custom_tool_names
+    from vaf.core.tool_contract import scan_tool_classes
+    from vaf.tools.coder import CODER_ONLY_TOOL_NAMES
+    known = {*CODER_ONLY_TOOL_NAMES, *get_all_custom_tool_names()}
+    known |= {str(getattr(cls, "name", "") or "") for _module, cls in scan_tool_classes() if cls}
+    for entry in entry_points(group="vaf.tools"):
+        try:
+            known.add(str(entry.load().name))
+        except Exception:
+            continue
+    return known - {""}
+
+
+def _known_workflows() -> set:
+    from vaf.workflows.templates import get_template_names
+    return set(get_template_names())
+
+
+def _names(text: str, option: str) -> list:
+    names = list(dict.fromkeys(part.strip() for part in text.split(",") if part.strip()))
+    if not names:
+        raise _Refused(f"{option} names nothing. Write the names with commas between them, like "
+                       f"{option} read_file,web_search.")
+    return names
+
+
+def _changed(stored, *, allow: list, remove: list, only: Optional[list], limit: Optional[bool]):
+    """The new list of one kind, or None when it stays. `limit`: False removes the limit, True
+    allows nothing. Never `[]` for "nothing": an empty list means no limit."""
+    from vaf.auth.permissions import NOTHING_ALLOWED
+    if limit is not None:
+        return [NOTHING_ALLOWED] if limit else []
+    if only is not None:
+        return only
+    if not allow and not remove:
+        return None
+    if stored is None:
+        raise _Refused("This account has no limit: it may use every tool. --allow and --remove "
+                       "change a list; set one with --only.")
+    return sorted((stored | set(allow)) - set(remove)) or [NOTHING_ALLOWED]
+
+
+def _say_lists(name: str, permissions, *, heading: bool = True) -> None:
+    from vaf.auth import permissions as rules
+    if heading:
+        print(f"{_ascii(name)} may use:")
+    for what, entries in (("tools", rules._tools_from_permissions(permissions)),
+                          ("workflows", rules._workflows_from_permissions(permissions))):
+        text = ("no limit" if entries is None else
+                f"{len(entries)}: {', '.join(sorted(entries))}" if entries else "nothing")
+        print(_ascii(f"  {what}: {text}"))
+
+
+def _tools_unknown(why: str) -> _Refused:
+    return _Refused(f"{why}, so it is not known whether the change was stored. "
+                    "`vaf users tools NAME` shows it.")
+
+
+@app.command("tools")
+def account_tools(
+    username: str = typer.Argument(..., help="The account"),
+    allow: Optional[str] = typer.Option(None, "--allow", help="Allow these tools as well: A,B"),
+    remove: Optional[str] = typer.Option(None, "--remove", help="Take these tools away: A,B"),
+    only: Optional[str] = typer.Option(None, "--only", help="Allow exactly these tools: A,B"),
+    none: bool = typer.Option(False, "--none", help="Allow no tool"),
+    no_limit: bool = typer.Option(False, "--no-limit", help="Allow every tool"),
+    workflows_only: Optional[str] = typer.Option(None, "--workflows-only",
+                                                 help="Allow exactly these workflows: A,B"),
+    workflows_none: bool = typer.Option(False, "--workflows-none", help="Allow no workflow"),
+    workflows_no_limit: bool = typer.Option(False, "--workflows-no-limit",
+                                            help="Allow every workflow"),
+    recovery_key: bool = typer.Option(False, "--recovery-key",
+                                      help="Prove it with the recovery key from VAF-BackThisUp.md "
+                                           "instead of the admin password"),
+):
+    """Show which tools and workflows an account may use, or change it."""
+    # What was asked for is checked before anybody types a password for it.
+    try:
+        tools = {"allow": _names(allow, "--allow") if allow is not None else [],
+                 "remove": _names(remove, "--remove") if remove is not None else [],
+                 "only": _names(only, "--only") if only is not None else None,
+                 "limit": False if no_limit else True if none else None}
+        flows = {"allow": [], "remove": [],
+                 "only": _names(workflows_only, "--workflows-only") if workflows_only is not None
+                 else None,
+                 "limit": False if workflows_no_limit else True if workflows_none else None}
+        if sum((allow is not None or remove is not None, only is not None, none, no_limit)) > 1:
+            raise _Refused("Choose one: --allow and --remove, --only, --none or --no-limit.")
+        if sum((workflows_only is not None, workflows_none, workflows_no_limit)) > 1:
+            raise _Refused("Choose one: --workflows-only, --workflows-none or --workflows-no-limit.")
+        both = set(tools["allow"]) & set(tools["remove"])
+        if both:
+            raise _Refused(f"{', '.join(sorted(both))} is in --allow and in --remove.")
+        _refuse_unknown_names(tools["allow"] + (tools["only"] or []), flows["only"] or [])
+    except _Refused as e:
+        UI.error(_ascii(e))
+        raise typer.Exit(1)
+    changes = any(v is not None for v in (allow, remove, only, workflows_only)) or any(
+        (none, no_limit, workflows_none, workflows_no_limit))
+    if changes:
+        proved = bool(_proof(recovery_key, "change of what an account may use", "Nothing was changed."))
+    else:
+        from vaf.cli.gate import require_admin_password
+        proved = require_admin_password()
+    if not proved:
+        raise typer.Exit(1)
+
+    from vaf.auth import account_seal, permissions as rules, user_admin
+    from vaf.auth.database import get_auth_db
+    from vaf.core.config import is_admin_identity
+
+    async def _load():
+        async with get_auth_db() as db:
+            user = await user_admin.find_user(db, username)
+            return None if user is None else (
+                str(user.username), user.id, dict(user.permissions or {}),
+                is_admin_identity(user.role, str(user.user_scope_id)), account_seal.is_sealed(user))
+
+    def _new_lists(permissions) -> dict:
+        stored = {"tools": rules._tools_from_permissions(permissions),
+                  "workflows": rules._workflows_from_permissions(permissions)}
+        new = {"tools": _changed(stored["tools"], **tools),
+               "workflows": _changed(stored["workflows"], **flows)}
+        return {key: value for key, value in new.items() if value is not None}
+
+    async def _here(user_id):
+        async with get_auth_db() as db:
+            return await user_admin.set_allowed_lists(db, user_id, _new_lists)
+
+    try:
+        found = asyncio.run(_load())
+        if found is None:
+            _no_account(username)
+            raise typer.Exit(1)
+        name, user_id, stored, admin, sealed = found
+        if admin:
+            if changes:
+                raise _Refused(user_admin.ADMIN_IS_NEVER_LIMITED)
+            print(_ascii(f"{name} is an administrator and may use every tool and workflow."))
+            return
+        if not sealed:
+            if changes:
+                raise _Refused(account_seal.REFUSAL_EDIT)
+            UI.warning("This account's record was changed outside VAF, so it may use nothing until "
+                       "it is reset.")
+        if not changes:
+            _say_lists(name, stored)
+            return
+        if tools["remove"]:
+            _refuse_unknown_names([n for n in tools["remove"] if n not in (stored.get("tools") or [])])
+        new = _new_lists(stored)
+        answer = _call_service("PUT", f"/api/users/{user_id}", _tools_unknown, timeout=60, json=new)
+        if answer is None:
+            after = asyncio.run(_here(user_id))
+        elif answer[0] == 200 and isinstance(answer[1].get("message"), str):
+            after = {**stored, **new}
+        else:
+            raise _tools_unknown(f"VAF's answer says nothing (status {answer[0]})")
+    except (_Refused, user_admin.UserAdminError) as e:
+        UI.error(_ascii(e))
+        raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception as e:
+        # The type only: a database error's text can carry the statement and its parameters.
+        UI.error(f"The account could not be read or changed ({type(e).__name__}). "
+                 "`vaf users tools NAME` shows what is stored.")
+        raise typer.Exit(1)
+    UI.success(f"Stored. It holds for {_ascii(name)} from now on.")
+    _say_lists(name, after)
+
+
+def _refuse_unknown_names(tools: list, workflows: list = ()) -> None:
+    from difflib import get_close_matches
+
+    from vaf.core.mcp_registry import native_tool_prefix, registered_server_names
+    servers = tuple(native_tool_prefix(name) for name in registered_server_names())
+    for what, names, all_known in (("tool", tools, _known_tools), ("workflow", workflows, _known_workflows)):
+        known = all_known() if names else set()
+        for name in names:
+            if name in known or (what == "tool" and name.startswith(servers)):
+                continue
+            near = get_close_matches(name, sorted(known), n=1)
+            hint = f" Did you mean {near[0]}?" if near else ""
+            raise _Refused(f"There is no {what} named {name!r}.{hint} Nothing was changed.")
 
 
 # How much of an entry's id the list shows: a place in the list would be another entry's as soon

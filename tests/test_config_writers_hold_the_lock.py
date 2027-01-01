@@ -8,8 +8,12 @@ load and its save. The same holds one level up for the connection lists (GitHub,
 changes to one account's list are only both kept when each reads the list under the lock. What takes
 long (a network call, the key store) runs before or after, never inside.
 
-MUTATIONS: take the lock off any one writer - the static test names it, and its row below is red; save
-the list a sync or a connection test began with - the "meanwhile" tests are red.
+Two halves. The guard reads every file under `vaf/`; the races run a real second writer right after
+each read, so a list read before the lock is as red as one saved without it.
+
+MUTATIONS: take the lock off any one writer, or move its read in front of it - the static test names it,
+and its row below is red; save the list a sync or a connection test began with - the "meanwhile" tests
+are red.
 """
 import ast
 import asyncio
@@ -25,39 +29,61 @@ ROOT = Path(__file__).resolve().parents[1]
 USER = {"username": "alice", "user_scope_id": "ab12cd34-0000-4000-8000-000000000001", "role": "user",
         "user_id": "1"}
 SAVERS = {"_save_github_config", "_save_cloud_config", "save_email_config", "_save_email_config"}
+READERS = {"_get_github_config", "_get_cloud_config", "get_email_config", "_get_email_config"}
 
 
 # -- every writer ---------------------------------------------------------------------------------
 
-def _called(node) -> str:
+def _called(node, names=None) -> str:
+    """"Config.save" for a call of the settings, whatever this file calls the class, and the bare name
+    of a list's reader or saver, also when it is called through its module."""
     fn = node.func
     if isinstance(fn, ast.Attribute):
         owner = fn.value.id if isinstance(fn.value, ast.Name) else ""
-        return f"{owner}.{fn.attr}"
+        return fn.attr if fn.attr in SAVERS | READERS else f"{(names or {}).get(owner, owner)}.{fn.attr}"
     return fn.id if isinstance(fn, ast.Name) else ""
+
+
+def _is_lock(node, names) -> bool:
+    return isinstance(node, (ast.With, ast.AsyncWith)) and any(
+        isinstance(i.context_expr, ast.Call) and _called(i.context_expr, names) == "Config._locked"
+        for i in node.items)
 
 
 def unlocked_saves(source: str):
     """(function, line) of every save of the settings or of a connection list that no
-    `with Config._locked():` around it covers. A lambda handed to somebody else is not looked at:
-    the undo of a sign-in asks the account store between its read and its save."""
-    found = []
+    `with Config._locked():` around it covers, or that saves under a lock in which nothing was read
+    before: what it saves was read earlier, and another writer came between.
 
-    def walk(node, fn, locked):
+    What it cannot see: a list read in front of the lock while something else is read inside it; a
+    whole block taken with `Config.get` and put back with `Config.set` or `Config.update`; a saver or
+    the class under a name given by an assignment; a read or a save inside a helper that is not named
+    above. A lambda handed to somebody else is left out on purpose: the undo of a sign-in asks the
+    account store between its read and its save."""
+    found = []
+    tree = ast.parse(source)
+    names = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+             for a in n.names if a.asname}
+
+    def read_before(lock, line) -> bool:
+        return any(isinstance(n, ast.Call) and n.lineno <= line
+                   and (_called(n, names) in READERS or _called(n, names) in ("Config.load", "Config.get"))
+                   for n in ast.walk(lock))
+
+    def walk(node, fn, lock):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            fn, locked = node.name, False
+            fn, lock = node.name, None
         elif isinstance(node, ast.Lambda):
             return
-        elif isinstance(node, (ast.With, ast.AsyncWith)):
-            locked = locked or any(isinstance(i.context_expr, ast.Call)
-                                   and _called(i.context_expr) == "Config._locked" for i in node.items)
-        elif isinstance(node, ast.Call) and not locked:
-            if _called(node) == "Config.save" or _called(node) in SAVERS:
+        elif _is_lock(node, names):
+            lock = lock or node
+        elif isinstance(node, ast.Call) and (_called(node, names) == "Config.save" or _called(node, names) in SAVERS):
+            if lock is None or not read_before(lock, node.lineno):
                 found.append((fn, node.lineno))
         for child in ast.iter_child_nodes(node):
-            walk(child, fn, locked)
+            walk(child, fn, lock)
 
-    walk(ast.parse(source), "", False)
+    walk(tree, "", None)
     return found
 
 
@@ -65,7 +91,7 @@ def test_every_save_of_the_settings_lies_inside_the_lock():
     found = {}
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if "Config.save(" in source or any(name in source for name in SAVERS):
+        if "Config" in source or any(name in source for name in SAVERS):
             hits = unlocked_saves(source)
             if hits:
                 found[path.relative_to(ROOT).as_posix()] = hits
@@ -80,9 +106,7 @@ def test_nobody_waits_for_something_else_while_holding_the_lock():
         if "Config._locked()" not in source:
             continue
         for node in ast.walk(ast.parse(source)):
-            if (isinstance(node, ast.With) and any(
-                    isinstance(i.context_expr, ast.Call) and _called(i.context_expr) == "Config._locked"
-                    for i in node.items) and any(isinstance(n, ast.Await) for n in ast.walk(node))):
+            if _is_lock(node, {}) and any(isinstance(n, ast.Await) for n in ast.walk(node)):
                 found.append((path.relative_to(ROOT).as_posix(), node.lineno))
     assert found == []
 
@@ -95,6 +119,18 @@ def test_the_check_sees_a_save_without_the_lock():
     assert unlocked_saves(inner) == [("g", 4)]
 
 
+@pytest.mark.parametrize("line, bad", [
+    ("    c = Config.load()\n    with Config._locked():\n        Config.save(c)\n", True),
+    ("    ec = get_email_config()\n    with Config._locked():\n        save_email_config(ec)\n", True),
+    ("    with Config._locked():\n        mail.save_email_config(mail.get_email_config())\n", False),
+    ("    mail.save_email_config(mail.get_email_config())\n", True),
+    ("    from vaf.core.config import Config as C\n    c = C.load()\n    C.save(c)\n", True),
+    ("    from vaf.core.config import Config as C\n    with C._locked():\n        C.save(C.load())\n", False)])
+def test_the_check_sees_the_read_and_other_names(line, bad):
+    """MUTATION: look at the save alone, or at the plain names alone - red."""
+    assert bool(unlocked_saves("def f():\n" + line)) is bad
+
+
 # -- at runtime -----------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -105,19 +141,35 @@ def settings(monkeypatch, tmp_path):
     return tmp_path
 
 
-def _in_between(monkeypatch, work):
-    """Let another thread do `work` at the moment the writer under test saves. With the lock held
-    since the load it has to wait; without it, it is done by now and about to be overwritten."""
-    other = threading.Thread(target=work)
-    real = Config.save.__func__
+class _Others:
+    """Another writer right after every read of the one under test, `work(1)`, `work(2)`... each. With
+    the lock held since the read it has to wait; a read before the lock, or none at all, lets it
+    finish, and what it stored is about to be overwritten."""
 
-    def save(cls, config):
-        if threading.current_thread() is not other and other.ident is None:
-            other.start()
-            other.join(0.5)
-        return real(cls, config)
-    monkeypatch.setattr(Config, "save", classmethod(save))
-    return other
+    def __init__(self, monkeypatch, work, owner=Config, read="load"):
+        self.threads, self.mine, self.work = [], threading.get_ident(), work
+        real = getattr(owner, read)
+        # `Config.load` is asked as a class method, a list's reader as a function of its module.
+        monkeypatch.setattr(owner, read, self._after(real) if owner is not Config
+                            else staticmethod(self._after(real)))
+
+    def _after(self, real):
+        def read(*args, **kwargs):
+            got = real(*args, **kwargs)
+            if threading.get_ident() == self.mine and len(self.threads) < 4:
+                other = threading.Thread(target=self.work, args=(len(self.threads) + 1,))
+                self.threads.append(other)
+                other.start()
+                other.join(0.3)
+            return got
+        return read
+
+    def done(self) -> int:
+        self.mine = None                    # what the test itself reads from here on starts nobody
+        for other in self.threads:
+            other.join(15)
+        assert self.threads, "the writer under test read nothing"
+        return len(self.threads)
 
 
 def _first_settings():
@@ -156,13 +208,12 @@ def _mail(_):
 def test_a_settings_save_in_between_is_not_lost(monkeypatch, settings, write):
     _first_settings()
     before = Config.load()
-    other = _in_between(monkeypatch, lambda: Config.set("default_language", "fr"))
+    others = _Others(monkeypatch, lambda n: Config.set(f"other_{n}", n))
     write(None)
-    assert other.ident is not None, "the writer never saved"
-    other.join(15)
+    wrote = {f"other_{n}" for n in range(1, others.done() + 1)}
     after = Config.load()
-    assert after["default_language"] == "fr"
-    changed = {k for k in after if after[k] != before.get(k)} - {"default_language"}
+    assert wrote <= set(after), "what another writer stored is gone"
+    changed = {k for k in {**after, **before} if after.get(k) != before.get(k)} - wrote
     assert len(changed) == 1, changed
 
 
@@ -177,10 +228,87 @@ def test_two_github_accounts_connected_at_once_are_both_kept(monkeypatch, settin
 
     def connect(name):
         asyncio.run(routes.connect_with_token(routes.ConnectTokenBody(token=name), USER))
-    other = _in_between(monkeypatch, lambda: connect("second"))
+    others = _Others(monkeypatch, lambda n: connect(f"other-{n}"), routes, "_get_github_config")
     connect("first")
-    other.join(15)
-    assert _ids(Config.load(), "github_config_by_user") == ["first", "second"]
+    there = ["first", *(f"other-{n}" for n in range(1, others.done() + 1))]
+    assert _ids(Config.load(), "github_config_by_user") == there
+
+
+def _entry(account_id):
+    return {"account_id": account_id, "email": account_id, "provider": "imap"}
+
+
+def _list_writers():
+    """(what, module and name of the reader, the writer under test, what another one does, who is there
+    afterwards without the others). "a" stands in the list before."""
+    from vaf.api import cloud_routes, email_routes, github_routes
+    from vaf.core import email_accounts
+    me = ("alice",)
+    scope = {"user_scope_id": USER["user_scope_id"]}
+
+    def github_add(n):
+        with Config._locked():
+            gc = github_routes._get_github_config("alice")
+            github_routes._save_github_config({"accounts": [*gc["accounts"], _entry(f"other-{n}")]}, "alice")
+
+    def cloud_add(n):
+        with Config._locked():
+            cc = cloud_routes._get_cloud_config("alice")
+            cloud_routes._save_cloud_config({"accounts": [*cc["accounts"], _entry(f"other-{n}")]}, "alice")
+
+    def mail_add(n):
+        email_accounts.add_account(_entry(f"other-{n}"), *me, **scope)
+    github, cloud, core, mail = ((github_routes, "_get_github_config"), (cloud_routes, "_get_cloud_config"),
+                                 (email_accounts, "get_email_config"), (email_routes, "_get_email_config"))
+    return {
+        "github permissions": (github, lambda: asyncio.run(github_routes.update_permissions(
+            "a", github_routes.PermissionUpdateBody(allow_write=True), USER)), github_add, ["a"]),
+        "github disconnect": (github, lambda: asyncio.run(
+            github_routes.disconnect_account(None, "a", USER)), github_add, []),
+        "cloud label": (cloud, lambda: asyncio.run(cloud_routes.patch_account(
+            None, "a", cloud_routes.AccountPatchBody(label="Work"), USER)), cloud_add, ["a"]),
+        "cloud disconnect": (cloud, lambda: asyncio.run(
+            cloud_routes.disconnect_account(None, "a", USER)), cloud_add, []),
+        "mail sender rule": (core, lambda: email_accounts.upsert_sender_rule("x@example.com", "work", *me, **scope),
+                             mail_add, ["a"]),
+        "mail add": (core, lambda: email_accounts.add_account(_entry("b"), *me, **scope), mail_add, ["a", "b"]),
+        "mail change": (core, lambda: email_accounts.patch_account("a", {"label": "Work"}, *me, **scope),
+                        mail_add, ["a"]),
+        "mail remove": (core, lambda: email_accounts.remove_account("a", *me, **scope), mail_add, []),
+        "mail add in Settings": (mail, lambda: asyncio.run(email_routes.add_account(
+            None, email_routes.AddImapAccountRequest(email="b@example.com", password="x"), USER)),
+            mail_add, ["a", "b@example.com"]),
+        "mail label in Settings": (mail, lambda: asyncio.run(email_routes.patch_account(
+            None, "a", email_routes.PatchAccountBody(label="Work"), USER)), mail_add, ["a"]),
+    }
+
+
+@pytest.mark.parametrize("what", [
+    "github permissions", "github disconnect", "cloud label", "cloud disconnect", "mail sender rule", "mail add",
+    "mail change", "mail remove", "mail add in Settings", "mail label in Settings"])
+def test_an_account_added_right_after_a_writer_read_the_list_is_kept(monkeypatch, settings, what):
+    """MUTATION: the read of any of them in front of its lock - its row is red."""
+    from vaf.api import cloud_routes, email_routes, github_routes
+    from vaf.core import email_accounts
+    for module, name, value in ((github_routes, "delete_github_credentials", None),
+                                (cloud_routes, "delete_cloud_credentials", None),
+                                (email_routes, "set_email_imap_password", None),
+                                (email_routes, "_test_imap_login", (False, "no", None))):
+        monkeypatch.setattr(module, name, lambda *a, value=value, **k: value)
+    github_routes._save_github_config({"accounts": [_entry("a")]}, "alice")
+    cloud_routes._save_cloud_config({"accounts": [_entry("a")]}, "alice")
+    email_accounts.add_account(_entry("a"), "alice", user_scope_id=USER["user_scope_id"])
+    (module, name), write, add, stays = _list_writers()[what]
+    others = _Others(monkeypatch, add, module, name)
+    write()
+    there = sorted([*stays, *(f"other-{n}" for n in range(1, others.done() + 1))])
+    if what.startswith("mail"):
+        ec = Config.load()["email_config_by_scope"][USER["user_scope_id"]]
+        assert sorted(a["account_id"] for a in ec["accounts"]) == there
+        assert what != "mail sender rule" or ec["sender_category_rules"] == [
+            {"pattern": "x@example.com", "category": "work"}]
+    else:
+        assert _ids(Config.load(), what.split()[0] + "_config_by_user") == there
 
 
 def test_disconnecting_one_github_account_keeps_the_one_connected_meanwhile(monkeypatch, settings):
@@ -275,6 +403,18 @@ def test_adding_a_mail_account_again_updates_it_and_keeps_its_label(monkeypatch,
     assert _add(mail, host="imap2.example.com")["last_verified_at"] is None
     (entry,) = _entries()
     assert (entry["label"], entry["imap_host"], entry["last_verified_at"]) == ("Work", "imap2.example.com", None)
+
+
+def test_new_server_data_is_not_verified_before_it_was_tested(monkeypatch, mail):
+    """Whoever reads the list during the test, or after one that was cut off, must not see the time of
+    the old server. MUTATION: clear it with the answer of the test only - red."""
+    monkeypatch.setattr(mail, "_test_imap_login", lambda *a: (True, None, None))
+    _add(mail)
+    seen = []
+    monkeypatch.setattr(mail, "_test_imap_login",
+                        lambda *a: seen.append(_entries()[0]) or (True, None, None))
+    assert _add(mail, host="imap2.example.com")["last_verified_at"]
+    assert [(e["imap_host"], e["last_verified_at"]) for e in seen] == [("imap2.example.com", None)]
 
 
 @pytest.mark.parametrize("door", ["add", "verify"])

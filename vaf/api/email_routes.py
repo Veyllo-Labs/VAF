@@ -359,7 +359,7 @@ async def add_account(request: Request, body: AddImapAccountRequest, _user: Dict
         accounts = list(ec.get("accounts") or [])
         known = next((a for a in accounts if (a.get("email") or "").lower() == email), None)
         if known:
-            known.update(server)
+            known.update(server, last_verified_at=None)    # nothing was tested with these yet
         else:
             accounts.append({"account_id": email, "email": email, **server,
                              "last_verified_at": None, "label": ""})

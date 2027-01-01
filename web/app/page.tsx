@@ -5841,6 +5841,9 @@ function VAFDashboardContent() {
     // workflow poller already uses rather than through a stale copy.
     const switchAfterDeleteRef = useRef(switchAfterDelete);
     useEffect(() => { switchAfterDeleteRef.current = switchAfterDelete; }, [switchAfterDelete]);
+    // The same for the sentence of a refused deletion, which follows the page's language.
+    const sayChatBusyRef = useRef(() => {});
+    useEffect(() => { sayChatBusyRef.current = () => alert(tDeletedChats('busy')); }, [tDeletedChats]);
 
     // Asking for a chat to go. `confirmed` reports that a person read the dialog;
     // without it the server checks the record itself and answers
@@ -6892,7 +6895,7 @@ function VAFDashboardContent() {
                     } else if (data.deleted) {
                         switchAfterDeleteRef.current?.(id);
                     } else {
-                        if (data.code === 'busy') alert(tDeletedChats('busy'));
+                        if ((data.code as WsErrorCode | undefined) === 'busy') sayChatBusyRef.current();
                         // Nothing was removed: another tab got there first, or the
                         // record was already gone. No session list follows a delete
                         // that deleted nothing, so ask for one rather than leaving a

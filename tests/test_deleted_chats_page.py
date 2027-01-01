@@ -74,7 +74,8 @@ def test_the_page_speaks_only_to_an_open_connection():
     assert "readyState === WebSocket.OPEN" in page[at:at + 300]
     at = page.index("if (!chatToDelete) return;")
     assert "readyState === WebSocket.OPEN" in page[at:at + 300] and "'get_config'" in page[at:at + 300]
-    assert "if (data.code === 'busy') alert(tDeletedChats('busy'));" in page
+    assert "if ((data.code as WsErrorCode | undefined) === 'busy') sayChatBusyRef.current();" in page
+    assert "sayChatBusyRef.current = () => alert(tDeletedChats('busy'));" in page
 
 
 def test_the_setting_is_found_and_the_archive_dialog_is_one():

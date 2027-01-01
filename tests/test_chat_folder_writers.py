@@ -1397,6 +1397,8 @@ def test_a_neighbour_and_the_folder_stay_as_they_are(chat, monkeypatch, lane, fa
 def test_a_file_keeps_its_permissions(chat, monkeypatch, lane, new, old):
     """MUTATION, one each - red: no ``new_mode`` in either caller; the temporary file made with
     0666."""
+    from vaf.core.account_names import account_key
+    account_key(ALICE)                          # the first question is recorded, in a file of its own
     chat.folder.mkdir()
     path, seen, real = chat.folder / "n.sh", [], os.fsync
     if old is not None:

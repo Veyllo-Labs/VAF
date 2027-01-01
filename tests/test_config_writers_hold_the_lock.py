@@ -36,18 +36,26 @@ READERS = {"_get_github_config", "_get_cloud_config", "get_email_config", "_get_
 
 def _called(node, names=None) -> str:
     """"Config.save" for a call of the settings, whatever this file calls the class, and the bare name
-    of a list's reader or saver, also when it is called through its module."""
+    of a list's reader or saver, also when it is called through its module or imported under another name."""
     fn = node.func
     if isinstance(fn, ast.Attribute):
         owner = fn.value.id if isinstance(fn.value, ast.Name) else ""
         return fn.attr if fn.attr in SAVERS | READERS else f"{(names or {}).get(owner, owner)}.{fn.attr}"
-    return fn.id if isinstance(fn, ast.Name) else ""
+    return (names or {}).get(fn.id, fn.id) if isinstance(fn, ast.Name) else ""
 
 
 def _is_lock(node, names) -> bool:
     return isinstance(node, (ast.With, ast.AsyncWith)) and any(
         isinstance(i.context_expr, ast.Call) and _called(i.context_expr, names) == "Config._locked"
         for i in node.items)
+
+
+def _runs_here(node):
+    """What runs when `node` does: without the bodies of functions and lambdas that are only made there."""
+    yield node
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            yield from _runs_here(child)
 
 
 def unlocked_saves(source: str):
@@ -68,7 +76,7 @@ def unlocked_saves(source: str):
     def read_before(lock, line) -> bool:
         return any(isinstance(n, ast.Call) and n.lineno <= line
                    and (_called(n, names) in READERS or _called(n, names) in ("Config.load", "Config.get"))
-                   for n in ast.walk(lock))
+                   for n in _runs_here(lock))
 
     def walk(node, fn, lock):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -125,9 +133,17 @@ def test_the_check_sees_a_save_without_the_lock():
     ("    with Config._locked():\n        mail.save_email_config(mail.get_email_config())\n", False),
     ("    mail.save_email_config(mail.get_email_config())\n", True),
     ("    from vaf.core.config import Config as C\n    c = C.load()\n    C.save(c)\n", True),
-    ("    from vaf.core.config import Config as C\n    with C._locked():\n        C.save(C.load())\n", False)])
+    ("    from vaf.core.config import Config as C\n    with C._locked():\n        C.save(C.load())\n", False),
+    ("    from a import get_email_config as read, save_email_config as store\n    with Config._locked():\n"
+     "        store(read())\n", False),
+    ("    from a import get_email_config as read, save_email_config as store\n    store(read())\n", True),
+    ("    ec = get_email_config()\n    with Config._locked():\n        later = lambda: get_email_config()\n"
+     "        save_email_config(ec)\n", True),
+    ("    ec = get_email_config()\n    with Config._locked():\n        def later():\n            get_email_config()\n"
+     "        save_email_config(ec)\n", True)])
 def test_the_check_sees_the_read_and_other_names(line, bad):
-    """MUTATION: look at the save alone, or at the plain names alone - red."""
+    """MUTATION: look at the save alone, or at the plain names alone; count a read that is only
+    written down inside the lock - red."""
     assert bool(unlocked_saves("def f():\n" + line)) is bad
 
 

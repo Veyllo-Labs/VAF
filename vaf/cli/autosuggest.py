@@ -111,6 +111,7 @@ class SmartAutoSuggest(AutoSuggest):
         self._write_lock = threading.Lock()
         self._save_timer = None
         self._failed_writes = 0
+        self._said_closed = False
         # What was learned here and is not in the file yet; `learned_phrases` holds it too.
         self._unsaved: Dict[str, Counter] = {}
         # Parts of forgotten values, until a write without them has reached the file.
@@ -162,8 +163,9 @@ class SmartAutoSuggest(AutoSuggest):
 
     def _is_damaged(self) -> bool:
         """Whether the file was read and is no word list, so that waiting for it is in vain. Not a
-        file that cannot be read now, and not one whose key is not here: a key that opens nothing
-        else either is only locked (`data_files.key_opens_other_files`)."""
+        file that cannot be read now, and not one that cannot be opened: whether its key is not here
+        or its bytes are wrong looks the same, and the key can come back. NAMED BOUNDARY: words
+        learned beside such a file are kept in this process only, and the log says so once."""
         from vaf.core import data_files
         from vaf.core.secure_store import read_past_a_writer
         try:
@@ -171,13 +173,14 @@ class SmartAutoSuggest(AutoSuggest):
         except OSError:
             return False
         try:
-            raw, sealed = data_files.decrypt_bytes(raw), data_files.is_encrypted(raw)
+            raw = data_files.decrypt_bytes(raw)
         except Exception:
-            try:
-                return data_files.is_encrypted(raw) and data_files.key_opens_other_files(
-                    self.history_file)
-            except Exception:
-                return False
+            if not self._said_closed:
+                self._said_closed = True
+                logger.warning("The learned words in %s cannot be opened with the key that is here. The "
+                               "file stays as it is, and new words are not stored until it opens.",
+                               self.history_file.name)
+            return False
         try:
             self._parsed(raw)
         except Exception:

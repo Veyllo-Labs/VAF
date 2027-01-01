@@ -324,14 +324,11 @@ def test_typing_goes_on_while_the_file_cannot_be_written(words, monkeypatch):
     assert writers == [] and len([t for t in words.waits if not t.cancelled]) == 1
 
 
-@pytest.mark.parametrize("raw", [b"{torn", b"[1]", b'{"good": 3}', b'{"good": {"a": "b"}}', b"\xff\xfe", "sealed"])
+@pytest.mark.parametrize("raw", [b"{torn", b"[1]", b'{"good": 3}', b'{"good": {"a": "b"}}', b"\xff\xfe"])
 def test_a_damaged_file_is_kept_under_another_name(words, monkeypatch, raw, caplog):
     """Once, when there is something to write, and with one line in the log. MUTATION: write over it
     - red."""
     from vaf.core import data_files
-    if raw == "sealed":
-        monkeypatch.setattr(data_files, "key_opens_other_files", lambda _p: True)
-        raw = data_files.FILE_MAGIC + b"x" * 60
     words.path.write_bytes(raw)
     list_ = words.make()
     list_.flush()
@@ -347,9 +344,10 @@ def test_a_damaged_file_is_kept_under_another_name(words, monkeypatch, raw, capl
     assert [p for p in words.path.parent.iterdir() if ".damaged-" in p.name] == kept
 
 
-@pytest.mark.parametrize("why", ["in use", "its key is not here"])
-def test_a_file_that_is_only_closed_now_stays(words, monkeypatch, why):
-    """MUTATION: take every file that cannot be read for damaged - red."""
+@pytest.mark.parametrize("why", ["in use", "its key is not here", "its key is not here, and another one opens the chats"])
+def test_a_file_that_is_only_closed_now_stays(words, monkeypatch, why, caplog):
+    """A key can come back, so no file is put aside for it. MUTATIONS: take every file that cannot
+    be read for damaged; ask whether the key opens other files - red each."""
     from vaf.core import data_files, secure_store
     raw = b'{"good": {"evening": 1}}'
     if why == "in use":
@@ -361,9 +359,10 @@ def test_a_file_that_is_only_closed_now_stays(words, monkeypatch, why):
     else:
         raw = data_files.FILE_MAGIC + b"x" * 60
         words.path.write_bytes(raw)
-        monkeypatch.setattr(data_files, "key_opens_other_files", lambda _p: False)
+        monkeypatch.setattr(data_files, "key_opens_other_files", lambda _p: why != "its key is not here")
     list_ = words.make()
     list_.learn("good morning")
     assert words.fire() == 3.0 and words.fire() == 3.0
     assert words.path.read_bytes() == raw
     assert [p.name for p in words.path.parent.iterdir() if "damaged" in p.name] == []
+    assert len([r for r in caplog.records if "cannot be opened" in r.message]) == (why != "in use")

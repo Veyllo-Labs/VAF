@@ -871,8 +871,11 @@ def get_discord_user_id(
     `send_to_user` with Discord as main messenger, `send_discord`, `read_discord_chat`'s
     default chat and the availability list. It used to return the admin's id for anybody,
     so another account's agent sent its messages to the admin's Discord and read the
-    admin's Discord conversation.
+    admin's Discord conversation. A caller without a scope is the admin only under one of the
+    admin's names (`messenger_lane_identity`).
     """
+    if messenger_lane_identity(user_scope_id, username) is None:
+        return None
     if not channel_enabled_for_scope("discord", user_scope_id):
         return None
     discord_config = Config.get("discord_config") or {}

@@ -247,6 +247,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   Microsoft is not sent by itself. Save the event again to send it.
 - A WhatsApp or mail contact's chat with the agent continues when the name of this machine's owner
   changes. Before, the contact's next message opened a new chat.
+- The agent's Discord tools decide whose Discord it is in the same way as those for WhatsApp and
+  Telegram. Restart a running VAF.
 - The inbox shows whether your own WhatsApp and Telegram are connected, and says "not connected"
   instead of "stopped" for a channel you do not use. Reload open tabs after the update.
 - Two settings saved at the same moment are both kept, also for mail accounts, sender rules, cloud

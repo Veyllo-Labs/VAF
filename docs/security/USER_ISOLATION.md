@@ -1741,7 +1741,7 @@ Where VAF reaches an account on Telegram (`messaging_endpoints.json`, `by_scope`
 
 ### Discord
 
-Currently **single-admin only** - one Discord bot per VAF instance. Not multi-tenant. The lane is the local admin's (`messaging_connections.is_local_admin_lane`: the local admin's scope, or none, which is what the Discord bridge's own turns carry), and every Discord lane asks `get_discord_user_id`, which answers nobody else: `send_to_user` with Discord as main messenger, `send_discord`, the availability list, and `read_discord_chat`, which also refuses an explicit `chat_id` from another account. It used to return the admin's Discord id for any identity: measured, another account's agent messaged the admin's Discord and read the admin's Discord conversation. The Connections page shows the Discord card to admins only.
+Currently **single-admin only** - one Discord bot per VAF instance. Not multi-tenant. The lane is the local admin's (`messaging_connections.is_local_admin_lane`: the local admin's scope, or none together with one of the owner's names or no name, which is what the Discord bridge's own turns and the owner's terminal carry; `messenger_lane_identity` decides the name, as for WhatsApp and Telegram), and every Discord lane asks `get_discord_user_id`, which answers nobody else: `send_to_user` with Discord as main messenger, `send_discord`, the availability list, and `read_discord_chat`, which also refuses an explicit `chat_id` from another account. It used to return the admin's Discord id for any identity: measured, another account's agent messaged the admin's Discord and read the admin's Discord conversation. The Connections page shows the Discord card to admins only.
 
 ### Email
 

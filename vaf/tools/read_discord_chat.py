@@ -46,10 +46,10 @@ class ReadDiscordChatTool(BaseTool):
         limit = min(max(int(kwargs.get("limit") or 50), 1), 200)
 
         # The Discord lane is the local admin's (messaging_connections.get_discord_user_id).
-        # A session file is read by id with no owner on it, so an explicit chat_id from any
-        # other account would have read the admin's Discord conversation.
-        from vaf.core.messaging_connections import is_local_admin_lane
-        if not is_local_admin_lane(user_scope_id):
+        # A session file is read by id with no owner on it, so the caller is asked for before any
+        # chat_id is. One without a scope is the owner only under one of the owner's names.
+        from vaf.core.config import is_local_admin_lane, messenger_lane_identity
+        if not is_local_admin_lane(user_scope_id) or messenger_lane_identity(user_scope_id, username) is None:
             return "Discord is not connected for this account; it belongs to the machine's admin."
 
         if not chat_id:

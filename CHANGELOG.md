@@ -247,6 +247,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- A mail account added again with other server data no longer shows as verified before the new data
+  was tested.
 - If your automations, calendar entries, reminders or memories disappeared when you created the first
   account, VAF brings them back at the next start and tells you which automations run again. Nothing
   is sent late. One-time automations whose time has passed, and automations you have created again

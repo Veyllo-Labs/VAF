@@ -19,8 +19,10 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pyotp
 import pytest
@@ -295,8 +297,6 @@ def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
     """No Argon2 and no keyring: everybody else's write to this account waits for the lock, and a
     keyring may wait for a person. MUTATION: hash the new password after the locked read (reset,
     own password), or ask the keyring before the commit (sign-in) - red."""
-    import keyring
-
     from vaf.auth import owner_password
     w = _signing_in(h)
     h.shim.rows = _Rows()
@@ -317,8 +317,9 @@ def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
     monkeypatch.setattr(crypto, "_ph", _Hasher)
     monkeypatch.setattr(owner_password, "mirror_if_owner",
                         _watch("mirror", lambda *_a, **_k: None))
-    for name in ("get_password", "set_password", "delete_password"):
-        monkeypatch.setattr(keyring, name, _watch("keyring", lambda *_a, **_k: None))
+    monkeypatch.setitem(sys.modules, "keyring", SimpleNamespace(**{
+        name: _watch("keyring", lambda *_a, **_k: None)
+        for name in ("get_password", "set_password", "delete_password")}))
     answer = asyncio.run(_send(h, writer, w))
     assert answer.status_code == 200, answer.text
     assert slow == []

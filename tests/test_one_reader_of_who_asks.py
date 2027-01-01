@@ -311,7 +311,7 @@ def test_an_own_account_route_never_takes_a_sign_in_for_the_owner(machine, ident
     class Db:
         async def execute(self, query):
             asked.append(str(query.compile(compile_kwargs={"literal_binds": True})))
-            return SimpleNamespace(scalar_one_or_none=lambda: "row")
+            return SimpleNamespace(scalar_one_or_none=lambda: "row", all=lambda: [("dana", "row")])
     if identity != "none":
         identity = {"user_scope_id": ALICE, "username": "alice", "role": "user", **identity}
     row = asyncio.run(_caller_account(Db(), _request(identity)))

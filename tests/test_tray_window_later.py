@@ -698,6 +698,11 @@ def test_an_older_caller_that_hangs_up_still_gets_its_window(vaf, monkeypatch):
 
     def _client():
         assert instance.ask_for_window() == instance.WINDOW_OPENED
+        # Until the worker has hung up on that first caller, the window it just opened counts as
+        # the answer to a caller that is gone.
+        until = time.monotonic() + _LONG
+        while vaf.tray._window_working and time.monotonic() < until:
+            time.sleep(0.01)
         vaf.gui.shows.clear()
         monkeypatch.setattr(desktop_window, "show", shown.set)
         with socket.create_connection(("127.0.0.1", instance.TRAY_SINGLETON_PORT), timeout=5) as c:

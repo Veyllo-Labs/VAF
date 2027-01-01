@@ -289,6 +289,7 @@ def test_a_reopened_report_has_its_page(accounts, web, converters, monkeypatch, 
         mine = report.parents[2] / SCOPE[:8] / SID / "report.docx"
         mine.parent.mkdir(parents=True, exist_ok=True)
         mine.write_bytes(_docx_bytes())
+        _until(ws, "live_replay")  # the connection shows the chat from here on
         asyncio.run(server._open_report_in_viewer(SID, str(mine), "Quarterly report"))
         sent, = _until(ws, "sidebar_documents_set")[-1]["contents"]
         entry, = _reopened(ws)

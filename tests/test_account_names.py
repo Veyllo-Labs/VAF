@@ -44,6 +44,18 @@ FILLER, SELECTOR = "\u3164", "\ufe0f"           # nobody sees either of them
 
 
 
+def _folds_case(folder):
+    """Whether "Alice" and "alice" are one folder there, as on macOS and Windows: accounts from
+    before that differ in capitals alone share it, a named boundary of `account_names`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    probe = folder / "Folds-Case"
+    probe.touch()
+    try:
+        return (folder / "folds-case").exists()
+    finally:
+        probe.unlink()
+
+
 def _new(world, name):
     """The name a new account got."""
     async def go(db):
@@ -463,6 +475,8 @@ def test_of_two_case_twins_the_second_does_not_get_the_shared_contacts(house, da
     """Both wrote into "alice", and neither reads it while both stand. MUTATION: no mark where a
     standing account is the folder's name but for capitals (`reads_it_itself`) - red at once and
     afterwards."""
+    if _folds_case(house.data_users):
+        pytest.skip("both names open one folder here, see the named boundary")
     house.add("Alice"), house.add("ALICE")
     _shared_contacts(house, "alice", "whose friend?")
     _end(house, "ALICE", data)
@@ -925,10 +939,12 @@ def test_fuzz_no_two_accepted_names_open_one_folder(world):
 def test_fuzz_nobody_reads_another_accounts_file(world):
     """Accounts from before, with any names, write a profile and a contact by name in any order,
     some onto files that lay there. Nobody ever reads a mark that is not their own, the owner's
-    included. MUTATION: `_only_ours` answers yes - red."""
+    included; where capitals make no second folder, two such names count as one. MUTATION:
+    `_only_ours` answers yes - red."""
     from vaf.core.verified_download import remove_tree_or_link
     rng, wrong, own = random.Random(463), [], 0
     draws = DRAWS // 3                     # each writes and reads a dozen files
+    one_folder = _folds_case(world.data_users)
     pool = ["alice", "al.ice", "al ice", "Alice", "a.lice", "@@@", "...", "al/ice", "alice.", "olga",
             "ol.ga", "OLGA", "admin", "ad.min", "Anna M\u00fcller", "AnnaM\u00fcller", "anna m\u00fcller",
             "\u0e01\u0e34", "\u0e01", "a_b", "a_b.", "scope_x"]
@@ -956,6 +972,8 @@ def test_fuzz_nobody_reads_another_accounts_file(world):
                 assert who not in wrote or len(names) > 1
             for reader in people:
                 seen = {_briefing(reader), *_contacts(reader)} - {"", f"mark of {reader}"}
+                if one_folder:
+                    seen -= {f"mark of {n}" for n in people if n.lower() == reader.lower()}
                 if seen:
                     wrong.append((draw, names, reader, seen))
         own += sum(_briefing(w) == f"mark of {w}" for w in wrote)

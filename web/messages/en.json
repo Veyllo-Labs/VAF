@@ -3228,7 +3228,7 @@
       "authorizedTools": "Allowed tools",
       "activeWorkflows": "Allowed workflows",
       "adminUnlimited": "Administrators can use all tools and workflows.",
-      "notInEffect": "This account's record was changed outside VAF. What is listed here does not apply until an admin resets the account.",
+      "notInEffect": "This account's record was changed outside VAF. What is listed here does not apply until an admin resets the account in a terminal on this computer: vaf users reset-password.",
       "editUser": "Edit User"
     },
     "networkMap": {

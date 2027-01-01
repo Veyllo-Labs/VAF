@@ -58,7 +58,7 @@ const env = {
   ...Object.fromEntries(["setIsWorkspaceModalOpen", "setWorkspaceView", "setWorkspaceSearch",
     "setWorkspaceSearchHits", "setWorkspaceSearching", "setShowWorkspaceLegend", "setWorkspaceNavHist",
     "setWorkspaceMenu", "setWorkspaceNewFolder", "setWorkspaceDragOver"].map(n => [n, () => {}])),
-  setAllWorkspaces: set('list'), setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
+  setAllWorkspaces: set('list'), setWorkspaceUnavailable: set('why'), setWorkspaceInfo: set('info'), setWorkspaceNotice: set('notice'), setWorkspaceDeleteTarget: set('target'),
   setDownloadToast: set('toast'), setWorkspaceUploading: set('busy'), setWorkspaceDeleting: set('busy'),
   refreshWorkspace: async () => { refreshes.push('folder'); },
   refreshAllWorkspaces: async () => { refreshes.push('index'); },
@@ -157,14 +157,33 @@ def test_a_rename_that_worked_refreshes_the_index():
     assert out["notice"] == [] and out["refreshes"] == ["index"]
 
 
-@pytest.mark.parametrize("answer, added, listed", [
-    (_refused("It cannot be opened now.", 503), ["It cannot be opened now."], None),
-    ({"status": 503}, [], None), ({"status": 500, "body": {"detail": "x"}}, [], None),
-    ({"status": 200, "body": {"workspaces": [{"sessionId": "a"}]}}, [], [{"sessionId": "a"}])])
-def test_a_list_that_cannot_be_made_now_says_why(answer, added, listed):
-    """And the one shown stays. MUTATION: only look at `res.ok` - red."""
+@pytest.mark.parametrize("answer, why, listed", [
+    (_refused("It cannot be opened now.", 503), "It cannot be opened now.", None),
+    ({"status": 503}, "", None), ({"status": 500, "body": {"detail": "x"}}, None, None),
+    ({"status": 200, "body": {"workspaces": [{"sessionId": "a"}]}}, "", [{"sessionId": "a"}])])
+def test_a_list_that_cannot_be_made_now_says_why(answer, why, listed):
+    """The one shown stays, and an answer ends it. MUTATIONS: only look at `res.ok`; keep the reason
+    after an answer - red each."""
     out = _run("refreshAllWorkspaces", [], [answer])
-    assert out["notice"] == ["old", *added] and out.get("list") == listed
+    assert out.get("why") == why and out["notice"] == ["old"] and out.get("list") == listed
+
+
+@pytest.mark.parametrize("answer, why", [
+    (_refused("It cannot be opened now.", 503), "It cannot be opened now."),
+    ({"status": 200, "body": {"path": "/w", "subpath": "", "dirs": [], "files": []}}, "")])
+def test_the_chats_own_folder_says_why_too(answer, why):
+    """MUTATIONS: go on as for any other failure; keep the reason after an answer - red each."""
+    out = _run("refreshWorkspace", ["green123456", ""], [answer])
+    assert out.get("why") == why and len(out["calls"]) == 1 and ("info" in out) is not bool(why)
+
+
+def test_the_reason_stands_where_nothing_yet_would():
+    src = _page()
+    index = src[src.index("{workspaceView === 'index' && (\n                            <div className=\"vaf-scroll"):]
+    assert index.index("{workspaceUnavailable && (") < index.index("{visibleWorkspaces.map(")
+    assert "{allWorkspaces.length === 0 && !workspaceUnavailable && (" in index
+    assert "{workspaceUnavailable && allWorkspaces.length === 0 ? null : " in index
+    assert "{workspaceView === 'folder' && workspaceUnavailable && (" in src
 
 
 _ENTRY = {"name": "old.txt", "isDir": False, "error": "an earlier reason"}
@@ -206,7 +225,7 @@ def test_a_late_answer_changes_no_dialog_opened_since(answer, notice):
 
 def test_the_window_draws_the_strip_and_the_reason():
     src = _page()
-    window = src[src.index("{isWorkspaceModalOpen && (workspaceView === 'index'"):
+    window = src[src.index("{workspaceWindowOnScreen && ("):
                  src.index("{isContextModalOpen && contextStats && (")]
     strip = window[window.index("{workspaceNotice.length > 0 && ("):]
     # Before the folder view's toolbar and outside its condition: both views show it.

@@ -4427,6 +4427,8 @@ async def get_session_workspace(
             _own = _own_workspace_path(request, _sid)[1] if _sid else None
             if _own and _own.is_dir():
                 root = str(_own)
+        except HTTPException:
+            raise                           # the reason, not an empty folder
         except Exception:
             root = ""
     if not root:

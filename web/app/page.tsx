@@ -3822,6 +3822,9 @@ function VAFDashboardContent() {
     // Data Explorer search: the name filter is instant client-side; file names and text-file
     // CONTENTS are searched server-side (debounced) via /api/workspaces/search.
     const [workspaceSearch, setWorkspaceSearch] = useState('');
+    // Why the server cannot open the account's folder now (503). The files are there, so it stands
+    // where "none yet" would, or above what was listed before, until an answer comes.
+    const [workspaceUnavailable, setWorkspaceUnavailable] = useState('');
     const [workspaceSearchHits, setWorkspaceSearchHits] = useState<Record<string, {
         files: Array<{ path: string; kind: string; snippet?: string }>; truncated: boolean;
     }> | null>(null);
@@ -3844,6 +3847,10 @@ function VAFDashboardContent() {
                 `${getApiBase()}/api/session/workspace?sessionId=${encodeURIComponent(id)}&subpath=${encodeURIComponent(sub)}`,
                 { credentials: 'include' }
             );
+            if (res.status === 503) {
+                const reason = apiRefusalText(false, await res.json().catch(() => null), '');
+                if (reason) { setWorkspaceUnavailable(reason); return; }
+            }
             if (!res.ok) {
                 // Folder may have been deleted - fall back to the root
                 if (sub) { workspaceSubpathRef.current = ''; refreshWorkspace(id, ''); return; }
@@ -3855,6 +3862,7 @@ function VAFDashboardContent() {
             }
             const data = await res.json();
             workspaceSubpathRef.current = data?.subpath ?? '';
+            setWorkspaceUnavailable('');
             setWorkspaceInfo(data?.path ? data : null);
         } catch {
             // Backend unreachable / the renderer stalled mid-request. The session-change effect already
@@ -3871,6 +3879,7 @@ function VAFDashboardContent() {
         setWorkspaceNewFolder(null);
         setWorkspaceMenu(null);
         setWorkspaceNotice([]);
+        setWorkspaceUnavailable('');
         if (currentSessionId) refreshWorkspace(currentSessionId, '');
     }, [currentSessionId, refreshWorkspace]);
 
@@ -4010,15 +4019,14 @@ function VAFDashboardContent() {
     const refreshAllWorkspaces = useCallback(async () => {
         try {
             const res = await fetch(`${getApiBase()}/api/workspaces`, { credentials: 'include' });
-            if (res.status === 503) {           // the files are there, and cannot be listed now
-                const reason = apiRefusalText(false, await res.json().catch(() => null), '');
-                if (reason) showWorkspaceRefusals([reason]);
-            }
+            if (res.status === 503)
+                setWorkspaceUnavailable(apiRefusalText(false, await res.json().catch(() => null), '') || '');
             if (!res.ok) return;
             const data = await res.json();
+            setWorkspaceUnavailable('');
             setAllWorkspaces(Array.isArray(data?.workspaces) ? data.workspaces : []);
         } catch { /* backend unreachable - keep current */ }
-    }, [showWorkspaceRefusals]);
+    }, []);
     // Debounced server search over file names + text-file contents. A sequence counter
     // drops stale responses so a slow earlier query can never overwrite a newer one.
     useEffect(() => {
@@ -4150,7 +4158,8 @@ function VAFDashboardContent() {
     // painted answers the press and changes nothing the person can see, and the
     // press is spent. The window is on screen in both views; the menu and the
     // draft row live in the folder view only.
-    const workspaceWindowOnScreen = isWorkspaceModalOpen && (workspaceView === 'index' || !!workspaceInfo?.path);
+    const workspaceWindowOnScreen = isWorkspaceModalOpen && (workspaceView === 'index'
+        || !!workspaceInfo?.path || !!workspaceUnavailable);
     const workspaceFolderPaneOnScreen = isWorkspaceModalOpen && workspaceView === 'folder' && !!workspaceInfo?.path;
     // The explorer's Escape ladder: one press is one step back, topmost first.
     // Levels are the shared convention (the overlay's own z-index, content nested
@@ -12513,7 +12522,7 @@ function VAFDashboardContent() {
                                         indicator. An empty workspace left behind (e.g. by a workflow's own
                                         scratch-file cleanup) does not linger forever: deleting the chat removes it
                                         too when it is still empty (vaf/core/session.py SessionManager.delete). */}
-                                    {workspaceInfo?.path && (
+                                    {(workspaceInfo?.path || workspaceUnavailable) && (
                                         <span
                                             className={cn(
                                                 STRIP_CHIP,
@@ -12527,11 +12536,11 @@ function VAFDashboardContent() {
                                                 // of the two is showing takes the margin off this one.
                                                 !subAgentState.interactive?.active && !subAgentWindowKind && "mr-auto"
                                             )}
-                                            title={workspaceInfo.path}
+                                            title={workspaceInfo?.path || workspaceUnavailable}
                                             onClick={() => { setWorkspaceNavHist([]); setIsWorkspaceModalOpen(true); refreshWorkspace(); }}
                                         >
                                             <Folder size={10} className="shrink-0" />
-                                            <span className="max-w-[160px] truncate">{workspaceInfo.name}</span>
+                                            <span className="max-w-[160px] truncate">{workspaceInfo?.name || tWorkspace('chatBadge')}</span>
                                         </span>
                                     )}
                                     {/* Interactive-browser chip: says the next message travels WITH browser
@@ -13207,7 +13216,7 @@ function VAFDashboardContent() {
             )}
 
             {/* Context Window Modal - Clean & Professional */}
-            {isWorkspaceModalOpen && (workspaceView === 'index' || workspaceInfo?.path) && (
+            {workspaceWindowOnScreen && (
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 max-md:p-0 animate-in fade-in duration-200">
                     <div className="relative bg-white w-full max-w-[1320px] h-[90vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-200 border border-gray-200 max-md:max-w-none max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0">
                         {/* Header */}
@@ -13340,7 +13349,7 @@ function VAFDashboardContent() {
                             <div className="vaf-scroll relative min-h-0 flex-1 overflow-y-auto px-4 py-3">
                                 <div className="flex items-center justify-between px-3 pb-1">
                                     <span className="text-[11px] text-gray-300">
-                                        {workspaceSearch.trim()
+                                        {workspaceUnavailable && allWorkspaces.length === 0 ? null : workspaceSearch.trim()
                                             ? tWorkspace('workspacesShown', { shown: visibleWorkspaces.length, count: allWorkspaces.length })
                                             : tWorkspace('workspaces', { count: allWorkspaces.length })}
                                     </span>
@@ -13356,6 +13365,9 @@ function VAFDashboardContent() {
                                         <div className="flex items-center gap-2"><span className="ml-[3px] mr-[3px] h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500 ring-2 ring-white" /><span>{tWorkspace('legendCurrent')}</span></div>
                                         <div className="text-gray-400">{tWorkspace('legendNote')}</div>
                                     </div>
+                                )}
+                                {workspaceUnavailable && (
+                                    <p role="alert" className={cn('mx-auto flex max-w-xl items-center justify-center px-3 text-center text-sm text-gray-700', allWorkspaces.length === 0 ? 'min-h-48' : 'py-4')}>{workspaceUnavailable}</p>
                                 )}
                                 <div className="grid content-start gap-1 p-2 [grid-template-columns:repeat(auto-fill,minmax(150px,1fr))]">
                                     {visibleWorkspaces.map(w => (
@@ -13413,10 +13425,19 @@ function VAFDashboardContent() {
                                             {workspaceSearching ? tWorkspace('searching') : tWorkspace('noMatches', { query: workspaceSearch.trim() })}
                                         </div>
                                     )}
-                                    {allWorkspaces.length === 0 && (
+                                    {allWorkspaces.length === 0 && !workspaceUnavailable && (
                                         <div className="col-span-full flex h-48 items-center justify-center text-sm text-gray-400 dark:text-gray-300">{tWorkspace('noWorkspaces')}</div>
                                     )}
                                 </div>
+                            </div>
+                        )}
+
+                        {workspaceView === 'folder' && workspaceUnavailable && (
+                            <div className={cn('flex flex-col items-center justify-center gap-3 px-6 py-4 text-center', !workspaceInfo?.path && 'flex-1')}>
+                                <p role="alert" className="max-w-xl text-sm text-gray-700">{workspaceUnavailable}</p>
+                                {!workspaceInfo?.path && (
+                                    <button onClick={() => refreshWorkspace()} className="touch-target [&>svg]:mx-auto rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800" title={tCommon('refresh')} aria-label={tCommon('refresh')}><RefreshCw size={15} /></button>
+                                )}
                             </div>
                         )}
 

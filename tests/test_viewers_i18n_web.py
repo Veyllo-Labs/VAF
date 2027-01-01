@@ -34,7 +34,7 @@ def _src(rel):
 def _window():
     """The workspace window's markup in the page."""
     page = _src("app/page.tsx")
-    start = page.index("{isWorkspaceModalOpen && (workspaceView === 'index'")
+    start = page.index("{workspaceWindowOnScreen && (")
     return page[start:page.index("{isContextModalOpen && contextStats && (", start)]
 
 

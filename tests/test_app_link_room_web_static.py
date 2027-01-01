@@ -171,7 +171,7 @@ def test_the_room_label_is_the_workspace_chip():
     assert '<span className={cn(STRIP_CHIP, "mr-auto")} data-app-room-strip>' in label
     assert "cursor-pointer" not in label and "hover:" not in label and "onClick" not in label
     assert "<Smartphone size={10}" in label
-    chip = _between(PAGE, "{workspaceInfo?.path && (", "<Folder size={10}")
+    chip = _between(PAGE, "{(workspaceInfo?.path || workspaceUnavailable) && (", "<Folder size={10}")
     assert "className={cn(\n                                                STRIP_CHIP," in chip
     assert "cursor-pointer" in chip
     # The agent room's folder chip beside it takes the same look, plus its dark border.

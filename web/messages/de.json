@@ -3228,7 +3228,7 @@
       "authorizedTools": "Erlaubte Tools",
       "activeWorkflows": "Erlaubte Workflows",
       "adminUnlimited": "Administratoren können alle Tools und Workflows verwenden.",
-      "notInEffect": "Die Kontodaten wurden außerhalb von VAF verändert. Was hier steht, gilt erst wieder, wenn ein Admin das Konto zurücksetzt.",
+      "notInEffect": "Die Kontodaten wurden außerhalb von VAF verändert. Was hier steht, gilt erst wieder, wenn ein Admin das Konto in einem Terminal auf diesem Rechner zurücksetzt: vaf users reset-password.",
       "editUser": "Nutzer bearbeiten"
     },
     "networkMap": {

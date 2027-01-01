@@ -437,8 +437,8 @@ def test_the_window_names_every_chat_and_reaches_its_folder(window):
 
 
 def test_a_folder_that_cannot_be_opened_now_is_not_an_empty_one(window, monkeypatch):
-    """The reason, and a status no page takes for "it is gone". MUTATION: answer without a folder
-    - red."""
+    """The reason, and a status no page takes for "it is gone". MUTATIONS: answer without a folder;
+    an empty view of the chat - red each."""
     import vaf.harness.web_server as ws
     from fastapi import HTTPException
     from vaf.core import session
@@ -454,6 +454,8 @@ def test_a_folder_that_cannot_be_opened_now_is_not_an_empty_one(window, monkeypa
         assert window(route, *args) == 503
     with pytest.raises(HTTPException, match="Try again later"):
         ws._own_workspace_path(_request_of(ALICE))
+    # The chat's own view as well.
+    assert window("get_session_workspace", sessionId="green123456", subpath="") == 503
 
 
 def _request_of(scope):

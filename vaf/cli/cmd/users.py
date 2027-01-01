@@ -769,19 +769,30 @@ def _known_tools() -> set:
     """Every tool name a limit can hold: VAF's own with the coding agent's, the uploaded ones and
     those of installed packages. The tools of an MCP server are only known once it runs, so for
     them `_refuse_unknown_names` asks for the name of the server."""
+    from vaf.core.custom_tools_registry import get_all_custom_tool_names
+    from vaf.tools.coder import CODER_ONLY_TOOL_NAMES
+    return {*CODER_ONLY_TOOL_NAMES, *get_all_custom_tool_names(),
+            *(str(getattr(cls, "name", "") or "") for cls in _tool_classes())} - {""}
+
+
+def _tool_classes() -> list:
     from importlib.metadata import entry_points
 
-    from vaf.core.custom_tools_registry import get_all_custom_tool_names
     from vaf.core.tool_contract import scan_tool_classes
-    from vaf.tools.coder import CODER_ONLY_TOOL_NAMES
-    known = {*CODER_ONLY_TOOL_NAMES, *get_all_custom_tool_names()}
-    known |= {str(getattr(cls, "name", "") or "") for _module, cls in scan_tool_classes() if cls}
+    found = [cls for _module, cls in scan_tool_classes() if cls]
     for entry in entry_points(group="vaf.tools"):
         try:
-            known.add(str(entry.load().name))
+            found.append(entry.load())
         except Exception:
             continue
-    return known - {""}
+    return found
+
+
+def _only_by_name() -> list:
+    """The tools an account has only when its list names them (`BaseTool.account_opt_in`), also
+    without a limit."""
+    return sorted({str(cls.name) for cls in _tool_classes()
+                   if getattr(cls, "account_opt_in", False) and getattr(cls, "name", "")})
 
 
 def _known_workflows() -> set:
@@ -808,20 +819,30 @@ def _changed(stored, *, allow: list, remove: list, only: Optional[list], limit: 
     if not allow and not remove:
         return None
     if stored is None:
-        raise _Refused("This account has no limit: it may use every tool. --allow and --remove "
-                       "change a list; set one with --only.")
+        by_name = _only_by_name()
+        missing = [name for name in allow if name in by_name]
+        raise _Refused(
+            (f"Nothing was changed, and this account does NOT have {', '.join(missing)}. "
+             if missing else "Nothing was changed. ")
+            + f"The account has no list: it may use all tools except those allowed only by name "
+            f"({', '.join(by_name)}). --allow and --remove change a list. Give it one with --only and "
+            "every tool it should keep" + (f", {', '.join(missing)} among them." if missing else "."))
     return sorted((stored | set(allow)) - set(remove)) or [NOTHING_ALLOWED]
 
 
-def _say_lists(name: str, permissions, *, heading: bool = True) -> None:
+def _say_lists(name: str, permissions, *, in_effect: bool = True) -> None:
+    from textwrap import fill
+
     from vaf.auth import permissions as rules
-    if heading:
-        print(f"{_ascii(name)} may use:")
+    print(f"{_ascii(name)} may use:" if in_effect else "Stored lists (not in effect):")
     for what, entries in (("tools", rules._tools_from_permissions(permissions)),
                           ("workflows", rules._workflows_from_permissions(permissions))):
-        text = ("no limit" if entries is None else
-                f"{len(entries)}: {', '.join(sorted(entries))}" if entries else "nothing")
-        print(_ascii(f"  {what}: {text}"))
+        text = (f"{len(entries)}: {', '.join(sorted(entries))}" if entries else
+                "nothing" if entries is not None else
+                "no limit" if what == "workflows" else
+                f"no limit (all tools except those allowed only by name: {', '.join(_only_by_name())})")
+        print(fill(_ascii(f"  {what}: {text}"), 78, subsequent_indent="    ",
+                   break_long_words=False, break_on_hyphens=False))
 
 
 def _tools_unknown(why: str) -> _Refused:
@@ -836,7 +857,8 @@ def account_tools(
     remove: Optional[str] = typer.Option(None, "--remove", help="Take these tools away: A,B"),
     only: Optional[str] = typer.Option(None, "--only", help="Allow exactly these tools: A,B"),
     none: bool = typer.Option(False, "--none", help="Allow no tool"),
-    no_limit: bool = typer.Option(False, "--no-limit", help="Allow every tool"),
+    no_limit: bool = typer.Option(False, "--no-limit", help="Remove the limit: all tools except those "
+                                                          "allowed only by name, like ssh"),
     workflows_only: Optional[str] = typer.Option(None, "--workflows-only",
                                                  help="Allow exactly these workflows: A,B"),
     workflows_none: bool = typer.Option(False, "--workflows-none", help="Allow no workflow"),
@@ -900,6 +922,8 @@ def account_tools(
         async with get_auth_db() as db:
             return await user_admin.set_allowed_lists(db, user_id, _new_lists)
 
+    reading = True
+
     try:
         found = asyncio.run(_load())
         if found is None:
@@ -917,12 +941,16 @@ def account_tools(
             UI.warning("This account's record was changed outside VAF, so it may use nothing until "
                        "it is reset.")
         if not changes:
-            _say_lists(name, stored)
+            _say_lists(name, stored, in_effect=sealed)
             return
         if tools["remove"]:
             _refuse_unknown_names([n for n in tools["remove"] if n not in (stored.get("tools") or [])])
         new = _new_lists(stored)
-        answer = _call_service("PUT", f"/api/users/{user_id}", _tools_unknown, timeout=60, json=new)
+        # A list made from the stored one is only right while that one is stored.
+        made_from = {"expected_tools": stored.get("tools") or []} if allow or remove else {}
+        reading = False
+        answer = _call_service("PUT", f"/api/users/{user_id}", _tools_unknown, timeout=60,
+                               json={**new, **made_from})
         if answer is None:
             after = asyncio.run(_here(user_id))
         elif answer[0] == 200 and isinstance(answer[1].get("message"), str):
@@ -936,7 +964,9 @@ def account_tools(
         raise
     except Exception as e:
         # The type only: a database error's text can carry the statement and its parameters.
-        UI.error(f"The account could not be read or changed ({type(e).__name__}). "
+        UI.error(f"The accounts cannot be read ({type(e).__name__}). Nothing was changed. Start VAF, "
+                 "or see with `vaf health` whether its services run, and try again." if reading else
+                 f"The account could not be changed ({type(e).__name__}). "
                  "`vaf users tools NAME` shows what is stored.")
         raise typer.Exit(1)
     UI.success(f"Stored. It holds for {_ascii(name)} from now on.")

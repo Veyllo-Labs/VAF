@@ -1436,6 +1436,92 @@ def test_tools_are_added_and_taken_away(limits):
     assert "tools: 1: web_search" in shown.output and "workflows: no limit" in shown.output
 
 
+def test_an_account_without_a_limit_has_not_every_tool(limits):
+    """The tools allowed only by name are named, from the tools themselves. MUTATIONS: leave them
+    out of any of the texts; a typed list of them - red each."""
+    from vaf.core.tool_contract import scan_tool_classes
+    by_name = sorted({cls.name for _m, cls in scan_tool_classes() if cls and cls.account_opt_in})
+    assert {"ssh", "ftp"} <= set(by_name)
+    said = _said(limits.run())
+    assert f"tools: no limit (all tools except those allowed only by name: {', '.join(by_name)})" in said
+    assert "workflows: no limit" in said and "every tool" not in said
+    assert f"only by name: {', '.join(by_name)}" in _said(limits.run("--no-limit"))
+
+
+def test_allowing_such_a_tool_without_a_limit_says_it_is_not_allowed(limits, monkeypatch):
+    """MUTATION: one sentence for every tool - red."""
+    monkeypatch.setattr(users_cmd, "_known_tools", lambda: {"ssh", "bash"})
+    said = _said(limits.run("--allow", "ssh,bash"))
+    assert "this account does NOT have ssh." in said and "--only and every tool it should keep, ssh among them" in said
+    assert "NOT have" not in _said(limits.run("--allow", "bash"))
+    assert limits.sent == [] and "allowed only by name, like ssh" in _said(_run(["tools", "--help"]))
+
+
+def test_a_long_list_breaks_between_names(limits):
+    """MUTATION: print one line - red."""
+    from vaf.auth import user_admin
+    names = [f"mcp_files_tool-number_{i:02d}" for i in range(40)]
+    limits.run_db(lambda db: user_admin.set_allowed_lists(
+        db, limits.user("alice").id, lambda _p: {"tools": names}))
+    lines = [line for line in limits.run().output.splitlines() if "mcp_files" in line]
+    assert len(lines) > 5 and max(map(len, lines)) <= 78
+    assert [n.strip(" ,") for line in lines for n in line.replace("tools: 40:", "").split(",") if n.strip(" ,")] == names
+
+
+def test_lists_that_do_not_apply_are_headed_so(limits):
+    """MUTATION: "alice may use" above them - red."""
+    _outside(limits, "UPDATE local_users SET role = 'guest' WHERE username = 'alice'")
+    said = _said(limits.run())
+    assert "Stored lists (not in effect):" in said and "alice may use" not in said
+
+
+def test_a_store_that_is_down_is_named_so(limits, monkeypatch):
+    """MUTATION: point back at the same command - red."""
+    from vaf.auth import user_admin
+
+    async def down(*_a):
+        raise OSError("refused")
+    monkeypatch.setattr(user_admin, "find_user", down)
+    said = _said(limits.run())
+    assert "accounts cannot be read (OSError)" in said and "Start VAF" in said and "tools NAME" not in said
+
+
+def test_a_running_vaf_hears_what_the_change_was_made_from(limits):
+    """So it can refuse when somebody else changed the list since. MUTATION: send the new list
+    alone - red."""
+    assert limits.run("--only", "read_file,bash").exit_code == 0
+    limits.sent.clear()
+    limits.answer = (409, {"detail": "changed by somebody else in the meantime"})
+    r = limits.run("--allow", "web_search")
+    assert r.exit_code == 1 and "changed by somebody else" in _said(r)
+    assert limits.sent[0][2] == {"tools": ["bash", "read_file", "web_search"],
+                                 "expected_tools": ["read_file", "bash"]}
+    assert _permissions(limits)["tools"] == ["read_file", "bash"]
+
+
+def test_the_route_gives_back_nothing_that_was_taken_away(monkeypatch):
+    """Two changes made from one look; any client may say what it looked at, and one that does not
+    is served as ever. MUTATION: no check - red."""
+    from auth_harness import Harness
+    h = Harness(monkeypatch)
+    h.add_user("alice", "alice-password-1", no_second_factor=True)
+    client, url = h.client(None), f"/api/users/{h.user('alice').id}"
+
+    def put(**body):
+        return client.put(url, json=body).status_code
+
+    def stored():
+        return (h.user("alice").permissions or {}).get("tools")
+    assert put(tools=["read_file", "bash"], expected_tools=[], expected_workflows=[]) == 200
+    assert put(tools=["read_file"], expected_tools=["bash", "read_file"]) == 200
+    answer = client.put(url, json={"tools": ["read_file", "bash", "web_search"], "expected_tools": ["read_file", "bash"],
+                                   "is_active": False})
+    assert answer.status_code == 409 and "Nothing was changed" in answer.json()["detail"]
+    assert stored() == ["read_file"] and h.user("alice").is_active
+    assert put(workflows=["x"], expected_workflows=["y"]) == 409
+    assert put(tools=["bash"]) == 200 and stored() == ["bash"]
+
+
 def test_a_tool_that_is_gone_can_be_taken_away(limits):
     """A name from an uploaded tool that was deleted since. MUTATION: refuse every unknown name - red."""
     from vaf.auth import user_admin
@@ -1446,7 +1532,7 @@ def test_a_tool_that_is_gone_can_be_taken_away(limits):
 
 
 @pytest.mark.parametrize("args, text", [
-    (["--allow", "bash"], "set one with --only"), (["--remove", "bash"], "set one with --only"),
+    (["--allow", "bash"], "Give it one with --only"), (["--remove", "bash"], "Give it one with --only"),
     (["--only", "read_fil"], "Did you mean read_file?"), (["--only", "xyzzy"], "no tool named 'xyzzy'"),
     (["--only", "mcp_other_open"], "no tool named"), (["--remove", "xyzzy"], "no tool named"),
     (["--workflows-only", "deep_reserch"], "Did you mean deep_research?"),

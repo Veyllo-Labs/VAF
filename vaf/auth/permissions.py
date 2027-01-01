@@ -223,6 +223,12 @@ def _workflows_from_permissions(perms) -> Optional[frozenset]:
     return _entries_from_permissions(perms, "workflows")
 
 
+def same_list(key: str, one, other) -> bool:
+    """Whether two stored permissions allow the same under ``key`` (``tools`` or ``workflows``),
+    whatever the order; a missing and an empty list both mean no limit."""
+    return _entries_from_permissions(one, key) == _entries_from_permissions(other, key)
+
+
 def _resolve_cached(scope: str, cache: dict, lookup) -> Optional[frozenset]:
     """TTL-cached resolution shared by both allowlists and the hands-off switch.
 

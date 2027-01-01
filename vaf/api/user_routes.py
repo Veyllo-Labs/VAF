@@ -33,6 +33,7 @@ from vaf.auth.models import LocalUser, UserRole, utc_now_naive
 from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
 from vaf.auth import account_seal, owner_password, sign_in_state, user_admin
+from vaf.auth import permissions as permission_rules
 from vaf.auth.caller import UNLINKED_SIGN_IN, caller_is_admin, request_account  # noqa: F401
 from vaf.auth.user_admin import count_other_active_admins, refuse_dangerous_user_change
 from vaf.core.config import get_local_admin_scope_id, is_admin_identity
@@ -91,6 +92,10 @@ class UserUpdate(BaseModel):
     role: Optional[str] = None
     tools: Optional[List[str]] = None
     workflows: Optional[List[str]] = None
+    # The lists this change was made from. When another one is stored by now the answer is 409 and
+    # nothing is changed, so nobody gets back what somebody else just took away. Absent: no check.
+    expected_tools: Optional[List[str]] = None
+    expected_workflows: Optional[List[str]] = None
     is_active: Optional[bool] = None
     # The hands-off switch: the agent skips the tool-confirmation dialog for this
     # user. Admin-granted (this route is require_admin), announced per use via
@@ -397,6 +402,12 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
                 )
                 if reason:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason)
+
+            for key, expected in (("tools", data.expected_tools), ("workflows", data.expected_workflows)):
+                if expected is not None and not permission_rules.same_list(
+                        key, {key: expected}, user.permissions):
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                        detail=user_admin.LIST_CHANGED_MEANWHILE)
 
             # What the change takes away decides what happens to work already running.
             old_permissions = dict(user.permissions or {})

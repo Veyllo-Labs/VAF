@@ -380,7 +380,9 @@ Rejections from the layers above are recorded in an always-on security event log
 - **What an account may use** is set in the user editor, or in a terminal on the machine with
   `vaf users tools NAME`. Without an option it shows the allowed tools and workflows. `--allow A,B`
   and `--remove A,B` change the list of tools, `--only A,B` replaces it, `--none` allows nothing and
-  `--no-limit` everything; `--workflows-only`, `--workflows-none` and `--workflows-no-limit` do the
+  `--no-limit` everything except the few tools that are only allowed by name, like `ssh`; the command
+  lists them. An account without a limit gets such a tool with `--only` and every tool it should keep.
+  `--workflows-only`, `--workflows-none` and `--workflows-no-limit` do the
   same for the workflows. A change asks for the admin password (or `--recovery-key`) and applies to a
   running VAF at once; without one it applies at the next start. A name that is no tool or no saved
   workflow is refused, and so is an administrator, who is never limited by the two lists.
@@ -1156,6 +1158,7 @@ data behind them is in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/users` | Every row has `data_can_be_deleted`. Where it is false, offer only "keep": the data belongs to the owner of the computer |
+| PUT | `/api/users/{id}` | Change the named fields. With `tools` or `workflows`, send the list you started from as `expected_tools` or `expected_workflows` (`[]` for no limit): 409 and no change when another one is stored by now. Without them the list is replaced whatever it is |
 | DELETE | `/api/users/{id}?data=keep` | Delete the account and keep its data. The same without `data` |
 | DELETE | `/api/users/{id}?data=delete&name=<username>` | Delete the account and its data for good. Without the account's user name, or with another one, nothing is deleted: 400 `name_needed` |
 | GET | `/api/users/ended` | The kept and the unfinished ones: `{accounts: [{id, name, at, state, left, can_be_deleted, name_only}]}`. `state` is `kept`, `ending` (access is left) or `deleting` (data is left) |

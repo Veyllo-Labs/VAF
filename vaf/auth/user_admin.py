@@ -670,6 +670,10 @@ async def forget_connection(entry: str, *, by: str = "") -> Dict[str, Any]:
     return await retry_account_ends()
 
 
+LIST_CHANGED_MEANWHILE = ("What this account may use was changed by somebody else in the meantime. "
+                          "Nothing was changed now. Look at the lists again and repeat the change.")
+
+
 async def set_allowed_lists(db, user_id, change: Callable[[Any], Dict[str, List[str]]]) -> Dict[str, Any]:
     """Which tools and workflows an account may use, set in its sealed row without a running VAF
     (`vaf users tools`). `change` gets the stored permissions as they are under the row's lock and

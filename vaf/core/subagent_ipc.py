@@ -590,7 +590,7 @@ class SubAgentIPC:
             room_id=get_current_room_id(),
             fanout_id=current_fanout(),
             provider=provider,
-            user_scope_id=user_scope_id or _scope_of_new_task(effective_session_id),
+            user_scope_id=str(user_scope_id or "").strip() or _scope_of_new_task(effective_session_id),
         )
 
         # Add to pending tasks

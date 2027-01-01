@@ -88,3 +88,27 @@ def test_the_owners_old_suggestions(home):
     assert [s["id"] for s in thinking_suggestions.list_suggestions(ALICE)] == ["hers"]
     for entry in ("old-none", "old-scope", new["id"]):
         assert not thinking_suggestions.update_status(ALICE, entry, "rejected")
+
+
+@pytest.mark.parametrize("ts", ["soon", "nan", [], None, 10 ** 400])
+def test_a_record_without_a_time_hides_no_other(home, ts):
+    """MUTATION: one conversion for all records - red."""
+    from vaf.core import last_interaction
+    path = last_interaction._store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"default": {"ts": 5.0, "source": "web"}, OWNER: {"ts": ts}}), encoding="utf-8")
+    assert last_interaction.get_last_interaction(OWNER)["ts"] == 5.0
+    path.write_text(json.dumps({OWNER: {"ts": ts}}), encoding="utf-8")
+    assert last_interaction.get_last_interaction(None) is None
+
+
+def test_suggestions_under_the_word_default_are_the_owners(home):
+    """And nobody else's. MUTATION: leave that folder out - red."""
+    from vaf.core import thinking_suggestions
+    base = thinking_suggestions._suggestions_dir(OWNER).parent
+    (base / "default").mkdir(parents=True)
+    (base / "default" / "suggestions.json").write_text(json.dumps(
+        [{"id": "old", "category": "x", "suggestion": "y", "status": "pending"}]), encoding="utf-8")
+    assert thinking_suggestions._change(OWNER, "old", "status", "done")
+    assert json.loads((base / "default" / "suggestions.json").read_text(encoding="utf-8"))[0]["status"] == "done"
+    assert not thinking_suggestions._change(ALICE, "old", "status", "pending")

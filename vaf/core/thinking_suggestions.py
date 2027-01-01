@@ -30,13 +30,15 @@ def _suggestions_path(user_scope_id: Optional[str]) -> Path:
 
 
 def _paths_read(user_scope_id: Optional[str]) -> List[Path]:
-    """The account's file, and for the machine owner the one under ``_default`` as well: entries
-    written without a scope before the owner had one folder. They stay where they are."""
+    """The account's file, and for the machine owner those under ``_default`` and ``default`` as
+    well: entries written without a scope, or under that word for it, before the owner had one
+    folder. They stay where they are."""
     from vaf.core.thinking_mode import scope_storage_key
     mine = _suggestions_path(user_scope_id)
-    old = Platform.vaf_dir() / "thinking_suggestions" / "_default" / "suggestions.json"
+    base = Platform.vaf_dir() / "thinking_suggestions"
     owner = scope_storage_key(str(user_scope_id or "").strip() or None) == "default"
-    return [mine, old] if owner and old != mine and old.exists() else [mine]
+    old = [base / name / "suggestions.json" for name in ("_default", "default")] if owner else []
+    return [mine] + [path for path in old if path != mine and path.exists()]
 
 
 def _change(user_scope_id: Optional[str], suggestion_id: str, field: str, value: Any) -> bool:

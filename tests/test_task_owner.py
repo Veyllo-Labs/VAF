@@ -78,6 +78,13 @@ def test_named_by_its_creator_else_by_its_chat(ipc):
     assert _stored(ipc, _run(ipc)).user_scope_id is None
 
 
+def test_a_blank_account_is_none_given(ipc):
+    """MUTATION: take the blanks for an account - red."""
+    _chat(CHAT, ALICE)
+    assert _stored(ipc, _run(ipc, CHAT, "  ")).user_scope_id == ALICE
+    assert _stored(ipc, _run(ipc, CHAT, f" {BOB} ")).user_scope_id == BOB
+
+
 def test_the_servers_environment_names_nobody(ipc, monkeypatch):
     """A helper's own process works for one account, the server for all of them.
     MUTATION: read the variable in every process - red."""

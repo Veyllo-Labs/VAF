@@ -124,6 +124,16 @@ def update_last_interaction(
         pass
 
 
+def _when(entry: Any) -> Optional[float]:
+    """The time of a stored record, or None for one that has none."""
+    import math
+    try:
+        ts = float(entry["ts"])
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return None
+    return ts if math.isfinite(ts) else None
+
+
 def get_last_interaction(
     user_scope_id: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -148,8 +158,7 @@ def get_last_interaction(
             # The owner's record from before they had one key lies under their scope.
             from vaf.core.config import get_local_admin_scope_id
             entries.append(data.get(str(get_local_admin_scope_id()).strip()))
-        entry = max((e for e in entries if isinstance(e, dict) and e.get("ts") is not None),
-                    key=lambda e: float(e["ts"]), default=None)
+        entry = max((e for e in entries if _when(e) is not None), key=_when, default=None)
         if not entry:
             return None
         return {

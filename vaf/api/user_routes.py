@@ -435,7 +435,7 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
                 permissions["confirmation_bypass"] = bool(data.confirmation_bypass)
             user.permissions = permissions
             user.updated_at = utc_now_naive()
-            scope = str(user.user_scope_id)
+            scope, name = str(user.user_scope_id), str(user.username or "")
             narrowed = (
                 (data.tools is not None and _narrowed(old_permissions.get("tools"), data.tools))
                 or (data.workflows is not None
@@ -444,6 +444,8 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
             )
 
             await db.commit()
+            user_admin.log_lists_change(name, old_permissions, permissions,
+                                        str(admin.get("username") or "") or "an administrator")
             if data.is_active is False and was_active:
                 # A deactivated account's tokens end with it; a reactivation revives none.
                 from vaf.auth.sessions import end_account_sessions

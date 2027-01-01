@@ -238,3 +238,17 @@ def test_the_detail_cannot_pose_as_fields_either(tmp_path, monkeypatch):
     day = datetime.now().strftime("%Y-%m-%d")
     line = (tmp_path / f"security_{day}.log").read_text(encoding="utf-8").strip()
     assert line.endswith(" " + json.dumps(forged)), line
+
+
+def test_changed_lists_are_kept_whole_and_one_by_one(tmp_path, monkeypatch):
+    """An administrator takes many tools away and gives one back seconds later: two events, every
+    name in both. Text from outside stays short. MUTATIONS: cut the detail like every other; throttle
+    the kind - red."""
+    _fresh(tmp_path, monkeypatch)
+    names = ", ".join(f"tool_number_{i}" for i in range(100))
+    for detail in (names, "tool_number_7"):
+        se.log_security_event("account_tools_changed", username="alice", detail=detail)
+    se.log_security_event("login_failed", username="alice", detail="x" * 5000)
+    from datetime import datetime
+    events = se.read_security_events(datetime.now().strftime("%Y-%m-%d"))
+    assert [e["detail"] for e in events] == [names, "tool_number_7", "x" * 200]

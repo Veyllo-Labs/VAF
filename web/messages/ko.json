@@ -690,6 +690,7 @@
     "ovEvBackupCodeUsed": "백업 코드 사용",
     "ovEvSecondFactorChanged": "2FA 또는 백업 코드 변경",
     "ovEvAccountDeleted": "계정이 삭제됨",
+    "ovEvAccountTools": "계정의 도구/워크플로가 변경됨",
     "ovEvProgramToken": "프로그램용 토큰이 생성됨",
     "ovEvBackupRestored": "백업에서 복원됨",
     "ovEvBackupRestoreFailed": "백업 복원이 완료되지 않음",

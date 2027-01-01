@@ -690,6 +690,7 @@
     "ovEvBackupCodeUsed": "Yedek kod kullanıldı",
     "ovEvSecondFactorChanged": "2FA veya yedek kodlar değişti",
     "ovEvAccountDeleted": "Hesap silindi",
+    "ovEvAccountTools": "Bir hesabın araçları/iş akışları değiştirildi",
     "ovEvProgramToken": "Programlar için belirteç oluşturuldu",
     "ovEvBackupRestored": "Yedek geri yüklendi",
     "ovEvBackupRestoreFailed": "Yedekten geri yükleme tamamlanmadı",

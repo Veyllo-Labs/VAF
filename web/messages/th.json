@@ -690,6 +690,7 @@
     "ovEvBackupCodeUsed": "ใช้รหัสสำรอง",
     "ovEvSecondFactorChanged": "เปลี่ยน 2FA หรือรหัสสำรอง",
     "ovEvAccountDeleted": "ลบบัญชีแล้ว",
+    "ovEvAccountTools": "เปลี่ยนเครื่องมือ/เวิร์กโฟลว์ของบัญชีแล้ว",
     "ovEvProgramToken": "สร้างโทเค็นสำหรับโปรแกรมแล้ว",
     "ovEvBackupRestored": "กู้คืนจากข้อมูลสำรองแล้ว",
     "ovEvBackupRestoreFailed": "การกู้คืนจากข้อมูลสำรองไม่เสร็จสมบูรณ์",

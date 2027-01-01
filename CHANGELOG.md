@@ -87,6 +87,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- The security log shows when an administrator changes which tools or workflows an account may use:
+  who did it, for whom, and the names added and removed. Restart a running VAF.
 - **Backup codes for 2FA.** You get ten when you set it up, or at your next sign-in if you already
   have it, and each one replaces the code from the app once. Settings, Account shows how many are
   left, makes new ones and sets up a new authenticator app, which also removes your Veyllo App

@@ -85,6 +85,11 @@ SECURITY_EVENT_KINDS: dict[str, str] = {
                              "reset in a terminal. Never a code",
     "account_deleted": "An admin deleted an account. `username` the account, `detail` what became "
                        "of its data and who deleted it",
+    "account_tools_changed": "Which tools or workflows an account may use was changed by an "
+                             "administrator, in Settings or in a terminal on this machine (`vaf "
+                             "users tools`). `username` the account, `detail` who changed it and the "
+                             "names added and removed, or that a limit came or went. Nothing is "
+                             "written when the lists stay the same",
     "program_token_created": "A token for programs was made for an account: in Settings, "
                              "Account with the account's 2FA code, or in a terminal on this "
                              "machine (`vaf users token`) with its proof. `username` the "
@@ -211,7 +216,11 @@ _last_emit: Dict[str, float] = {}
 # the first (the same backup restored twice, a certificate set and set back) is a second
 # event, not a repeat.
 _NEVER_THROTTLED = frozenset({"backup_restored", "backup_restore_failed",
-                              "tls_certificate_changed"})
+                              "tls_certificate_changed", "account_tools_changed"})
+# How much of `detail` is kept. Short, because most of it comes from outside; the names an
+# administrator took from an account are the event itself.
+_DETAIL_CHARS = 200
+_LONG_DETAIL = {"account_tools_changed": 4000}
 _lock = threading.Lock()
 
 
@@ -284,7 +293,7 @@ def log_security_event(kind: str, *, ip: str = "", username: str = "",
             if path:
                 entry["path"] = str(path)[:200]
             if detail:
-                entry["detail"] = str(detail)[:200]
+                entry["detail"] = str(detail)[:_LONG_DETAIL.get(kind, _DETAIL_CHARS)]
 
             with (log_dir / f"security_events_{day}.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")

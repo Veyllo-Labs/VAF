@@ -143,6 +143,51 @@ def test_every_field_subset_over_every_start_record(h, start):
     assert wrong == [], f"{len(wrong)} of {len(SUBSETS)} subsets wrong from {start!r}: {wrong[:3]}"
 
 
+# ── the security log ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("sent, said", [
+    ({"tools": ["read_file", "web_search"]}, "tools removed host_bash, added web_search"),
+    ({"tools": ["read_file"]}, "tools removed host_bash"),
+    ({"tools": []}, "tools no longer limited (before: host_bash, read_file)"),
+    ({"tools": ["!none"]}, "tools removed host_bash, read_file"),
+    ({"workflows": ["wf-c", "wf-a"], "tools": ["host_bash", "read_file"], "email": "x@example.com"},
+     "workflows removed wf-b, added wf-c"),
+    ({"tools": ["host_bash"], "workflows": []},
+     "tools removed read_file; workflows no longer limited (before: wf-a, wf-b)"),
+])
+def test_a_changed_list_is_one_security_event(h, sent, said):
+    """MUTATION: no call in update_user; drop the removed or the added names; name the caller as the
+    account - red."""
+    from vaf.core.config import get_local_admin_username
+    alice_id, _ = h.add_user("alice", "alice-password-1", no_second_factor=True)
+    _set_record(h, "alice", START_RECORDS["all"])
+    assert h.client(None).put(f"/api/users/{alice_id}", json=sent).status_code == 200
+    assert h.kinds("account_tools_changed") == [{"username": "alice", "detail": f"by {get_local_admin_username()}: {said}"}]
+
+
+@pytest.mark.parametrize("sent", [
+    {"tools": ["host_bash", "read_file"], "workflows": ["wf-b", "wf-a"]},
+    {"email": "x@example.com", "confirmation_bypass": False}, {"tools": None}])
+def test_lists_that_stay_the_same_are_no_event(h, sent):
+    """The dialog sends both lists with every save. MUTATION: log every save - red."""
+    alice_id, _ = h.add_user("alice", "alice-password-1", no_second_factor=True)
+    _set_record(h, "alice", START_RECORDS["all"])
+    assert h.client(None).put(f"/api/users/{alice_id}", json=sent).status_code == 200
+    assert h.kinds("account_tools_changed") == []
+
+
+def test_a_first_limit_says_there_was_none_and_a_refused_change_says_nothing(h):
+    """MUTATION: log before the lists are compared with what the change was made from - red."""
+    alice_id, _ = h.add_user("alice", "alice-password-1", no_second_factor=True)
+    url, admin = f"/api/users/{alice_id}", h.client(None)
+    assert admin.put(url, json={"tools": ["bash"], "expected_tools": ["x"]}).status_code == 409
+    assert h.kinds("account_tools_changed") == []
+    assert admin.put(url, json={"tools": ["bash"], "workflows": ["!none"]}).status_code == 200
+    (event,) = h.kinds("account_tools_changed")
+    assert event["detail"].endswith(
+        "tools limited to bash (no limit before); workflows limited to nothing (no limit before)")
+
+
 # ── the class, statically ───────────────────────────────────────────────────
 
 _MUTATORS = {"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__",

@@ -674,6 +674,32 @@ LIST_CHANGED_MEANWHILE = ("What this account may use was changed by somebody els
                           "Nothing was changed now. Look at the lists again and repeat the change.")
 
 
+def log_lists_change(username: str, before: Any, after: Any, by: str) -> None:
+    """One security event when two stored permissions of an account allow different tools or
+    workflows, none when they allow the same. Both ways to store them end here: `set_allowed_lists`
+    and the web route."""
+    from vaf.auth.permissions import _entries_from_permissions, same_list
+    from vaf.core.security_events import log_security_event
+
+    def names(entries) -> str:
+        return ", ".join(sorted(entries)) or "nothing"
+    said = []
+    for key in ("tools", "workflows"):
+        if same_list(key, before, after):
+            continue
+        old, new = _entries_from_permissions(before, key), _entries_from_permissions(after, key)
+        if old is None:
+            said.append(f"{key} limited to {names(new)} (no limit before)")
+        elif new is None:
+            said.append(f"{key} no longer limited (before: {names(old)})")
+        else:
+            said.append(f"{key} " + ", ".join(
+                f"{word} {names(which)}" for word, which in (("removed", old - new), ("added", new - old))
+                if which))
+    if said:
+        log_security_event("account_tools_changed", username=username, detail=f"by {by}: " + "; ".join(said))
+
+
 async def set_allowed_lists(db, user_id, change: Callable[[Any], Dict[str, List[str]]]) -> Dict[str, Any]:
     """Which tools and workflows an account may use, set in its sealed row without a running VAF
     (`vaf users tools`). `change` gets the stored permissions as they are under the row's lock and
@@ -690,10 +716,12 @@ async def set_allowed_lists(db, user_id, change: Callable[[Any], Dict[str, List[
     if is_admin_identity(user.role, str(user.user_scope_id)):
         raise UserAdminError("never_limited", ADMIN_IS_NEVER_LIMITED)
     # A copy, never the loaded dict: the seal reads the old value from the attribute's history.
-    user.permissions = {**(user.permissions or {}), **change(user.permissions)}
+    before, name = dict(user.permissions or {}), str(user.username)
+    user.permissions = {**before, **change(user.permissions)}
     user.updated_at = utc_now_naive()
     after = dict(user.permissions)
     await db.commit()
+    log_lists_change(name, before, after, "a terminal on this machine")
     return after
 
 

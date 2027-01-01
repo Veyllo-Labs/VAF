@@ -1446,6 +1446,7 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
       case 'backup_code_used': return t('ovEvBackupCodeUsed');
       case 'second_factor_changed': return t('ovEvSecondFactorChanged');
       case 'account_deleted': return t('ovEvAccountDeleted');
+      case 'account_tools_changed': return t('ovEvAccountTools');
       case 'program_token_created': return t('ovEvProgramToken');
       case 'backup_restored': return t('ovEvBackupRestored');
       case 'backup_restore_failed': return t('ovEvBackupRestoreFailed');

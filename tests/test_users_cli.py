@@ -1499,6 +1499,23 @@ def test_a_running_vaf_hears_what_the_change_was_made_from(limits):
     assert _permissions(limits)["tools"] == ["read_file", "bash"]
 
 
+def test_the_terminal_writes_the_same_security_event(limits):
+    """Without a running VAF; a running one writes it itself, in its route. MUTATIONS: no call in
+    set_allowed_lists; one in the command as well - red."""
+    def said():
+        return [e["detail"] for e in limits.kinds("account_tools_changed")]
+    assert limits.run("--only", "read_file,bash").exit_code == 0
+    assert limits.run("--only", "bash,read_file").exit_code == 0
+    assert limits.run("--allow", "web_search", "--remove", "bash", "--workflows-none").exit_code == 0
+    by = "by a terminal on this machine: "
+    assert said() == [by + "tools limited to bash, read_file (no limit before)",
+                      by + "tools removed bash, added web_search; "
+                           "workflows limited to nothing (no limit before)"]
+    assert {e["username"] for e in limits.kinds("account_tools_changed")} == {"alice"}
+    limits.answer = (200, {"message": "User updated successfully"})
+    assert limits.run("--none").exit_code == 0 and len(said()) == 2
+
+
 def test_the_route_gives_back_nothing_that_was_taken_away(monkeypatch):
     """Two changes made from one look; any client may say what it looked at, and one that does not
     is served as ever. MUTATION: no check - red."""

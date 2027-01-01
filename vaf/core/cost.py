@@ -286,16 +286,10 @@ class CostEstimate:
 
 
 def _scope_key(user_scope_id: Optional[str]) -> str:
-    """Canonical per-user key. Mirrors thinking_workspace._scope_key."""
-    if user_scope_id is None or not str(user_scope_id).strip():
-        return "default"
-    try:
-        from vaf.core.config import get_local_admin_scope_id
-        if str(user_scope_id).strip() == str(get_local_admin_scope_id()).strip():
-            return "default"
-    except Exception:
-        pass
-    return str(user_scope_id).strip()
+    """`thinking_mode.scope_storage_key`, except that a blank scope is no scope: this store has
+    always kept such a record with the machine owner's."""
+    from vaf.core.thinking_mode import scope_storage_key
+    return scope_storage_key(str(user_scope_id or "").strip() or None)
 
 
 def _ledger_path(user_scope_id: Optional[str]) -> Path:

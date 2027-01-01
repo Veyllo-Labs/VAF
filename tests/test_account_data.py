@@ -569,9 +569,10 @@ def test_a_chat_id_somebody_else_has_now(house):
     assert _traces(house, _mark("alice")) == set()
 
 
-def test_the_same_eight_digits(house):
-    """Two scopes can begin alike, and the project folder is named after the beginning.
-    MUTATION: leave out the comparison in `_projects` - red."""
+def test_the_same_eight_digits(house, real_account_folders):
+    """Two scopes can begin alike, and the project folder is named after the beginning. One that
+    nobody holds stays and is named. MUTATION: leave out `folder_shared_before` in `_projects` -
+    red."""
     house.add("alice")
     alice = house.scope("alice")
     twin = alice[:8] + str(uuid.uuid4())[8:]
@@ -584,8 +585,38 @@ def test_the_same_eight_digits(house):
     work.parent.mkdir(parents=True)
     work.write_text("both", "utf-8")
     answer = _delete(house, "alice")
-    assert answer["data"] == "partly_deleted" and work.exists()
-    assert [r["what"] for r in answer["left"]] == ["the project folder"]
+    assert work.exists()
+    assert [(r["what"], r.get("shared")) for r in answer["left"]] == [
+        (f"the folder VAF_Projects/{alice[:8]}", True)]
+
+
+@pytest.mark.parametrize("first", ["bob", "alice"])
+@pytest.mark.parametrize("data", ["keep", "delete"])
+def test_only_that_accounts_folder_goes_whichever_name_it_has(house, real_account_folders, first, data):
+    """Two accounts that begin alike: the first one's folder has the 8 digits, the other's the
+    whole id. MUTATION: cut the id in `project_digits` by hand - red."""
+    from sqlalchemy.orm import Session
+    from vaf.auth.models import LocalUser
+    from vaf.core.session import get_user_projects_root
+    house.add("alice")
+    alice = house.scope("alice")
+    twin = alice[:8] + str(uuid.uuid4())[8:]
+    with Session(house.h.engine) as s:
+        s.query(LocalUser).filter_by(username="bob").update({"user_scope_id": uuid.UUID(twin)})
+        s.commit()
+    roots = {}
+    for name in (first, *({"alice", "bob"} - {first})):
+        roots[name] = get_user_projects_root(alice if name == "alice" else twin)
+        roots[name].mkdir(parents=True)
+        (roots[name] / "work.txt").write_text(name, "utf-8")
+    assert sorted(len(r.name) for r in roots.values()) == [8, 32] and len(roots[first].name) == 8
+    answer = _delete(house, "alice", data=data)
+    assert answer["data"] == ("kept" if data == "keep" else "deleted"), answer
+    assert roots["alice"].exists() is (data == "keep")
+    assert (roots["bob"] / "work.txt").read_text("utf-8") == "bob"
+    if data == "keep":
+        assert account_end.delete_kept_data(answer["kept_id"])["data"] == "deleted"
+        assert not roots["alice"].exists() and (roots["bob"] / "work.txt").exists()
 
 
 def test_a_chat_nobody_can_read_is_named(house):
@@ -1140,7 +1171,7 @@ def test_a_queue_nobody_can_read(house):
 
 
 def test_a_ledger_of_somebody_elses_and_a_torn_one(house):
-    """Eight digits are no account. MUTATIONS: go by the digits in the file's name; skip a torn
+    """The name of a file is no account. MUTATIONS: go by the digits in the file's name; skip a torn
     one of these digits - red."""
     from vaf.core.learn_ledger import LearnLedger
     house.add("alice")
@@ -1152,7 +1183,7 @@ def test_a_ledger_of_somebody_elses_and_a_torn_one(house):
     torn.write_text("{torn", "utf-8")
     answer = _delete(house, "alice")
     assert [r["what"] for r in answer["left"]] == ["the records of learned files"]
-    assert {p.name for p in folder.iterdir()} == {torn.name, f"twin__{alice[:8]}.json"}
+    assert {p.name for p in folder.iterdir()} == {torn.name, LearnLedger._key("twin", twin)}
     torn.unlink()
     assert account_end.resume_account_ends() == 0
 

@@ -2434,12 +2434,17 @@ class Room:
         return self.store.destroy()
 
     def _workspace_place(self) -> Optional[Path]:
-        """Where the shared folder belongs, there or not; None without an owner tenant."""
+        """Where the shared folder belongs, there or not; None without an owner tenant,
+        and while nobody can say which folder is that account's."""
         owner = owner_tenant(self.manifest.get("owner_scope"))
         if not owner:
             return None
+        from vaf.core.account_names import AccountFolderUndecided
         from vaf.core.session import get_user_projects_root
-        root = get_user_projects_root(owner)
+        try:
+            root = get_user_projects_root(owner)
+        except AccountFolderUndecided:
+            return None
         return None if root is None else root / self.room_id
 
     def workspace_dir(self, *, create: bool = False) -> Optional[Path]:

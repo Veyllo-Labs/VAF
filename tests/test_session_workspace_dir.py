@@ -8,6 +8,7 @@ output through this resolver so all artifacts of a chat land in the chat's own
 folder (VAF_Projects/<uid[:8]>/<session_id>/) and show up in the WebUI
 workspace browser.
 """
+import json
 import shutil
 from pathlib import Path
 
@@ -367,3 +368,130 @@ def test_first_turn_write_lands_in_the_folder_the_prompt_names(chat_agent, docum
 def test_a_recorded_owner_wins_for_the_write_too(chat_agent, fresh_chat):
     sess, chat_dir = fresh_chat
     assert _injected_workspace(chat_agent, sess.id, OTHER_SCOPE) == chat_dir
+
+
+# ── messenger and mail chats in the workspace window ──────────────────────────
+
+ALICE, BOB = "cafe1234-0000-4000-8000-000000000000", "b0b01234-0000-4000-8000-000000000000"
+LONG = "whatsapp_christopher.mueller_49170123456"
+
+
+@pytest.fixture
+def window(documents, tmp_path, monkeypatch):
+    """The workspace routes as the page calls them, over this test's chats."""
+    import asyncio
+
+    import vaf.core.session as session_mod
+    import vaf.harness.web_server as ws
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(session_mod, "_manager", None)
+    monkeypatch.setattr(ws, "session_mgr", session_mod.get_manager())
+
+    def call(route, *args, scope=ALICE, **kwargs):
+        request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+        request.state.user = {"user_id": "1", "username": "u", "role": "user", "user_scope_id": scope}
+        try:
+            return asyncio.run(getattr(ws, route)(*args, request=request, **kwargs))
+        except HTTPException as e:
+            return e.status_code
+
+    def chat(sid, title, scope=ALICE, before=False):
+        from vaf.core.session import Session
+        manager = session_mod.get_manager()
+        made = Session(id=sid, name=title, metadata={"user_scope_id": scope})
+        if before:                      # a record as the product wrote it before the rule
+            manager.storage_dir.mkdir(parents=True, exist_ok=True)
+            (manager.storage_dir / f"{sid}.json").write_text(json.dumps(made.to_dict()), encoding="utf-8")
+        else:
+            manager.save(made, sync_state=False)
+        folder = get_session_workspace_dir(sid, create=True)
+        (folder / f"{title}.txt").write_text(title, encoding="utf-8")
+        return folder
+    call.chat = chat
+    return call
+
+
+def _shown(window, **kwargs):
+    return {w["sessionId"]: w["displayName"] for w in window("list_my_workspaces", **kwargs)["workspaces"]}
+
+
+def test_the_window_names_every_chat_and_reaches_its_folder(window):
+    """Three contacts of one long account name. What the list calls a workspace opens, renames and
+    deletes that one. MUTATION: look the chats up by their id again - red."""
+    import vaf.harness.web_server as ws
+    folders = {title: window.chat(LONG + tail, title) for title, tail in
+               (("Ann", "1"), ("Ben", "2"), ("Cem", "3"))}
+    assert len(set(folders.values())) == 3
+    assert _shown(window) == {folder.name: title for title, folder in folders.items()}
+    for title, folder in folders.items():
+        for name in (folder.name, LONG + str(1 + ["Ann", "Ben", "Cem"].index(title))):
+            opened = window("get_session_workspace", sessionId=name, subpath="")
+            assert [f["name"] for f in opened["files"]] == [f"{title}.txt"]
+    window("rename_my_workspace", ws.WorkspaceLabelRequest(sessionId=folders["Ben"].name, label="Work"))
+    assert _shown(window)[folders["Ben"].name] == "Work"
+    window("delete_my_workspace", ws.WorkspaceFolderDeleteRequest(sessionId=folders["Ann"].name))
+    assert sorted(f.name for f in folders["Cem"].parent.iterdir()) == sorted(
+        (folders["Ben"].name, folders["Cem"].name))
+
+
+def test_chats_that_share_an_old_folder_are_listed_once(window):
+    """Neither is an orphan: the folder is the older chats', and the newest names it."""
+    first, second = (window.chat(LONG + tail, title, before=True)
+                     for title, tail in (("Ann", "1"), ("Ben", "2")))
+    assert first == second and first.name == "whatsapp_christophermueller_4917"
+    [only] = window("list_my_workspaces")["workspaces"]
+    assert only["orphan"] is False and only["liveTitle"] in ("Ann", "Ben")
+    opened = window("get_session_workspace", sessionId=only["sessionId"], subpath="")
+    assert sorted(f["name"] for f in opened["files"]) == ["Ann.txt", "Ben.txt"]
+
+
+@pytest.mark.parametrize("name", ["../b0b01234/green123456", "..", ".", "", "a/b", "a\\b", "C:x",
+                                  "/etc", "green123456/..", "nul", "x\x00y"])
+def test_a_path_is_no_workspace(window, name):
+    """MUTATION: take any name for a folder's - red."""
+    import vaf.harness.web_server as ws
+    theirs = window.chat("green123456", "Theirs", scope=BOB)
+    window.chat("yellow012345", "Mine")
+    for answer in (window("rename_my_workspace", ws.WorkspaceLabelRequest(sessionId=name, label="x")),
+                   window("delete_my_workspace", ws.WorkspaceFolderDeleteRequest(sessionId=name))):
+        assert answer in (400, 404) or answer.get("ok") is False or answer.get("success") is False, answer
+    opened = window("get_session_workspace", sessionId=name, subpath="")
+    assert opened in (400, 403, 404) or not opened["files"]
+    assert (theirs / "Theirs.txt").is_file() and len(_shown(window)) == 1
+
+
+def test_everything_that_writes_for_a_chat_finds_the_same_folder(window, monkeypatch):
+    """The first turn, before the chat is stored, and then the chat itself, its attachments, the
+    coder and a workflow. MUTATION: cut the id by hand in one of them - red."""
+    from vaf.core.session import get_session_attachments_dir
+    from vaf.tools.coder import CodingAgentTool
+    from vaf.workflows.engine import WorkflowEngine, WorkflowStep
+    sid = LONG + "7"
+    monkeypatch.setenv("VAF_SESSION_ID", sid)
+    planned = get_session_workspace_dir(sid, planned=True, unsaved_scope_id=ALICE)
+
+    def places():
+        given = []
+
+        class Shell:
+            parameters = {"type": "object", "properties": {"command": {"type": "string"}}}
+
+            def run(self, **kwargs):
+                given.append(kwargs.get("base_dir"))
+                return "ok"
+        engine = WorkflowEngine(tools={"bash": Shell()}, callback=lambda *_a, **_k: None,
+                                user_scope_id=ALICE, username="alice", user_role="user")
+        assert engine.execute([WorkflowStep(tool="bash", input_template="", output_name="a",
+                                            args_template={"command": "ls"})], variables={}).success
+        coder = CodingAgentTool.__new__(CodingAgentTool)._generate_project_directory(
+            "a small website", owner_scope=ALICE, owner_role="user")
+        return {"attachments": get_session_attachments_dir(sid, ALICE).parent,
+                "coder": Path(coder).parent, "workflow": Path(given[0]).parent}
+
+    first = places()
+    folder = window.chat(sid, "Dana")
+    assert planned == folder and folder.name != sid[:32]
+    for found in (first, places()):
+        assert {k: str(v.resolve()) for k, v in found.items()} == dict.fromkeys(found, str(folder.resolve()))

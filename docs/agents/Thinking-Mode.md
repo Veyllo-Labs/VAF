@@ -196,7 +196,7 @@ The thinking-mode prompt allows the agent to perform **at most one** targeted we
 
 ## Proactive profile evolution (`save_thinking_suggestion`)
 
-The agent can call **`save_thinking_suggestion`** (thinking-mode only) to propose updates to the user profile (e.g. *"User cares about package tracking"*). Suggestions are stored per account (`thinking_suggestions/<scope>/`), but nothing reads the store yet (no Settings view, no reader in the code); the agent does not overwrite identity or preferences without the user approving. See `vaf/tools/thinking_suggestion.py` and `vaf/core/thinking_suggestions.py`.
+The agent can call **`save_thinking_suggestion`** (thinking-mode only) to propose updates to the user profile (e.g. *"User cares about package tracking"*). Suggestions are stored per account (`thinking_suggestions/<scope>/`, the machine owner's under one name however a run names the owner), but nothing reads the store yet (no Settings view, no reader in the code); the agent does not overwrite identity or preferences without the user approving. See `vaf/tools/thinking_suggestion.py` and `vaf/core/thinking_suggestions.py`.
 
 ---
 
@@ -819,6 +819,14 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
   `thinking_mode.should_defer_model_unload()` is false (no run active or due). So the model stays loaded
   while a thinking run is happening or imminent - think first, then unload. Server/headless runs no
   watchdog, so the model is never unloaded there.
+
+---
+
+## Which chat a run reads
+
+A run reads the recent messages of the account's main messenger chat. Without a messenger it reads the
+chat the web opens for the account when it names none (`default_session_id`), for the machine owner as
+for everyone else.
 
 ---
 

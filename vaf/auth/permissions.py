@@ -320,7 +320,8 @@ def list_accounts() -> list:
     try:
         return list(_ask_store(_lookup) or [])
     except Exception:
-        return []
+        from vaf.core.tool_dispatch import UnreadAccounts
+        return UnreadAccounts()
 
 
 _standing_cache: dict = {}   # scope -> (monotonic_ts, (standing, role))

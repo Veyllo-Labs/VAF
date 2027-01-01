@@ -1409,13 +1409,27 @@ def account_directory_index() -> AccountDirectoryIndex:
     return index
 
 
-def _read_account_directory() -> list:
+class AccountDirectoryUnread(RuntimeError):
+    """Internal: the account directory could not be read, which is not the same as empty."""
+
+
+class UnreadAccounts(list):
+    """Internal: what a resolver answers that could not read its store and does not raise. An
+    empty list for everybody, and no answer for who asks `_read_account_directory` strictly."""
+
+
+def _read_account_directory(strict: bool = False) -> list:
+    """``strict``: raise `AccountDirectoryUnread` where the accounts could not be read."""
     fn = _account_directory_resolver          # local capture: a mid-call detach is safe
     if fn is None:
         return []
     try:
         rows = fn() or []
-    except Exception:                                             # noqa: BLE001
+        if strict and isinstance(rows, UnreadAccounts):
+            raise AccountDirectoryUnread("the account store cannot be read")
+    except Exception as e:                                        # noqa: BLE001
+        if strict:
+            raise AccountDirectoryUnread("the account directory cannot be read") from e
         return []
     out = []
     for row in rows:

@@ -511,6 +511,7 @@ def test_an_entry_whose_file_is_gone_keeps_its_bytes(accounts, left, cloud, path
 def test_the_only_copy_is_on_the_disk_before_the_chat_drops_it(accounts, left, cloud, monkeypatch):
     """An upload does not wait for the disk. MUTATIONS: no `only_copy` - red; wait always -
     red."""
+    session_mod.get_user_projects_root(ALICE)       # its name is on the disk before
     real, waited = os.fsync, []
     monkeypatch.setattr(os, "fsync", lambda fd: (waited.append(os.fstat(fd).st_size), real(fd)))
     session_mod.save_chat_attachment(b"an upload", "a", ".pdf", SID, ALICE)

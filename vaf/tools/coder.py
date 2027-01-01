@@ -29,6 +29,7 @@ from dataclasses import asdict
 
 from vaf.core import agent_events
 from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
+from vaf.core.account_names import AccountFolderUndecided, account_key
 from vaf.core.helper_answer import helper_answer, person_text
 from vaf.core.terminal_text import file_link, terminal_text
 from vaf.core.text_match import compile_de, fold, fold_all
@@ -2921,7 +2922,10 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
             base_dir = _session_proj
             notes.append(f"Continuing existing project: {os.path.basename(_session_proj)}")
         else:
-            base_dir = tool._determine_base_dir(task, owner_scope=scope, owner_role=role)
+            try:
+                base_dir = tool._determine_base_dir(task, owner_scope=scope, owner_role=role)
+            except AccountFolderUndecided as e:
+                return _BaseDirChoice("", hint, notes, f"Error: {e}.", "chosen")
 
     reason = project_dir_refusal(base_dir, user_scope_id=scope, user_role=role)
     if reason:
@@ -3877,24 +3881,28 @@ class CodingAgentTool(BaseTool):
         from vaf.core.platform import Platform
         docs_dir = Platform.documents_dir()
 
-        # Per-user isolation: put projects under VAF_Projects/{user_scope_id[:8]}/ when
+        # Per-user isolation: put projects under the account's folder in VAF_Projects/ when
         # running in a multi-user context. Falls back to VAF_Projects/ for local/admin.
         # Per-chat isolation: each chat gets its own folder below that
         # (VAF_Projects/[user]/[session_id]/<ProjectName>), so projects from
         # different chats never mix.
+        # Without a folder of the account (`AccountFolderUndecided`) there is none to name.
+        from vaf.core.session import chat_folder_name
         _user_prefix = ""
         _session_folder = ""
         try:
             from vaf.core.subagent_ipc import get_current_session_id as _get_sid
             _sid = _get_sid()
             if _sid:
-                _session_folder = re.sub(r'[^a-zA-Z0-9_-]', '', _sid)[:32]
+                _session_folder = chat_folder_name(_sid)
                 from vaf.core.session import SessionManager as _SM2
                 _s = _SM2().load(_sid)
                 _uid = (_s.metadata or {}).get("user_scope_id", "")
                 if _uid:
                     from vaf.core.session import former_account_folder as _former
-                    _user_prefix = _former(_uid, _session_folder) or _uid[:8]
+                    _user_prefix = _former(_uid, _session_folder) or account_key(_uid)
+        except AccountFolderUndecided:
+            raise
         except Exception:
             pass
         # An account's folder comes from the CALLER, not from the saved session: on a
@@ -3906,6 +3914,8 @@ class CodingAgentTool(BaseTool):
             if owner_scope and not is_admin_identity(owner_role, owner_scope):
                 from vaf.core.session import get_user_projects_root
                 _user_prefix = get_user_projects_root(owner_scope).name
+        except AccountFolderUndecided:
+            raise
         except Exception:
             pass
 

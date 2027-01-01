@@ -63,7 +63,7 @@ def _resolve_username_for_scope(user_scope_id: Any) -> Optional[str]:
     injects the ADMIN's personal identity/profile (name, preferences, dos/donts, timezone)
     into that user's thinking context (system_prompt.py <user_context> block + RAG query seed)
     - a cross-user data leak. Returns the real username when the scope maps to an account, a
-    synthetic per-scope username (scope_<8hex>) when it does not, and None for an empty scope
+    synthetic per-scope username (`scope_` + `account_names.account_key`) when it does not, and None for an empty scope
     so callers can decide a safe fallback.
 
     Which directory name counts is `config.account_name_for_scope`'s rule: the directory the
@@ -87,7 +87,8 @@ def _resolve_username_for_scope(user_scope_id: Any) -> Optional[str]:
     # Unknown scope: never fall back to "admin". Use a synthetic, non-privileged, scope-derived
     # username so UserWorkspace resolves to an isolated (empty) workspace, not the admin's.
     try:
-        return "scope_" + str(user_scope_id).replace("-", "")[:8]
+        from vaf.core.account_names import account_key_or_whole
+        return "scope_" + account_key_or_whole(user_scope_id)
     except Exception:
         return None
 
@@ -3745,10 +3746,10 @@ def _thinking_pass(
                 if jid:
                     # The one builder the bridge and _record_outbound use as well.
                     chat_session_id = whatsapp_session_id(uname, jid)
-            # Fallback: user-scoped default session
+            # Without a messenger: the chat the web opens for this account when it names none.
             if not chat_session_id:
-                safe_scope = scope_key.replace("-", "")[:8]
-                chat_session_id = f"web-default-{safe_scope}"
+                from vaf.core.session import default_session_id
+                chat_session_id = default_session_id(scope_data_id(user_scope_id))
 
             if chat_session_id:
                 try:
@@ -4328,20 +4329,9 @@ def _thinking_pass(
                 # show the idle timestamp that triggered this run.
                 if turn > 0:
                     try:
-                        from vaf.core.last_interaction import _store_path as _li_path
-                        lp = _li_path()
-                        if lp.exists():
-                            # Find newest TS across all aliases for this logical user
-                            li_data = json.loads(lp.read_text(encoding="utf-8"))
-                            local_admin = str(get_local_admin_scope_id()).strip()
-                            my_aliases = {scope_key, "default", local_admin}
-                            
-                            # Find newest ts among my aliases
-                            newest_li_ts = 0.0
-                            for k, v in li_data.items():
-                                if k in my_aliases and isinstance(v, dict):
-                                    newest_li_ts = max(newest_li_ts, float(v.get("ts", 0)))
-                            
+                        last = get_last_interaction(user_scope_id)
+                        if last:
+                            newest_li_ts = last["ts"]
                             if newest_li_ts > 0:
                                 secs_since = time.time() - newest_li_ts
                                 if secs_since < 60:  # User active in last 60 seconds
@@ -4644,11 +4634,16 @@ def scope_data_id(user_scope_id: Any) -> str:
     waiting record while the request stayed open, and neither the proposal, the findings nor
     the automation's handoff reached the turn.
 
-    NAMED BOUNDARY: the other per-user keys that collapse the owner by hand
-    (`thinking_workspace`, `cost`, `trust`, `user_notifications`, which disagree on a blank
-    scope; `last_interaction`, `reminders`; the inline ``or get_local_admin_scope_id()``
-    resolutions; `thinking_suggestions`, which files no scope under ``_default``) are
-    separate stores off this path and are not converted here.
+    `thinking_suggestions` files by this as well; `thinking_workspace`, `last_interaction`,
+    `cost`, `trust` and `user_notifications` by `scope_storage_key`, the last three with a blank
+    scope read as none, because records of theirs lie there.
+
+    Deliberately different, each for what a missing scope means there: `whatsapp_bridge._scope_key`
+    and `mail/tool_bridge._scope` (no scope is no account), `revocation._key` (a stop names whom
+    it stops), the devices of `app_link` (a device always has an account), `reminders` (its own
+    ``local``, in records a later version has to find). The inline
+    ``or get_local_admin_scope_id()`` resolutions name the owner for a caller without an account
+    and make no key.
     """
     key = _key(user_scope_id)
     if key != "default":

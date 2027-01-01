@@ -905,10 +905,16 @@ def _name_exceeds_limit(path) -> bool:
     return size > limit
 
 
+# What the id of every account's default chat begins with.
+DEFAULT_CHAT = "web-default-"
+
+
 def default_session_id(user_scope_id: Optional[str]) -> str:
     """The chat a web connection falls back to when it names none: one per account,
-    ``web-default-`` plus the first 8 characters of the scope without dashes."""
-    return "web-default-" + str(user_scope_id or "default").replace("-", "")[:8]
+    ``web-default-`` plus the name made from its id (`account_names.account_key`)."""
+    from vaf.core.account_names import account_key_or_whole
+    scope = str(user_scope_id or "").strip()
+    return DEFAULT_CHAT + (account_key_or_whole(scope) if scope else "default")
 
 
 def _may_name_new(session_id: str, user_scope_id: Optional[str]) -> bool:
@@ -1271,6 +1277,7 @@ class SessionManager:
         # Before anything is written: an id that is not one plain entry would put the
         # file (and the gz branch's temp file) outside the store.
         json_path, gz_path = session_file_paths(self.storage_dir, session.id)
+        self._record_folder_rule(session)
         
         # Capture state from registry if available
         if sync_state and self.state_registry and self.state_registry.is_enabled():
@@ -1344,6 +1351,25 @@ class SessionManager:
         if _scrubbed:
             forget_secrets.transcript_scrubbed(session.id)
         return filepath
+
+    def _record_folder_rule(self, session: Session) -> None:
+        """Note in the FIRST file of a chat whose folder is not simply called like it that the
+        folder has its new name (`chat_folder_name`). A chat stored before that note existed
+        never gets it, and one that has it keeps it, whichever copy of the chat is saved."""
+        if is_chat_folder_name(session.id) or session.id.startswith(_THINKING):
+            return
+        if (session.metadata or {}).get(_FOLDER_RULE) == 2:
+            return
+        try:
+            stored = existing_session_files(self.storage_dir, session.id, first=True)
+            new = (not stored or (self._read_session_file(stored[0]).get("metadata") or {})
+                   .get(_FOLDER_RULE) == 2)
+        except FileNotFoundError:
+            new = True                          # removed since it was listed
+        except Exception:                                                 # noqa: BLE001
+            return
+        if new:
+            session.metadata = {**(session.metadata or {}), _FOLDER_RULE: 2}
 
     def _read_session_file(self, filepath: Path) -> Dict[str, Any]:
         """Parse one session file, encrypted or not, gz or not.
@@ -2601,11 +2627,64 @@ def _record_created_file(session_id: str, file_path, entry: Optional[dict]) -> N
     mgr.save(loaded, sync_state=False)
 
 
+_FOLDER_RULE = "folder_rule"        # in a chat's metadata: 2 = the folder name below
+_THINKING = "thinking_"
+_FOLDER_LEN = 32
+
+
+def is_chat_folder_name(name) -> bool:
+    """Whether ``name`` can be the name of a chat's folder: 1 to 32 letters, digits, ``_``
+    and ``-``. So it is one entry, never a path."""
+    import re
+    return isinstance(name, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,%d}" % _FOLDER_LEN, name))
+
+
+def chat_folder_name(session_id, *, metadata: Optional[Dict[str, Any]] = None) -> str:
+    """The name of a chat's folder inside its account's (``VAF_Projects/<account>/<name>``).
+
+    An id that is a folder name already is the name. Any other id (a messenger or mail chat:
+    long, or with other signs) gets its first 21 plain characters, ``-`` and 10 hex digits of
+    the id's SHA-256, so two ids never open one folder. Two kinds keep the id without its other
+    signs, cut to 32 characters: a chat stored before this rule, because its files lie there,
+    and the thinking runs, which have one folder per account. Such old chats can share a folder
+    of their account, as they always did.
+
+    ``metadata`` is the chat's, for a caller that holds the record; without it the record is
+    looked up, and only for an id where it matters. A chat without a record is a new one. A
+    record that cannot be read counts as an old one, so nothing of it is put elsewhere.
+    Returns "" for an id without a plain character that was stored before this rule."""
+    import hashlib
+    import re
+    sid = str(session_id or "").strip()
+    if not sid or is_chat_folder_name(sid):
+        return sid
+    plain = re.sub(r"[^a-zA-Z0-9_-]", "", sid)
+    if sid.startswith(_THINKING) or not _has_new_folder(sid, metadata):
+        return plain[:_FOLDER_LEN]
+    digest = hashlib.sha256(sid.encode("utf-8", "surrogatepass")).hexdigest()[:10]
+    return f"{plain[:_FOLDER_LEN - 11] or 'chat'}-{digest}"
+
+
+def _has_new_folder(session_id: str, metadata: Optional[Dict[str, Any]]) -> bool:
+    if metadata is None:
+        manager = get_manager()
+        try:
+            stored = existing_session_files(manager.storage_dir, session_id, first=True)
+            if not stored:
+                return True
+            metadata = manager._read_session_file(stored[0]).get("metadata")
+        except (FileNotFoundError, InvalidSessionId):
+            return True
+        except Exception:                                                 # noqa: BLE001
+            return False
+    return (metadata or {}).get(_FOLDER_RULE) == 2
+
+
 def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = False,
                               *, user_scope_id: Optional[str] = None,
                               planned: bool = False,
                               unsaved_scope_id: Optional[str] = None) -> Optional[Path]:
-    """Per-chat workspace folder: VAF_Projects/<uid[:8]>/<session_id>/.
+    """Per-chat workspace folder: VAF_Projects/<account>/<chat>/.
 
     Single source for every sub-agent that creates files (coder projects,
     documents, research reports) and for the WebUI workspace browser — the
@@ -2639,16 +2718,10 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     that lookup goes through the module-global manager's `load()`, which
     repoints its current session at whatever it read.
 
-    Named boundary: the folder name drops every character outside
-    ``A-Z a-z 0-9 _ -`` and is cut to 32, so it is not one folder per id. Two
-    chats of ONE account can share a folder (every thinking run of an account
-    maps to one; a WhatsApp chat keeps only 6 digits of its number once the
-    account name has 16 characters). It does not cross accounts: the folder
-    sits under the session owner's uid8, and the legacy fallback below is
-    closed to a lossy name. Left as it is because the folders hold the
-    user's own files and the derivation has 8 copies (this one,
-    `get_session_attachments_dir`, four in web_server.py, the coder and the
-    workflow engine); changing it moves real folders.
+    The folder's name is `chat_folder_name`'s, the account's is
+    `account_names.account_key`'s. While nobody can say whose that one is, the
+    answer is None, and with `planned` the reason is raised
+    (`AccountFolderUndecided`), so a caller that wants to save hears it.
 
     The flat legacy root ``VAF_Projects/<folder>`` (folders from before the
     per-account level) is a second candidate for a chat without a recorded
@@ -2665,8 +2738,6 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     what saves into it asks `chat_output_dir` or `chat_folder_for_write`, and
     `path_jail.open_for_write` holds every file it opens there to that folder.
     """
-    import re as _re
-
     # One resolver, and it answers per CONTEXT before it looks at the process boundary.
     # Reading the environment first was the pivot of a cross-tenant defect: a scheduled
     # automation, which declares that it belongs to no web session, would still find a live
@@ -2687,25 +2758,32 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
         check_session_id(session_id)
     except InvalidSessionId:
         return None
-    folder = _re.sub(r'[^a-zA-Z0-9_-]', '', sid)[:32]
-    if not folder:
-        return None
-
     uid = str(user_scope_id or "").strip()
+    metadata = None
     if not uid:
         try:
-            sess = get_manager().load(sid)
-            uid = str((getattr(sess, "metadata", None) or {}).get("user_scope_id") or "")
+            metadata = getattr(get_manager().load(sid), "metadata", None) or {}
+            uid = str(metadata.get("user_scope_id") or "")
         except FileNotFoundError:
             uid = str(unsaved_scope_id or "").strip()
         except Exception:
             uid = ""
+    folder = chat_folder_name(sid, metadata=metadata)
+    if not folder:
+        return None
 
+    from vaf.core.account_names import AccountFolderUndecided, account_key
     from vaf.core.platform import Platform
     root = Platform.documents_dir() / "VAF_Projects"
     candidates = []
     if uid:
-        candidates.append(root / (former_account_folder(uid, folder) or uid[:8]) / folder)
+        try:
+            candidates.append(root / (former_account_folder(uid, folder) or account_key(uid))
+                              / folder)
+        except AccountFolderUndecided:
+            if planned:
+                raise
+            return None
     if not uid or folder == sid:
         # The flat legacy root, from before per-account folders. For a chat with an owner
         # only when the folder name IS the id: a lossy name ("red654321." -> "red654321")
@@ -2814,6 +2892,13 @@ def _record_owner(manager, paths: List[Path]) -> Optional[str]:
         return _owner_in(manager._read_session_file(paths[0]))
     except Exception:
         return None
+
+
+def chat_owner(session_id: str) -> Optional[str]:
+    """The account of a stored chat as `_record_owner` reads it, or None without a record."""
+    manager = get_manager()
+    return _record_owner(manager, existing_session_files(manager.storage_dir, session_id,
+                                                         first=True))
 
 
 def _owner_in(data: Dict[str, Any]) -> str:
@@ -2930,14 +3015,15 @@ DRAFTS_DIR = "drafts"
 def get_user_projects_root(user_scope_id: Optional[str]) -> Optional[Path]:
     """Per-user root holding ALL of a user's chat workspaces: VAF_Projects/<uid8>/.
 
-    uid8 = first 8 hex chars of the user_scope_id UUID (dashes stripped, lowercased) — the SAME
-    derivation get_session_workspace_dir uses (~line 860) and the /api/file isolation check
-    (web_server.py ~1382). Returns None without a user_scope_id (no per-user root)."""
-    uid = str(user_scope_id or "").replace("-", "").lower()
-    if not uid:
-        return None
+    The folder's name is `account_names.account_key`'s: the first 8 characters of the scope, or
+    the whole id where another account has those. Returns None without a user_scope_id (no
+    per-user root); raises `AccountFolderUndecided` while nobody can say whose the short name is,
+    so no caller falls back to a folder that is not the account's."""
+    from vaf.core.account_names import account_key
     from vaf.core.platform import Platform
-    return Platform.documents_dir() / "VAF_Projects" / uid[:8]
+    if not str(user_scope_id or "").strip(" -"):
+        return None
+    return Platform.documents_dir() / "VAF_Projects" / account_key(user_scope_id)
 
 
 def former_account_folder(user_scope_id: Optional[str], chat_folder: str) -> Optional[str]:
@@ -2950,13 +3036,14 @@ def former_account_folder(user_scope_id: Optional[str], chat_folder: str) -> Opt
     `get_session_attachments_dir`, the coder and the workflow engine. While the earlier folder
     exists it is the answer, also when there is one under the present scope, so the chat never
     changes its folder in between."""
+    from vaf.core.account_names import account_key
     from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
     from vaf.core.platform import Platform
     if not chat_folder or str(user_scope_id or "") != get_local_admin_scope_id():
         return None
     projects = Platform.documents_dir() / "VAF_Projects"
     for scope in former_owner_scopes():
-        name = get_user_projects_root(scope).name
+        name = account_key(scope, claim=False)
         if (projects / name / chat_folder).is_dir():
             return name
     return None
@@ -3050,10 +3137,10 @@ def own_folder_for_write(folder) -> Optional[str]:
 
     NAMED BOUNDARIES: a path that never passes ``VAF_Projects`` (a link the person keeps
     elsewhere, the real path of a project outside) is not such a folder. A flat folder whose name
-    is eight hex digits is read as an account's: nothing on the disk tells the two apart, and
+    is 8 or 32 hex digits is read as an account's: nothing on the disk tells the two apart, and
     the account's reading is the stricter one."""
     import os
-    import re
+    from vaf.core.account_names import ACCOUNT_FOLDER
     from vaf.core.path_jail import _within
     from vaf.core.platform import Platform
     projects = Platform.documents_dir() / "VAF_Projects"
@@ -3072,7 +3159,7 @@ def own_folder_for_write(folder) -> Optional[str]:
                 "folder, or name the folder it leads to by its own path") from None
     own = parts[:1]
     lies = ordinary(*own)
-    if own and re.fullmatch(r"[0-9a-fA-F]{8}", os.path.basename(lies)):
+    if own and ACCOUNT_FOLDER.fullmatch(os.path.basename(lies).lower()):
         own = parts[:2]
         lies = ordinary(*own)
     if parts == own:
@@ -3137,13 +3224,17 @@ def get_session_attachments_dir(
     which reads it from saved session metadata) so it is correct on the very FIRST turn — before
     the session has been persisted with its scope. Falls back to the un-scoped
     VAF_Projects/<session_id>/ for the local-admin / no-scope case, matching get_session_workspace_dir.
-    Returns None without a usable session_id; with create=True the folder is created, and None
+    Returns None without a usable session_id, and while nobody can say which folder is the
+    account's (`account_names.account_key`); with create=True the folder is created, and None
     is the answer as well when it cannot be, or when it or the chat's folder is a link."""
-    import re as _re
-    folder = _re.sub(r'[^a-zA-Z0-9_-]', '', (session_id or "").strip())[:32]
+    from vaf.core.account_names import AccountFolderUndecided
+    folder = chat_folder_name(session_id)
     if not folder:
         return None
-    base = get_user_projects_root(user_scope_id)
+    try:
+        base = get_user_projects_root(user_scope_id)
+    except AccountFolderUndecided:
+        return None
     if base is None:
         from vaf.core.platform import Platform
         base = Platform.documents_dir() / "VAF_Projects"
@@ -3295,13 +3386,18 @@ def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
     writes an attachment. Never raises."""
     import os
     from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+    from vaf.core.account_names import AccountFolderUndecided, account_key
     from vaf.core.platform import Platform
     try:
         projects = Platform.documents_dir() / "VAF_Projects"
-        own = get_user_projects_root(user_scope_id)
+        try:
+            own = get_user_projects_root(user_scope_id)
+        except AccountFolderUndecided:
+            own = None                          # any account's then: the wider answer
         roots = [(own, (1,)), (projects, (1,))] if own is not None else [(projects, (1, 2))]
         if own is not None and str(user_scope_id) == get_local_admin_scope_id():
-            roots += [(get_user_projects_root(s), (1,)) for s in former_owner_scopes()]
+            roots += [(projects / account_key(s, claim=False), (1,))
+                      for s in former_owner_scopes()]
         real = Path(os.path.realpath(path))
         for root, depths in roots:
             parts = _relative_in(real, Path(os.path.realpath(root)))
@@ -3404,7 +3500,9 @@ def resolve_workspace_display_name(folder: Path, session_id: str, live_title: Op
     explicit label file -> the linked live session's title -> the folder name (== session_id).
     Works for orphans (no live session) because it never requires one."""
     label = read_workspace_label(folder)
-    if label:
+    # The name of a messenger is what the folder got when it was made, the same for each of its
+    # chats: the chat's own title says more.
+    if label and not (live_title and label in CHANNEL_LABELS.values()):
         return label
     if live_title and str(live_title).strip():
         return str(live_title).strip()

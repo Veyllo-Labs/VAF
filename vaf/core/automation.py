@@ -634,13 +634,16 @@ def _reachable_path(path, user_scope_id, mode: str) -> Optional[str]:
 
 def _own_report_folder(user_scope_id, alias: Optional[str] = None) -> Optional[Path]:
     """The account's own folder for reports: ``Documents`` in its project root, or the
-    ``Downloads`` that already takes its other downloads. None when the scope names no folder
-    directly below ``VAF_Projects``."""
-    from vaf.core.platform import Platform
+    ``Downloads`` that already takes its other downloads. None for a scope that is a path and so
+    names no account, and while nobody can say which one is the account's."""
+    from vaf.core.path_jail import PathEscape, safe_entry_name
     from vaf.core.session import get_user_projects_root
-    root = get_user_projects_root(user_scope_id) if str(user_scope_id or "").strip() else None
-    projects = os.path.abspath(Platform.documents_dir() / "VAF_Projects")
-    if root is None or os.path.dirname(os.path.abspath(root)) != projects:
+    try:
+        root = (get_user_projects_root(safe_entry_name(str(user_scope_id).strip()))
+                if str(user_scope_id or "").strip() else None)
+    except PathEscape:                          # `AccountFolderUndecided` is one
+        return None
+    if root is None:
         return None
     return root / ("Downloads" if alias == "downloads" else "Documents")
 

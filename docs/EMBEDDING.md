@@ -2428,6 +2428,10 @@ What it does, and the trust model:
 - The value is validated as a UUID at construction and raises `ValueError`
   otherwise - a bad scope fails loudly instead of silently operating on the
   machine owner's data.
+- Any UUID version works as a scope: accounts whose ids begin alike are kept
+  apart. An account's folder below `VAF_Projects` is named by the first 8
+  characters of its id, or by the whole id when another account holds those.
+  Nothing has to be started for that, and VAF never renames a folder.
 - Scope and username travel together: VAF resolves the account username for
   the scope from the account directory you register
   (`set_account_directory_resolver`, below), a synthetic per-scope name when

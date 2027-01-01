@@ -200,8 +200,12 @@ def _file_target_relpath(target: str, scope: str, role: Optional[str] = None) ->
     wiped, and render_page syncs the mirror only after the jar handover, which
     purges the Workspace on a change of hands."""
     from vaf.core.session import get_user_projects_root
+    from vaf.core.account_names import AccountFolderUndecided
     from vaf.tools.filesystem import account_reaches
-    root = get_user_projects_root(scope)
+    try:
+        root = get_user_projects_root(scope)
+    except AccountFolderUndecided:
+        return None
     if root is None or not account_reaches(root, user_scope_id=scope, user_role=role):
         return None
     try:

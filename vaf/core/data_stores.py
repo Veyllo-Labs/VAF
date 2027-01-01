@@ -98,7 +98,7 @@ KINDS = frozenset({KEY, DATA, RECREATABLE, AUDIT, DERIVED, RUNTIME, LOG, INSTALL
 # login inside `users`, which is kept by name).
 ACCOUNT_KINDS = frozenset({
     "none",     # the installation's (the machine owner's unscoped data included), or a record
-    "scope",    # entries named after the account's scope (projects: its first 8 hex digits)
+    "scope",    # entries named after the account's scope (projects: `account_names.account_key`)
     "name",     # entries named after the account's name
     "rows",     # one store for all, an account's entries inside
     "chats",    # belongs to a chat, and the chat to an account
@@ -291,6 +291,9 @@ STORES: Tuple[Store, ...] = (
        account="none", sealed=("ended_accounts.json",)),
     _s("data", "ended_accounts.json.lock", RUNTIME, "vaf/core/account_end.py", account="none"),
     _s("data", "ended_accounts.json.removing.lock", RUNTIME, "vaf/core/account_end.py", account="none"),
+    _s("data", "account_folders.json", DATA, "vaf/core/account_names.py",
+       "which account holds which folder name; a damaged one is kept beside it", account="none"),
+    _s("data", "account_folders.json.*", RUNTIME, "vaf/core/account_names.py", account="none"),
     _s("data", "keyring_used", RUNTIME, "vaf/core/secure_store.py",
        "true of this machine's keyring, not of another one's", account="none"),
     _s("data", "fx_rates.json", DERIVED, "vaf/core/cost.py", account="none"),

@@ -45,10 +45,10 @@ def _store_path() -> Path:
 
 
 def _key(user_scope_id: Any) -> str:
-    """Normalize key for storage (support multi-user)."""
-    if user_scope_id is None:
-        return "default"
-    return str(user_scope_id).strip()
+    """The account's key (`thinking_mode.scope_storage_key`): the machine owner has one,
+    ``default``, however the caller names them."""
+    from vaf.core.thinking_mode import scope_storage_key
+    return scope_storage_key(user_scope_id)
 
 
 def _sanitize_preview(text: str, max_len: int = PREVIEW_MAX_CHARS) -> str:
@@ -143,14 +143,17 @@ def get_last_interaction(
             return None
         data = json.loads(raw)
         key = _key(user_scope_id)
-        entry = data.get(key)
-        if not entry or not isinstance(entry, dict):
-            return None
-        ts = entry.get("ts")
-        if ts is None:
+        entries = [data.get(key)]
+        if key == "default":
+            # The owner's record from before they had one key lies under their scope.
+            from vaf.core.config import get_local_admin_scope_id
+            entries.append(data.get(str(get_local_admin_scope_id()).strip()))
+        entry = max((e for e in entries if isinstance(e, dict) and e.get("ts") is not None),
+                    key=lambda e: float(e["ts"]), default=None)
+        if not entry:
             return None
         return {
-            "ts": float(ts),
+            "ts": float(entry["ts"]),
             "source": str(entry.get("source", "web")),
             "preview": str(entry.get("preview", "")),
             "voice": bool(entry.get("voice", False)),

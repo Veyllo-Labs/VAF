@@ -31,22 +31,11 @@ def _notifications_dir() -> Path:
 
 
 def _safe_scope_key(user_scope_id: Optional[str]) -> str:
-    """Safe filename segment from user_scope_id."""
-    if not user_scope_id or not str(user_scope_id).strip():
-        return "default"
-    scope = str(user_scope_id).strip()
-    # Keep local admin and "default" in a single shared bucket so notifications
-    # created by idle/thinking mode (often using None/default) are visible in WebUI
-    # sessions authenticated as local admin scope.
-    try:
-        from vaf.core.config import get_local_admin_scope_id
-
-        local_admin_scope = str(get_local_admin_scope_id()).strip()
-        if scope == "default" or scope == local_admin_scope:
-            return "default"
-    except Exception:
-        if scope == "default":
-            return "default"
+    """`thinking_mode.scope_storage_key` as a file name, so what a background run writes for the
+    machine owner (no scope) and what the web asks for (the owner's scope) is one list. A blank
+    scope is no scope here."""
+    from vaf.core.thinking_mode import scope_storage_key
+    scope = scope_storage_key(str(user_scope_id or "").strip() or None)
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in scope)[:64]
 
 

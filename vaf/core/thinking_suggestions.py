@@ -16,16 +16,38 @@ from vaf.core.platform import Platform
 
 
 def _suggestions_dir(user_scope_id: Optional[str]) -> Path:
-    """The account's folder. A scope is one plain entry name (`safe_entry_name`, `PathEscape`
-    otherwise), so no caller can move the store with a path for a scope."""
+    """The account's folder, named by `thinking_mode.scope_data_id`; ``_default`` without one. A
+    scope is one plain entry name (`safe_entry_name`, `PathEscape` otherwise), so no caller can
+    move the store with a path for a scope."""
+    from vaf.core.thinking_mode import scope_data_id
     base = Platform.vaf_dir() / "thinking_suggestions"
-    if user_scope_id:
-        return base / safe_entry_name(str(user_scope_id).strip())
-    return base / "_default"
+    scope = scope_data_id(str(user_scope_id or "").strip() or None)
+    return base / (safe_entry_name(scope) if scope else "_default")
 
 
 def _suggestions_path(user_scope_id: Optional[str]) -> Path:
     return _suggestions_dir(user_scope_id) / "suggestions.json"
+
+
+def _paths_read(user_scope_id: Optional[str]) -> List[Path]:
+    """The account's file, and for the machine owner the one under ``_default`` as well: entries
+    written without a scope before the owner had one folder. They stay where they are."""
+    from vaf.core.thinking_mode import scope_storage_key
+    mine = _suggestions_path(user_scope_id)
+    old = Platform.vaf_dir() / "thinking_suggestions" / "_default" / "suggestions.json"
+    owner = scope_storage_key(str(user_scope_id or "").strip() or None) == "default"
+    return [mine, old] if owner and old != mine and old.exists() else [mine]
+
+
+def _change(user_scope_id: Optional[str], suggestion_id: str, field: str, value: Any) -> bool:
+    for path in _paths_read(user_scope_id):
+        items = _load_suggestions(path)
+        for i in items:
+            if isinstance(i, dict) and i.get("id") == suggestion_id:
+                i[field] = value
+                _save_suggestions(path, items)
+                return True
+    return False
 
 
 def _load_suggestions(path: Path) -> List[dict]:
@@ -87,8 +109,7 @@ def list_suggestions(
     status: Optional[str] = None,
 ) -> List[dict]:
     """Return suggestions for the user, optionally filtered by status."""
-    path = _suggestions_path(user_scope_id)
-    items = _load_suggestions(path)
+    items = [i for path in _paths_read(user_scope_id) for i in _load_suggestions(path)]
     items = [i for i in items if isinstance(i, dict) and i.get("id")]
     if status:
         status_lower = str(status).strip().lower()
@@ -98,26 +119,12 @@ def list_suggestions(
 
 def mark_action_taken(user_scope_id: Optional[str], suggestion_id: str) -> bool:
     """Set action_taken=True for a suggestion by id. Returns True if found."""
-    path = _suggestions_path(user_scope_id)
-    items = _load_suggestions(path)
-    for i in items:
-        if isinstance(i, dict) and i.get("id") == suggestion_id:
-            i["action_taken"] = True
-            _save_suggestions(path, items)
-            return True
-    return False
+    return _change(user_scope_id, suggestion_id, "action_taken", True)
 
 
 def update_status(user_scope_id: Optional[str], suggestion_id: str, status: str) -> bool:
     """Update status (pending | approved | rejected) for a suggestion by id. Returns True if found."""
-    path = _suggestions_path(user_scope_id)
-    items = _load_suggestions(path)
     status_lower = (status or "pending").strip().lower()
     if status_lower not in ("pending", "approved", "rejected"):
         return False
-    for i in items:
-        if isinstance(i, dict) and i.get("id") == suggestion_id:
-            i["status"] = status_lower
-            _save_suggestions(path, items)
-            return True
-    return False
+    return _change(user_scope_id, suggestion_id, "status", status_lower)

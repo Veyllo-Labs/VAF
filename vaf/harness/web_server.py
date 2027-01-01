@@ -3016,6 +3016,30 @@ async def _run_one_time_repairs() -> None:
         log("WebServer", f"Maintenance broadcast not started: {e}")
 
 
+_account_folders_task: Optional[asyncio.Task] = None
+
+
+async def _look_up_the_account_folders(spawn_retry: bool) -> None:
+    """Which account holds which folder name, read once for all of them before anything is
+    served (`account_names.account_key`): the first look reads every stored chat, which must not
+    happen in a request. Where the accounts cannot be read yet, the services instance tries
+    again until they can."""
+    global _account_folders_task
+    from vaf.core.account_names import look_up_the_folders
+
+    async def again() -> None:
+        wait = 35                               # past the pause between two looks
+        while not await asyncio.to_thread(look_up_the_folders):
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, 600)
+
+    try:
+        if not await asyncio.to_thread(look_up_the_folders) and spawn_retry:
+            _account_folders_task = asyncio.create_task(again())
+    except Exception as e:
+        log("WebServer", f"Account folders not looked up: {e}")
+
+
 async def _wait_for_chat_repair() -> None:
     """Every listener waits for the one-time repair of the chats before it serves anything,
     and the services instance before it starts a scheduler. In TLS mode the internal channel
@@ -3287,6 +3311,7 @@ async def _lifespan(app: FastAPI):
     if services:
         await _run_one_time_repairs()
     await _wait_for_chat_repair()
+    await _look_up_the_account_folders(spawn_retry=services)
     if services:
         await _start_process_services()
     yield
@@ -4265,10 +4290,10 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
     # can name another account's folder (written before the coder asked the
     # account half), so the chat falls through to its own folder, or to none.
     # Nothing is rewritten: this stays a read.
-    import re as _re_ws
     from vaf import is_remote_path, project_dir_refusal
     from vaf.tools.filesystem import account_reaches
-    _sid_folder = _re_ws.sub(r'[^a-zA-Z0-9_-]', '', str(session_id))[:32]
+    from vaf.core.session import chat_folder_name
+    _sid_folder = chat_folder_name(session_id, metadata=sess.metadata or {})
 
     def _usable(candidate: str, *, built: bool = False) -> str:
         """The candidate's real path, resolved once and judged as that text, or "". The screen
@@ -4405,8 +4430,7 @@ async def get_session_workspace(
         # Orphan drill-in (central explorer): the session JSON is gone but the workspace folder may still
         # exist under the caller's OWN uid8 root. Strictly scoped to the requester's own VAF_Projects/<uid8>.
         try:
-            import re as _re_orph
-            _sid = _re_orph.sub(r'[^a-zA-Z0-9_-]', '', str(sessionId))[:32]
+            _sid = _named_workspace(sessionId)
             _own = _own_workspace_path(request, _sid)[1] if _sid else None
             if _own and _own.is_dir():
                 root = str(_own)
@@ -4700,14 +4724,18 @@ async def speaker_recognition_feedback(request: Request):
 def _own_workspace_path(request: Request, name: str = "", *, write: bool = False) -> tuple:
     """``(scope, path)``: the caller's own workspace root, or the folder ``name`` in it, as the
     real path that was judged (carried on like `_resolve_session_workspace`'s answer). The path
-    is None without a scope and where the caller's own file tools may not go
+    is None without a scope, while nobody can say which folder is the account's, and where the caller's own file tools may not go
     (`account_reaches`), so the root counts only where it really lies; with ``write`` for an
     administrator as well (`_written_where_it_lies`)."""
     from vaf.tools.filesystem import account_reaches
+    from vaf.core.account_names import AccountFolderUndecided
     from vaf.core.session import get_user_projects_root
     account = request_account(request)
     scope = account["user_scope_id"]
-    root = get_user_projects_root(scope)
+    try:
+        root = get_user_projects_root(scope)
+    except AccountFolderUndecided:
+        return scope, None
     path = Path(os.path.realpath(root / name)) if root else None
     if path is not None and not account_reaches(path, user_scope_id=scope,
                                                 user_role=account["role"], mode="write"):
@@ -4715,6 +4743,31 @@ def _own_workspace_path(request: Request, name: str = "", *, write: bool = False
     if path is not None and write:
         _written_where_it_lies(root / name, path)
     return scope, path
+
+
+def _named_workspace(name) -> str:
+    """The folder a workspace route means by ``sessionId``: a folder's name as `/api/workspaces`
+    lists it, or a chat's id, which is its folder's (`chat_folder_name`). "" for anything else,
+    so a path names nothing."""
+    from vaf.core.session import (InvalidSessionId, chat_folder_name, check_session_id,
+                                  is_chat_folder_name)
+    if is_chat_folder_name(name):
+        return name
+    try:
+        folder = chat_folder_name(check_session_id(name))
+    except InvalidSessionId:
+        return ""
+    return folder if is_chat_folder_name(folder) else ""
+
+
+def _chats_by_folder(rows: list) -> dict:
+    """The chats of a listing (newest first) by the name of their folder. Chats from before each
+    had its own can share one: the most recent of them stands for it."""
+    from vaf.core.session import chat_folder_name
+    out: dict = {}
+    for row in rows:
+        out.setdefault(chat_folder_name(row["id"], metadata=row.get("metadata") or {}), row)
+    return out
 
 
 @router.get("/api/workspaces")
@@ -4728,7 +4781,7 @@ async def list_my_workspaces(request: Request):
     if not root or not root.is_dir():
         return {"workspaces": [], "isAdmin": is_admin}
     try:
-        live = {s["id"]: s for s in session_mgr.list(limit=100000, user_scope_id=scope)}
+        live = _chats_by_folder(session_mgr.list(limit=100000, user_scope_id=scope))
     except Exception:
         live = {}
     out = []
@@ -4962,11 +5015,10 @@ class WorkspaceLabelRequest(BaseModel):
 async def rename_my_workspace(req: WorkspaceLabelRequest, request: Request):
     """Set a workspace's DISPLAY label (rename = display label only; the on-disk folder stays == session_id)."""
     from vaf.core.session import write_workspace_label
-    import re as _re_wl
     root = _own_workspace_path(request, write=True)[1]
     if not root:
         raise HTTPException(status_code=404, detail="No workspace store for this user")
-    sid = _re_wl.sub(r'[^a-zA-Z0-9_-]', '', str(req.sessionId))[:32]
+    sid = _named_workspace(req.sessionId)
     folder = root / sid if sid else None
     if not folder or not folder.is_dir():
         raise HTTPException(status_code=404, detail="Workspace not found")
@@ -4982,11 +5034,10 @@ class WorkspaceFolderDeleteRequest(BaseModel):
 @router.post("/api/workspaces/delete")
 async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Request):
     """Delete a WHOLE workspace folder (orphans + manual cleanup). Boundary-guarded to the caller's own root."""
-    import re as _re_wd
     root = _own_workspace_path(request, write=True)[1]
     if not root:
         raise HTTPException(status_code=404, detail="No workspace store for this user")
-    sid = _re_wd.sub(r'[^a-zA-Z0-9_-]', '', str(req.sessionId))[:32]
+    sid = _named_workspace(req.sessionId)
     if not sid:
         raise HTTPException(status_code=400, detail="Invalid sessionId")
     if not os.path.isdir(root / sid):

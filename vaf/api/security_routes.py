@@ -33,6 +33,7 @@ from vaf.api.user_routes import GrantRevokeRequest, require_admin
 from vaf.auth.caller import request_account, signed_in_identity
 from vaf.auth.crypto import KeyStoreUnavailable
 from vaf.auth.keys_answer import KeysRoute
+from vaf.core.account_names import ACCOUNT_FOLDER, account_key
 from vaf.core.channels import CHAT_CHANNELS
 from vaf.core.security_events import read_security_events
 from vaf.core.service_health import inspect_containers
@@ -747,12 +748,12 @@ def dir_size_bounded(root: Path, file_cap: int = _DIR_SIZE_FILE_CAP) -> Dict[str
 UNASSIGNED = "__unassigned__"  # bucket for folders no user can be attributed to
 
 
-def _folder_owner(root_kind: str, dirname: str, uid8_names: Dict[str, str]) -> Optional[str]:
+def _folder_owner(root_kind: str, dirname: str, names_by_key: Dict[str, str]) -> Optional[str]:
     """Map a per-user folder name to its owning user for aggregation.
 
-    users/<username> dirs carry the username directly (scope_<uid8> variants
-    resolve via the scope->username map). In the shared VAF_Projects root only
-    <uid8> dirs are per-user by design; legacy project folders land in the
+    users/<username> dirs carry the username directly (``scope_<account key>`` ones
+    resolve via ``names_by_key``, `account_names.account_key` -> username). In the shared
+    VAF_Projects root only the folders called by such a key are per-user by design; legacy project folders land in the
     UNASSIGNED bucket instead of masquerading as users. Hidden dirs (.git,
     .vaf, ...) are skipped entirely (None).
     """
@@ -761,14 +762,26 @@ def _folder_owner(root_kind: str, dirname: str, uid8_names: Dict[str, str]) -> O
     name = dirname
     if name.startswith("scope_"):
         name = name[len("scope_"):]
-    if re.fullmatch(r"[0-9a-f]{8}", name.lower()):
-        return uid8_names.get(name.lower(), dirname)
+    if ACCOUNT_FOLDER.fullmatch(name.lower()):
+        return names_by_key.get(name.lower(), dirname)
     if root_kind == "projects":
         return UNASSIGNED
     return dirname
 
 
-def collect_workspace_metrics(uid8_names: Optional[Dict[str, str]] = None,
+def _names_by_key(names: Dict[str, str]) -> Dict[str, str]:
+    """scope -> username as the name of the account's own folder -> username. An account whose
+    folder nobody can tell now is left out: its folder is counted under its own name."""
+    out: Dict[str, str] = {}
+    for scope, username in names.items():
+        try:
+            out[account_key(scope, claim=False)] = username
+        except ValueError:
+            continue
+    return out
+
+
+def collect_workspace_metrics(names_by_key: Optional[Dict[str, str]] = None,
                               roots: Optional[List[Any]] = None) -> Dict[str, Any]:
     """PER-USER folder totals: who owns how many
     isolated folders and how big they are in sum - plus the grand total.
@@ -777,7 +790,7 @@ def collect_workspace_metrics(uid8_names: Optional[Dict[str, str]] = None,
     Documents/VAF_Projects/<uid8> (the per-user filesystem jail for outputs).
     `roots` is injectable for tests.
     """
-    uid8_names = uid8_names or {}
+    names_by_key = names_by_key or {}
     out: Dict[str, Any] = {"user_folders": [], "workspace_count": 0, "total_size_bytes": 0, "truncated": False}
     if roots is None:
         roots = []
@@ -799,7 +812,7 @@ def collect_workspace_metrics(uid8_names: Optional[Dict[str, str]] = None,
             for child in root.iterdir():
                 if not child.is_dir():
                     continue
-                owner = _folder_owner(root_kind, child.name, uid8_names)
+                owner = _folder_owner(root_kind, child.name, names_by_key)
                 if owner is None:
                     continue
                 info = dir_size_bounded(child)
@@ -1131,8 +1144,8 @@ async def security_overview(admin: Dict[str, Any] = Depends(require_admin)) -> D
             if username:
                 s["username"] = username
             s["scope"] = full[:8] or "unscoped"
-        uid8_names = {full[:8].lower(): name for full, name in names.items() if full}
-        isolation.update(await run_in_threadpool(collect_workspace_metrics, uid8_names))
+        isolation.update(await run_in_threadpool(
+            lambda: collect_workspace_metrics(_names_by_key(names))))
     except Exception:
         isolation = None
     channels = await run_in_threadpool(collect_channels_status)

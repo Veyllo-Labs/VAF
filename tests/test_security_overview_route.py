@@ -238,7 +238,7 @@ def test_workspace_metrics_aggregate_per_user(tmp_path):
     (projects / "Legacy Project").mkdir(); (projects / "Legacy Project" / "d").write_bytes(b"w" * 10)
     (projects / ".git").mkdir(); (projects / ".git" / "e").write_bytes(b"v" * 999)
 
-    out = collect_workspace_metrics(uid8_names={"ab12cd34": "bob"}, roots=[("users", users), ("projects", projects)])
+    out = collect_workspace_metrics(names_by_key={"ab12cd34": "bob"}, roots=[("users", users), ("projects", projects)])
     assert out["workspace_count"] == 4 and out["total_size_bytes"] == 185  # .git skipped
     by_name = {u["name"]: u for u in out["user_folders"]}
     assert by_name["alice"]["folders"] == 1 and by_name["alice"]["size_bytes"] == 100

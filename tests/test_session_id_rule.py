@@ -18,6 +18,7 @@ plan, tasks and notes. Closed from both sides, because each side alone leaves a 
   default chat cannot be claimed before its first message.
 """
 import ast
+import json
 import os
 import random
 import re
@@ -366,11 +367,26 @@ def test_bob_cannot_reach_the_owners_working_memory_through_a_variant_id(tmp_pat
 
 # ── one default-chat recipe, one colour list ───────────────────────────────────────────────
 
-def test_the_web_server_has_no_hand_copy_of_the_default_chat_id():
-    text = (_REPO / "vaf" / "harness" / "web_server.py").read_bytes().decode("utf-8")
-    assert 'f"web-default-' not in text, (
-        "vaf/harness/web_server.py builds the default chat id by hand again; "
-        "call vaf.core.session.default_session_id")
+@pytest.mark.parametrize("scope", [None, "default", OWNER])
+def test_a_background_run_reads_the_chat_the_web_opens(monkeypatch, scope):
+    """Without a messenger the run reads the account's default chat, and the machine owner's is
+    one, however the run names them. MUTATION: cut the id in `_thinking_pass` by hand - red."""
+    from vaf.core import config
+    from vaf.core.session import default_session_id
+    from vaf.core.thinking_mode import scope_data_id
+    monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: OWNER)
+    assert default_session_id(scope_data_id(scope)) == default_session_id(OWNER)
+    assert default_session_id(scope_data_id(BOB)) == default_session_id(BOB) != default_session_id(OWNER)
+    text = (_REPO / "vaf" / "core" / "thinking_mode.py").read_bytes().decode("utf-8")
+    assert "default_session_id(scope_data_id(user_scope_id))" in text
+
+
+def test_nobody_makes_the_default_chats_id_by_hand():
+    """One recipe in `vaf/core/session.py`. MUTATION: put a hand copy anywhere - red."""
+    for path in sorted((_REPO / "vaf").rglob("*.py")):
+        assert 'f"web-default-' not in path.read_bytes().decode("utf-8"), (
+            f"{path.relative_to(_REPO).as_posix()} builds the default chat id by hand; "
+            "call vaf.core.session.default_session_id")
 
 
 def test_the_minted_colours_are_the_hygiene_guards_colours():
@@ -474,10 +490,16 @@ def test_a_variant_chat_does_not_get_the_legacy_folder_of_the_chat_it_resembles(
 
 
 def test_a_chat_without_a_scope_keeps_the_legacy_fallback(channel_store, documents):
+    """A chat stored before every chat had a folder of its own (`chat_folder_name`)."""
+    from vaf.core import data_files
     from vaf.core.session import get_session_workspace_dir
     legacy = documents / "green123456"
     legacy.mkdir(parents=True)
     _chat(channel_store, "green123456.")
+    path = channel_store.storage_dir / "green123456..json"
+    record = json.loads(data_files.read_bytes(path))
+    assert record["metadata"].pop("folder_rule") == 2
+    data_files.write_json_atomic(path, record)
     assert get_session_workspace_dir("green123456.") == legacy
 
 

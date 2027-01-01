@@ -93,10 +93,17 @@ class LearnLedger:
 
     @staticmethod
     def _key(doc_tag: str, user_scope_id: Optional[str]) -> str:
-        # uid8 mirrors the session-workspace convention; "admin" for the
+        # The account's part is the one its project folder has; "admin" for the
         # unscoped local admin. The tag is already a filesystem-safe slug.
-        uid8 = (str(user_scope_id or "").replace("-", "")[:8]) or "admin"
-        return f"{doc_tag}__{uid8}.json"
+        from vaf.core.account_names import account_key_or_whole
+        scope = str(user_scope_id or "").strip(" -")
+        return f"{doc_tag}__{account_key_or_whole(scope) if scope else 'admin'}.json"
+
+    @classmethod
+    def tags_of(cls, user_scope_id: Optional[str], prefix: str = "") -> List[str]:
+        """The documents this account has a record of, by their tag."""
+        end = cls._key("", user_scope_id)
+        return [path.name[:-len(end)] for path in cls._dir().glob(f"{prefix}*{end}")]
 
     @classmethod
     def path_for(cls, doc_tag: str, user_scope_id: Optional[str]) -> Path:
@@ -137,6 +144,8 @@ class LearnLedger:
             return None
         except Exception:
             return None
+        if isinstance(raw, dict) and not _names(raw.get("user_scope_id"), user_scope_id):
+            return None                         # from before ids that begin alike had two names
         try:
             batches = [LearnBatch(**{k: b.get(k) for k in
                                      ("index", "first_page", "pages", "section_start",
@@ -184,10 +193,16 @@ class LearnLedger:
         self.save()
 
 
+def _names(stored, user_scope_id: Optional[str]) -> bool:
+    """Whether a ledger's scope is the caller's; one without a scope is as its file is named."""
+    mine, theirs = (str(s or "").strip().casefold() for s in (user_scope_id, stored))
+    return not theirs or not mine or mine == theirs
+
+
 def forget_account(is_theirs: Callable[[Any], bool], user_scope_id: str) -> None:
     """Remove the ledgers of an account that is deleted for good. ``is_theirs`` answers for the
-    scope a ledger names; the eight digits in a file's name can be another account's. One that
-    has those digits and cannot be read raises, after the others are gone."""
+    scope a ledger names, not the account's part of a file's name. One that has the account's
+    part and cannot be read raises, after the others are gone."""
     from vaf.core.platform import Platform
     from vaf.core.secure_store import read_past_a_writer
     folder = Path(Platform.vaf_dir()) / "subagent_queue" / "learn_ledgers"

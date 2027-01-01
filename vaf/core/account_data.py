@@ -163,21 +163,35 @@ def _scope_entries(work: _Work) -> None:
 
 
 def project_digits(scope: Any) -> str:
-    """The name of an account's folder below ``VAF_Projects``."""
-    from vaf.core.session import get_user_projects_root
-    folder = get_user_projects_root(str(scope or ""))
-    return "" if folder is None else folder.name
+    """The name of an account's folder below ``VAF_Projects``, "" without an id. Only asked, so
+    an account that never had a folder gets none here; raises `AccountFolderUndecided` while
+    nobody can say which one is its."""
+    from vaf.core.account_names import account_key
+    return account_key(scope, claim=False) if str(scope or "").strip(" -") else ""
+
+
+def _may_be_named(scope: str, name: str) -> bool:
+    from vaf.core.account_names import AccountFolderUndecided
+    try:
+        return project_digits(scope) == name
+    except AccountFolderUndecided:
+        return scope.replace("-", "").lower().startswith(name)
 
 
 def _projects(work: _Work, staying_rooms: Set[str]) -> None:
+    from vaf.core.account_names import folder_shared_before
     from vaf.core.data_stores import projects_dir
     name = project_digits(work.scope)
     if not name or safe_entry_name(name) != name:
         return work.stays("the project folder", "its folder cannot be told from another account's")
+    shared = folder_shared_before(work.scope)
+    if shared:
+        work.stays(f"the folder VAF_Projects/{shared}", "other accounts have used it as well, and "
+                   "nothing says whose its files are", shared=True)
     folder = projects_dir() / name
     if not is_there(folder):
         return None
-    if any(project_digits(s) == name for s in work.foreign):
+    if any(_may_be_named(s, name) for s in work.foreign):
         return work.stays("the project folder", "another account uses a folder of the same name")
     from vaf.core.account_end import _is_link
     if not staying_rooms or _is_link(folder):

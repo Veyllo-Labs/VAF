@@ -132,6 +132,8 @@ def test_format_identities_are_pinned_literals():
     assert RECIPE_FORMAT_ROCM == "vllmrocm-1-a69536"
     from vaf.core.account_end import ENDED_FORMAT
     assert ENDED_FORMAT == "ended-accounts-1-5be3d0"
+    from vaf.core.account_names import FOLDERS_FORMAT
+    assert FOLDERS_FORMAT == "account-folders-1-03df60"
     from vaf.core.model_health import LEDGER_FORMAT
     assert LEDGER_FORMAT == "modelhealth-1-d52e8a"
     from vaf.core.app_link.devices import DEVICES_FORMAT

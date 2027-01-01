@@ -197,11 +197,13 @@ def compute_user_jail(user_scope_id, user_role=None, *, mode="write"):
     Fail-closed: on any error the caller gets a jail with no allowed roots rather
     than no jail at all."""
     try:
+        from vaf.core.account_names import account_key
         from vaf.core.config import is_admin_identity
         from vaf.core.session import get_user_projects_root
         scope = str(user_scope_id or "")
         if (not scope) or is_admin_identity(user_role, scope):
             return {"is_admin": True, "uid8": None, "allowed_roots": []}
+        # Raises while nobody can say whose the account's short folder name is: no roots then.
         own_root = get_user_projects_root(scope)
         roots = [own_root] if own_root else []
         if mode == "read":
@@ -211,7 +213,7 @@ def compute_user_jail(user_scope_id, user_role=None, *, mode="write"):
         # where members put what the others should see, so a member that may read it
         # and not write into it can receive files and never send one.
         shared = _shared_room_roots(scope)
-        return {"is_admin": False, "uid8": scope.replace("-", "").lower()[:8],
+        return {"is_admin": False, "uid8": account_key(scope) if own_root else "",
                 "allowed_roots": roots + shared, "shared_roots": shared}
     except Exception:
         return {"is_admin": False, "uid8": "", "allowed_roots": []}
@@ -415,7 +417,7 @@ def _jail_info_allows(info, abs_path) -> bool:
     (`jail_allows`), so the two cannot drift. An allowed or shared root counts only where it
     really lies (`vaf.core.session.folder_where_it_lies`). Fail-closed."""
     try:
-        import re as _re_j
+        from vaf.core.account_names import ACCOUNT_FOLDER
         from vaf.core.platform import Platform
         from vaf.core.session import folder_where_it_lies
         def _inside(root) -> bool:
@@ -424,12 +426,13 @@ def _jail_info_allows(info, abs_path) -> bool:
         target = Path(abs_path).resolve()
         if info.get("is_admin"):
             return True  # local admin / machine owner: full access (still bounded by VAF/BLOCKED checks)
-        # HARD cross-user invariant: any VAF_Projects/<8-hex> that is not the caller's own is DENIED.
+        # HARD cross-user invariant: any account's folder that is not the caller's own
+        # is DENIED (`account_names`: 8 hex digits, or 32).
         projects_root = (Platform.documents_dir() / "VAF_Projects").resolve()
         if target == projects_root or target.is_relative_to(projects_root):
             rel = target.relative_to(projects_root)
             first = rel.parts[0] if rel.parts else ""
-            if _re_j.fullmatch(r"[0-9a-f]{8}", first) and first != (info.get("uid8") or ""):
+            if ACCOUNT_FOLDER.fullmatch(first.lower()) and first != (info.get("uid8") or ""):
                 # ONE exception, and it has to live INSIDE this invariant rather than
                 # in the allow-list below, because this returns before the list is
                 # ever consulted. A room shared across accounts keeps its folder in

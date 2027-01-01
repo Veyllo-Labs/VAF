@@ -574,6 +574,41 @@ def _own_working_memory(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _own_account_folder_names(tmp_path_factory, monkeypatch):
+    """Which account holds which short folder name is asked anew in every test.
+
+    `account_names.account_key` records it for the installation, and the suite is one: two tests
+    with accounts whose ids begin alike would otherwise decide each other's folder names, by the
+    order they run in and by the folders and chats the earlier one left. Here the first account a
+    test asks for gets the short name, and a second one of the same test its whole id.
+    `real_account_folders` puts the real questions back."""
+    from uuid import uuid4
+
+    from vaf.core import account_names
+    # Not `mktemp`: it reads the whole folder each time, and there is one per test.
+    path = tmp_path_factory.getbasetemp() / "account-folders" / uuid4().hex / "account_folders.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"format": "%s", "holders": {}}' % account_names.FOLDERS_FORMAT,
+                    encoding="utf-8")
+    in_use = account_names._in_use
+    monkeypatch.setattr(account_names, "_folders_path", lambda: path)
+    monkeypatch.setattr(account_names, "_in_use", lambda name: False)
+    return in_use
+
+
+@pytest.fixture
+def real_account_folders(_own_account_folder_names, monkeypatch):
+    """The questions `_own_account_folder_names` takes away: whether something lies under a
+    name already, and what is known of the accounts while there is no file yet. Answers the
+    file's path; the test provides its own stores."""
+    from vaf.core import account_names
+    path = account_names._folders_path()
+    path.unlink()
+    monkeypatch.setattr(account_names, "_in_use", _own_account_folder_names)
+    return path
+
+
+@pytest.fixture(autouse=True)
 def _no_remembered_vllm_start():
     """No test sees a vLLM start failure another test left in the process.
 

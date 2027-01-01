@@ -41,8 +41,8 @@ from vaf.core.tool_dispatch import account_directory_once, resolve_account_direc
 
 LOCAL = "ab12cd34-0000-4000-8000-0000000000a0"     # the machine owner's scope
 S_A = "ab12cd34-0000-4000-8000-0000000000c1"
-S_B = "ab12cd34-0000-4000-8000-0000000000c2"
-S_C = "ab12cd34-0000-4000-8000-0000000000c3"
+S_B = "cd34ab12-0000-4000-8000-0000000000c2"
+S_C = "ef56ab12-0000-4000-8000-0000000000c3"
 UNLISTED = "ab12cd34-0000-4000-8000-0000000000ff"
 SCOPES = (S_A, S_B, S_C)
 

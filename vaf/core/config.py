@@ -2740,7 +2740,8 @@ def resolve_caller_username(
                     return str(resolved).strip()
             except Exception:
                 pass
-        return "scope_" + scope.replace("-", "")[:8]
+        from vaf.core.account_names import account_key_or_whole
+        return "scope_" + account_key_or_whole(scope)
     except Exception:
         # Cannot tell whose scope this is -> must not answer with the owner's name.
         return get_local_admin_username() if not user_scope_id else "scope_unknown"

@@ -219,6 +219,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (wire contract `8ff577b2bdf1`). When the agent opens a document, `sidebar_documents_set` carries
   `data` for that document only. This affects an interface that drew the earlier documents from this
   message: keep what you hold by `id`, or load them from their `path`.
+- For applications built on VAF: accounts whose ids begin with the same 8 characters now get separate
+  folders. If such accounts already share a folder below `VAF_Projects`, it stays as it is, and the
+  log names it when only an administrator can open it.
 
 ### Fixed
 
@@ -459,6 +462,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   stored chat history. The second one could replace the first there; both were always sent.
 - Deleting a sandbox environment can be tried again when Docker had removed its container and kept
   its volume. Before, the second try said that there is no such environment.
+- Every messenger and mail chat now has its own folder. Chats you already have keep theirs.
+- Thinking runs without a messenger now read the chat you see in the browser.
 
 ### Security
 

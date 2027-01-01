@@ -478,10 +478,11 @@ def remove_temp_intermediates(project_path: str, *, keep_files=(), final_output=
     if not project_path or not os.path.isdir(project_path):
         return 0
     try:
+        from vaf.core.account_names import account_key
         from vaf.tools.filesystem import account_reaches
         root = _projects_root()
         if user_scope_id:
-            root = os.path.join(root, str(user_scope_id)[:8])
+            root = os.path.join(root, account_key(user_scope_id))
         if not (account_reaches(root, user_scope_id=user_scope_id, user_role=user_role,
                                 mode="write")
                 and _strictly_inside(root, project_path)):
@@ -1074,8 +1075,9 @@ class WorkflowEngine:
         _supplied_path = outputs.pop("workflow_project_path", None)
         try:
             import re as _re
+            from vaf.core.account_names import AccountFolderUndecided, account_key
             from vaf.core.session import (NO_CHAT_FOLDER, chat_folder_for_write,
-                                          folder_where_it_lies)
+                                          chat_folder_name, folder_where_it_lies)
             from vaf.tools.filesystem import account_reaches
             _docs = os.path.dirname(_projects_root())
 
@@ -1087,17 +1089,19 @@ class WorkflowEngine:
                 from vaf.core.subagent_ipc import get_current_session_id as _get_sid2
                 _sid2 = _get_sid2()
                 if _sid2:
-                    _session_folder = _re.sub(r'[^a-zA-Z0-9_-]', '', _sid2)[:32]
+                    _session_folder = chat_folder_name(_sid2)
                     from vaf.core.session import SessionManager as _SM2
                     _s2 = _SM2().load(_sid2)
                     _uid2 = (_s2.metadata or {}).get("user_scope_id", "")
                     if _uid2:
                         from vaf.core.session import former_account_folder as _former
-                        _user_prefix = _former(_uid2, _session_folder) or _uid2[:8]
+                        _user_prefix = _former(_uid2, _session_folder) or account_key(_uid2)
+            except AccountFolderUndecided:
+                raise
             except Exception:
                 pass
             if not _user_prefix and self.user_scope_id:
-                _user_prefix = self.user_scope_id[:8]
+                _user_prefix = account_key(self.user_scope_id)
 
             _user_root = os.path.join(_docs, "VAF_Projects", *(p for p in (_user_prefix,) if p))
             # Its real path, or None where the folder is not where its name says.
@@ -1133,6 +1137,8 @@ class WorkflowEngine:
                 raise PermissionError("the project folder was replaced while it was looked up")
             _workflow_project_path = _made
             outputs["workflow_project_path"] = _workflow_project_path
+        except AccountFolderUndecided as _undecided:
+            _workflow_project_path, _no_project_folder = None, str(_undecided)
         except Exception:
             _workflow_project_path = None
             if _named_folder and folder_where_it_lies(_named_folder) is None:

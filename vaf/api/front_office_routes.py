@@ -191,10 +191,8 @@ async def _knowledge_rows(caller: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "error": None,
             }
     scope_str = caller["user_scope_id"]
-    uid8 = scope_str.replace("-", "")[:8]
     try:
-        for path in LearnLedger._dir().glob(f"{KNOWLEDGE_TAG_PREFIX}*__{uid8}.json"):
-            tag = path.name[: -len(f"__{uid8}.json")]
+        for tag in LearnLedger.tags_of(scope_str, KNOWLEDGE_TAG_PREFIX):
             ledger = LearnLedger.load(tag, scope_str)
             if ledger is None:
                 continue

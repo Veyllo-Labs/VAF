@@ -30,17 +30,8 @@ from vaf.core.platform import Platform
 
 
 def _scope_key(user_scope_id: Optional[str]) -> str:
-    """Canonical workspace key. Mirrors thinking_mode._key semantics."""
-    if user_scope_id is None:
-        return "default"
-    try:
-        from vaf.core.config import get_local_admin_scope_id
-
-        if str(user_scope_id).strip() == str(get_local_admin_scope_id()).strip():
-            return "default"
-    except Exception:
-        pass
-    return str(user_scope_id).strip()
+    from vaf.core.thinking_mode import scope_storage_key
+    return scope_storage_key(user_scope_id)
 
 
 def workspace_root(user_scope_id: Optional[str]) -> Path:

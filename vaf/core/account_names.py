@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""What a new account may be called, and which folder a file kept by NAME belongs in.
+"""What a new account may be called, which folder a file kept by NAME belongs in, and the short
+name an account's own folder and default chat get from its id (`account_key`).
 
 An account name is a folder name: `users/<name>/` in both data roots, the WhatsApp login in it, a
 part of messenger and mail chat ids. So a new one has to open one folder, and only its own, on
@@ -34,17 +35,46 @@ NAMED BOUNDARIES:
   their own names, so there the mark does not separate them either.
 - Names that look alike with visible letters (a Cyrillic letter for a Latin one) are two names,
   each with its own folder. Refusing mixed scripts would refuse real names.
+
+**The name made from the id.** An account's folder below ``VAF_Projects``, its default chat, its
+``scope_`` name and its learning records are named after the first 8 characters of its id. Two
+ids can begin alike (a time-ordered UUID does for a minute, a small number always), so
+``account_folders.json`` says which account holds 8 such characters. The first that asks gets
+them, every other one is named by its whole id. What an account held stays its own after it ended.
+
+Where a file cannot tell, what is known does: the account with recorded chats holds the folder;
+with chats of several nobody does, the folder stays as it is and only an administrator opens it.
+While that cannot be looked up (the account directory is down, a chat cannot be read), nothing is
+decided: an id that is random keeps the short name, for any other one `account_key` raises
+`AccountFolderUndecided` and the file jail has no root.
+
+NAMED BOUNDARIES of that name:
+- Not on the facade. An application passes ``user_scope`` and gets the separation; the names of
+  these folders are VAF's own.
+- A folder nobody is known for (no chat, no record, no directory entry) goes to the first account
+  that asks with its 8 characters. The machine owner's scopes, earlier ones included, are always
+  known, so a folder called like one of them that no other account is known for is the owner's.
+- When the file is lost, an account with a whole-id name is recognised by what lies under that
+  name. One that has nothing there counts like any other, and two with chats leave the short name
+  to nobody.
+- One chat that cannot be read keeps ids that are not random from a folder that exists already,
+  until it can be read or is taken out of the store: it could be another account's.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
+import threading
+import time
 import unicodedata
+import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, NamedTuple, Optional, Set, Tuple
 
-from vaf.core.path_jail import portable_entry_name, portable_name_key
+from vaf.core.path_jail import PathEscape, portable_entry_name, portable_name_key
 
 logger = logging.getLogger("vaf.core.account_names")
 
@@ -348,3 +378,428 @@ def _somebody_elses(root: Path, key: str, mine: Set[str], is_the_form: bool) -> 
                and inner.lower() not in _LEFT_BY_THE_SYSTEM for inner in _entries(root / entry)):
             return True
     return False
+
+
+# ── The name made from the id ─────────────────────────────────────────────────
+
+# The format tag of the file; one without it is set aside and built again.
+FOLDERS_FORMAT = "account-folders-1-03df60"
+SHORT_LEN = 8
+#: What an account's folder below ``VAF_Projects`` can be called when its id is a UUID.
+ACCOUNT_FOLDER = re.compile(r"[0-9a-f]{8}|[0-9a-f]{32}")
+
+_LOCK_SECONDS = 10
+# How long an answer that could not be recorded counts before the evidence is looked at again.
+_ASK_AGAIN_SECONDS = 30.0
+# How much is known of an account: its chats; that it stands, ended or stored something; that it
+# is one of the machine owner's scopes, which an installation has without anybody using it.
+_CHATS, _KNOWN, _OWNERS_OWN = 2, 1, 0
+
+
+class AccountFolderUndecided(PathEscape):
+    """Whose folder the account's short name is cannot be said now. The text is for the person
+    who wanted to open or save something."""
+
+
+class _Id(NamedTuple):
+    id: str             # one spelling per account: a UUID in its canonical form
+    short: str          # "" when the first characters are no folder name
+    long: str
+    random: bool        # a UUID of version 4, which no other account's begins like
+
+
+def _id_of(scope: Any) -> _Id:
+    text = str(scope or "").strip()
+    try:
+        u = uuid.UUID(text)
+        return _Id(str(u), u.hex[:SHORT_LEN], u.hex, u.version == 4)
+    except ValueError:
+        pass
+    short = text.replace("-", "").lower()[:SHORT_LEN]
+    return _Id(text.casefold(), short if _portable(short) else "",
+               hashlib.sha256(text.casefold().encode("utf-8", "surrogatepass")).hexdigest()[:32],
+               False)
+
+
+_folders_lock = threading.RLock()
+# By the path of the file, so another home has nothing of this one's.
+_read: Dict[str, Tuple[Any, Dict[str, str]]] = {}          # what the file said: (stamp, holders)
+_unsaved: Dict[str, Dict[str, str]] = {}                   # decided here, and not written
+# (file, id, whether it was to be taken) -> (until when it counts, the name or None)
+_for_now: Dict[Tuple[str, str, bool], Tuple[float, Optional[str]]] = {}
+_chat_owners: Dict[str, Tuple[Tuple[int, int], str]] = {}  # a chat's file -> (stamp, its owner)
+
+
+def _folders_path() -> Path:
+    from vaf.core.platform import Platform
+    return Platform.data_dir() / "account_folders.json"
+
+
+def account_key(scope: Any, *, claim: bool = True) -> str:
+    """The name of this account's own folder below ``VAF_Projects``, and the part of every other
+    name made from its id: the first 8 characters of the id when this account holds them,
+    otherwise all 32 hex digits (for text that is no UUID the first 32 of its SHA-256). Never the
+    name of another account. Raises `AccountFolderUndecided` while that cannot be said, and
+    ValueError without an id.
+
+    ``claim=False`` only asks: a name nobody has used is answered and not taken."""
+    me = _id_of(scope)
+    if not me.id:
+        raise ValueError("no account id")
+    if not me.short:
+        return me.long
+    path = _folders_path()
+    holders = _holders_now(path)
+    if holders is None or me.short not in holders:
+        holder = _unsaved.get(str(path), {}).get(me.short)
+        if holder is None:
+            return _decide(path, me, claim)
+    else:
+        holder = holders[me.short]
+    return me.short if holder == me.id else me.long
+
+
+def look_up_the_folders() -> bool:
+    """Have `account_folders.json` built now when it is missing, so the first look at every
+    stored chat does not happen in a request. True when it is there. Reads from the disk: not
+    for an event loop."""
+    from vaf.core.config import get_local_admin_scope_id
+    path = _folders_path()
+    try:
+        account_key(get_local_admin_scope_id(), claim=False)
+    except AccountFolderUndecided:
+        pass
+    return _holders_now(path) is not None
+
+
+def account_key_or_whole(scope: Any) -> str:
+    """`account_key` for a name that is no folder of files (a default chat, a ``scope_`` name, a
+    learning record): the whole id while the short name is undecided."""
+    try:
+        return account_key(scope)
+    except AccountFolderUndecided:
+        return _id_of(scope).long
+
+
+def _stamp(path: Path) -> Any:
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _holders_now(path: Path) -> Optional[Dict[str, str]]:
+    """What the file says, from memory while it is the same file; None when it has to be looked
+    at under the lock."""
+    try:
+        stamp, holders = _read[str(path)]
+        return holders if stamp == _stamp(path) else None
+    except (KeyError, OSError):
+        return None
+
+
+def _read_holders(path: Path) -> Optional[Dict[str, str]]:
+    """The file's holders, or None when there is no file (any more): one that is damaged is set
+    aside. An OSError means that it is there and cannot be read now."""
+    from vaf.core.secure_store import read_past_a_writer, set_aside
+    try:
+        stamp = _stamp(path)
+        raw = read_past_a_writer(path)
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if data["format"] != FOLDERS_FORMAT:
+            raise ValueError("another format")
+        holders = data["holders"]
+        if not isinstance(holders, dict) or not all(isinstance(who, str) and short and (not who or _id_of(who).short == short)
+                   for short, who in holders.items()):
+            raise ValueError("an entry that cannot be")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        try:
+            aside = set_aside(path, "damaged").name
+        except OSError:
+            aside = ""
+        logger.warning("%s cannot be used and is built again%s", path.name,
+                       f"; the file is kept as {aside}" if aside else "")
+        return None
+    _read[str(path)] = (stamp, holders)
+    return holders
+
+
+_UNDECIDED = ("this account's project folder cannot be opened now, because VAF cannot check whose it "
+              "is. Try again later. The log says what could not be read")
+
+
+def _decide(path: Path, me: _Id, claim: bool) -> str:
+    """`account_key` for 8 characters nobody is recorded for, one caller at a time."""
+    from vaf.core.secure_store import machine_lock
+    with _folders_lock:
+        until, name = _for_now.get((str(path), me.id, claim), (0.0, None))
+        if until <= time.monotonic():
+            with machine_lock(path.with_name(path.name + ".lock"), timeout=_LOCK_SECONDS) as held:
+                name, recorded = _look(path, me, claim, held)
+            if not recorded:
+                _for_now[(str(path), me.id, claim)] = (time.monotonic() + _ASK_AGAIN_SECONDS, name)
+        if name is None:
+            raise AccountFolderUndecided(_UNDECIDED)
+        return name
+
+
+def _look(path: Path, me: _Id, claim: bool, held: bool) -> Tuple[Optional[str], bool]:
+    """(the name, or None while it is undecided; whether that answer stays). Stops at the first
+    thing that says it: the file, what lies under the whole id, what is known of the accounts,
+    and last the order of asking."""
+    # A file that is gone says nothing any more; what this process knows from it still holds.
+    known = {**_read.get(str(path), (None, {}))[1], **_unsaved.get(str(path), {})}
+    there: Optional[Dict[str, str]] = {}
+    readable = True
+    try:
+        there = _read_holders(path)
+    except OSError as e:
+        from vaf.core.path_jail import describe_error
+        logger.warning("%s cannot be read now: %s", path.name, describe_error(e, log=False))
+        readable = False
+    holders = {**known, **(there or {})}
+    if me.short in holders and there is not None and me.short in there:
+        return (me.short if there[me.short] == me.id else me.long), True
+    used = _in_use(me.short)
+    evidence = _gather() if there is None or used else None
+    found: Dict[str, str] = {}
+    if evidence is not None and not evidence.out_of_reach:
+        found = {short: who for short in evidence.people if short not in holders
+                 and (who := _holder(short, evidence)) is not None}
+        _say_whose_nobody_is(found)
+    found = {**{short: who for short, who in known.items() if short not in (there or {})}, **found}
+    out_of_reach = evidence is not None and bool(evidence.out_of_reach)
+    may_write = held and readable and not out_of_reach
+    by_order = ""
+    if me.short not in {**holders, **found}:
+        if _in_use(me.long):
+            return me.long, _save(path, holders, found, may_write, there is None)
+        sure = evidence is None or not (evidence.out_of_reach or used and evidence.unreadable)
+        if not sure and (not _vouched_for(me) or _others(me, evidence)):
+            _save(path, holders, found, may_write, there is None)
+            return _undecided(me, evidence.why())
+        if not claim:
+            return me.short, _save(path, holders, found, may_write, there is None)
+        found[me.short], by_order = me.id, me.short
+    name = me.short if {**holders, **found}[me.short] == me.id else me.long
+    sure_here = not by_order or not out_of_reach and _vouched_for(me)
+    if _save(path, holders, found, may_write, there is None, "" if sure_here else by_order):
+        return name, True
+    if by_order and not _vouched_for(me):
+        # Another process cannot see who asked first here. The whole id is nobody else's.
+        return _undecided(me, f"{path.name} cannot be written") if used else (me.long, False)
+    return name, sure_here
+
+
+def _undecided(me: _Id, why: str) -> Tuple[None, bool]:
+    logger.warning("Whose folder VAF_Projects/%s is cannot be said now (%s). Until then an account "
+                   "whose id begins like that has no project folder.", me.short, why)
+    return None, False
+
+
+def _vouched_for(me: _Id) -> bool:
+    """Whether the short name is this account's without a look at the others: no other id begins
+    like a random one, and the machine owner may open every folder."""
+    from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+    return me.random or me.id in {_id_of(s).id for s in
+                                  (get_local_admin_scope_id(), *former_owner_scopes())}
+
+
+def folder_shared_before(scope: Any) -> str:
+    """The name of the folder below ``VAF_Projects`` that is called like the beginning of this
+    account's id and belongs to nobody, because several accounts have used it; "" without one.
+    Files of this account can lie in it."""
+    me = _id_of(scope)
+    holders = _holders_now(_folders_path()) or {}
+    return me.short if holders.get(me.short) == "" and _in_use(me.short) else ""
+
+
+def _say_whose_nobody_is(found: Dict[str, str]) -> None:
+    for short in sorted(short for short, who in found.items() if not who and _in_use(short)):
+        logger.warning("More than one account has used VAF_Projects/%s. It stays as it is and "
+                       "only an administrator opens it; each of these accounts gets a folder of "
+                       "its own.", short)
+
+
+def _save(path: Path, holders: Dict[str, str], found: Dict[str, str], may_write: bool,
+          missing: bool, unsure: str = "") -> bool:
+    """Write the file with what was ``found`` added, and also when there is none yet; True when
+    it holds all of it. What cannot be written counts for this process, except for the short name
+    that is ``unsure``."""
+    from vaf.core.path_jail import describe_error
+    from vaf.core.secure_store import atomic_write_bytes
+    if not found and not missing:
+        return True
+    here = {short: who for short, who in found.items() if short != unsure}
+    if not may_write:
+        _unsaved.setdefault(str(path), {}).update(here)
+        return False
+    everything = {**holders, **found}
+    try:
+        atomic_write_bytes(path, json.dumps({"format": FOLDERS_FORMAT, "holders": everything},
+                                            indent=1, sort_keys=True).encode("utf-8"))
+    except OSError as e:
+        logger.warning("%s cannot be written (%s); what it would say counts for this run only",
+                       path.name, describe_error(e, log=False))
+        _unsaved.setdefault(str(path), {}).update(here)
+        return False
+    _read[str(path)] = (_stamp(path), everything)
+    _unsaved.pop(str(path), None)
+    return True
+
+
+def _lies_there(path: Path) -> bool:
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True             # it cannot be looked at, so it is not nothing
+
+
+def _in_use(name: str) -> bool:
+    """Whether something lies under this name made from an id."""
+    from vaf.core.account_end import _user_roots
+    from vaf.core.data_stores import projects_dir
+    from vaf.core.session import DEFAULT_CHAT, default_sessions_dir
+    return (_lies_there(projects_dir() / name)
+            or any(_lies_there(root / f"scope_{name}") for root, _file in _user_roots())
+            or _lies_there(default_sessions_dir() / f"{DEFAULT_CHAT}{name}.json"))
+
+
+class _Evidence:
+    """What is known of the accounts: for 8 characters, each id that begins with them and how
+    much is known of it (`_CHATS`, `_KNOWN`, `_OWNERS_OWN`). ``out_of_reach``: the account
+    directory or the list of deleted accounts cannot be read now, and nothing is complete.
+    ``unreadable``: chats nobody can say the owner of."""
+
+    def __init__(self) -> None:
+        self.people: Dict[str, Dict[str, int]] = {}
+        self.out_of_reach = ""
+        self.unreadable: list = []
+
+    def add(self, scope: Any, weight: int) -> None:
+        who = _id_of(scope)
+        if who.short:
+            ids = self.people.setdefault(who.short, {})
+            ids[who.id] = max(weight, ids.get(who.id, weight))
+
+    def why(self) -> str:
+        return self.out_of_reach or (f"{len(self.unreadable)} chat file(s) cannot be read, "
+                                     f"{self.unreadable[0]!a} among them")
+
+
+def _gather() -> _Evidence:
+    from vaf.core.account_end import AccountEndError, ended_scopes
+    from vaf.core.config import former_owner_scopes, get_local_admin_scope_id
+    from vaf.core.tool_dispatch import AccountDirectoryUnread, _read_account_directory
+    evidence = _Evidence()
+    for scope in (get_local_admin_scope_id(), *former_owner_scopes()):
+        evidence.add(scope, _OWNERS_OWN)
+    for scope in _stored_scopes():
+        evidence.add(scope, _KNOWN)
+    try:
+        for scope in [row["user_scope_id"] for row in _read_account_directory(strict=True)]:
+            evidence.add(scope, _KNOWN)
+        for scope in ended_scopes():
+            evidence.add(scope, _KNOWN)
+    except AccountDirectoryUnread:
+        evidence.out_of_reach = "the list of accounts cannot be read"
+    except AccountEndError as e:
+        evidence.out_of_reach = str(e)
+    if not evidence.out_of_reach:           # the chats are the costly part, and not enough alone
+        _look_at_the_chats(evidence)
+    return evidence
+
+
+def _stored_scopes() -> Iterable[str]:
+    """The accounts that have an entry of their own in a store kept by scope."""
+    from vaf.core.data_stores import STORES, roots
+    named = roots()
+    for store in STORES:
+        if store.account != "scope" or store.root == "projects":
+            continue
+        try:
+            names = os.listdir(named[store.root] / store.pattern)
+        except OSError:
+            continue
+        yield from (found.group(0) for name in names if (found := _UUID_NAME.match(name)))
+
+
+_CHAT_FILE = re.compile(r"[^.].*\.json(?:\.gz)?")
+_UUID_NAME = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?=\.|$)")
+
+
+def _look_at_the_chats(evidence: _Evidence) -> None:
+    """Every stored chat's owner; an archived one's by the folder it lies in. Only the accounts
+    that say in a chat who they are count: one without an owner lies beside the accounts'
+    folders."""
+    from vaf.core.session import default_sessions_dir
+    base = default_sessions_dir()
+    try:
+        with os.scandir(base) as entries:
+            files = [e for e in entries if _CHAT_FILE.fullmatch(e.name)]
+        try:
+            archived = os.listdir(base / "archive")
+        except (FileNotFoundError, NotADirectoryError):
+            archived = []
+    except FileNotFoundError:
+        return
+    except OSError:
+        evidence.unreadable.append(base.name)
+        return
+    for name in archived:
+        if _UUID_NAME.fullmatch(name):
+            evidence.add(name, _CHATS)
+    for entry in files:
+        try:
+            evidence.add(_chat_owner(entry), _CHATS)
+        except FileNotFoundError:
+            continue
+        except Exception:                                                 # noqa: BLE001
+            evidence.unreadable.append(entry.name)
+    if not evidence.unreadable:
+        _chat_owners.clear()            # kept only for the next look at a store that is not whole
+
+
+def _chat_owner(entry: os.DirEntry) -> str:
+    """The scope a chat's file names, "" for none. Read again only when the file changed."""
+    import gzip
+    from vaf.core import data_files
+    from vaf.core.secure_store import read_past_a_writer
+    st = os.stat(entry.path)
+    stamp = (st.st_mtime_ns, st.st_size)
+    kept = _chat_owners.get(entry.path)
+    if kept and kept[0] == stamp:
+        return kept[1]
+    raw = read_past_a_writer(entry.path)
+    raw = gzip.decompress(raw) if entry.name.endswith(".gz") else data_files.decrypt_bytes(raw)
+    owner = str((json.loads(raw.decode("utf-8")).get("metadata") or {}).get("user_scope_id") or "")
+    _chat_owners[entry.path] = (stamp, owner)
+    return owner
+
+
+def _others(me: _Id, evidence: _Evidence) -> Set[str]:
+    return set(evidence.people.get(me.short, ())) - {me.id}
+
+
+def _holder(short: str, evidence: _Evidence) -> Optional[str]:
+    """Who has these 8 characters by what is known: an id, "" for nobody ever, or None when that
+    does not say it. An account that has something under its whole id was told apart before."""
+    used = _in_use(short)
+    people = {who: weight for who, weight in evidence.people[short].items()
+              if not _in_use(_id_of(who).long)}
+    if not people:
+        return "" if used else None
+    most = max(people.values())
+    first = [who for who, weight in people.items() if weight == most]
+    if most < _CHATS and not used and (len(first) > 1 or most == _OWNERS_OWN):
+        return None
+    if len(first) > 1:
+        # A chat that cannot be read could say which of them it is.
+        return None if evidence.unreadable and most < _CHATS else ""
+    if used and evidence.unreadable and not _vouched_for(_id_of(first[0])):
+        return None
+    return first[0]

@@ -97,6 +97,9 @@ class _Shim(auth_harness.AsyncSessionShim):
 
     async def rollback(self):
         await super().rollback()
+        # The real session cannot load a row again without an await, so a row read before is no
+        # longer readable here either.
+        self._s.expunge_all()
         self._let_go()
 
 
@@ -462,7 +465,7 @@ MEANWHILE = {"reset password": lambda h: WRITERS["reset password"][0]({}, h.id),
 def test_what_changes_before_the_session_opens_leaves_no_session(h, monkeypatch, door, meanwhile):
     """The sign-in stored its part, and the account changes before its session opens. MUTATIONS:
     leave the password, the second factor, the mark, the active flag or the seal out of what is
-    asked again; open the session without asking - red."""
+    asked again; open the session without asking; read the row after the rollback - red."""
     from vaf.api import auth_routes
     request = (_login_alone(h) if door == "password alone" else
                OWN["sign in with a code"](_enrolled(h), h.id) if door == "with 2FA" else

@@ -892,8 +892,10 @@ async def _complete_sign_in(db, request: Request, response: Response, user) -> O
         db, LocalUser.id == user.id, LocalUser.is_active == True)  # noqa: E712
     if (row is None or _granted_for(row) != granted or sign_in_state.must_change(row)
             or not account_seal.check(row, where="sign-in", ip=ip)):
+        # Said before the rollback: after it the row can only be read by asking the store again.
+        refused = _sign_in_over(request, row, "the account changed during the sign-in")
         await db.rollback()
-        return _sign_in_over(request, row, "the account changed during the sign-in")
+        return refused
     await open_session(db, row, access, ip=ip, user_agent=user_agent)      # commits
     previous = cookie_token(request)
     if previous and previous != access:

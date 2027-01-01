@@ -265,12 +265,12 @@ def test_a_decoded_value_is_held_before_the_cap_is_full():
 
 
 OLD_NAME = r"[A-Za-z0-9_]*?(?:pass|secret|token|api_?key|access_?key|private_?key)[A-Za-z0-9_]*"
-OLD_MYSQL = (r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n\"]*?\s-p)(?!\[redacted\])"
+OLD_MYSQL = (r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n\"]*?(?:\s|\\t|\\\\\\n)-p)(?!\[redacted\])"
              r"(?!\$)(?=[^\s-])[^\s\"'\\]+")
 
 
 def _redact_with_the_unbounded_rows(text):
-    """`redact` with the name and mysql rows as they were before they became linear."""
+    """`redact` with the assignment and mysql rows as they were before they became linear."""
     import re
     import vaf.core.arg_preview as ap
     rows = []
@@ -279,9 +279,6 @@ def _redact_with_the_unbounded_rows(text):
             pattern = re.compile(OLD_MYSQL)
         elif pattern is ap.SECRET_ASSIGNMENT:
             pattern = re.compile(r"((?:^|[^A-Za-z0-9_])" + OLD_NAME + r"=)" + ap._VALUE, re.I)
-        elif "secret_name" in getattr(pattern, "pattern", ""):
-            pattern = re.compile(r'("' + OLD_NAME + r'"\s*:\s*")(?!\[redacted\])(?:[^"\\]|\\.)+(?=")',
-                                 re.I)
         rows.append((pattern, keep))
     count = 0
     for pattern, keep in rows:

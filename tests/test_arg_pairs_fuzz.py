@@ -259,7 +259,8 @@ def _deep_text(rng):
 
 
 def test_a_text_too_deep_to_read_shows_everything_but_credentials(observed):
-    """The same two questions for a text the masking cannot walk."""
+    """The same two questions for a text the masking cannot walk. Of a wrapped call the record also
+    hides what a quoted field in a command line holds, whole; who decides sees all of it."""
     rng = random.Random(5804)
     for draw in range(max(1, DRAWS // 4)):
         text = _deep_text(rng)
@@ -272,7 +273,9 @@ def test_a_text_too_deep_to_read_shows_everything_but_credentials(observed):
         started = next(e["args"] for e in seen if isinstance(e, dict)
                        and e.get("type") == "tool_start")
         assert _visible(call) == _visible(started), (draw, text, started)
-        wrapped = mask_secret_args({"tool_uses": [{"name": "nobody", "args": text}]}, tools={})
+        call = {"tool_uses": [{"name": "nobody", "args": text}]}
+        assert MARK not in repr(mask_secret_args(call, tools={})), (draw, text)
+        wrapped = mask_secret_args(call, tools={}, to_decide=True)
         assert MARK not in repr(wrapped) and _visible(text) == _visible(wrapped), (draw, text)
 
 

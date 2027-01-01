@@ -20,6 +20,8 @@ what the dialog receives rather than what a regex does in isolation.
 import json
 import os
 import random
+import re
+import shlex
 
 import pytest
 
@@ -122,11 +124,107 @@ def test_the_access_log_uses_the_same_assignment_rule(line, expected):
     assert SECRET_ASSIGNMENT.sub(r"\1***", line) == expected
 
 
+# ── a credential in the JSON body of a request, and behind a tab ─────────────────
+
+@pytest.mark.parametrize("command", [
+    """curl -d '{"password":"%s"}' http://h""",
+    r"""curl -d "{\"password\":\"%s\"}" http://h""",
+    """curl --data-raw '{"api_key": "%s"}' http://h""",
+    r"""curl -s -d "{\"api_key\": \"%s\", \"n\": 1}" http://h""",
+    """curl -d '{\n\t"password":\t"%s"\n}' http://h""",
+    r"""http POST http://h "{\"password\":\"%s\"}" """,
+    "sshpass\t-p\t%s ssh h",
+    "mysql -u a\t-p%s db",
+    "wget\t--password\t%s http://h",
+    "curl\t-u\talice:%s http://h",
+    "lftp\t-u\talice,%s h",
+    'curl -H\t"X-Api-Key:\t%s" http://h',
+    'curl -H "Authorization:\tBearer\t%s" http://h',
+    "cd /srv\tsshpass\t-p\t%s ssh h"])
+def test_a_body_and_a_tab_hide_no_less(command):
+    """For who decides, for a record of the call and in the text itself. What stands around the
+    value stays readable. MUTATIONS: a row without its tab, `_JsonField` without the backslashes of
+    its quote, the walk without the JSON of a body - red each."""
+    if os.name == "nt" and ("'{" in command or r"\": " in command):
+        pytest.skip("cmd.exe knows no such quotes: one word is hidden there")
+    given = command % SECRET
+    for text, count in ((_preview(given)["text"], _preview(given)["redacted"]),
+                        redact(json.dumps({"command": given})), redact(given)):
+        assert SECRET not in text and count == 1, text
+    assert json.loads(_preview(given)["text"]) == {"command": command % REDACTED}
+    assert redact(given)[0] == command % REDACTED
+
+
+@pytest.mark.parametrize("text", [
+    """curl -d '{"name": "alice", "n": 1}' http://h""", r"""curl -d "{\"name\": \"alice\"}" http://h""",
+    """curl -d '{"password": ""}' http://h""", """curl -d '{"password": null}' http://h""",
+    "sshpass\t-e\tssh h", "mysql\t-u\ta\t-p\tdb", "ls\t-u\t/tmp", r'{"a": "b\"token\" c"}'])
+def test_a_body_without_a_credential_is_unchanged(text):
+    for given in (text, json.dumps({"command": text})):
+        assert redact(given) == (given, 0) == redact(given, to_decide=True)
+
+
+def test_a_field_without_an_end_hides_one_word_and_shows_the_rest():
+    """A text that was cut, and a quote inside another command's own. MUTATION: hide to the end of
+    the text - red."""
+    for text, shown in (('{"token": "%s' % SECRET, '{"token": "' + REDACTED),
+                        ("""echo '"token": "' ; make x""",) * 2,
+                        (r"""echo "\"token\": \"" ; make x""",) * 2,
+                        (r"""echo "\"token\": \"%s" ; make x""" % SECRET,
+                         r"""echo "\"token\": \"%s" ; make x""" % REDACTED)):
+        assert redact(text)[0] == shown
+        assert json.loads(redact(json.dumps({"command": text}))[0]) == {"command": shown}
+
+
+def test_a_name_in_a_body_that_is_no_json_hides_no_other_name():
+    """The quote after `--secret` ends no field there. MUTATION: `in_json=True` dropped - red."""
+    command = """curl -d '{"token": "ab\ntool --secret "%s"'""" % SECRET
+    shown = redact(json.dumps({"command": command}), to_decide=True)[0]
+    assert "--secret" in shown and SECRET not in shown, shown
+
+
+def test_random_bodies_keep_the_value_and_nothing_else_hidden():
+    """What `json` and `shlex` read at the credential's place is the one thing that is gone. A
+    record hides any value; who decides sees none of a plain one. VAF_FUZZ_DRAWS draws more."""
+    rng = random.Random(716)
+    plain = "abcdefXYZ0123456789#%^*,.!?+=~_-[]:"
+    any_sign = plain + "\"\\\n\t ;&|<>(){}/$`'"
+    for draw in range(int(os.environ.get("VAF_FUZZ_DRAWS", "500"))):
+        decided = rng.random() < 0.5
+        value = "Q7" + "".join(rng.choice(plain if decided else any_sign)
+                               for _ in range(rng.randint(6, 30))) + "7Z"
+        key = rng.choice(["password", "api_key", "DB_PASS", "accessToken", "client_secret"])
+        named = rng.random() < 0.8
+        body = {"user": "alice", key if named else "title": value, "n": rng.choice([1, None, "b c"])}
+        text = json.dumps(body, indent=rng.choice([None, None, 1, "\t"]),
+                          separators=rng.choice([(",", ":"), (", ", ": "), (",\t", ":\t"), (" , ", " : ")]))
+        if rng.random() < 0.5 and "'" not in text:
+            word = f"'{text}'"
+        else:
+            word = '"' + "".join("\\" + c if c in '"\\' else c for c in text) + '"'
+        command = f"curl -s -d {word} http://h"
+        assert json.loads(shlex.split(command)[3]) == body      # the draw is what it says
+        for given, to_decide in ((command, False), (json.dumps({"command": command}), False),
+                                 (json.dumps({"command": command}), True)):
+            if to_decide and not (decided and os.name != "nt"):
+                continue
+            shown, count = redact(given, to_decide=to_decide)
+            if not named:
+                assert (shown, count) == (given, 0), (draw, command)
+                continue
+            assert count == 1, (draw, command, shown)
+            if given is not command:
+                shown = json.loads(shown)["command"]
+            assert json.loads(shlex.split(shown)[3]) == {**body, key: REDACTED}, (draw, command, shown)
+
+
 # ── what runs is shown ──────────────────────────────────────────────────────────
 
 # Every way this table introduces a credential, in front of the value.
 NAMES = ["--password ", "--password=", "--token ", "FTP_PASS=", "sshpass -p ", "mysql -p",
-         "curl -u alice:", "lftp -u alice,", "curl ftp://alice:", "X-Api-Key: ", '"token": "']
+         "curl -u alice:", "lftp -u alice,", "curl ftp://alice:", "X-Api-Key: ", '"token": "',
+         '\\"token\\":\\"', """curl -d '{"token": \"""", 'curl -d "{\\"token\\": \\"', "--password\t", "sshpass\t-p\t",
+         "mysql\t-p", "curl\t-u\talice:", "X-Api-Key:\t"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -484,21 +582,29 @@ def test_random_commands_show_what_runs_and_no_credential():
         command = rng.choice(["", "echo '", "true; "]) + between.join(parts)
         shown, _count = redact(json.dumps({"command": command}), to_decide=True)
         assert not [s for s in secrets if s[:6] in shown or s[-6:] in shown], (draw, command, shown)
-        assert all(p in shown for p in programs), (draw, command, shown)
+        # A name in quotes of curl's own holds text curl sends, and nothing in it starts.
+        gone = [p for p in programs if p not in shown]
+        body = re.match(r"""curl -d ('[^']*'|"(?:[^"\\]|\\.)*")""", command)
+        if body and os.name != "nt" and "$(" not in body[1] and "`" not in body[1]:
+            gone = [p for p in gone if p not in body[1]]
+        assert not gone, (draw, command, shown)
 
 
 @pytest.mark.parametrize("unit", ["pass", "token=a|", "--token '", "sudo -p ", "sudo -p 'a''a' ",
                                   "sudo -", "//a:b", "//a:b;c@", "$$", "mysql -p'", "curl ", "-u a:'b' ",
                                   "?token=a(", "https://h?token=a(&", "> --token ", "> \\\n", "-p'a' ", "-e -p'a' ", "https://h?token=(",
-                                  "https://h?token=a(b)", "--token 'a' ", "pass_command", "token=a(", "X-Api-Key: "])
+                                  "https://h?token=a(b)", "--token 'a' ", "pass_command", "token=a(", "X-Api-Key: ",
+                                  '"', "\\", '\\"', '"pass":"', "-d '\"pass\": \"' ", "sshpass\t", "mysql\t-p"])
 def test_reading_a_long_command_is_linear(unit):
-    """MUTATION: read the arguments of every client's name anew, not only at the start of the
-    command (`_CLIENT` without its quote) - red."""
+    """MUTATIONS: read the arguments of every client's name anew, not only at the start of the
+    command (`_CLIENT` without its quote); look for the end of a field at every backslash of a
+    run - red each."""
     from command_cost import best_cpu_time, cpu_clock_step
 
     def read(size):
         text = json.dumps({"command": "curl " + unit * (size // len(unit))})
-        return lambda: redact(text, to_decide=True)
+        cut = '{"pass":"' + "\\" * size
+        return lambda: (redact(text, to_decide=True), redact(text), redact(cut))
 
     short = max(best_cpu_time(read(4_000)), 4 * cpu_clock_step())
     long = best_cpu_time(read(32_000), bound=24 * short)

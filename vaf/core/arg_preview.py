@@ -67,29 +67,79 @@ _SECRET_NAME = (r"(?=[A-Za-z0-9_]*?(?:pass|secret|token|api_?key|access_?key|pri
 SECRET_ASSIGNMENT = re.compile(r"((?:^|[^A-Za-z0-9_])" + _SECRET_NAME + r"=)" + _VALUE,
                                re.IGNORECASE)
 
+# What a shell reads as a blank between two words, as the preview writes it.
+_GAP = r"(?:\s|\\t|\\\\\\n)"
+# The same and any line break, in both forms: this table reads the text itself and
+# the JSON of a call that holds it.
+_BLANK = r"(?:\s|\\[nrt])"
+_BEGIN = r"(?:^|[\s\"']|\\[nrt])"
+
+
+class _JsonField:
+    r"""A JSON string whose name says it is a secret, hidden whole: `"password": "x"`, and the same
+    inside a quoted text, where each quote carries backslashes (`\"password\":\"x\"`, and a
+    preview of that `\\\"`). The name's own quote says how many there are; the value ends at the next
+    quote that is not escaped once more. Is that the one that closes the text around it, or is
+    there none, then this is a cut field or none at all, and one word is the value. ``in_json``:
+    only a field JSON goes on behind, so no other credential's name is taken for a part of it.
+    Linear: each character is read twice at most. `subn` is the one method `_scan` calls."""
+
+    _NAME = (r'((?<!\\)(?P<quote>\\*")' + _SECRET_NAME + rf'(?P=quote){_BLANK}*:{_BLANK}*(?P=quote))')
+    _FIELD = re.compile(_NAME + r"(?!\[redacted\])", re.IGNORECASE)
+    _SPLIT = re.compile(_NAME + r".*", re.IGNORECASE | re.DOTALL)
+    _QUOTE = re.compile(r'(?<!\\)(\\*)"')
+    _CUT = re.compile(r"""[^\s"'\\]*""")
+    _GOES_ON = re.compile(_BLANK + r"*(?:[,}\]]|$)")
+    pattern = '"<name>": "<value>"'
+
+    def __init__(self, in_json: bool = False):
+        self._in_json = in_json
+
+    def subn(self, repl, text: str):
+        out, last, count = [], 0, 0
+        while field := self._FIELD.search(text, last):
+            depth = len(field["quote"])                 # the backslashes and the quote itself
+            quote = next((q for q in self._QUOTE.finditer(text, field.end())
+                          if len(q[1]) % (2 * depth) != 2 * depth - 1), None)
+            if quote and len(quote[1]) % depth == depth - 1:
+                end = quote.end() - depth
+                if self._in_json and not self._GOES_ON.match(text, quote.end()):
+                    end = field.end()
+            else:
+                end = self._CUT.match(text, field.end()).end()
+            out.append(text[last:field.start()])
+            if end > field.end():
+                out.append(repl(self._SPLIT.fullmatch(text, field.start(), end)))
+                count += 1
+            else:
+                out.append(field.group())
+            last = max(end, field.end())
+        out.append(text[last:])
+        return "".join(out), count
+
+
 _SECRET_PATTERNS = (
     # (regex, group to keep) - the keep group preserves the surrounding syntax
     # so the reader still sees WHAT was passed, only not its value.
     # A JSON field whose name says it is a secret: a tool argument like {"password": ...}.
-    (re.compile(r'("' + _SECRET_NAME + r'"\s*:\s*")(?!\[redacted\])(?:[^"\\]|\\.)+(?=")',
-                re.IGNORECASE), r"\1"),
-    (re.compile(r"(Bearer\s+)(?!\$)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE), r"\1"),
-    (re.compile(r"(Authorization:\s*Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE), r"\1"),
-    (re.compile(r"((?:X-Api-Key|X-Auth-Token|X-Access-Token|Api-Key|Private-Token)\s*:\s*)"
+    (_JsonField(), r"\1"),
+    (re.compile(rf"(Bearer{_BLANK}+)(?!\$)[A-Za-z0-9._~+/=\-]{{8,}}", re.IGNORECASE), r"\1"),
+    (re.compile(rf"(Authorization:{_BLANK}*Basic{_BLANK}+)[A-Za-z0-9+/=]+", re.IGNORECASE), r"\1"),
+    (re.compile(rf"((?:X-Api-Key|X-Auth-Token|X-Access-Token|Api-Key|Private-Token){_BLANK}*:{_BLANK}*)"
                 + _VALUE, re.IGNORECASE), r"\1"),
     # URL userinfo: the user stays readable, the password goes, the @ and host stay. The
     # value runs to the LAST @ of the segment - a password may contain one.
     (re.compile(r'(//[^/\s:@"\\]+:)(?!\[redacted\])[^/\s"\\]*(?=@)'), r"\1"),
     # --password x / --password=x / --token ... on any command line.
-    (re.compile(r"((?:^|[\s\"'])--?(?:password|passwd|pass|token|api[-_]?key|secret|"
-                r"client[-_]secret|access[-_]token)(?:=|\s+))" + _VALUE, re.IGNORECASE), r"\1"),
+    (re.compile("(" + _BEGIN + r"--?(?:password|passwd|pass|token|api[-_]?key|secret|"
+                rf"client[-_]secret|access[-_]token)(?:=|{_BLANK}+))" + _VALUE, re.IGNORECASE), r"\1"),
     # curl/wget style user:password (-u, --user, --proxy-user), attached or quoted.
-    (re.compile(r"((?:^|[\s\"'])(?:-u|--user|--proxy-user)(?:=|\s*)(?:\\\"|')?[^\s:\"'\\,]+:)"
+    (re.compile(rf"({_BEGIN}(?:-u|--user|--proxy-user)(?:=|{_BLANK}*)" r"(?:\\\"|')?[^\s:\"'\\,]+:)"
                 r"(?!\[redacted\])(?!\$)[^\s\"'\\]+"), r"\1"),
     # lftp -u user,password
-    (re.compile(r"((?:^|[\s\"'])-u\s+(?:\\\"|')?[^\s:\"'\\,]+,)(?!\[redacted\])(?!\$)[^\s\"'\\]+"),
+    (re.compile(rf"({_BEGIN}-u{_BLANK}+" r"(?:\\\"|')?[^\s:\"'\\,]+,)(?!\[redacted\])(?!\$)[^\s\"'\\]+"),
      r"\1"),
-    (re.compile(r"(\bsshpass\s+-p\s*)" + _VALUE), r"\1"),
+    (re.compile(rf"((?:\b|(?<=\\[nrt]))sshpass{_BLANK}+-p{_BLANK}*)" + _VALUE), r"\1"),
     # mysql -psecret: the password is glued to the flag (a bare -p prompts instead). A
     # scan, not a pattern: see _GluedMysqlPassword.
     (None, r"\1"),
@@ -111,11 +161,11 @@ class _GluedMysqlPassword:
     break or quote separates from it. `subn` is the one method `_scan` calls."""
 
     _COMMANDS = r"(?:mysql|mysqldump|mysqladmin|mariadb)\b"
-    _FLAG = re.compile(r"\s-p(?!\[redacted\])(?!\$)(?=[^\s-])[^\s\"'\\]+")
+    _FLAG = re.compile(_GAP + r"-p(?!\[redacted\])(?!\$)(?=[^\s-])[^\s\"'\\]+")
     _BREAK = re.compile(r'[\n"]')
     # The match a replacement reads: group 1 runs from the command to the flag's "-p" and, where
     # the flag takes one, the quote that opens the value.
-    _SPLIT = re.compile(r"""(.*\s-p(?:\\"|')?).*""", re.DOTALL)
+    _SPLIT = re.compile(rf"""(.*{_GAP}-p(?:\\"|')?).*""", re.DOTALL)
     pattern = "mysql-family command, then -p<value>"
 
     def __init__(self, flag: str | None = None, begin: str = r"\b"):
@@ -175,29 +225,34 @@ _NO_CALL = r"""(?!=*[^\s"'\\&;|<>(){`$=]*\()"""
 _DOUBLE_QUOTED = r'\\"(?:[^"\\`$]|\$(?![({]))*\\"'
 _QUOTED = _DOUBLE_QUOTED + r"""|'(?:[^"'\\`$]|\\["\\]|\$(?![({]))*'"""
 _OPTION = r"--?(?:password|passwd|pass|token|api[-_]?key|secret|client[-_]secret|access[-_]token)"
-# What a shell reads as a blank between two words, as the preview writes it.
-_GAP = r"(?:\s|\\t|\\\\\\n)"
+# What a word begins behind, where the preview writes it as two characters: a line break, also
+# one that continues the line (`\\\n`), and a tab. Not the letter behind a backslash of the
+# command's own (`\\n`): that one is inside a word.
+_LINE = r"(?:(?<=(?<!\\)\\n)|(?<=(?<!\\)\\\\\\n)|(?<=(?<!\\)\\t))"
 # These run the first word after their own options, and an option of theirs can take any text: in
 # `sudo -p --token make` the program is `make`. So it is behind a redirection, whose target can be
 # any word, and behind a variable that stands for a program. The word that may start stays readable.
-_LAUNCHED = (r"(?:(?<![\w-])|(?<=\\n))(?:sudo|doas|env|exec|xargs|nice|ionice|nohup|setsid|timeout|"
+_LAUNCHED = (rf"(?:(?<![\w-])|{_LINE})(?:sudo|doas|env|exec|xargs|nice|ionice|nohup|setsid|timeout|"
              r"sshpass|ssh|watch|strace|time|command|su|runuser|chroot)"
              rf"""(?:{_GAP}+-[ughpCDRTtUra]{_GAP}+(?!-)(?:{_QUOTED}|[^\s"'\\])+(?={_GAP})"""
              rf"""|{_GAP}+(?!{_OPTION}=)-[^\s"\\]+)+"""
              rf"""(?:{_GAP}+(?:Bearer|[\w-]+:))?{_GAP}+[^\s"]+"""
              rf"""|(?:[<>][|-]?{_GAP}*(?:Bearer|[\w-]+:|{_OPTION})|\$Bearer){_GAP}+[^\s"]+""")
 # A word's begin, or the quote that opens it; not the quote that ends one (`X=''Api-Key: make`).
-_BEGINS = r"""(?:^|\s|(?<=\\n)|-H|(?<![^\s\[({,:=])(?:\\"|["']))"""
-# A line break in the preview is the two characters `\n`: the next word begins behind them.
-_LINE = r"(?<=\\n)"
+_BEGINS = rf"""(?:^|\s|{_LINE}(?:\\"|["'])?|-H|(?<![^\s\[({{,:=])(?:\\"|["']))"""
 _HEADER = "(?:X-Api-Key|X-Auth-Token|X-Access-Token|Api-Key|Private-Token)"
 
 _PATTERNS_TO_DECIDE = (
     (re.compile(r'("' + _NO_PROGRAM + _SECRET_NAME + r'"\s*:\s*")' + _WORD, re.IGNORECASE), r"\1"),
-    (re.compile(rf"{_LAUNCHED}|((?<![\w=)`])Bearer\s+)(?!\$)[A-Za-z0-9._~+/=\-]{{8,}}",
+    # The same inside a quoted text, without a blank: then name and value are one word of the
+    # command, and no word of it runs. With a blank only where the quotes are certain
+    # (`_client_passwords`).
+    (re.compile(rf"""((?<!\\)(?P<quote>\\+"){_NO_PROGRAM}{_SECRET_NAME}(?P=quote):(?P=quote)){_WORD}""",
+                re.IGNORECASE), r"\1"),
+    (re.compile(rf"{_LAUNCHED}|((?:(?<![\w=)`])|{_LINE})Bearer{_GAP}+)(?!\$)[A-Za-z0-9._~+/=\-]{{8,}}",
                 re.IGNORECASE), r"\1"),
     _SECRET_PATTERNS[2],
-    (re.compile(rf"{_LAUNCHED}|((?:{_BEGINS}{_HEADER}\s*:\s*|={_HEADER}:){_QUOTE}){_WORD}",
+    (re.compile(rf"{_LAUNCHED}|((?:{_BEGINS}{_HEADER}{_GAP}*:{_GAP}*|={_HEADER}:){_QUOTE}){_WORD}",
                 re.IGNORECASE), r"\1"),
     # To the last @ of the segment, or to the character before it that ends a word.
     (re.compile(r'(//[^/\s:@"\\]+:)(?!\[redacted\])'
@@ -206,14 +261,14 @@ _PATTERNS_TO_DECIDE = (
     # With a blank the value is a word of its own, so the option has to begin one: glued to the
     # quote that ends another word (`X=''--token make`) it does not, and `make` is what runs.
     (re.compile(rf"""{_LAUNCHED}|((?:(?:^|[\s"']|{_LINE}){_OPTION}="""
-                rf"""|(?:^|\s|{_LINE}|(?<![^\s\[({{,:])"){_OPTION}\s+)"""
+                rf"""|(?:^|\s|{_LINE}|(?<![^\s\[({{,:])"){_OPTION}{_GAP}+)"""
                 rf"{_QUOTE}){_WORD}", re.IGNORECASE), r"\1"),
     # An address (`-u https://...`) is no user:password.
-    (re.compile(rf"((?:^|[\s\"']|{_LINE})(?:-u|--user|--proxy-user)(?:=|\s*){_QUOTE}[^\s:\"'\\,]+:)"
+    (re.compile(rf"((?:^|[\s\"']|{_LINE})(?:-u|--user|--proxy-user)(?:=|{_GAP}*){_QUOTE}[^\s:\"'\\,]+:)"
                 rf"(?!//){_WORD}"), r"\1"),
-    (re.compile(rf"((?:^|[\s\"'])-u\s+{_QUOTE}[^\s:\"'\\,]+,){_WORD}"), r"\1"),
-    (re.compile(rf"((?:\b|{_LINE})sshpass\s+-p\s*{_QUOTE}){_WORD}"), r"\1"),
-    (_GluedMysqlPassword(rf"\s-p{_QUOTE}(?!-){_WORD}", rf"(?:\b|{_LINE})"), r"\1"),
+    (re.compile(rf"((?:^|[\s\"']|{_LINE})-u{_GAP}+{_QUOTE}[^\s:\"'\\,]+,){_WORD}"), r"\1"),
+    (re.compile(rf"((?:\b|{_LINE})sshpass{_GAP}+-p{_GAP}*{_QUOTE}){_WORD}"), r"\1"),
+    (_GluedMysqlPassword(rf"{_GAP}-p{_QUOTE}(?!-){_WORD}", rf"(?:\b|{_LINE})"), r"\1"),
     *_SECRET_PATTERNS[-3:-1],           # known token shapes: no character of theirs runs
     (re.compile(rf"((?:^|[^A-Za-z0-9_]){_NO_PROGRAM}{_SECRET_NAME}={_NO_CALL}{_QUOTE}){_WORD}",
                 re.IGNORECASE), r"\1"),
@@ -224,7 +279,9 @@ _PATTERNS_TO_DECIDE = (
 # plain words and whole quotes was read, and the option before the value is one: a word after an
 # option can be that option's value, and some clients run it (`_RUNS_A_WORD`). Never one with a
 # substitution. cmd.exe, which runs the commands on Windows, knows no single quotes.
-_CERTAIN = _DOUBLE_QUOTED if os.name == "nt" else _QUOTED
+# The other systems read a quote behind a backslash, a tab and a line break inside quotes as text.
+_CERTAIN = _DOUBLE_QUOTED if os.name == "nt" else (
+    r"""\\"(?:[^"\\`$]|\\\\\\"|\\[nt]|\$(?![({]))*\\"|'(?:[^"'\\`$]|\\["\\nt]|\$(?![({]))*'""")
 # A blank is a space here: a shell joins what a no-break space separates, and a tab or a line break
 # is an escape in the preview, where the walk ends.
 # Only in the argument called `command`. A tool may put its arguments together for one shell, and
@@ -259,6 +316,9 @@ _TAKES_NO_WORD = re.compile(r"(?!-)|--.*=|-[euhPDS].|-[ABCEHNXnqrstvw]+$", re.DO
 # quotes (`%NAME%` in cmd.exe). Unquoted variables, substitutions, escapes and `$'...'` end the walk.
 _EXPANDS = re.compile(r"[{*?\[~!%$]")
 _EXPANDS_IN_QUOTES = re.compile(r"[$%]" if os.name == "nt" else r"\$")
+# These take a request's body and run nothing that is in it.
+_SENDS_JSON = frozenset({"curl", "wget"})
+_IN_A_BODY = ((_JsonField(in_json=True), r"\1"),)
 _LONGEST_OPTION = 100          # characters read back from a quote: a short option and a user name
 
 
@@ -275,6 +335,13 @@ def _client_passwords(text: str) -> Tuple[str, int]:
         for piece, visible in pieces:
             quote = 1 if piece["quoted"][0] == "'" else 2
             start, end = piece.start("quoted") + quote, piece.end("quoted") - quote
+            if visible is None:
+                shown, fields = _scan(text[start:end], patterns=_IN_A_BODY)
+                if fields:
+                    out += [text[last:start], shown]
+                    last = end
+                    count += fields
+                continue
             kept = re.match(visible, text[start:end], re.IGNORECASE)
             if kept and start + kept.end() < end:
                 out += [text[last:start + kept.end()], REDACTED]
@@ -295,7 +362,7 @@ def _word_as_given(raw: str) -> str:
 
 def _client_arguments(text: str, name: str, pos: int) -> Iterator:
     """Each quoted argument of the client ``name`` that holds a credential, with the pattern of
-    the start that stays readable."""
+    the start that stays readable; None for one that may hold JSON with such a field."""
     begin = word = pos                          # where the walk and the present word begin
     words = deque(maxlen=3)                     # the ones before it, each with its end
     known = _BEFORE_CREDENTIAL[""] + _BEFORE_CREDENTIAL.get(name, ())
@@ -309,6 +376,9 @@ def _client_arguments(text: str, name: str, pos: int) -> Iterator:
                     if name not in _RUNS_A_WORD or _TAKES_NO_WORD.match(previous):
                         yield piece, visible
                     break
+            else:
+                if name in _SENDS_JSON:
+                    yield piece, None
         elif piece.group() == " ":
             if word < pos:
                 words.append((pos, _word_as_given(text[word:pos])))

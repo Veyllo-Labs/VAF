@@ -466,6 +466,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Every messenger and mail chat now has its own folder. Chats you already have keep theirs.
 - Thinking runs without a messenger now read the chat you see in the browser.
 - A running helper agent can still be stopped by its owner after its chat was deleted.
+- Learned word suggestions are saved again after a failed write, and passwords in more forms of a
+  command are hidden.
 
 ### Security
 

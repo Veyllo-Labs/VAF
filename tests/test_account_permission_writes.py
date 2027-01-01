@@ -209,13 +209,37 @@ def test_an_account_made_with_lists_says_which(h, monkeypatch):
     from vaf.core.config import get_local_admin_username
 
     async def made(db, **given):
-        return SimpleNamespace(id=1, username=given["username"], permissions=given["permissions"])
+        return SimpleNamespace(id=1, username=given["username"], permissions=given["permissions"],
+                               role=given["role"], user_scope_id="ab12cd34-0000-4000-8000-000000000009")
     monkeypatch.setattr(user_admin, "create_local_user", made)
     admin = h.client(None)
     for name, more in (("bob", {}), ("carol", {"tools": ["read_file", "bash"], "workflows": ["!none"]})):
         assert admin.post("/api/users", json={"username": name, **more}).status_code == 201
     assert h.kinds("account_tools_changed") == [{"username": "carol", "detail":
         f"by {get_local_admin_username()}: new account, tools limited to bash, read_file; workflows limited to nothing"}]
+
+
+def test_limits_of_an_administrator_are_no_event(h, monkeypatch):
+    """Nothing limits an administrator, whatever the record says; the hands-off switch counts for them
+    too, and the limits begin or end with the role. MUTATIONS: read the lists of an administrator like
+    anybody's, in create_user or in update_user; leave the switch out as well - red."""
+    from vaf.auth import user_admin
+
+    async def made(db, **given):
+        return SimpleNamespace(id=1, username=given["username"], permissions=given["permissions"],
+                               role=given["role"], user_scope_id="ab12cd34-0000-4000-8000-000000000009")
+    monkeypatch.setattr(user_admin, "create_local_user", made)
+    h.add_user("owner", "owner-password-1", role="admin", no_second_factor=True)
+    alice_id, _ = h.add_user("alice", "alice-password-1", role="admin", no_second_factor=True)
+    admin, url = h.client(None), f"/api/users/{alice_id}"
+    assert admin.post("/api/users", json={"username": "carol", "role": "admin", "tools": ["bash"]}).status_code == 201
+    assert admin.put(url, json={"tools": ["bash"]}).status_code == 200
+    assert h.kinds("account_tools_changed") == []
+    for body in ({"tools": ["bash", "read_file"], "confirmation_bypass": True}, {"role": "user"}, {"role": "admin"}):
+        assert admin.put(url, json=body).status_code == 200
+    assert [e["detail"].split(": ", 1)[1] for e in h.kinds("account_tools_changed")] == [
+        "running tools without asking allowed", "tools limited to bash, read_file (no limit before)",
+        "tools no longer limited (before: bash, read_file)"]
 
 
 @pytest.mark.parametrize("change, said", [

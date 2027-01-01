@@ -266,7 +266,8 @@ async def create_user(data: UserCreate, admin: Dict[str, Any] = Depends(require_
                 # password (`password_too_short`, `password_common`) in the admin's language.
                 return _refusal(e)
             user_admin.log_permissions_change(str(user.username), None, user.permissions,
-                                              str(admin.get("username") or "") or "an administrator")
+                                              str(admin.get("username") or "") or "an administrator",
+                                              is_admin=is_admin_identity(user.role, user.user_scope_id))
 
             return {
                 "id": str(user.id),
@@ -443,9 +444,10 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
             # What the change takes away decides what happens to work already running.
             old_permissions = dict(user.permissions or {})
             was_active = bool(user.is_active)
-            demoted = (data.role is not None
-                       and is_admin_identity(user.role, user.user_scope_id)
-                       and not is_admin_identity(data.role, user.user_scope_id))
+            was_admin = is_admin_identity(user.role, user.user_scope_id)
+            is_admin = (was_admin if data.role is None
+                        else is_admin_identity(data.role, user.user_scope_id))
+            demoted = was_admin and not is_admin
 
             # Update fields
             if data.role is not None:
@@ -476,7 +478,8 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
 
             await db.commit()
             user_admin.log_permissions_change(name, old_permissions, permissions,
-                                              str(admin.get("username") or "") or "an administrator")
+                                              str(admin.get("username") or "") or "an administrator",
+                                              was_admin=was_admin, is_admin=is_admin)
             if data.is_active is False and was_active:
                 # A deactivated account's tokens end with it; a reactivation revives none.
                 from vaf.auth.sessions import end_account_sessions

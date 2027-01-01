@@ -675,21 +675,24 @@ LIST_CHANGED_MEANWHILE = ("What this account may use was changed by somebody els
                           "Nothing was changed now. Look at the lists again and repeat the change.")
 
 
-def log_permissions_change(username: str, before: Any, after: Any, by: str) -> None:
+def log_permissions_change(username: str, before: Any, after: Any, by: str, *,
+                           was_admin: bool = False, is_admin: bool = False) -> None:
     """One security event when two stored permissions of an account allow different tools or
     workflows, or one lets the agent run tools without asking and the other does not; none when they
     mean the same. Every way to store them ends here: `set_allowed_lists` and the web routes.
-    `before` is None for an account that was just created."""
+    `before` is None for an account that was just created. An administrator is never limited,
+    whatever lists the record carries, so those count as no limit while the account is one."""
     from vaf.auth.permissions import _entries_from_permissions, same_list
     from vaf.core.security_events import log_security_event
 
     def names(entries) -> str:
         return ", ".join(sorted(entries)) or "nothing"
     said = []
+    limits_before, limits_after = ({} if was_admin else before), ({} if is_admin else after)
     for key in ("tools", "workflows"):
-        if same_list(key, before, after):
+        if same_list(key, limits_before, limits_after):
             continue
-        old, new = _entries_from_permissions(before, key), _entries_from_permissions(after, key)
+        old, new = (_entries_from_permissions(p, key) for p in (limits_before, limits_after))
         if before is None:
             said.append(f"{key} limited to {names(new)}")
         elif old is None:

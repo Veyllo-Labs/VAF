@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import uuid
 from pathlib import Path
 
 import pyotp
@@ -82,7 +83,7 @@ class _Shim(auth_harness.AsyncSessionShim):
     async def commit(self):
         rows = type(self).rows
         if rows.stop and rows.stop == _who.get() and any(
-                isinstance(o, LocalUser) for o in self._s.dirty):
+                isinstance(o, LocalUser) for o in (*self._s.dirty, *self._s.deleted)):
             rows.stop = ""
             rows.stopped.set()
             await rows.go_on.wait()
@@ -191,9 +192,12 @@ REFUSED = {
 
 
 async def _send(h, writer, w, name=""):
+    return await _ask(h, name, *WRITERS[writer][0](w, h.id))
+
+
+async def _ask(h, name, method, path, body, headers):
     import httpx
     _who.set(name)
-    method, path, body, headers = WRITERS[writer][0](w, h.id)
     if path.startswith("/api/auth/") and not path.endswith("change-password"):
         headers = {**headers, "X-Forwarded-For": "192.168.1.60"}
     transport = httpx.ASGITransport(app=h.http, client=PROXY_PEER)
@@ -202,17 +206,21 @@ async def _send(h, writer, w, name=""):
 
 
 async def _at_once(h, first, second, w):
+    return await _both(h, lambda name: _send(h, first, w, name), lambda name: _send(h, second, w, name))
+
+
+async def _both(h, first, second):
     """The first writer stands before its commit while the second one runs."""
     rows = h.shim.rows = _Rows()
     rows.stop = "first"
-    one = asyncio.create_task(_send(h, first, w, "first"))
+    one = asyncio.create_task(first("first"))
     stopped = asyncio.create_task(rows.stopped.wait())
     await asyncio.wait({one, stopped}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
-    assert rows.stopped.is_set(), f"{first} wrote nothing: {one.done() and one.result().text}"
-    two = asyncio.create_task(_send(h, second, w, "second"))
+    assert rows.stopped.is_set(), f"the first one wrote nothing: {one.done() and one.result().text}"
+    two = asyncio.create_task(second("second"))
     waits = asyncio.create_task(rows.waits.wait())
     await asyncio.wait({two, waits}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
-    assert two.done() or rows.waits.is_set(), f"{second} neither ended nor waited"
+    assert two.done() or rows.waits.is_set(), "the second one neither ended nor waited"
     rows.go_on.set()
     answers = [await asyncio.wait_for(one, 20), await asyncio.wait_for(two, 20)]
     waits.cancel()
@@ -317,6 +325,60 @@ def test_nothing_slow_happens_while_the_row_is_locked(h, monkeypatch, writer):
     assert [s for s in h.shim.rows.statements if s.rstrip().endswith("FOR UPDATE")], writer
 
 
+ENDS = {"demote": lambda u: ("PUT", f"/api/users/{u}", {"role": "user"}, {}),
+        "deactivate": lambda u: ("PUT", f"/api/users/{u}", {"is_active": False}, {}),
+        "delete": lambda u: ("DELETE", f"/api/users/{u}", None, {})}
+
+
+@pytest.fixture
+def two_admins(h, monkeypatch):
+    """dana and erin are the administrators; alice sits at the machine."""
+    from vaf.core import account_end
+
+    class _End:
+        id = "one"
+        end_access = withdraw = leave = staticmethod(lambda *_a: None)
+        remove_data = staticmethod(lambda *_a: {"data": "kept", "left": []})
+    monkeypatch.setattr(account_end, "begin_account_end", lambda *_a: _End())
+    return [h.add_user(name, OLD, role="admin", no_second_factor=True)[0] for name in ("dana", "erin")]
+
+
+@pytest.mark.parametrize("second", ENDS)
+@pytest.mark.parametrize("first", ENDS)
+@pytest.mark.parametrize("turned", [False, True], ids=["in order", "turned round"])
+def test_the_last_administrator_stays_when_two_go_at_once(h, two_admins, first, second, turned):
+    """Each change is fine on its own. MUTATION: lock only the row that changes in `update_user` or
+    in `delete_account` - both answer 200 and nobody is left, red."""
+    one, other = reversed(two_admins) if turned else two_admins
+    answers = asyncio.run(_both(h, *(
+        (lambda name, a=action, u=who: _ask(h, name, *ENDS[a](u)))
+        for action, who in ((first, one), (second, other)))))
+    assert [a.status_code for a in answers] == [200, 400], [a.text for a in answers]
+    with Session(h.engine) as s:
+        left = [str(u.id) for u in s.query(LocalUser) if u.role == "admin" and u.is_active]
+    assert left == [other]
+
+
+def test_all_administrators_are_locked_in_one_order(h, two_admins):
+    """Two that lock the same rows in another order wait for each other for ever. MUTATION: no
+    `order_by` - red."""
+    async def _go():
+        from vaf.auth.database import get_auth_db
+        async with get_auth_db() as db:
+            row = await user_admin.row_and_admins_for_update(db, uuid.UUID(h.id))
+            return row.username, h.shim.rows.held, await user_admin.row_and_admins_for_update(db, uuid.uuid4())
+    h.shim.rows = _Rows()
+    assert asyncio.run(_go()) == ("alice", 3, None)
+    assert all(" ".join(s.split()).endswith("ORDER BY local_users.id FOR UPDATE")
+               for s in h.shim.rows.statements)
+
+
+def test_an_account_deleted_twice_at_once_is_deleted_once(h, two_admins):
+    """MUTATION: go on with the row read before the lock - red."""
+    answers = asyncio.run(_both(h, *[lambda name: _ask(h, name, *ENDS["delete"](two_admins[0]))] * 2))
+    assert [a.status_code for a in answers] == [200, 404], [a.text for a in answers]
+
+
 def test_the_one_time_adoption_locks_the_rows_it_seals(h, monkeypatch):
     """MUTATION: a plain select in `adopt_once` - red."""
     from vaf.core import data_keyring
@@ -350,7 +412,7 @@ def test_a_session_that_had_the_row_already_reads_it_again(h):
 # `create_local_user` writes a row nobody else can know yet; the terminal's reset reads the row
 # again under the lock (`refresh(with_for_update=True)`) in its caller, before it hands it over.
 _WITHOUT_A_LOCK = {"create_local_user", "apply_terminal_reset"}
-_LOCKS = ("row_for_update", "with_for_update")
+_LOCKS = ("row_for_update", "row_and_admins_for_update", "with_for_update")
 
 
 def _unlocked_writers(source: str):

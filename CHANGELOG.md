@@ -529,7 +529,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   instructions and the contacts of both: the account whose name has no such signs keeps what was
   stored under the shared name, and the other one may have to enter its own again.
 - Two changes to one account at the same moment no longer lock that account. If two administrators
-  reset the same password at once, the second is told to try again.
+  reset the same password at once, the second is told to try again. The last administrator cannot be
+  removed, also when two do it at once.
 - A new account no longer finds what a deleted account of the same name left: identity, assistant
   instructions, front office briefing, contacts, connections, and messenger and mail chats. The
   registered numbers, stored passwords and keys are removed when the account is deleted; its data

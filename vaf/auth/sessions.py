@@ -417,20 +417,19 @@ async def remember_account_endings(db, user_id) -> None:
 
 async def signed_in_from(db, username: str, ip: str, *, days: int = 30) -> bool:
     """Whether `ip` completed a sign-in for this account name within `days` (the account
-    window's exemption, vaf/auth/rate_limit.py). One query keyed on the name, run the same way
-    for a name that does not exist. A row is written only after the second factor, so a
+    window's exemption, vaf/auth/rate_limit.py). The same two queries for a name that does not
+    exist. A row is written only after the second factor, so a
     password alone never makes an address known."""
-    from sqlalchemy import func, select
+    from sqlalchemy import select
 
-    from vaf.auth.models import LocalUser, UserSession
-    from vaf.auth.rate_limit import account_key
+    from vaf.auth.models import LocalUser, UserSession, account_named
 
     if not ip:
         return False
+    account = await account_named(db, username, LocalUser.id)
     rows = (await db.execute(
         select(UserSession.device_info)
-        .join(LocalUser, LocalUser.id == UserSession.user_id)
-        .where(func.lower(LocalUser.username) == account_key(username),
+        .where(UserSession.user_id == (account.id if account else None),
                UserSession.created_at >= utc_now_naive() - timedelta(days=days))
     )).all()
     return any(isinstance(r[0], dict) and r[0].get("ip") == ip for r in rows)

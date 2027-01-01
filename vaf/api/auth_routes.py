@@ -37,7 +37,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vaf.auth.models import LocalUser, UserSession, utc_now_naive
+from vaf.auth.models import LocalUser, UserSession, account_named, utc_now_naive
 from vaf.auth.database import get_auth_db
 from vaf.auth import account_seal, owner_password
 from vaf.auth.access_token import (
@@ -809,12 +809,8 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
     # wait (measured: 40 sessions open at once for 40 logins), so a burst could take the
     # connections the session and standing checks of every other request need.
     async with get_auth_db() as db:
-        row = (await db.execute(
-            select(LocalUser.id, LocalUser.password_hash).where(
-                func.lower(LocalUser.username) == username_clean.lower(),
-                LocalUser.is_active == True,
-            )
-        )).first()
+        row = await account_named(db, username_clean, LocalUser.id, LocalUser.password_hash,
+                                  where=(LocalUser.is_active == True,))  # noqa: E712
     # Exactly one Argon2 verification per login that passes the windows, a name without an
     # account included (against a dummy hash), so the answer's timing does not say which
     # names exist; on its own pool, so logins never stall the chats on this loop.

@@ -294,7 +294,8 @@ async def row_for_update(db: Any, *where: Any) -> Any:
 
     Hold it for the write and nothing slow: no password hashing and no keyring before the commit
     (the keys of the seal and of the second factor are cached). A lock on one row per
-    transaction, so two writers cannot wait for each other."""
+    transaction, so two writers cannot wait for each other; who needs more rows takes them in
+    one statement (`user_admin.row_and_admins_for_update`)."""
     from sqlalchemy import select
 
     from vaf.auth.models import LocalUser

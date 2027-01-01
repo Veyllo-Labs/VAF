@@ -12,6 +12,7 @@ SQL UPDATE, which is what a database-only attacker can do.
 """
 import contextlib
 import uuid
+from collections import namedtuple
 from types import SimpleNamespace
 
 import pytest
@@ -224,8 +225,9 @@ def test_a_login_on_a_row_changed_outside_vaf_is_refused_after_the_password(seal
 
     class _Db:
         async def execute(self, *_a, **_k):
-            # first(): the login's lookup reads the id and the hash; the row serves as both.
-            return SimpleNamespace(scalar_one_or_none=lambda: user, first=lambda: user)
+            # all(): the login's lookup reads the name, the id and the hash.
+            return SimpleNamespace(scalar_one_or_none=lambda: user, all=lambda: [
+                namedtuple("Row", "username id password_hash")(user.username, user.id, user.password_hash)])
 
         async def commit(self):
             pass

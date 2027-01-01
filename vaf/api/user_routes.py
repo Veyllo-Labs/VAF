@@ -365,7 +365,10 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
     """Update a user's details (admin only)."""
     try:
         async with get_auth_db() as db:
-            user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
+            wanted = uuid_module.UUID(user_id)
+            user = await (user_admin.row_and_admins_for_update(db, wanted)
+                          if data.role is not None or data.is_active is not None
+                          else account_seal.row_for_update(db, LocalUser.id == wanted))
 
             if not user:
                 raise HTTPException(
@@ -506,7 +509,6 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
             user = await account_seal.row_for_update(db, LocalUser.id == uuid_module.UUID(user_id))
             if not user:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-            _refuse_unsealed(user, "/api/users reset-password")
             if user.password_hash != before:
                 return _refusal(user_admin.UserAdminError(
                     "record_changed_meanwhile",

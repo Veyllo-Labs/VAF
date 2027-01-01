@@ -74,7 +74,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, or_, select
 
 from vaf.auth import owner_password
 from vaf.auth.crypto import hash_password, hash_password_async
@@ -403,6 +403,20 @@ async def count_other_active_admins(db, target_id) -> int:
     return len(result.scalars().all())
 
 
+async def row_and_admins_for_update(db, user_id) -> Optional[LocalUser]:
+    """`account_seal.row_for_update` for a change that can take an administrator away: every active
+    administrator is locked with the row, before anybody counts who is left. Two that each took
+    the other's role, or deleted the other, had both counted the one they were taking away, and
+    no administrator was left. Always in the order of the ids, so the two cannot wait for each
+    other."""
+    rows = (await db.execute(select(LocalUser).where(or_(
+        LocalUser.id == user_id,
+        and_(LocalUser.role == "admin", LocalUser.is_active == True)))  # noqa: E712
+        .order_by(LocalUser.id).with_for_update().execution_options(
+            populate_existing=True))).scalars().all()
+    return next((row for row in rows if row.id == user_id), None)
+
+
 async def delete_account(db, user: LocalUser, *, caller: Tuple[Any, Any],
                          delete_data: bool = False, by: str = "") -> Dict[str, Any]:
     """Remove one account for good, the one function behind the page, the route and the terminal.
@@ -419,6 +433,9 @@ async def delete_account(db, user: LocalUser, *, caller: Tuple[Any, Any],
     import asyncio
     from vaf.core.account_end import AccountEndError, OwnersData, begin_account_end
     caller_id, caller_scope = caller
+    user = await row_and_admins_for_update(db, user.id)
+    if user is None:
+        raise UserAdminError("user_not_found", "This account does not exist any more.", 404)
     # Counted by ACTIVE admins: by rows, a deactivated admin's row let the last active one be
     # deleted, and nobody could sign in to repair it.
     reason = refuse_dangerous_user_change(
@@ -638,10 +655,8 @@ def apply_terminal_reset(user: LocalUser, new_password: str) -> None:
 
 
 async def find_user(db, username: str) -> Optional[LocalUser]:
-    result = await db.execute(
-        select(LocalUser).where(func.lower(LocalUser.username) == str(username or "").strip().lower())
-    )
-    return result.scalar_one_or_none()
+    from vaf.auth.models import account_named
+    return await account_named(db, username)
 
 
 async def change_own_password(db, user: LocalUser, current_password: str, new_password: str,
@@ -669,8 +684,7 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
         raise UserAdminError("same_password", "The new password is the current one", 400)
     checked, new_hash = user.password_hash, await hash_password_async(new_password)
     user = await account_seal.row_for_update(db, LocalUser.id == user.id)
-    if user is None or user.password_hash != checked \
-            or not account_seal.check(user, where="change own password"):
+    if user is None or user.password_hash != checked:
         raise UserAdminError("record_changed_meanwhile", "This account was changed at the same "
                              "moment, so your password was not changed. Try again.", 409)
     if user.totp_secret and user.totp_nonce and not user.requires_2fa_setup:

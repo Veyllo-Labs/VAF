@@ -17,6 +17,7 @@ import json
 import sys
 import threading
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -190,23 +191,28 @@ def _fake_user_route(monkeypatch, *, active=True, role="user", tools=None):
     import vaf.auth.permissions as permissions
 
     calls = []
-    user = SimpleNamespace(id="11111111-0000-4000-8000-000000000001", user_scope_id=SCOPE,
+    user = SimpleNamespace(id=uuid.UUID("11111111-0000-4000-8000-000000000001"), user_scope_id=SCOPE,
                            username="testperson", role=role, is_active=active,
                            permissions={"tools": tools or []}, updated_at=None)
 
     class _Result:
         rowcount = 0
 
+        def __init__(self, query):
+            # The account with the active administrators, or the ending's UPDATE ... RETURNING
+            # token_hash (vaf/auth/sessions.py).
+            self.rows = [user] if getattr(query, "is_select", False) and "delete" not in calls \
+                else []
+
         def scalar_one_or_none(self):
             return user
 
         def scalars(self):
-            # The ending's UPDATE ... RETURNING token_hash (vaf/auth/sessions.py).
-            return SimpleNamespace(all=lambda: [])
+            return SimpleNamespace(all=lambda: self.rows)
 
     class _Session:
-        async def execute(self, _query):
-            return _Result()
+        async def execute(self, query):
+            return _Result(query)
 
         async def commit(self):
             calls.append("commit")

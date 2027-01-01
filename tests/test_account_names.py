@@ -159,6 +159,43 @@ def test_the_recorded_owner_is_set_up_again_whatever_the_name_looks_like(first):
     assert refused.value.code == "username_characters"
 
 
+COMPOSED, DECOMPOSED = "Jos\u00e9", "Jose\u0301"
+
+
+@pytest.mark.parametrize("stored,typed", [
+    ("new", COMPOSED), ("new", DECOMPOSED), ("from before", DECOMPOSED)],
+    ids=["new, composed", "new, decomposed", "from before"])
+def test_a_name_signs_in_as_it_is_typed(world, stored, typed):
+    """A new name is stored composed, one from before as it was typed. MUTATION: look up only what
+    was typed - "new" typed decomposed is refused, red; only the composed form - "from before" is
+    refused when typed as it is stored, red."""
+    if stored == "new":
+        world.h.add_user(check_account_name(typed, []), PASSWORD, no_second_factor=True)
+    else:
+        world.h.add_user(DECOMPOSED, PASSWORD, no_second_factor=True)
+    c = world.h.client("192.168.1.70")
+    assert world.h.sign_in(c, typed, PASSWORD, None)
+    found = world.h.run_db(lambda db: user_admin.find_user(db, f" {typed.upper().replace(chr(0xc9), chr(0xe9))} "))
+    assert found is not None, "the terminal finds another account than the sign-in"
+    from vaf.auth.sessions import signed_in_from
+    assert world.h.run_db(lambda db: signed_in_from(db, typed, "192.168.1.70"))
+    assert not world.h.run_db(lambda db: signed_in_from(db, "nobody", "192.168.1.70"))
+
+
+def test_of_two_old_spellings_each_signs_in_to_its_own(world):
+    """MUTATION: take the first row the database gives - red for one of them."""
+    for name in (COMPOSED, DECOMPOSED):
+        world.h.add_user(name, PASSWORD, no_second_factor=True)
+    for name in (COMPOSED, DECOMPOSED):
+        assert world.h.run_db(lambda db: user_admin.find_user(db, name)).username == name
+
+
+def test_both_spellings_count_against_one_account():
+    """Else a guesser has the attempts twice. MUTATION: key the window by what was typed - red."""
+    from vaf.auth.rate_limit import account_key
+    assert account_key(COMPOSED) == account_key(f" {DECOMPOSED}") == "jos\u00e9"
+
+
 @pytest.mark.parametrize("name", ["alice.", f"a{FILLER}b", "a/b"])
 def test_an_account_from_before_keeps_its_name_and_signs_in(world, name):
     """MUTATION: ask the new rule at the sign-in - red."""

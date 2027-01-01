@@ -9,6 +9,7 @@ Tables:
 - user_sessions: Active JWT sessions with device info
 """
 
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -31,6 +32,26 @@ def utc_now_naive() -> datetime:
     """Now, as every time column of the accounts and their sessions stores it: UTC without a
     zone (TIMESTAMP WITHOUT TIME ZONE)."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def name_keys(typed: str) -> list:
+    """What a typed user name is looked up by, in this order: as it was typed, then in composed
+    form, each in small letters. New names are stored composed, while a keyboard or a paste on
+    macOS gives "é" as two characters; a name from before that rule is stored as it was typed."""
+    lowered = str(typed or "").strip().lower()
+    return list(dict.fromkeys((lowered, unicodedata.normalize("NFC", lowered))))
+
+
+async def account_named(db, typed: str, *columns, where=()):
+    """The account a typed name means, or None: the one lookup of the sign-in, the terminal and
+    the sign-in rules about a name. ``columns`` are read in place of the whole account, and come
+    back as a row."""
+    from sqlalchemy import func, select
+    keys = name_keys(typed)
+    rows = (await db.execute(select(LocalUser.username, *(columns or (LocalUser,))).where(
+        func.lower(LocalUser.username).in_(keys), *where))).all()
+    rows.sort(key=lambda row: [*keys, row[0].lower()].index(row[0].lower()))
+    return None if not rows else rows[0] if columns else rows[0][1]
 
 
 class UserRole(str, Enum):

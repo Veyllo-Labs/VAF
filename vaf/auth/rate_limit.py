@@ -356,9 +356,10 @@ _ACCOUNT_KEY_MAX = 64
 
 
 def account_key(username: str) -> str:
-    """One account name, however it was typed: what the login looks it up by, cut to a length
-    no stored name exceeds."""
-    return str(username or "").strip().lower()[:_ACCOUNT_KEY_MAX]
+    """One account name, however it was typed: the composed form the login looks it up by, so
+    the two ways to type "é" are not two windows; cut to a length no stored name exceeds."""
+    from vaf.auth.models import name_keys
+    return name_keys(username)[-1][:_ACCOUNT_KEY_MAX]
 
 
 def reserve_account_attempt(username: str) -> Optional[float]:

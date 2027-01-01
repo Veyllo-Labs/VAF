@@ -667,6 +667,49 @@ def test_a_chat_that_cannot_be_read_is_kept(place, caplog):
     assert place.manager.delete_deleted(row["entry"], ALICE) == 1 and place.folders() == []
 
 
+@pytest.mark.parametrize("turn", [1, 2, 3])
+def test_a_longer_time_saved_while_the_clean_up_runs_counts(place, monkeypatch, turn):
+    """An administrator saves 365 days just before the clean-up gets the lock for the `turn`-th
+    time (first for itself, then for each chat). MUTATION: read the days once for all chats."""
+    for sid in (CHAT, "red654321"):
+        place.chat(sid)
+        place.manager.delete(sid)
+    for folder in place.folders():
+        place.age(10, folder.name)
+    place.days(7)
+    place.ran_lately()
+    real, taken = deleted_chats._lock, []
+
+    def lock(manager):
+        taken.append(1)
+        if len(taken) == turn:
+            place.days(365)
+        return real(manager)
+
+    monkeypatch.setattr(deleted_chats, "_lock", lock)
+    assert place.clean_up() == max(0, turn - 2)
+    assert len(place.rows()) == 4 - max(2, turn)
+
+
+def test_a_shorter_time_saved_before_the_clean_up_gets_the_lock_stays(place, monkeypatch):
+    """The clean-up writes down which time counts, and not the one from before the save. MUTATION:
+    read the days before the lock."""
+    deleted_chats._write_clock(place.manager, time.time() - 3600, None, 365)
+    place.days(365)
+    real, taken = deleted_chats._lock, []
+
+    def lock(manager, **kwargs):
+        taken.append(1)
+        if len(taken) == 1:
+            place.days(30)
+            assert deleted_chats._saved_days_count(manager, 2)
+        return real(manager, **kwargs)
+
+    monkeypatch.setattr(deleted_chats, "_lock", lock)
+    place.clean_up()
+    assert deleted_chats.keep_days(place.manager) == 30
+
+
 def test_a_clock_far_ahead_removes_nothing(place):
     """A year ahead every chat is too old. The clean-up waits for a day on the same clock: a machine
     that was off for weeks looks alike and only waits. MUTATIONS: drop `_clock_holds`; accept the

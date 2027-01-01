@@ -1066,34 +1066,38 @@ def purge(manager, now: Optional[float] = None) -> int:
     The module's text says when it removes nothing. Every run can be repeated."""
     now = time.time() if now is None else now
     entries = _all(manager)
-    days = keep_days(manager)
     marked = unread = 0
-    if days is None:
-        if entries:
-            logger.warning("No deleted chat is removed now: %s cannot be read from the settings", SETTING)
-    else:
-        with _lock(manager) as held:
-            if not held:
-                return 0
+    goes = False
+    with _lock(manager) as held:
+        if not held:
+            return 0
+        days = keep_days(manager)
+        if days is not None:
             if days != _days_in_settings():
                 logger.warning("Deleted chats are kept for %d days, longer than the settings file says: "
                                "no administrator saved the shorter time.", days)
             _note_days(manager, days)
             goes = days == 0 or _clock_holds(manager, now, entries)
-        for entry in entries if goes else ():
-            try:
-                with _lock(manager) as held:
-                    if not held:
-                        return marked
-                    found = _purge_one(manager, entry, now, days)
-            except OSError as e:
-                _skipped(e)
-                continue
-            marked += found is True
-            unread += found is None
-        if unread:
-            logger.warning("%d deleted chat(s) are too old and cannot be read. They are kept until "
-                           "they can, or are removed by hand.", unread)
+    for entry in entries if goes else ():
+        try:
+            with _lock(manager) as held:
+                if not held:
+                    return marked
+                # Asked again for every chat: a longer time saved meanwhile counts at once.
+                days = keep_days(manager)
+                if days is None:
+                    break
+                found = _purge_one(manager, entry, now, days)
+        except OSError as e:
+            _skipped(e)
+            continue
+        marked += found is True
+        unread += found is None
+    if days is None and entries:
+        logger.warning("No deleted chat is removed now: %s cannot be read from the settings", SETTING)
+    if unread:
+        logger.warning("%d deleted chat(s) are too old and cannot be read. They are kept until "
+                       "they can, or are removed by hand.", unread)
     finish(manager)
     return marked
 

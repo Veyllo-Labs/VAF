@@ -190,6 +190,9 @@ class CalendarStore:
                 there = mirrored.get((event["account_id"], event["external_id"]))
                 own_reminder = there is not None and there["reminder_minutes"] is not None
                 minutes = there["reminder_minutes"] if own_reminder else event["reminder_minutes"]
+                if own_reminder and minutes != event["reminder_minutes"]:
+                    # Its marks are about another moment than the reminder that stays.
+                    event.update(reminder_fired_at=None, reminder_missed_at=None)
                 if (minutes is not None and not event["reminder_fired_at"] and not event["reminder_missed_at"]
                         and event["start_ts"] - minutes * 60 <= now):
                     event["reminder_missed_at"] = now

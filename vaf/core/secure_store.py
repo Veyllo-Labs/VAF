@@ -409,7 +409,7 @@ def machine_lock(path: Path, timeout: float = 30) -> Iterator[bool]:
             lock.release()
 
 
-_STORE_THREADS: Dict[str, threading.Lock] = {}
+_STORE_THREADS: Dict[str, threading.RLock] = {}      # a writer may call another one of its store
 
 
 @contextlib.contextmanager
@@ -424,7 +424,7 @@ def store_lock(store: str, *, must: bool = False) -> Iterator[None]:
             raise RuntimeError(f"{store} is in use by another program")
         # After the machine lock: behind it, threads that cannot have that one would wait its
         # whole time one after the other.
-        with _STORE_THREADS.setdefault(store, threading.Lock()):
+        with _STORE_THREADS.setdefault(store, threading.RLock()):
             yield
 
 

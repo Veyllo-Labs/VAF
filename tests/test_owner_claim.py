@@ -1207,16 +1207,22 @@ def test_a_calendar_edit_that_waited_outlives_the_next_sync(owner, both):
     assert _from_the_provider(store, updated=time.time() + 60, summary="newer") == "updated"
 
 
-@pytest.mark.parametrize("edit, shown", [("moved", True), ("moved into the past", False), ("title", False)])
+@pytest.mark.parametrize("edit, shown", [("moved", True), ("moved, its own reminder shown", True),
+                                         ("moved into the past", False), ("title", False)])
 def test_an_edit_that_moved_an_event_arms_its_reminder_again(owner, edit, shown):
     """MUTATION: take the new time over and keep the old mark; clear the mark after every edit; do
-    not ask whether the new time has passed."""
+    not ask whether the new time has passed; take the mark of a reminder that was set for another
+    moment."""
     from vaf.core.calendar_store import CalendarStore
     later, past = time.time() + 5 * 86400, time.time() - 5 * 86400
     old = CalendarStore(_me())
     _from_the_provider(old)
     old.update_event(old.find_external("g", "e1")["id"], reminder_minutes=5, **{
-        "moved": {"start_ts": later}, "moved into the past": {"start_ts": past}, "title": {"title": "mine"}}[edit])
+        "moved": {"start_ts": later}, "moved, its own reminder shown": {"start_ts": later},
+        "moved into the past": {"start_ts": past}, "title": {"title": "mine"}}[edit])
+    if edit == "moved, its own reminder shown":
+        old._conn().execute("UPDATE events SET reminder_fired_at=1")
+        old._conn().commit()
     _an_account_came(owner)
     store = CalendarStore(_me())
     _from_the_provider(store)
@@ -1842,6 +1848,21 @@ def test_every_writer_of_a_list_waits_for_the_one_before(owner, monkeypatch, wri
         assert began.wait(10) and not done.wait(0.3), "it did not wait"
     assert done.wait(30) and wrong == []
     thread.join(30)
+
+
+def test_a_writer_may_call_another_writer_of_its_store(monkeypatch):
+    """MUTATION: a lock its own thread cannot take twice."""
+    import contextlib
+    import threading
+    from vaf.core import secure_store
+    monkeypatch.setattr(secure_store, "machine_lock", lambda *a, **k: contextlib.nullcontext(True))
+    through = threading.Event()
+
+    def nested():
+        with secure_store.store_lock("nested"), secure_store.store_lock("nested"):
+            through.set()
+    threading.Thread(target=nested, daemon=True).start()
+    assert through.wait(5)
 
 
 def test_many_entries_are_merged_in_a_time_that_grows_with_them():

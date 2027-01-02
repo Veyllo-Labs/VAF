@@ -1986,8 +1986,9 @@ class SessionManager:
         first and goes with the chat (`_keep_what_was_asked`). When the chat cannot go it is as
         before, and the turns store their own exchange. Raises `ChatNotRemoved`."""
         from vaf.core import deleted_chats
+        from vaf.core.secure_store import read_past_a_writer
         with deleted_chats.moving(self, wait):
-            was = {path: (path.read_bytes(), path.stat())
+            was = {path: (read_past_a_writer(path), path.stat())
                    for path in existing_session_files(self.storage_dir, session_id)} if turns else {}
             if turns:
                 self._keep_what_was_asked(session_id, turns)
